@@ -2225,6 +2225,10 @@ where
         }
         .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
         if self.stop_unsettled_start(&context, failed).await? {
+            // Another start than this one may run by now.
+            if !context.binding.same_runtime_authority(failed) {
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
             return Ok(authority.clone());
         }
         let request = ClaudeStructuredOpenRequestV1 {
@@ -2353,10 +2357,16 @@ where
                     // Another provider's where the Agent moved here in its
                     // terminal (#2857).
                     let context = self.replacement_context(&existing).await?;
-                    if let Some(failed) = self.failed_target_binding(transition)? {
+                    // Without one on record, a start of this transition may have
+                    // been cut off all the same: a dormant Chat is stopped.
+                    let own = existing.provider_id.as_str() == CLAUDE_PROVIDER_ID;
+                    let earlier = self
+                        .failed_target_binding(transition)?
+                        .or_else(|| own.then(|| existing.clone()));
+                    if let Some(earlier) = earlier {
                         self.replace_earlier_start(
                             &context,
-                            &failed,
+                            &earlier,
                             &request,
                             transition_target_effect_operation_id(transition),
                             &context,
@@ -2676,7 +2686,8 @@ where
         let unsettled = self
             .read_runtime(earlier, &context.workspace_id, &context.cwd)?
             .is_some_and(|runtime| runtime.journal.state() != ClaudeRuntimeLaunchStateV1::Failed);
-        if unsettled && context.binding == *earlier {
+        // Its conversation may have a name since it started.
+        if unsettled && context.binding.same_runtime_authority(earlier) {
             self.stop_unrecorded(earlier).await?;
         }
         Ok(unsettled)

@@ -552,7 +552,21 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
     assert_eq!(opened.binding_revision, codex.binding_revision + 1);
     assert_ne!(opened.timeline_epoch, codex.timeline_epoch);
 
-    // Resumed after that start was cut off, it replaces it.
+    // The backend ended before it recorded that start: the next one replaces it.
+    manager
+        .open_replacement(
+            request.clone(),
+            &transition,
+            ProviderStateEnvironment::default(),
+        )
+        .await
+        .unwrap_err();
+    let cut_off = opened;
+    let opened = current().await;
+    assert_eq!(opened.binding_revision, cut_off.binding_revision + 1);
+    assert_eq!(opened.timeline_epoch, cut_off.timeline_epoch);
+
+    // Resumed after it was recorded, it replaces it too.
     let again = resumed(&transition, &opened);
     manager
         .open_replacement(request, &again, ProviderStateEnvironment::default())
