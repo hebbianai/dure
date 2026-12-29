@@ -15,7 +15,7 @@ use crate::local_stream::LocalStream;
 use crate::peer::BackendProgram;
 use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
-    DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
+    AppCheckV1, DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
     RuntimeConfig, SelectedProfile, ssh, ssh_arguments, ssh_references, ssh_route,
     ssh_script_arguments,
 };
@@ -229,13 +229,58 @@ pub async fn exchange_alone(
     request: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
+    let (mut reader, path) = connect_alone(selected, deadline).await?;
+    before(deadline, async {
+        program
+            .prove_request(reader.get_ref(), path)
+            .ok_or_else(DureBackendTransportError::untrusted_peer)?;
+        send(&mut reader, request).await?;
+        rest_of_answer(&mut reader, Vec::new()).await
+    })
+    .await
+}
+
+/// As [`exchange_alone`], for `request` with the ID `request_id` that the
+/// backend serves once this app has answered it on the same connection. Only
+/// this wait for that request's result answers, once, and it sends nothing
+/// after that.
+pub async fn exchange_answering(
+    selected: &SelectedProfile,
+    request_id: &str,
+    request: &[u8],
+    deadline: Instant,
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    let (mut reader, _) = connect_alone(selected, deadline).await?;
+    before(deadline, async {
+        send(&mut reader, request).await?;
+        let mut first = Vec::new();
+        let bound = MAX_RESPONSE_BYTES as u64 + 1;
+        (&mut reader)
+            .take(bound)
+            .read_until(b'\n', &mut first)
+            .await
+            .map_err(|_| unreadable_answer())?;
+        if let Some(asked) = AppCheckV1::asked_about(request_id, &first) {
+            let answer = asked.answer().line().ok_or_else(unreadable_answer)?;
+            send(&mut reader, &answer).await?;
+            first.clear();
+        }
+        rest_of_answer(&mut reader, first).await
+    })
+    .await
+}
+
+async fn connect_alone(
+    selected: &SelectedProfile,
+    deadline: Instant,
+) -> Result<(BufReader<LocalStream>, &Path), DureBackendTransportError> {
     let Some(path) = selected.profile.transport.local_address() else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
             "the operation goes to this computer's backend alone",
         ));
     };
-    let mut reader = connect_local(path, deadline)
+    let reader = connect_local(path, deadline)
         .await
         .map_err(|error| match error.code() {
             "backend_transport_timeout" | "backend_transport_unavailable" => {
@@ -243,50 +288,66 @@ pub async fn exchange_alone(
             }
             _ => error,
         })?;
-    let exchanged = async {
-        let stream = reader.get_mut();
-        program
-            .prove_request(stream, path)
-            .ok_or_else(DureBackendTransportError::untrusted_peer)?;
-        let written = stream.write_all(request).await;
-        written.and(stream.flush().await).map_err(|_| {
-            DureBackendTransportError::new(
-                "backend_transport_unavailable",
-                "the local backend request could not be written",
-            )
-        })?;
-        let mut source = Vec::new();
-        let bound = MAX_RESPONSE_BYTES as u64 + 1;
-        (&mut reader)
-            .take(bound)
-            .read_to_end(&mut source)
-            .await
-            .map_err(|_| {
-                DureBackendTransportError::new(
-                    "backend_transport_unavailable",
-                    "the backend response could not be read",
-                )
-            })?;
-        if source.len() > MAX_RESPONSE_BYTES {
-            return Err(DureBackendTransportError::new(
-                "backend_transport_output_limit",
-                "the backend response exceeded its byte bound",
-            ));
-        }
-        if source.is_empty() {
-            return Err(DureBackendTransportError::new(
-                "backend_transport_eof",
-                "the backend connection ended before a response",
-            ));
-        }
-        Ok(source)
-    };
-    timeout_at(deadline, exchanged).await.map_err(|_| {
+    Ok((reader, path))
+}
+
+async fn before<T>(
+    deadline: Instant,
+    exchange: impl Future<Output = Result<T, DureBackendTransportError>>,
+) -> Result<T, DureBackendTransportError> {
+    timeout_at(deadline, exchange).await.map_err(|_| {
         DureBackendTransportError::new(
             "backend_transport_timeout",
             "the backend request exceeded its deadline",
         )
     })?
+}
+
+async fn send(
+    reader: &mut BufReader<LocalStream>,
+    line: &[u8],
+) -> Result<(), DureBackendTransportError> {
+    let stream = reader.get_mut();
+    let written = stream.write_all(line).await;
+    written.and(stream.flush().await).map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_unavailable",
+            "the local backend request could not be written",
+        )
+    })
+}
+
+fn unreadable_answer() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_unavailable",
+        "the backend response could not be read",
+    )
+}
+
+/// `source` and what follows it until the backend closes the connection.
+async fn rest_of_answer(
+    reader: &mut BufReader<LocalStream>,
+    mut source: Vec<u8>,
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    let bound = (MAX_RESPONSE_BYTES + 1).saturating_sub(source.len());
+    reader
+        .take(bound as u64)
+        .read_to_end(&mut source)
+        .await
+        .map_err(|_| unreadable_answer())?;
+    if source.len() > MAX_RESPONSE_BYTES {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_output_limit",
+            "the backend response exceeded its byte bound",
+        ));
+    }
+    if source.is_empty() {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_eof",
+            "the backend connection ended before a response",
+        ));
+    }
+    Ok(source)
 }
 
 type Arguments = fn(

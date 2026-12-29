@@ -124,6 +124,38 @@ async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte()
     assert!(result.is_ok());
 }
 
+/// A question about another request is a malformed response, never answered.
+#[tokio::test]
+async fn only_the_question_about_the_sent_request_is_answered() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = root.path().join("backend.sock");
+    write_catalog(root.path(), local_profile(&socket));
+    let selected = selected_profile(root.path(), &RuntimeConfig::default(), Some("local")).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    for (about, answered) in [("mine", true), ("another", false)] {
+        let backend = async {
+            let (mut app, _) = listener.accept().await.unwrap();
+            let mut byte = [0];
+            app.read_exact(&mut byte).await.unwrap();
+            let line = AppCheckV1::ask(about).unwrap().line().unwrap();
+            app.write_all(&line).await.unwrap();
+            // The whole answer: closing on unread bytes resets the connection.
+            let mut given = vec![0; line.len() + "answer".len() - "check".len()];
+            let given = app.read_exact(&mut given);
+            let given = tokio::time::timeout(Duration::from_millis(200), given).await;
+            assert_eq!(given.is_ok(), answered);
+            app.write_all(b"done").await.unwrap();
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let request = exchange_answering(&selected, "mine", b"\n", deadline);
+        let (response, ()) = tokio::join!(request, backend);
+        let response = response.unwrap();
+        assert!(response.ends_with(b"done"));
+        assert_eq!(response.len() == 4, answered);
+    }
+}
+
 #[tokio::test]
 async fn a_local_backend_of_this_account_is_taken() {
     let (stream, _peer) = UnixStream::pair().unwrap();
