@@ -442,6 +442,10 @@ struct LinkedChild {
     unfinished_delivered: Option<String>,
     /// Last wall-clock ms this child was checked for unreported unfinished work.
     unfinished_checked_at_ms: i64,
+    /// Whether an unfinished check already ran with a live Host inspection
+    /// (so transient startup `Observation::Unknown` lock contention does not
+    /// suppress the first check once the Host inspection arrives).
+    unfinished_checked_with_host: bool,
 }
 
 impl LinkedChild {
@@ -899,6 +903,7 @@ async fn refresh_children(
             terminal: None,
             unfinished_delivered: None,
             unfinished_checked_at_ms: 0,
+            unfinished_checked_with_host: false,
         });
         if let Some(part) = part {
             child.take_in(&part);
@@ -1412,14 +1417,18 @@ async fn maybe_deliver_unfinished(
         return Ok(());
     };
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let has_host = child.terminal.is_some();
+    let fresh_host = has_host && !child.unfinished_checked_with_host;
     if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
-        || (child.unfinished_checked_at_ms > 0
+        || (!fresh_host
+            && child.unfinished_checked_at_ms > 0
             && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
     {
         return Ok(());
     }
     if parent_already_heard_result(state, operation_id, child).await? {
         child.unfinished_checked_at_ms = now;
+        child.unfinished_checked_with_host |= has_host;
         return Ok(());
     }
     let host = child.terminal.as_ref().map(|reading| &reading.inspection);
@@ -1427,9 +1436,11 @@ async fn maybe_deliver_unfinished(
         crate::agent_unfinished::evaluate(state, &child.agent_id, host, now).await?
     else {
         child.unfinished_checked_at_ms = now;
+        child.unfinished_checked_with_host |= has_host;
         return Ok(());
     };
     child.unfinished_checked_at_ms = now;
+    child.unfinished_checked_with_host |= has_host;
     let eligible = match unfinished.trigger {
         dure_app::AgentUnfinishedTriggerV1::Rested => true,
         dure_app::AgentUnfinishedTriggerV1::Ended => {
@@ -1722,6 +1733,11 @@ async fn observe_child(
         None => inspect_terminal(state, &selection, &authority)
             .await?
             .map(|inspection| {
+                if let Ok(now) = now_ms() {
+                    state
+                        .agent_unfinished
+                        .observe_inspection(&child.agent_id, &inspection, now);
+                }
                 if selection.provider_id.as_str() == "claude" {
                     let conversation =
                         crate::agent_runtime_transition_apply::native_source_conversation(

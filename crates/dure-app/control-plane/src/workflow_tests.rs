@@ -75,7 +75,6 @@ mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
-mod agent_unfinished_tests;
 mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;

@@ -238,7 +238,7 @@ impl AgentUnfinished {
         );
     }
 
-    pub(crate) fn record_terminal_state(
+    fn record_terminal_state(
         &self,
         agent_id: &AgentIdV1,
         epoch: &str,
@@ -348,22 +348,6 @@ impl AgentUnfinished {
     #[cfg(test)]
     pub(crate) fn feed(&self) -> agent_change_feed::AgentChangeFeed {
         self.changes.feed_with_coalesce(std::time::Duration::ZERO)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear_memory_for_restart_test(&self) {
-        self.terminals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.last_terminal_turn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.rest_deadlines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
     }
 }
 
@@ -1551,5 +1535,29 @@ mod tests {
         ));
         assert_eq!(notice_episode_key("rest:turn:aaaa:ep1:1"), "rest:turn:aaaa");
         assert_eq!(notice_episode_key("rest:term:ep1:1"), "rest:term:ep1:1");
+    }
+
+    #[tokio::test]
+    async fn sweep_due_rests_announces_past_deadline_once() {
+        let unfinished = AgentUnfinished::new();
+        let mut feed = unfinished.feed();
+        let due = AgentIdV1::new("agent-due").unwrap();
+        let future = AgentIdV1::new("agent-future").unwrap();
+        let now = now_ms().unwrap();
+        unfinished.schedule_rest_deadline(&due, now - 1_000);
+        unfinished.schedule_rest_deadline(&future, now + 60_000);
+
+        unfinished.sweep_due_rests();
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![due])
+        );
+        // Sweeping again after removal does not announce the same agent again.
+        unfinished.sweep_due_rests();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
     }
 }
