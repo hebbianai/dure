@@ -552,6 +552,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
   },
+  "work-go-on-menu": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 760 },
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work or leaves the project's accounts",
+  },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
     viewport: { width: 900, height: 520 },

@@ -1016,6 +1016,12 @@ async fn load_or_admit(
             "agent_runtime_provider_conversation_unavailable",
         ));
     }
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &source_authority
+        && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && target_provider.is_none()
+    {
+        Box::pin(refuse_unread_handover(state, binding)).await?;
+    }
     source_authority
         .validate_for_transition(&source, &provider_conversation_ref)
         .map_err(store_error)?;
@@ -1802,4 +1808,26 @@ async fn chat_stopped_turn(
             None
         }
     }
+}
+
+/// A Chat that moved at rest and got no message since has its handover in the
+/// Chat alone (#2857): a terminal would start knowing nothing of the work.
+async fn refuse_unread_handover(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<(), crate::BackendDispatchError> {
+    use dure_app::AgentTimelineStore as _;
+    let session = &binding.interaction_session_id;
+    let unread = state.store.unread_handovers(session, "").await;
+    if unread.map_err(store_error)?.is_empty() {
+        return Ok(());
+    }
+    let provider = dure_app::provider_display_name(binding.provider_id.as_str());
+    Err(
+        crate::BackendDispatchError::terminal("agent_runtime_provider_conversation_unavailable")
+            .with_message(&format!(
+                "{provider} hasn't been told of the earlier work yet. Send the agent a message, \
+                 then switch"
+            )),
+    )
 }

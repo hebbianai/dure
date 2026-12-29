@@ -804,11 +804,11 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   it.each([
-    ["en", "Moved to Codex after a usage limit. The agent continues.", "Moved to Claude Code. The agent continues."],
+    ["en", "Moved to Codex after a usage limit. The agent continues.", "Moved to Claude Code."],
     [
       "ko",
       "사용량 한도에 닿아 Codex로 옮겼습니다. 에이전트가 이어서 작업합니다.",
-      "Claude Code로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+      "Claude Code로 옮겼습니다.",
     ],
   ] as const)("draws provider moves with arrows in %s and keeps the info mark for summaries", async (language, limit, other) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });

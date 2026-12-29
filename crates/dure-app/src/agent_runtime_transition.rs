@@ -2225,6 +2225,17 @@ mod tests {
             }
         }
 
+        // The person let the move stop the work that was left. Another
+        // provider goes on from the limit all the same.
+        let mut discarding = moved.clone();
+        discarding.source_stop_policy = AgentRuntimeSourceStopPolicyV1::Discard;
+        let limit = Some(AgentTurnFailureReasonV1::UsageLimit);
+        let same = discarding.clone().continuing_turn_stopped_by(limit);
+        assert_eq!(same.continues_turn_stopped_by, None);
+        discarding.target_provider_id = Some(ProviderIdV1::new("another").unwrap());
+        let other = discarding.continuing_turn_stopped_by(limit);
+        assert_eq!(other.continues_turn_stopped_by, limit);
+
         // A renewed login of the same account is not a move for a limit,
         // but does continue a turn that stopped at a sign-out. Keeping the
         // exact same expired login does not continue either.
