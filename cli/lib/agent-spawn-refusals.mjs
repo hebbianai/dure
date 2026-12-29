@@ -46,7 +46,7 @@ export function spawnFailureDetail(detail, request, profile, { explicitAccount =
   }
   Object.assign(
     detail,
-    projectRootRefusal(detail.remoteCode),
+    projectRootRefusal(detail.remoteCode, detail.otherAccount),
     accountRefusal(detail.remoteCode, detail.message, {
       accountId: detail.accountId ?? (
         explicitAccount && request?.executionProfile?.kind === "credential_reference"

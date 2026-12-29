@@ -235,6 +235,9 @@ export function remoteRefusalDetails(profile, error) {
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
+    // Who else can sign in to a Windows computer whose folder was refused.
+    ...(error.code === "backend_project_root_writable_by_others" && error.details?.otherAccount &&
+      safeShortLabel(error.details.otherAccount) ? { otherAccount: error.details.otherAccount } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
     // When the usage limit a resting agent waits for resets (#3928).
     ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),

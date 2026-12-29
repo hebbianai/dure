@@ -482,6 +482,12 @@ const handlers: Record<string, Handler> = {
   hub_agent_spawn_offer: newUnavailable,
   hub_agent_spawn_start: newUnavailable,
   hub_agent_spawn_status: newUnavailable,
+  hub_agent_spawn_queue_list: newUnavailable,
+  hub_agent_spawn_queue_get: newUnavailable,
+  hub_agent_spawn_queue_start_now: newUnavailable,
+  hub_agent_spawn_queue_reorder: newUnavailable,
+  hub_agent_spawn_queue_remove: newUnavailable,
+  hub_agent_spawn_queue_undo: newUnavailable,
   hub_create_folder: (args) => {
     hubState(str(args, "id"));
     return createFolder(str(args, "parent"), str(args, "name"));
