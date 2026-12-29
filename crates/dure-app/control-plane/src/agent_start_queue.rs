@@ -10,9 +10,9 @@ pub(crate) use dure_app::{
     takes_agent_start_queue_operation as takes,
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use hmux_local_platform::processor_load::ComputerLoad;
+use hmux_local_platform::processor_load::{ComputerLoad, MemoryPressure};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, broadcast::error::RecvError},
     time::MissedTickBehavior,
@@ -30,9 +30,156 @@ use crate::{
         self,
         place::{self, Place},
     },
+    caller_agent_claim::CallerAgentClaimV1,
     host_pass::{HostReader, HostReading},
     now_ms,
 };
+
+/// Whether this computer's memory pressure is currently `"critical"`.
+/// Load alone never returns true, and an unreadable measure (`"unknown"`)
+/// returns false so starts go ahead.
+pub(crate) fn memory_is_short(state: &ServiceState) -> bool {
+    if let Some(load) = state.start_queue.tracker.load_override() {
+        return load.memory_level == "critical";
+    }
+    MemoryPressure::read().level() == "critical"
+}
+
+/// Enqueues an automatic scheduled `RunTemplate` occurrence into
+/// `agent_start_queue` while this computer is critically short on memory.
+pub(crate) async fn enqueue_scheduled_occurrence(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    occurrence: &da::ScheduleOccurrenceRecordV2,
+    template: &da::ScheduleRunTemplateV1,
+    preview_body: &Value,
+    observed_at_ms: i64,
+) -> Result<(), BackendDispatchError> {
+    let queue_id = da::queue_id_for_key(&authority.backend_id, &occurrence.idempotency_key)
+        .map_err(|_| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
+    let schedule_name = state
+        .store
+        .schedule(&occurrence.schedule_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.name)
+        .filter(|name| !name.trim().is_empty());
+    let title = da::agent_preview_title(schedule_name.as_deref(), &template.prompt);
+    let project_name = crate::projects_catalog_before_effects(state)
+        .await
+        .ok()
+        .and_then(|catalog| catalog.project(template.project_id.as_str()))
+        .map(|project| project.projection().display_name.clone());
+    let account_name = match &template.execution_profile {
+        da::AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation,
+        } => {
+            let names = state
+                .store
+                .provider_account_names(&template.provider_id)
+                .await
+                .unwrap_or_default();
+            Some(
+                da::provider_account_label(&names, reference_id, credential_generation.as_deref())
+                    .to_owned(),
+            )
+        }
+        da::AgentExecutionProfileV1::ProviderDefault => None,
+    };
+    let worktree = match &template.worktree {
+        da::ScheduleWorkspacePolicyV1::ProjectRoot {} => json!({ "kind": "project_root" }),
+        da::ScheduleWorkspacePolicyV1::Dedicated { base_commit_sha } => {
+            let mut value = json!({
+                "kind": "dedicated",
+                "branch": preview_body["worktree"]["branch"],
+            });
+            if let Some(sha) = base_commit_sha {
+                value["base_commit_sha"] = json!(sha);
+            }
+            value
+        }
+    };
+    let mut start_body = json!({
+        "schemaVersion": da::AGENT_SPAWN_SCHEMA_VERSION_V1,
+        "idempotencyKey": occurrence.idempotency_key,
+        "note": template.prompt,
+        "place": { "kind": "project", "projectId": template.project_id },
+        "providerId": template.provider_id,
+        "executionProfile": template.execution_profile,
+        "worktree": worktree,
+    });
+    if let Some(obj) = start_body.as_object_mut() {
+        if let Some(name) = schedule_name.as_deref() {
+            obj.insert("name".into(), json!(name));
+        }
+        if let Some(model) = &template.model {
+            obj.insert("model".into(), json!(model));
+        }
+        if let Some(effort) = &template.effort {
+            obj.insert("effort".into(), json!(effort));
+        }
+        if let Some(pref) = template.interaction_preference {
+            obj.insert("interactionPreference".into(), json!(pref));
+        }
+        if let Some(perm) = &template.permission_mode {
+            obj.insert(
+                "permissionOverride".into(),
+                json!(da::ProviderLaunchPermissionOverrideV1::from_concrete(perm)),
+            );
+        }
+    }
+    let request = da::QueuedStartRequestV1 {
+        schema_version: da::AGENT_START_QUEUE_SCHEMA_VERSION_V1,
+        start_body,
+        permission_inherited: false,
+        source: da::QueuedStartSourceV1::DesktopOrCli,
+        title,
+        project_name,
+        account_name,
+        notify: None,
+        no_recovery: false,
+        ephemeral: false,
+        memory_only: true,
+        hand_off: None,
+        schedule: true,
+    };
+    let host = QueueHost { state, authority };
+    let load = state
+        .start_queue
+        .tracker
+        .load_override()
+        .unwrap_or_else(|| host.read_computer_load());
+    let wait_reason = da::QueuedStartWaitReasonV1::ComputerBusy {
+        working_agents: u32::try_from(
+            state
+                .start_queue
+                .tracker
+                .working_terminals()
+                .len()
+                .saturating_add(state.start_queue.tracker.in_flight()),
+        )
+        .unwrap_or(u32::MAX),
+        max_working: da::default_max_working_agents(load.logical_cores, load.physical_memory_bytes),
+        load_critical: false,
+        memory_critical: load.memory_level == "critical",
+    };
+    state
+        .store
+        .enqueue_agent_start(
+            &queue_id,
+            &occurrence.idempotency_key,
+            &request,
+            Some(&wait_reason),
+            observed_at_ms,
+        )
+        .await
+        .map_err(|err| host.map_error(da::QueueError::from_store(err)))?;
+    state.start_queue.tracker.mark_waiting();
+    state.start_queue.wake.notify_one();
+    Ok(())
+}
 
 #[derive(Default)]
 pub(crate) struct StartQueue {
@@ -506,6 +653,105 @@ impl QueuedStartHost for QueueHost<'_> {
             agent_start::start(self.state, self.authority, s, &body)
                 .await
                 .map_err(|e| (e.code, e.details))
+        })
+    }
+
+    fn resting_direct_reports<'a>(
+        &'a self,
+        caller: Option<&'a da::QueuedStartParentClaimV1>,
+        limit: usize,
+    ) -> QueueFuture<'a, Vec<da::RestingDirectReportV1>> {
+        Box::pin(async move {
+            let Some(caller) = caller else {
+                return Vec::new();
+            };
+            let claim = CallerAgentClaimV1 {
+                agent_id: caller.agent_id.clone(),
+                session: caller.session.clone(),
+            };
+            let Some(manager) = claim.agent(self.state).await else {
+                return Vec::new();
+            };
+            crate::agent_runtime_resting::direct_reports(self.state, &manager, limit).await
+        })
+    }
+
+    fn prepare_queued_hand_off<'a>(
+        &'a self,
+        caller: Option<&'a da::QueuedStartParentClaimV1>,
+        idempotency_key: &'a str,
+        brief: &'a str,
+        reporters: &'a [da::AgentIdV1],
+    ) -> QueueFuture<'a, Result<Option<da::QueuedHandOffV1>, Self::Error>> {
+        Box::pin(async move {
+            let Some(caller) = caller else {
+                if !reporters.is_empty() {
+                    return Err(self.map_error(da::QueueError::Invalid(None)));
+                }
+                return Ok(None);
+            };
+            let claim = CallerAgentClaimV1 {
+                agent_id: caller.agent_id.clone(),
+                session: caller.session.clone(),
+            };
+            let Some(agent_id) = claim.agent(self.state).await else {
+                if !reporters.is_empty() {
+                    return Err(self.map_error(da::QueueError::Invalid(None)));
+                }
+                return Ok(None);
+            };
+            crate::agent_compaction::hand_off::prepare_queued(
+                self.state,
+                &agent_id,
+                idempotency_key,
+                brief,
+                reporters,
+            )
+            .await
+        })
+    }
+
+    fn complete_queued_hand_off<'a>(
+        &'a self,
+        hand_off: &'a da::QueuedHandOffV1,
+        idempotency_key: &'a str,
+        agent_id: &'a da::AgentIdV1,
+    ) -> QueueFuture<'a, ()> {
+        Box::pin(async move {
+            let reporters: BTreeSet<_> = hand_off.reporters.iter().cloned().collect();
+            let _ = crate::agent_compaction::hand_off::complete_for_recipient(
+                self.state,
+                &hand_off.caller_agent_id,
+                idempotency_key,
+                agent_id,
+                &hand_off.summary,
+                reporters,
+            )
+            .await;
+        })
+    }
+
+    fn launch_scheduled_occurrence<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+    ) -> QueueFuture<'a, Result<da::QueuedStartOutcome, (String, Option<Value>)>> {
+        Box::pin(async move {
+            crate::schedule_runtime::launch_queued_occurrence(self.state, idempotency_key).await
+        })
+    }
+
+    fn cancel_scheduled_occurrence<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        observed_at_ms: i64,
+    ) -> QueueFuture<'a, ()> {
+        Box::pin(async move {
+            crate::schedule_runtime::cancel_queued_occurrence(
+                self.state,
+                idempotency_key,
+                observed_at_ms,
+            )
+            .await;
         })
     }
 }

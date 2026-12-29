@@ -1,11 +1,13 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnPromptDigestV1, AgentSpawnStageV1, AgentStartCauseV1, OperationIdV1,
-    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
-    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
-    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentInteractionProfileV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1, AgentSpawnStageV1,
+    AgentStartCauseV1, OperationIdV1, ProviderLaunchPermissionOverrideV1, QueuedStartOutcome,
+    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1,
+    ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1,
+    ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 use dure_provider_adapter::{MODEL_SELECTION_UNSUPPORTED, native_provider_accepts_model};
 use serde::Deserialize;
@@ -345,6 +347,7 @@ pub(crate) async fn tick(
         .await
         .map_err(schedule_store_error)?;
     let mut waiting = Vec::new();
+    let mut seen_keys = BTreeSet::new();
     for (occurrence, target) in pending {
         if occurrence.operation_id.is_none() && asked_already(&waiting, &occurrence, &target) {
             let _ = skip(state, &occurrence, &target, observed_at_ms).await;
@@ -355,8 +358,15 @@ pub(crate) async fn tick(
             schedule: occurrence.schedule_id.clone(),
             target: target.clone(),
         };
-        if execute_occurrence(state, occurrence, target, observed_at_ms).await == Execution::Waits {
-            waiting.push(run);
+        match execute_occurrence(state, occurrence, target, observed_at_ms).await {
+            Execution::Waits => {
+                seen_keys.insert(run.key.clone());
+                waiting.push(run);
+            }
+            Execution::QueuedForMemory => {
+                seen_keys.insert(run.key);
+            }
+            Execution::Finished => {}
         }
     }
 
@@ -409,10 +419,7 @@ pub(crate) async fn tick(
         };
         // This minute's own occurrence is claimed again while it is pending:
         // one that waits was asked for above, and is not merged into itself.
-        if waiting
-            .iter()
-            .any(|earlier| earlier.key == occurrence.idempotency_key)
-        {
+        if seen_keys.contains(&occurrence.idempotency_key) {
             continue;
         }
         if asked_already(&waiting, &occurrence, &target) {
@@ -427,6 +434,9 @@ pub(crate) async fn tick(
 /// Why a run never started: an earlier one of its schedule waited for the
 /// person's answer about its folder, and this one would only ask the same.
 pub(crate) const SKIPPED: &str = "schedule_skipped_folder_question";
+/// A scheduled occurrence waited in `agent_start_queue` for free memory and
+/// was taken out of line by a person before starting.
+pub(crate) const REMOVED_FROM_QUEUE: &str = "schedule_removed_from_queue";
 
 /// Whether two occurrences wait for the same thing: the person's answer
 /// about one folder, or one agent's turn. A schedule edited meanwhile may
@@ -610,6 +620,8 @@ pub(super) enum Execution {
     /// answer whether to trust its folder, or its agent can't take the
     /// prompt yet.
     Waits,
+    /// It waits in `agent_start_queue` while this computer is short on memory.
+    QueuedForMemory,
 }
 
 /// What one occurrence does: it starts its agent, or sends its prompt to the
@@ -630,16 +642,10 @@ pub(super) async fn execute_occurrence(
     }
 }
 
-async fn start_agent(
-    state: &ServiceState,
-    occurrence: ScheduleOccurrenceRecordV2,
-    template: ScheduleRunTemplateV1,
-    observed_at_ms: i64,
-) -> Execution {
-    let authority = BackendRequestAuthority {
-        backend_id: state.descriptor.backend_id.clone(),
-        generation: state.descriptor.generation.clone(),
-    };
+fn build_schedule_preview_body(
+    occurrence: &ScheduleOccurrenceRecordV2,
+    template: &ScheduleRunTemplateV1,
+) -> Value {
     let agent_name = crate::agent_spawn_api::agent_name::made_up_agent_name(
         "scheduled",
         &occurrence.idempotency_key,
@@ -658,7 +664,7 @@ async fn start_agent(
             worktree
         }
     };
-    let preview_body = json!({
+    json!({
         "schemaVersion": AGENT_SPAWN_SCHEMA_VERSION_V1,
         "idempotencyKey": occurrence.idempotency_key,
         "projectId": template.project_id,
@@ -676,7 +682,20 @@ async fn start_agent(
         "interactionPreference": template.interaction_preference,
         "permissionOverride": permission_override,
         "promptDigest": AgentSpawnPromptDigestV1::sha256(&template.prompt),
-    });
+    })
+}
+
+async fn start_agent(
+    state: &ServiceState,
+    occurrence: ScheduleOccurrenceRecordV2,
+    template: ScheduleRunTemplateV1,
+    observed_at_ms: i64,
+) -> Execution {
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let preview_body = build_schedule_preview_body(&occurrence, &template);
     let cause = match occurrence.trigger {
         ScheduleTriggerV1::Scheduled { .. } => AgentStartCauseV1::Schedule,
         ScheduleTriggerV1::Manual => AgentStartCauseV1::Request,
@@ -684,13 +703,75 @@ async fn start_agent(
     // Once bound, its start's own record says where it stands, also after its
     // account or project is gone.
     let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
+    if bound.is_none() && cause == AgentStartCauseV1::Schedule {
+        if let Ok(Some(receipt)) = state
+            .store
+            .agent_spawn_receipt_by_idempotency_key(&occurrence.idempotency_key)
+            .await
+        {
+            let _ = state
+                .store
+                .bind_schedule_spawn(&occurrence.idempotency_key, receipt.operation_id.as_str())
+                .await;
+            let outcome = go_on_with_occurrence(
+                state,
+                authority,
+                receipt.operation_id,
+                template.prompt,
+                cause,
+            )
+            .await;
+            return settle_schedule_outcome(
+                state,
+                &occurrence.idempotency_key,
+                outcome,
+                observed_at_ms,
+            )
+            .await;
+        }
+        if let Ok(queue_id) =
+            dure_app::queue_id_for_key(&authority.backend_id, &occurrence.idempotency_key)
+            && state
+                .store
+                .queued_agent_start(&queue_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return Execution::QueuedForMemory;
+        }
+        if crate::agent_start_queue::memory_is_short(state) {
+            if let Err(err) = crate::agent_start_queue::enqueue_scheduled_occurrence(
+                state,
+                &authority,
+                &occurrence,
+                &template,
+                &preview_body,
+                observed_at_ms,
+            )
+            .await
+            {
+                tracing::warn!(code = %err.code, "Could not queue scheduled occurrence while memory is short");
+            }
+            return Execution::QueuedForMemory;
+        }
+    }
     let outcome = match bound {
         Some(Ok(operation_id)) => {
             go_on_with_occurrence(state, authority, operation_id, template.prompt, cause).await
         }
         _ => spawn_occurrence(state, authority, preview_body, template.prompt, cause).await,
     };
+    settle_schedule_outcome(state, &occurrence.idempotency_key, outcome, observed_at_ms).await
+}
 
+async fn settle_schedule_outcome(
+    state: &ServiceState,
+    idempotency_key: &str,
+    outcome: Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)>,
+    observed_at_ms: i64,
+) -> Execution {
     let completed_at_ms = || now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
         Ok(None) => return Execution::Waits,
@@ -698,7 +779,7 @@ async fn start_agent(
             state
                 .store
                 .finish_schedule_launch(
-                    &occurrence.idempotency_key,
+                    idempotency_key,
                     Some(operation_id.as_str()),
                     None,
                     completed_at_ms(),
@@ -720,7 +801,7 @@ async fn start_agent(
             state
                 .store
                 .finish_schedule_launch(
-                    &occurrence.idempotency_key,
+                    idempotency_key,
                     operation_id.as_ref().map(OperationIdV1::as_str),
                     Some(&code),
                     completed_at_ms(),
@@ -730,6 +811,121 @@ async fn start_agent(
     };
     let _ = completion;
     Execution::Finished
+}
+
+/// Launches a scheduled `RunTemplate` occurrence that waited in
+/// `agent_start_queue` once memory clears or a person selects Start now.
+pub(crate) async fn launch_queued_occurrence(
+    state: &ServiceState,
+    idempotency_key: &str,
+) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
+    let observed_at_ms = now_ms().unwrap_or(0);
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(|_| ("schedule_store_unavailable".to_string(), None))?;
+    if let Some((occurrence, ScheduleTargetV1::RunTemplate(template))) = pending
+        .into_iter()
+        .find(|(occ, _)| occ.idempotency_key == idempotency_key)
+    {
+        let authority = BackendRequestAuthority {
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+        };
+        let preview_body = build_schedule_preview_body(&occurrence, &template);
+        let cause = match occurrence.trigger {
+            ScheduleTriggerV1::Scheduled { .. } => AgentStartCauseV1::Schedule,
+            ScheduleTriggerV1::Manual => AgentStartCauseV1::Request,
+        };
+        let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
+        let outcome = match bound {
+            Some(Ok(operation_id)) => {
+                go_on_with_occurrence(state, authority, operation_id, template.prompt, cause).await
+            }
+            _ => spawn_occurrence(state, authority, preview_body, template.prompt, cause).await,
+        };
+        match outcome {
+            Ok(Some(operation_id)) => {
+                let _ = settle_schedule_outcome(
+                    state,
+                    idempotency_key,
+                    Ok(Some(operation_id.clone())),
+                    observed_at_ms,
+                )
+                .await;
+                let receipt = state
+                    .store
+                    .agent_spawn_receipt(&operation_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ("schedule_run_receipt_invalid".to_string(), None))?;
+                let is_terminal = receipt.plan.launch.interaction_profile()
+                    == AgentInteractionProfileV1::NativeCli;
+                return Ok(QueuedStartOutcome::Launched {
+                    payload: json!({ "schemaVersion": 1, "receipt": receipt }),
+                    agent_id: receipt.plan.agent_id,
+                    is_terminal,
+                });
+            }
+            Ok(None) => {
+                let receipt = state
+                    .store
+                    .agent_spawn_receipt_by_idempotency_key(idempotency_key)
+                    .await
+                    .ok()
+                    .flatten();
+                let payload = match receipt {
+                    Some(receipt) => json!({ "schemaVersion": 1, "receipt": receipt }),
+                    None => json!({ "schemaVersion": 1 }),
+                };
+                return Ok(QueuedStartOutcome::ParkedFolderTrust { payload });
+            }
+            Err((operation_id, code)) => {
+                let _ = settle_schedule_outcome(
+                    state,
+                    idempotency_key,
+                    Err((operation_id, code.clone())),
+                    observed_at_ms,
+                )
+                .await;
+                return Ok(QueuedStartOutcome::StageFailed { code });
+            }
+        }
+    }
+    if let Ok(Some((occurrence, _))) = state.store.schedule_occurrence(idempotency_key).await
+        && occurrence.launch_state == ScheduleLaunchStateV1::Started
+        && let Some(op_id) = occurrence
+            .operation_id
+            .as_deref()
+            .and_then(|id| OperationIdV1::new(id).ok())
+        && let Ok(Some(receipt)) = state.store.agent_spawn_receipt(&op_id).await
+    {
+        return Ok(QueuedStartOutcome::AlreadyLaunched {
+            agent_id: receipt.plan.agent_id,
+            operation_id: receipt.operation_id,
+        });
+    }
+    Err(("schedule_occurrence_not_found".to_string(), None))
+}
+
+/// Marks a pending scheduled occurrence as removed from the start queue so the
+/// next schedule tick does not re-enqueue it.
+pub(crate) async fn cancel_queued_occurrence(
+    state: &ServiceState,
+    idempotency_key: &str,
+    observed_at_ms: i64,
+) {
+    let _ = state
+        .store
+        .finish_schedule_launch(
+            idempotency_key,
+            None,
+            Some(REMOVED_FROM_QUEUE),
+            observed_at_ms,
+        )
+        .await;
 }
 
 // Occurrences retain a bounded code only. Keep the provider that actually

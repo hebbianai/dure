@@ -4,10 +4,16 @@ import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import {
   AGENT_SPAWN_QUEUE_CAPABILITY,
+  AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY,
   enqueueAgentRun,
+  enqueueAgentRunWhenMemoryShort,
+  formatMemoryWaitLine,
   formatQueuedRun,
   formatQueueWaitReason,
+  maybeQueueAgentRun,
 } from "../cli/lib/run-queue.mjs";
+import { RUN_HELP } from "../cli/lib/agent-run-help.mjs";
+import { spawnReuseProblem } from "../cli/lib/run-usage.mjs";
 import {
   RUNS_HELP,
   collectRunsCommand,
@@ -399,5 +405,164 @@ describe("dure runs queue", () => {
       "POS\tID\tPROVIDER\tTITLE\tSTATUS",
       "#1\tqueue-future01\t-\tFrom newer version\tneeds a newer Dure version",
     ].join("\n"));
+  });
+});
+
+describe("automatic short-memory waiting (#4858 slice 4)", () => {
+  it("parses --now, refuses --now with --when-room, and documents --now in RUN_HELP", () => {
+    const opts = parseOpts(["--now", "--provider", "codex", "Urgent fix"], { run: true });
+    expect(opts.now).toBe(true);
+    expect(cloudRunProblem("codex", opts)).toBeUndefined();
+    expect(cloudRunProblem("codex", { now: true, whenRoom: true })).toBe(
+      "Pass --now or --when-room, not both.",
+    );
+    expect(spawnReuseProblem({ project: "p", name: "a", now: true }, {})).toMatch(/--now/);
+    expect(RUN_HELP).toContain("--now");
+  });
+
+  it("formats single-line free-memory wait messages with name, queue ID, and up to 3 resting agents", () => {
+    expect(formatMemoryWaitLine({ title: "Audit logs", queueId: "queue-abc123", position: 2 })).toBe(
+      "Audit logs waits for free memory on this computer, #2 in line (queue-abc123). It starts by itself.",
+    );
+    expect(
+      formatMemoryWaitLine({ title: "Audit logs", queueId: "queue-abc123", position: 2 }, { host: "build-box" }),
+    ).toBe(
+      "Audit logs waits for free memory on build-box, #2 in line (queue-abc123). It starts by itself.",
+    );
+
+    const withOne = formatMemoryWaitLine({
+      title: "Audit logs",
+      queueId: "queue-abc123",
+      position: 1,
+      restingAgents: [{ agentId: "agent-123", name: "reviewer" }],
+    });
+    expect(withOne).toBe(
+      'Audit logs waits for free memory on this computer, #1 in line (queue-abc123). It starts by itself. Your agent reviewer (agent-123) is resting here. To give it the work instead: `dure send agent-123 "<task>"`, then `dure runs queue remove queue-abc123`.',
+    );
+
+    const withTwo = formatMemoryWaitLine({
+      title: "Audit logs",
+      queueId: "queue-abc123",
+      position: 2,
+      restingAgents: [
+        { agentId: "agent-123", name: "reviewer" },
+        { agentId: "agent-456", name: "tester" },
+      ],
+    });
+    expect(withTwo).toBe(
+      'Audit logs waits for free memory on this computer, #2 in line (queue-abc123). It starts by itself. Your agents reviewer (agent-123) and tester (agent-456) are resting here. To give one of them the work instead: `dure send agent-123 "<task>"`, then `dure runs queue remove queue-abc123`.',
+    );
+
+    const withFour = formatMemoryWaitLine({
+      title: "Audit logs",
+      queueId: "queue-abc123",
+      position: 3,
+      restingAgents: [
+        { agentId: "agent-1", name: "alpha" },
+        { agentId: "agent-2", name: "beta" },
+        { agentId: "agent-3", name: "gamma" },
+        { agentId: "agent-4", name: "delta" },
+      ],
+    });
+    expect(withFour).not.toContain("\n");
+    expect(withFour).toContain("Your agents alpha (agent-1), beta (agent-2) and gamma (agent-3) are resting here.");
+    expect(withFour).not.toContain("delta");
+    expect(withFour).toContain('To give one of them the work instead: `dure send agent-1 "<task>"`, then `dure runs queue remove queue-abc123`.');
+  });
+
+  it("skips automatic memory waiting for person starts, --now, --cloud, and older backends", async () => {
+    const requestBackend = vi.fn();
+    const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
+    const base = {
+      projectPath: "/repo",
+      providerId: "claude",
+      prompt: "Check logs",
+      idempotencyKey: "run-1",
+      backend: queueBackend(caps),
+      requestBackend,
+    };
+    expect(await enqueueAgentRunWhenMemoryShort({ ...base, startedByAgent: false })).toEqual({ queued: false });
+    expect(await enqueueAgentRunWhenMemoryShort({ ...base, startedByAgent: true, worktree: { kind: "cloud" } })).toEqual({ queued: false });
+    expect(await enqueueAgentRunWhenMemoryShort({ ...base, startedByAgent: true, backend: queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY]) })).toEqual({ queued: false });
+    expect(await maybeQueueAgentRun({ now: true }, { runParent: { startedByAgent: true } })).toBe(false);
+    expect(await maybeQueueAgentRun({}, { runParent: { startedByAgent: false } })).toBe(false);
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("enqueues agent starts when memory is short with distinct JSON state and no receipt", async () => {
+    const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
+    const requestBackend = vi.fn(async (_profile, envelope) => {
+      expect(envelope.operation).toBe("agent_spawn.queue.enqueue");
+      expect(envelope.requiredCapabilities).toEqual(caps);
+      expect(envelope.body.onlyWhenMemoryShort).toBe(true);
+      expect(envelope.body.callerClaim).toEqual({ agentId: "agent-lead" });
+      expect(envelope.body.handOffReporters).toEqual(["agent-rep-1"]);
+      return {
+        result: {
+          schemaVersion: 1,
+          queued: true,
+          item: {
+            queueId: "queue-mem001",
+            idempotencyKey: "split-key-1",
+            title: "Audit memory",
+            position: 2,
+            waitReason: { kind: "computer_busy", workingAgents: 4, maxWorking: 4, memoryCritical: true },
+          },
+          room: { workingAgents: 4, maxWorking: 4, configuredMaxWorking: null, autoMaxWorking: 4, loadLevel: "normal", memoryLevel: "critical" },
+          restingAgents: [{ agentId: "agent-rest-1", name: "reviewer" }],
+        },
+      };
+    });
+
+    const report = await enqueueAgentRunWhenMemoryShort({
+      projectPath: "/repo",
+      providerId: "claude",
+      permissionOverride: "require_approvals",
+      startedByAgent: true,
+      handOffReporters: ["agent-rep-1"],
+      prompt: "Audit memory",
+      idempotencyKey: "split-key-1",
+      backend: queueBackend(caps),
+      requestBackend,
+      environment: { DURE_AGENT_ID: "agent-lead" },
+    });
+    expect(report.ok).toBe(true);
+    expect(report.queued).toBe(true);
+    expect(report.state).toBe("waiting_in_line");
+    expect(report.reason).toBe("memory_short");
+    expect(report.position).toBe(2);
+    expect(report.queueId).toBe("queue-mem001");
+    expect(report).not.toHaveProperty("receipt");
+    expect(report.restingAgents).toEqual([{ agentId: "agent-rest-1", name: "reviewer" }]);
+    expect(report.message).toBe(
+      'Audit memory waits for free memory on this computer, #2 in line (queue-mem001). It starts by itself. Your agent reviewer (agent-rest-1) is resting here. To give it the work instead: `dure send agent-rest-1 "<task>"`, then `dure runs queue remove queue-mem001`.',
+    );
+  });
+
+  it("lets the start go ahead when backend reports queued: false or measure is unreadable", async () => {
+    const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
+    const notShort = await enqueueAgentRunWhenMemoryShort({
+      projectPath: "/repo",
+      providerId: "claude",
+      startedByAgent: true,
+      prompt: "Start now",
+      idempotencyKey: "run-go",
+      backend: queueBackend(caps),
+      requestBackend: vi.fn(async () => ({ result: { schemaVersion: 1, queued: false } })),
+    });
+    expect(notShort).toEqual({ queued: false });
+
+    const unreadable = await enqueueAgentRunWhenMemoryShort({
+      projectPath: "/repo",
+      providerId: "claude",
+      startedByAgent: true,
+      prompt: "Start anyway",
+      idempotencyKey: "run-unreadable",
+      backend: queueBackend(caps),
+      requestBackend: vi.fn(async () => {
+        throw new Error("transport failed");
+      }),
+    });
+    expect(unreadable).toEqual({ queued: false });
   });
 });

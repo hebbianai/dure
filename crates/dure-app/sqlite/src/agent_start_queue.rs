@@ -84,7 +84,7 @@ impl SqliteDomainStore {
                     });
                 }
                 let ordinal = ordinal_of_on(&mut connection, &existing).await?;
-                return Ok((existing, ordinal));
+                return Ok((*existing, ordinal));
             }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue")
                 .fetch_one(&mut *connection)
@@ -122,7 +122,7 @@ impl SqliteDomainStore {
                 return Err(storage("agent_start_queue_missing", queue_id.to_string()));
             };
             let ordinal = ordinal_of_on(&mut connection, &record).await?;
-            Ok((record, ordinal))
+            Ok((*record, ordinal))
         }
         .await;
         finish_transaction(&mut connection, "enqueue_agent_start", result).await
@@ -532,7 +532,7 @@ fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreError
             serde_json::from_str::<QueuedStartWaitReasonV1>(&json)
                 .unwrap_or(QueuedStartWaitReasonV1::Unknown)
         });
-    Ok(QueuedStartEntryV1::Ready(QueuedStartRecordV1 {
+    Ok(QueuedStartEntryV1::Ready(Box::new(QueuedStartRecordV1 {
         queue_id,
         idempotency_key,
         position,
@@ -540,7 +540,7 @@ fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreError
         updated_at_ms,
         request,
         wait_reason,
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -572,6 +572,9 @@ mod tests {
             notify: None,
             no_recovery: false,
             ephemeral: false,
+            memory_only: false,
+            hand_off: None,
+            schedule: false,
         }
     }
 

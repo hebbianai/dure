@@ -22,10 +22,10 @@ use crate::{
     ComputerRoomV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, ProjectIdV1,
     ProviderAccountNameV1, ProviderCredentialProfileStore, ProviderIdV1, ProviderLaunchDefaultsV1,
     ProviderLaunchPermissionOverrideV1, ProviderRecoveryPolicyV1, ProviderRecoveryStore,
-    QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
-    QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
+    QueueItemIdV1, QueueLimitSettingV1, QueuedHandOffV1, QueuedStartEntryV1, QueuedStartRecordV1,
+    QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1, RestingDirectReportV1,
     WorkflowSessionPrelaunchCommandV1, agent_preview_title, classify_queued_start_error,
-    combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
+    combine_queue_wait_reason_for_item, parse_child_result_notify, project_queued_start_detail,
     project_queued_start_restore, project_queued_start_summary,
     project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
     provider_account_label, queue_id_for_key, unreadable_wait_reason, valid_agent_name,
@@ -150,6 +150,7 @@ pub trait AgentStartQueueStore: Send + Sync {
 }
 
 pub const AGENT_START_QUEUE_CAPABILITY: &str = "agent_spawn.queue.v1";
+pub const AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY: &str = "agent_spawn.queue.memory_guard.v1";
 pub const AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY: &str = "agent_spawn.provider_choice.v1";
 pub const AGENT_START_QUEUE_ENQUEUE_OPERATION: &str = "agent_spawn.queue.enqueue";
 pub const AGENT_START_QUEUE_LIST_OPERATION: &str = "agent_spawn.queue.list";
@@ -502,6 +503,18 @@ pub struct QueueEnqueueBodyV1 {
     pub no_recovery: bool,
     #[serde(default)]
     pub ephemeral: bool,
+    /// When true, enqueue only if this computer is critically short on memory
+    /// (or if `idempotency_key` is already waiting in line); otherwise answer
+    /// `{ "schemaVersion": 1, "queued": false }` without writing to the store.
+    #[serde(default)]
+    pub only_when_memory_short: bool,
+    /// Calling agent claim used strictly to list the caller's own resting
+    /// direct reports without recording a parent link (e.g. under `--no-parent`).
+    #[serde(default)]
+    pub caller_claim: Option<QueuedStartParentClaimV1>,
+    /// Direct reports to notify when a queued `--hand-off` starts later.
+    #[serde(default)]
+    pub hand_off_reporters: Vec<AgentIdV1>,
 }
 
 #[derive(Deserialize)]
@@ -957,6 +970,7 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
     core: QueuedStartCoreV1,
     title: String,
     project_name: Option<String>,
+    hand_off: Option<QueuedHandOffV1>,
 ) -> Result<PreparedQueuedStart, QueueError> {
     let account_name = match core.execution_profile.as_ref() {
         Some(AgentExecutionProfileV1::CredentialReference {
@@ -1005,6 +1019,9 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
             notify: incoming.notify.clone(),
             no_recovery: incoming.no_recovery,
             ephemeral: incoming.ephemeral,
+            memory_only: incoming.only_when_memory_short,
+            hand_off,
+            schedule: false,
         },
         provider_id: core.provider_id,
         note: core.note,
@@ -1128,6 +1145,38 @@ pub trait QueuedStartHost: Sync {
         source: QueuedStartSourceV1,
         body: Value,
     ) -> QueueFuture<'_, Result<Value, (String, Option<Value>)>>;
+
+    fn resting_direct_reports<'a>(
+        &'a self,
+        caller: Option<&'a QueuedStartParentClaimV1>,
+        limit: usize,
+    ) -> QueueFuture<'a, Vec<RestingDirectReportV1>>;
+
+    fn prepare_queued_hand_off<'a>(
+        &'a self,
+        caller: Option<&'a QueuedStartParentClaimV1>,
+        idempotency_key: &'a str,
+        brief: &'a str,
+        reporters: &'a [AgentIdV1],
+    ) -> QueueFuture<'a, Result<Option<QueuedHandOffV1>, Self::Error>>;
+
+    fn complete_queued_hand_off<'a>(
+        &'a self,
+        hand_off: &'a QueuedHandOffV1,
+        idempotency_key: &'a str,
+        agent_id: &'a AgentIdV1,
+    ) -> QueueFuture<'a, ()>;
+
+    fn launch_scheduled_occurrence<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+    ) -> QueueFuture<'a, Result<QueuedStartOutcome, (String, Option<Value>)>>;
+
+    fn cancel_scheduled_occurrence<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        observed_at_ms: i64,
+    ) -> QueueFuture<'a, ()>;
 }
 
 async fn computer_room<H: QueuedStartHost>(host: &H) -> ComputerRoomV1 {
@@ -1323,6 +1372,16 @@ pub async fn invoke_agent_start_queue<H: QueuedStartHost>(
     {
         return Err(host.map_error(QueueError::CapabilityRequired));
     }
+    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
+        && (body.get("onlyWhenMemoryShort").is_some()
+            || body.get("callerClaim").is_some()
+            || body.get("handOffReporters").is_some())
+        && !required_capabilities
+            .iter()
+            .any(|cap| cap == AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY)
+    {
+        return Err(host.map_error(QueueError::CapabilityRequired));
+    }
     match operation {
         AGENT_START_QUEUE_ENQUEUE_OPERATION => enqueue(host, body).await,
         AGENT_START_QUEUE_LIST_OPERATION => list(host, body).await,
@@ -1336,20 +1395,161 @@ pub async fn invoke_agent_start_queue<H: QueuedStartHost>(
     }
 }
 
+fn caller_claim_for_enqueue(
+    incoming: &QueueEnqueueBodyV1,
+    core: &QueuedStartCoreV1,
+) -> Option<QueuedStartParentClaimV1> {
+    if let Some(claim) = &incoming.caller_claim {
+        return Some(claim.clone());
+    }
+    if let Some(claim) = &core.parent_claim {
+        return Some(claim.clone());
+    }
+    let agent_id = core.parent_agent.as_ref().map(|p| p.agent_id.clone());
+    let session = core.parent.clone();
+    (agent_id.is_some() || session.is_some())
+        .then_some(QueuedStartParentClaimV1 { agent_id, session })
+}
+
 async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Error> {
     let incoming: QueueEnqueueBodyV1 = serde_json::from_value(body.clone())
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1
         || !valid_queue_token(&incoming.idempotency_key)
+        || incoming.hand_off_reporters.len() > 32
     {
         return Err(host.map_error(QueueError::Invalid(None)));
     }
     if let Some(notify) = &incoming.notify {
         parse_child_result_notify(notify).map_err(|_| host.map_error(QueueError::Invalid(None)))?;
     }
+    let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
+        .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
+
+    if incoming.only_when_memory_short {
+        // Fast path for automatic memory-short guard: first check whether this
+        // key is already waiting in line (preserving the exact same place even
+        // if memory just recovered), or already started, before reading memory.
+        if let Some(existing_entry) = host
+            .store()
+            .queued_agent_start(&queue_id)
+            .await
+            .map_err(|err| host.map_error(QueueError::from_store(err)))?
+        {
+            let QueuedStartEntryV1::Ready(existing) = existing_entry else {
+                return Err(host.map_error(QueueError::IdempotencyConflict));
+            };
+            let core = QueuedStartCoreV1::parse(&incoming.start)
+                .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
+            host.validate_enqueue(&incoming, &core)?;
+            let caller = caller_claim_for_enqueue(&incoming, &core);
+            let hand_off = if incoming.idempotency_key.starts_with("split-")
+                || !incoming.hand_off_reporters.is_empty()
+            {
+                host.prepare_queued_hand_off(
+                    caller.as_ref(),
+                    &incoming.idempotency_key,
+                    &core.note,
+                    &incoming.hand_off_reporters,
+                )
+                .await?
+            } else {
+                None
+            };
+            let title = agent_preview_title(core.name.as_deref(), &core.note);
+            let prepared =
+                build_prepared_queued_start(host.store(), &incoming, core, title, None, hand_off)
+                    .await
+                    .map_err(|err| host.map_error(err))?;
+            if !existing.request.same_caller_intent(&prepared.request) {
+                return Err(host.map_error(QueueError::IdempotencyConflict));
+            }
+            let items = host
+                .store()
+                .queued_agent_starts()
+                .await
+                .map_err(|err| host.map_error(QueueError::from_store(err)))?;
+            let ordinal = items
+                .iter()
+                .position(|entry| *entry.queue_id() == existing.queue_id)
+                .map_or(1, |idx| idx + 1);
+            let current_room = computer_room(host).await;
+            let now = current_now_ms().unwrap_or(existing.updated_at_ms);
+            let live_reason = combine_queue_wait_reason_for_item(
+                Ok(()),
+                &current_room,
+                existing.wait_reason.as_ref(),
+                now,
+                existing.request.memory_only,
+            );
+            let resting_agents = host.resting_direct_reports(caller.as_ref(), 3).await;
+            return Ok(json!({
+                "schemaVersion": 1,
+                "queued": true,
+                "item": project_queued_start_summary(&existing, ordinal, live_reason.as_ref()),
+                "room": current_room,
+                "restingAgents": resting_agents,
+            }));
+        }
+
+        if let Some((existing, _)) = find_terminal_or_active_receipt(
+            host.store(),
+            &incoming.idempotency_key,
+            host.config().folder_waiting_code,
+        )
+        .await
+        .map_err(|err| host.map_error(QueueError::from_store(err)))?
+        {
+            let core = QueuedStartCoreV1::parse(&incoming.start)
+                .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
+            let same_provider = core.provider_id.as_str() == "auto"
+                || existing.plan.request.provider_id == core.provider_id;
+            let same_prompt = host.prompt_matches_receipt(
+                &core.note,
+                &core.attachments,
+                existing.plan.request.prompt_digest.as_ref(),
+            );
+            if !same_provider || !same_prompt {
+                return Err(host.map_error(QueueError::IdempotencyConflict));
+            }
+            if matches!(
+                existing.state,
+                AgentSpawnJournalStateV1::Succeeded
+                    | AgentSpawnJournalStateV1::PromptDeliveryUncertain
+            ) || (existing.state == AgentSpawnJournalStateV1::RetryRequired
+                && queued_receipt_failure_code(&existing) == host.config().folder_waiting_code)
+            {
+                return Ok(json!({ "schemaVersion": 1, "queued": false }));
+            }
+        }
+
+        let load = host
+            .tracker()
+            .load_override()
+            .unwrap_or_else(|| host.read_computer_load());
+        if load.memory_level != "critical" {
+            return Ok(json!({ "schemaVersion": 1, "queued": false }));
+        }
+    }
+
     let core = QueuedStartCoreV1::parse(&incoming.start)
         .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
     host.validate_enqueue(&incoming, &core)?;
+    let caller = caller_claim_for_enqueue(&incoming, &core);
+    let hand_off = if incoming.only_when_memory_short
+        && (incoming.idempotency_key.starts_with("split-")
+            || !incoming.hand_off_reporters.is_empty())
+    {
+        host.prepare_queued_hand_off(
+            caller.as_ref(),
+            &incoming.idempotency_key,
+            &core.note,
+            &incoming.hand_off_reporters,
+        )
+        .await?
+    } else {
+        None
+    };
     let title = agent_preview_title(core.name.as_deref(), &core.note);
     let project_name = host
         .lookup_place(&incoming.start)
@@ -1359,12 +1559,11 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
             HostPlaceError::Lookup(err) => err,
         })?
         .map(|place| place.display_name);
-    let prepared = build_prepared_queued_start(host.store(), &incoming, core, title, project_name)
-        .await
-        .map_err(|err| host.map_error(err))?;
+    let prepared =
+        build_prepared_queued_start(host.store(), &incoming, core, title, project_name, hand_off)
+            .await
+            .map_err(|err| host.map_error(err))?;
     let now = current_now_ms().map_err(|err| host.map_error(err))?;
-    let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
-        .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
 
     if let Some((existing, _)) = find_terminal_or_active_receipt(
         host.store(),
@@ -1410,16 +1609,17 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         wait_reason: None,
     };
     let current_room = computer_room(host).await;
-    let probe = if current_room.has_room() {
+    let probe = if !incoming.only_when_memory_short && current_room.has_room() {
         ProbePolicy::Cached
     } else {
         ProbePolicy::CachedOnly
     };
-    let initial_wait = combine_queue_wait_reason(
+    let initial_wait = combine_queue_wait_reason_for_item(
         check_item_eligibility(host, &preview, now, probe, false).await,
         &current_room,
         None,
         now,
+        incoming.only_when_memory_short,
     );
     let (record, ordinal) = host
         .store()
@@ -1434,6 +1634,16 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         .map_err(|err| host.map_error(QueueError::from_store(err)))?;
     host.tracker().mark_waiting();
     host.wake();
+    if incoming.only_when_memory_short {
+        let resting_agents = host.resting_direct_reports(caller.as_ref(), 3).await;
+        return Ok(json!({
+            "schemaVersion": 1,
+            "queued": true,
+            "item": project_queued_start_summary(&record, ordinal, record.wait_reason.as_ref()),
+            "room": current_room,
+            "restingAgents": resting_agents,
+        }));
+    }
     Ok(json!({
         "schemaVersion": 1,
         "item": project_queued_start_summary(&record, ordinal, record.wait_reason.as_ref()),
@@ -1458,11 +1668,12 @@ async fn list<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Er
     for (index, entry) in items.iter().enumerate() {
         match entry {
             QueuedStartEntryV1::Ready(item) => {
-                let live_reason = combine_queue_wait_reason(
+                let live_reason = combine_queue_wait_reason_for_item(
                     check_item_eligibility(host, item, now, ProbePolicy::Cached, false).await,
                     &current_room,
                     item.wait_reason.as_ref(),
                     now,
+                    item.request.memory_only,
                 );
                 projected.push(project_queued_start_summary(
                     item,
@@ -1504,11 +1715,12 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
     let now = current_now_ms().unwrap_or(0);
     let projected = match entry {
         QueuedStartEntryV1::Ready(item) => {
-            let live_reason = combine_queue_wait_reason(
+            let live_reason = combine_queue_wait_reason_for_item(
                 check_item_eligibility(host, item, now, ProbePolicy::Cached, false).await,
                 &current_room,
                 item.wait_reason.as_ref(),
                 now,
+                item.request.memory_only,
             );
             project_queued_start_detail(item, index + 1, live_reason.as_ref(), defaults.as_ref())
         }
@@ -1560,6 +1772,10 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
             agent_id,
             is_terminal,
         }) => {
+            if let Some(hand_off) = &item.request.hand_off {
+                host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
+                    .await;
+            }
             if is_terminal {
                 host.tracker().note_started_terminal(agent_id);
             }
@@ -1571,6 +1787,10 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
             agent_id,
             operation_id,
         }) => {
+            if let Some(hand_off) = &item.request.hand_off {
+                host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
+                    .await;
+            }
             let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             Ok(json!({
                 "schemaVersion": 1,
@@ -1655,11 +1875,18 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
         return Err(host.map_error(QueueError::NotFound));
     };
     let defaults = host.store().provider_launch_defaults().await.ok();
+    let now = current_now_ms().unwrap_or(0);
+    if let QueuedStartEntryV1::Ready(item) = &removed
+        && item.request.schedule
+    {
+        host.cancel_scheduled_occurrence(&item.idempotency_key, now)
+            .await;
+    }
     let (queue_id, projected, restore) = match &removed {
         QueuedStartEntryV1::Ready(item) => (
             item.queue_id.clone(),
             project_queued_start_summary(item, 0, item.wait_reason.as_ref()),
-            Some(project_queued_start_restore(item, defaults.as_ref())),
+            (!item.request.schedule).then(|| project_queued_start_restore(item, defaults.as_ref())),
         ),
         QueuedStartEntryV1::Unreadable(unreadable) => (
             unreadable.queue_id.clone(),
@@ -1721,6 +1948,14 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     };
     match existing.state {
         AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+            if let Some(hand_off) = &listed.request.hand_off {
+                host.complete_queued_hand_off(
+                    hand_off,
+                    &listed.idempotency_key,
+                    &existing.plan.agent_id,
+                )
+                .await;
+            }
             let _ = host
                 .store()
                 .remove_queued_agent_start(&listed.queue_id)
@@ -1812,9 +2047,10 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
     }
     // Check computer room before inspecting provider logins so ticks never
     // start provider programs while the computer is full or busy.
-    let initial_room = computer_room(host).await;
-    if !initial_room.has_room() {
-        let busy = initial_room.busy_reason();
+    // Memory-only items (automatic short-memory waiting) wait only while memory
+    // is critical — never on CPU load or working count alone.
+    let mut current_room = computer_room(host).await;
+    if current_room.memory_critical() {
         for entry in items {
             let QueuedStartEntryV1::Ready(listed) = entry else {
                 continue;
@@ -1822,6 +2058,11 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             if reconcile_queued_receipt(host, &listed, observed_at_ms).await {
                 continue;
             }
+            let busy = if listed.request.memory_only {
+                current_room.memory_busy_reason()
+            } else {
+                current_room.busy_reason()
+            };
             if matches!(
                 listed.wait_reason,
                 None | Some(QueuedStartWaitReasonV1::ComputerBusy { .. })
@@ -1835,6 +2076,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         }
         return Ok(());
     }
+    let mut started_memory_only_under_load = false;
     for entry in items {
         let QueuedStartEntryV1::Ready(listed) = entry else {
             continue;
@@ -1846,6 +2088,24 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             .wait_reason
             .as_ref()
             .is_some_and(|reason| reason.is_held_launch_failure(observed_at_ms))
+        {
+            continue;
+        }
+        if !listed.request.memory_only && !current_room.has_room() {
+            let busy = current_room.busy_reason();
+            if matches!(
+                listed.wait_reason,
+                None | Some(QueuedStartWaitReasonV1::ComputerBusy { .. })
+            ) && listed.wait_reason.as_ref() != Some(&busy)
+            {
+                let _ = host
+                    .store()
+                    .update_queued_agent_start_wait(&listed.queue_id, Some(&busy), observed_at_ms)
+                    .await;
+            }
+            continue;
+        }
+        if listed.request.memory_only && started_memory_only_under_load && !current_room.has_room()
         {
             continue;
         }
@@ -1870,9 +2130,24 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         };
         // Re-check computer load, memory pressure and working count before each start.
         // Subtract 1 because `_claim` is counted in `in_flight()` for this item itself.
-        let mut current_room = computer_room(host).await;
+        current_room = computer_room(host).await;
         current_room.working_agents = current_room.working_agents.saturating_sub(1);
-        if !current_room.has_room() {
+        if item.request.memory_only {
+            if current_room.memory_critical() {
+                let reason = current_room.memory_busy_reason();
+                if item.wait_reason.as_ref() != Some(&reason) {
+                    let _ = host
+                        .store()
+                        .update_queued_agent_start_wait(
+                            &item.queue_id,
+                            Some(&reason),
+                            observed_at_ms,
+                        )
+                        .await;
+                }
+                break;
+            }
+        } else if !current_room.has_room() {
             let reason = current_room.busy_reason();
             if item.wait_reason.as_ref() != Some(&reason) {
                 let _ = host
@@ -1880,7 +2155,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                     .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
                     .await;
             }
-            break;
+            continue;
         }
         match execute_queued_start(host, &item, false).await {
             Ok(QueuedStartOutcome::Launched {
@@ -1888,23 +2163,39 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 is_terminal,
                 ..
             }) => {
+                if let Some(hand_off) = &item.request.hand_off {
+                    host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
+                        .await;
+                }
                 if is_terminal {
                     host.tracker().note_started_terminal(agent_id);
                 }
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
                 host.tracker().clear_probe_caches();
-                if !computer_room(host).await.has_room() {
+                current_room = computer_room(host).await;
+                if current_room.memory_critical() {
                     break;
                 }
+                if item.request.memory_only && !current_room.has_room() {
+                    started_memory_only_under_load = true;
+                }
             }
-            Ok(QueuedStartOutcome::AlreadyLaunched { .. }) => {
+            Ok(QueuedStartOutcome::AlreadyLaunched { agent_id, .. }) => {
+                if let Some(hand_off) = &item.request.hand_off {
+                    host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
+                        .await;
+                }
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             }
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
                 host.tracker().clear_probe_caches();
-                if !computer_room(host).await.has_room() {
+                current_room = computer_room(host).await;
+                if current_room.memory_critical() {
                     break;
+                }
+                if item.request.memory_only && !current_room.has_room() {
+                    started_memory_only_under_load = true;
                 }
             }
             Ok(QueuedStartOutcome::StageFailed { code }) => {
@@ -1923,7 +2214,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
     Ok(())
 }
 
-enum QueuedStartOutcome {
+pub enum QueuedStartOutcome {
     Launched {
         payload: Value,
         agent_id: AgentIdV1,
@@ -2043,6 +2334,11 @@ async fn execute_queued_start<H: QueuedStartHost>(
     item: &QueuedStartRecordV1,
     manual_start_now: bool,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
+    if item.request.schedule {
+        return host
+            .launch_scheduled_occurrence(&item.idempotency_key)
+            .await;
+    }
     let attempt_key = match resolve_attempt_key(
         host.store(),
         item,

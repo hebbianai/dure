@@ -139,6 +139,7 @@
       "agent_spawn.preview.v2",
       "agent_spawn.provider_choice.v1",
       "agent_spawn.queue.v1",
+      "agent_spawn.queue.memory_guard.v1",
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "agent_spawn.start.v1",
