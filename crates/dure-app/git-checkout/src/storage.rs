@@ -196,7 +196,10 @@ impl GitCheckoutListing {
     /// worktree whose size walk did not finish before `stopped` stays in
     /// `checkouts` with `size_bytes: None` and is still offered; checkouts not
     /// checked at all before `stopped` are named under `unmeasured`.
-    pub fn measure(&self, stopped: impl Fn() -> bool + Sync) -> GitCheckoutStorage {
+    pub fn measure(
+        &self,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
         self.measure_with_scope(
             MeasureScope::All,
             GitCheckoutScan::new(None, &stopped),
@@ -206,7 +209,10 @@ impl GitCheckoutListing {
 
     /// Checks every worktree first and measures sizes only for those that can
     /// go, skipping build-output walks for kept checkouts (#4806).
-    pub fn measure_reclaim(&self, stopped: impl Fn() -> bool + Sync) -> GitCheckoutStorage {
+    pub fn measure_reclaim(
+        &self,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
         self.measure_with_scope(
             MeasureScope::ReclaimOnly,
             GitCheckoutScan::new(None, &stopped),
@@ -219,20 +225,20 @@ impl GitCheckoutListing {
         &self,
         scan: GitCheckoutScan<'_>,
         reclaim_only: bool,
-    ) -> (GitCheckoutStorage, GitCheckoutHolders) {
+    ) -> Result<(GitCheckoutStorage, GitCheckoutHolders), GitCheckoutInstanceError> {
         let mut holders = GitCheckoutHolders::new();
         let storage = if reclaim_only {
-            self.measure_with_scope(MeasureScope::ReclaimOnly, scan, None)
+            self.measure_with_scope(MeasureScope::ReclaimOnly, scan, None)?
         } else {
-            self.measure_with_scope(MeasureScope::All, scan, Some(&mut holders))
+            self.measure_with_scope(MeasureScope::All, scan, Some(&mut holders))?
         };
-        (storage, holders)
+        Ok((storage, holders))
     }
 
     pub(super) fn measure_worktrees_only(
         &self,
         stopped: impl Fn() -> bool + Sync,
-    ) -> GitCheckoutStorage {
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
         self.measure_with_scope(
             MeasureScope::WorktreesOnly,
             GitCheckoutScan::new(None, &stopped),
@@ -245,7 +251,7 @@ impl GitCheckoutListing {
         scope: MeasureScope,
         scan: GitCheckoutScan<'_>,
         mut holders: Option<&mut GitCheckoutHolders>,
-    ) -> GitCheckoutStorage {
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
         let stopped = || scan.stopped();
         let include_main = scope != MeasureScope::WorktreesOnly;
         let listed: Vec<(&ListedWorktree, bool)> = self
@@ -262,20 +268,26 @@ impl GitCheckoutListing {
             checkouts: Vec::new(),
             unmeasured: Vec::new(),
         };
-        // If the batch read fails, no membership is known. Never retry a
-        // repository-wide failure by issuing live Git and lock reads per checkout.
-        let Ok(ctx) = RepositoryScanContext::load(
+        // If the batch read stops because the scan deadline or cancellation
+        // fired, leave every checkout unmeasured. A real read failure while
+        // time remains must surface as an error rather than an empty list or
+        // a false timeout (#5270).
+        let ctx = match RepositoryScanContext::load(
             &self.root,
             &self.git_common_dir,
             &self.worktrees,
             &self.occupants,
             scan,
-        ) else {
-            storage.unmeasured = listed
-                .iter()
-                .map(|&(w, main)| unmeasured_entry(w, main, 0))
-                .collect();
-            return storage;
+        ) {
+            Ok(ctx) => ctx,
+            Err(error) if scan.stopped() || error.code == "worktree_scan_stopped" => {
+                storage.unmeasured = listed
+                    .iter()
+                    .map(|&(w, main)| unmeasured_entry(w, main, 0))
+                    .collect();
+                return Ok(storage);
+            }
+            Err(error) => return Err(error),
         };
         type Observed = Result<Option<super::GitCheckoutInstanceV1>, GitCheckoutInstanceError>;
         struct Item<'a> {
@@ -550,7 +562,7 @@ impl GitCheckoutListing {
             item.entry.build_output_incomplete = !item.measured;
         }
         storage.checkouts = items.into_iter().map(|item| item.entry).collect();
-        storage
+        Ok(storage)
     }
 }
 
@@ -559,7 +571,7 @@ pub fn inspect_checkout_storage(
     repository: &Path,
     protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
-    Ok(list_checkouts(repository, protected_roots)?.measure(|| false))
+    list_checkouts(repository, protected_roots)?.measure(|| false)
 }
 
 fn checkout_path(worktree: &ListedWorktree) -> PathBuf {

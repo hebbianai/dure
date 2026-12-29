@@ -231,7 +231,8 @@ async fn naming_uses_the_scanned_claims_and_stops_at_the_deadline() {
     let (storage, claims) = scan
         .list_checkouts(&root, &[])
         .unwrap()
-        .measure_for_inspection(scan, false);
+        .measure_for_inspection(scan, false)
+        .unwrap();
     dure_git_checkout::release_working_directory(&run.operation_id).unwrap();
     // The retained claim no longer exists. Only the snapshot can name this Agent.
     let mut repositories = [json!({ "storage": storage })];
@@ -1050,7 +1051,9 @@ fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
     let stopped_walk = (1..120usize)
         .find_map(|limit| {
             let calls = AtomicUsize::new(0);
-            let measured = listing.measure(|| calls.fetch_add(1, Ordering::Relaxed) >= limit);
+            let measured = listing
+                .measure(|| calls.fetch_add(1, Ordering::Relaxed) >= limit)
+                .unwrap();
             (measured.unmeasured.is_empty()
                 && measured
                     .checkouts
@@ -1103,4 +1106,36 @@ fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
             "legacy response must never serialize buildOutputIncomplete: {legacy}"
         );
     }
+}
+
+#[tokio::test]
+async fn failed_claims_read_surfaces_repository_error_instead_of_unmeasured_timeout() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let repo = register_child_project(&state).await;
+    let root = dunce::canonicalize(repo.path()).unwrap();
+    let _wt = finished_worktree(&root, "clean");
+    let broken_ref = root.join(".git/refs/dure/checkout-use/v1/broken");
+    fs::create_dir_all(broken_ref.parent().unwrap()).unwrap();
+    fs::write(&broken_ref, "1111111111111111111111111111111111111111\n").unwrap();
+
+    let state = Arc::new(state);
+    let response = storage_request(
+        &state,
+        "storage.inspect",
+        json!({ "schemaVersion": 1, "reclaimOnly": true, "timeLimitMs": 30_000 }),
+    )
+    .await;
+    let entry = &response["result"]["repositories"][0];
+    assert!(
+        entry.get("storage").is_none(),
+        "failed claims read must not return empty/unmeasured storage: {response}"
+    );
+    let code = entry["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected repository error: {response}"));
+    assert_ne!(
+        code, "worktree_scan_stopped",
+        "non-timeout claims read failure must not blame timeout: {response}"
+    );
 }

@@ -364,7 +364,7 @@ pub fn scan_reclaimable_checkouts(
     protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutReclaimScan, GitCheckoutInstanceError> {
     let storage = super::storage::list_checkouts(repository, protected_roots)?
-        .measure_worktrees_only(|| false);
+        .measure_worktrees_only(|| false)?;
     Ok(GitCheckoutReclaimScan {
         repository_path: storage.repository_path,
         checkouts: storage

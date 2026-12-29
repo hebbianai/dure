@@ -349,6 +349,10 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   const lines = [projectNames(repository)];
   if (!repository.storage) {
     lines.push(`  Not measured: ${repository.error.message} (${repository.error.code})`);
+    const alone = repository.error.code === "worktree_scan_stopped"
+      ? aloneCommand(result, repository, ["storage"], backendId)
+      : null;
+    if (alone) lines.push(`  Measure it alone: ${alone}`);
     return lines;
   }
   const { storage } = repository;
@@ -442,6 +446,11 @@ export function formatStorage(
   return lines.join("\n");
 }
 
+/** Repositories that `storage.inspect` could not list or read. */
+function erroredRepositories(result) {
+  return result.repositories.filter((repository) => !repository.storage && repository.error);
+}
+
 /** The linked worktrees the time ran out for, which may be reclaimable too. */
 function uncheckedWorktrees(result) {
   return result.repositories.flatMap((repository) => {
@@ -452,23 +461,52 @@ function uncheckedWorktrees(result) {
 
 function uncheckedLines(result, backendId) {
   const unchecked = uncheckedWorktrees(result);
-  if (unchecked.length === 0) return [];
-  return [
-    "",
-    "Not checked, because time ran out:",
-    ...unchecked.map(({ repository, worktrees }) => {
-      const alone = aloneCommand(result, repository, ["storage", "reclaim"], backendId);
-      return `  ${worktrees.length} worktree${worktrees.length === 1 ? "" : "s"} of ` +
-        `${projectNames(repository)}${alone ? `: ${alone}` : ""}`;
-    }),
-  ];
+  const errored = erroredRepositories(result);
+  const timedOut = errored.filter((repository) => repository.error.code === "worktree_scan_stopped");
+  const failed = errored.filter((repository) => repository.error.code !== "worktree_scan_stopped");
+  const lines = [];
+  if (unchecked.length > 0 || timedOut.length > 0) {
+    lines.push(
+      "",
+      "Not checked, because time ran out:",
+      ...unchecked.map(({ repository, worktrees }) => {
+        const alone = aloneCommand(result, repository, ["storage", "reclaim"], backendId);
+        return `  ${worktrees.length} worktree${worktrees.length === 1 ? "" : "s"} of ` +
+          `${projectNames(repository)}${alone ? `: ${alone}` : ""}`;
+      }),
+      ...timedOut.map((repository) => {
+        const alone = aloneCommand(result, repository, ["storage", "reclaim"], backendId);
+        return `  ${projectNames(repository)}${alone ? `: ${alone}` : ""}`;
+      }),
+    );
+  }
+  if (failed.length > 0) {
+    lines.push(
+      "",
+      "Not checked:",
+      ...failed.map(
+        (repository) =>
+          `  ${projectNames(repository)}: ${repository.error.message} (${repository.error.code})`,
+      ),
+    );
+  }
+  return lines;
 }
 
-/** The same for `--json`; absent when every worktree was checked. */
+/** The same for `--json`; absent when every worktree and project was checked. */
 function uncheckedRecord(result) {
   const unchecked = uncheckedWorktrees(result).flatMap(({ repository, worktrees }) =>
     worktrees.map(({ path, branch }) => ({ projectId: repository.projects[0].id, path, branch })));
-  return unchecked.length > 0 ? { unchecked } : {};
+  const uncheckedProjects = erroredRepositories(result).flatMap((repository) =>
+    repository.projects.map((project) => ({
+      projectId: project.id,
+      error: repository.error,
+    })),
+  );
+  return {
+    ...(unchecked.length > 0 ? { unchecked } : {}),
+    ...(uncheckedProjects.length > 0 ? { uncheckedProjects } : {}),
+  };
 }
 
 function reclaimCommand(project, backendId, includeIgnored = false) {
@@ -817,6 +855,21 @@ export async function runStorageCommand(
       (row) => !removedPaths.has(row.checkout.path),
     );
     if (!parsed.yes || (selectedWorktrees.length === 0 && buildOutputs.length === 0)) {
+      const notChecked = uncheckedLines(inspected, backend.profile.id);
+      const checkedAny = inspected.repositories.some(
+        (repository) => (repository.storage?.checkouts?.length ?? 0) > 0,
+      );
+      const planLines =
+        rows.length === 0 &&
+        ignoredRows.length === 0 &&
+        buildOutputs.length === 0 &&
+        !checkedAny &&
+        notChecked.length > 0
+          ? notChecked.slice(1)
+          : [
+              formatReclaimPlan(rows, ignoredRows, buildOutputs, project.word, backend.profile.id),
+              ...notChecked,
+            ];
       output(
         parsed.json
           ? JSON.stringify({
@@ -852,10 +905,7 @@ export async function runStorageCommand(
                 : {}),
               ...uncheckedRecord(inspected),
             })
-          : [
-              formatReclaimPlan(rows, ignoredRows, buildOutputs, project.word, backend.profile.id),
-              ...uncheckedLines(inspected, backend.profile.id),
-            ].join("\n"),
+          : planLines.join("\n"),
       );
       return 0;
     }

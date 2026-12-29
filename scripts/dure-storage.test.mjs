@@ -408,6 +408,9 @@ describe("dure storage reclaim", () => {
         "    2.0 GiB  .worktrees/idle     no session",
         "",
         "Remove them with dure storage reclaim --backend local --yes. Branches and commits are kept.",
+        "",
+        "Not checked:",
+        "  Notes: not a git repository (worktree_git_failed)",
       ].join("\n"),
     );
   });
@@ -475,6 +478,9 @@ describe("dure storage reclaim", () => {
         "  removed .worktrees/shipped (31.0 GiB)",
         "  kept .worktrees/idle: in use",
         "Removed 1 worktree, freed 31.0 GiB",
+        "",
+        "Not checked:",
+        "  Notes: not a git repository (worktree_git_failed)",
       ].join("\n"),
     );
   });
@@ -496,6 +502,9 @@ describe("dure storage reclaim", () => {
         "  removed .worktrees/shipped (31.0 GiB)",
         "  unknown .worktrees/idle: it may have been removed; check with dure storage",
         "Removed 1 worktree, freed 31.0 GiB",
+        "",
+        "Not checked:",
+        "  Notes: not a git repository (worktree_git_failed)",
       ].join("\n"),
     );
     expect(errors).toMatch(/^Could not remove worktrees: /u);
@@ -544,7 +553,15 @@ describe("dure storage reclaim", () => {
     });
     const { status, text } = await run(["reclaim", "--yes"], fake);
     expect(status).toBe(2);
-    expect(text).toBe("Removing 2 worktrees, one at a time:\nRemoved 0 worktrees, freed 0 KiB");
+    expect(text).toBe(
+      [
+        "Removing 2 worktrees, one at a time:",
+        "Removed 0 worktrees, freed 0 KiB",
+        "",
+        "Not checked:",
+        "  Notes: not a git repository (worktree_git_failed)",
+      ].join("\n"),
+    );
   });
 
   it("exits 1 when a removal fails and reports it in JSON", async () => {
@@ -579,6 +596,7 @@ describe("dure storage reclaim", () => {
 
   it("says nothing is reclaimable without asking to remove", async () => {
     const quiet = structuredClone(inspected);
+    quiet.repositories.pop();
     quiet.repositories[0].storage.checkouts = quiet.repositories[0].storage.checkouts.filter(
       (checkout) => !checkout.reclaim || checkout.reclaim.hold,
     );
@@ -586,6 +604,86 @@ describe("dure storage reclaim", () => {
     const { text } = await run(["reclaim", "--yes"], fake);
     expect(text).toBe("Nothing to reclaim.");
     expect(fake.requests).toHaveLength(1);
+    const json = JSON.parse((await run(["reclaim", "--json"], fake)).text);
+    expect(json).not.toHaveProperty("unchecked");
+    expect(json).not.toHaveProperty("uncheckedProjects");
+  });
+
+  it("names projects that could not be listed or checked in text and JSON", async () => {
+    const stopError = {
+      code: "worktree_scan_stopped",
+      message: "the storage scan stopped before checking this checkout",
+    };
+    const claimsError = {
+      code: "checkout_use_state_invalid",
+      message: "directory retention state unavailable",
+    };
+    // One checked project with nothing to reclaim plus a second project whose
+    // listing ran out of time and a third whose claims read failed.
+    const mixed = {
+      schemaVersion: 1,
+      repositories: [
+        {
+          projects: [{ id: "app", displayName: "App", rootId: "root_a", repositoryId: "repo_a" }],
+          storage: {
+            repositoryPath: "/work/app",
+            volume,
+            checkouts: [
+              { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+            ],
+          },
+        },
+        {
+          projects: [{ id: "tools", displayName: "Tools", rootId: "root_b", repositoryId: "repo_b" }],
+          error: stopError,
+        },
+        {
+          projects: [{ id: "broken", displayName: "Broken", rootId: "root_c", repositoryId: "repo_c" }],
+          error: claimsError,
+        },
+      ],
+    };
+    expect((await run(["reclaim"], backend(mixed))).text).toBe(
+      [
+        "Nothing to reclaim.",
+        "",
+        "Not checked, because time ran out:",
+        "  Tools: dure storage reclaim --project Tools --backend local",
+        "",
+        "Not checked:",
+        "  Broken: directory retention state unavailable (checkout_use_state_invalid)",
+      ].join("\n"),
+    );
+    expect((await run([], backend(mixed))).text).toContain(
+      "  Measure it alone: dure storage --project Tools --backend local",
+    );
+    for (const args of [["reclaim", "--json"], ["reclaim", "--yes", "--json"]]) {
+      expect(JSON.parse((await run(args, backend(mixed))).text).uncheckedProjects).toEqual([
+        { projectId: "tools", error: stopError },
+        { projectId: "broken", error: claimsError },
+      ]);
+    }
+    // When nothing at all could be listed, reclaim never prints "Nothing to reclaim.".
+    const onlyTimedOut = {
+      schemaVersion: 1,
+      repositories: [mixed.repositories[1]],
+    };
+    expect((await run(["reclaim"], backend(onlyTimedOut))).text).toBe(
+      ["Not checked, because time ran out:", "  Tools"].join("\n"),
+    );
+    const onlyFailed = {
+      schemaVersion: 1,
+      repositories: [mixed.repositories[2]],
+    };
+    const failedText = (await run(["reclaim"], backend(onlyFailed))).text;
+    expect(failedText).toBe(
+      [
+        "Not checked:",
+        "  Broken: directory retention state unavailable (checkout_use_state_invalid)",
+      ].join("\n"),
+    );
+    expect(failedText).not.toContain("time ran out");
+    expect(failedText).not.toContain("Nothing to reclaim.");
   });
 });
 

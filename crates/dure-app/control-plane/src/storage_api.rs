@@ -357,20 +357,23 @@ fn inspect_repositories(
             .collect();
     let repositories = listed
         .into_iter()
-        .map(|(members, listing)| match listing {
-            Ok(listing) => {
-                let (storage, claims) = listing.measure_for_inspection(scan, request.reclaim_only);
-                holders.extend(claims);
-                let storage = adapt_storage_for_caller(
-                    storage,
-                    request.partial_build_output || request.reclaim_only,
-                );
-                json!({ "projects": members, "storage": storage })
+        .map(|(members, listing)| {
+            match listing
+                .and_then(|listing| listing.measure_for_inspection(scan, request.reclaim_only))
+            {
+                Ok((storage, claims)) => {
+                    holders.extend(claims);
+                    let storage = adapt_storage_for_caller(
+                        storage,
+                        request.partial_build_output || request.reclaim_only,
+                    );
+                    json!({ "projects": members, "storage": storage })
+                }
+                Err(error) => json!({
+                    "projects": members,
+                    "error": { "code": error.code, "message": error.message },
+                }),
             }
-            Err(error) => json!({
-                "projects": members,
-                "error": { "code": error.code, "message": error.message },
-            }),
         })
         .collect();
     (repositories, holders)

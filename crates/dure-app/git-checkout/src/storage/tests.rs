@@ -43,11 +43,43 @@ fn expired_scan_budgets_do_not_start_git_or_classify_worktrees() {
     let scan = GitCheckoutScan::new(Some(start), &|| false);
     let error = scan.list_checkouts(&repository.root, &[]).err().unwrap();
     assert_eq!(error.code, "worktree_scan_stopped");
-    let (storage, claims) = listing.measure_for_inspection(scan, true);
+    let (storage, claims) = listing.measure_for_inspection(scan, true).unwrap();
     assert!(storage.checkouts.is_empty());
     assert!(claims.is_empty());
     assert_eq!(storage.unmeasured.len(), 2);
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn failed_claims_read_returns_an_error_instead_of_an_empty_or_unmeasured_list() {
+    use std::time::Instant;
+    let repository = Repository::new();
+    repository.finished_checkout("finished");
+    let broken_ref = repository
+        .root
+        .join(".git/refs/dure/checkout-use/v1/broken");
+    fs::create_dir_all(broken_ref.parent().unwrap()).unwrap();
+    fs::write(&broken_ref, "1111111111111111111111111111111111111111\n").unwrap();
+
+    let inspect_err = inspect_checkout_storage(&repository.root, &[]).unwrap_err();
+    assert_ne!(inspect_err.code, "worktree_scan_stopped");
+
+    let scan_err = crate::scan_reclaimable_checkouts(&repository.root, &[]).unwrap_err();
+    assert_ne!(scan_err.code, "worktree_scan_stopped");
+
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    let bounded_err = listing
+        .measure_for_inspection(GitCheckoutScan::UNLIMITED, true)
+        .unwrap_err();
+    assert_ne!(bounded_err.code, "worktree_scan_stopped");
+
+    // An already-expired scan still stops cleanly into `unmeasured` without
+    // reporting a broken read.
+    let expired = GitCheckoutScan::new(Some(Instant::now()), &|| false);
+    let (storage, claims) = listing.measure_for_inspection(expired, true).unwrap();
+    assert!(storage.checkouts.is_empty());
+    assert!(claims.is_empty());
+    assert_eq!(storage.unmeasured.len(), 2);
 }
 
 #[test]
@@ -69,7 +101,9 @@ fn cancellation_during_git_status_leaves_the_interrupted_worktree_unchecked() {
         &["config", "core.fsmonitorHookVersion", "2"],
     );
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    let storage = listing.measure_reclaim(|| repository.root.join(".worktrees/stop").exists());
+    let storage = listing
+        .measure_reclaim(|| repository.root.join(".worktrees/stop").exists())
+        .unwrap();
     assert_eq!(storage.unmeasured.len(), 1, "{storage:?}");
     assert_eq!(storage.unmeasured[0].branch.as_deref(), Some("slow"));
     let fast = named(&storage, "fast");
@@ -97,7 +131,9 @@ fn cancellation_during_a_merge_check_keeps_the_offer_without_a_label() {
         &["config", "merge.stop.driver", "touch .git/stop && exit 1"],
     );
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    let storage = listing.measure_reclaim(|| repository.root.join(".git/stop").exists());
+    let storage = listing
+        .measure_reclaim(|| repository.root.join(".git/stop").exists())
+        .unwrap();
     assert!(repository.root.join(".git/stop").exists());
     let entry = named(&storage, "diverged");
     assert_eq!(entry.reclaim.as_ref().unwrap().hold, None);
@@ -302,7 +338,8 @@ fn a_stopped_walk_names_the_checkouts_it_did_not_measure() {
 
     let storage = list_checkouts(&repository.root, &[])
         .unwrap()
-        .measure(|| true);
+        .measure(|| true)
+        .unwrap();
     assert_eq!(storage.repository_path, repository.root.to_string_lossy());
     assert!(storage.volume.is_some(), "free space needs no walk");
     assert_eq!(storage.checkouts, []);
@@ -372,7 +409,9 @@ fn a_walk_stopped_midway_loses_no_checkout() {
     let listing = list_checkouts(&repository.root, &[]).unwrap();
     for asked in [1, 5] {
         let count = AtomicUsize::new(0);
-        let storage = listing.measure(|| count.fetch_add(1, Ordering::Relaxed) >= asked);
+        let storage = listing
+            .measure(|| count.fetch_add(1, Ordering::Relaxed) >= asked)
+            .unwrap();
         assert_eq!(storage.checkouts.len() + storage.unmeasured.len(), 7);
         assert!(!storage.unmeasured.is_empty(), "stopped after {asked}");
         for entry in &storage.checkouts {
@@ -383,7 +422,7 @@ fn a_walk_stopped_midway_loses_no_checkout() {
     // Phase 2 size walks are underway: every checkout stays in `checkouts` and
     // any removable worktree whose size walk did not finish is still offered
     // without a size.
-    let storage = listing.measure(stop_after_passes(2, 48));
+    let storage = listing.measure(stop_after_passes(2, 48)).unwrap();
     assert_eq!(storage.checkouts.len(), 7);
     assert!(storage.unmeasured.is_empty());
     let removable: Vec<_> = storage
@@ -427,7 +466,7 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
     build_output(&ignored, 32 * 1024);
 
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    let storage = listing.measure(stop_after_passes(1, 0));
+    let storage = listing.measure(stop_after_passes(1, 0)).unwrap();
     assert!(storage.unmeasured.is_empty(), "{:?}", storage.unmeasured);
     assert_eq!(storage.checkouts.len(), 4);
 
@@ -460,7 +499,7 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
     assert_eq!(running_entry.build_output_bytes, 0);
 
     // Stopping after the label pass keeps the label while skipping size walks.
-    let labeled = listing.measure(stop_after_passes(2, 0));
+    let labeled = listing.measure(stop_after_passes(2, 0)).unwrap();
     assert!(labeled.unmeasured.is_empty());
     let labeled_clean = named(&labeled, "clean");
     assert_eq!(labeled_clean.reclaim.as_ref().unwrap().hold, None);
@@ -522,14 +561,16 @@ fn completed_build_output_walk_is_kept_when_another_walk_stops() {
     for limit in 1..120usize {
         let calls = AtomicUsize::new(0);
         let tripped = AtomicBool::new(false);
-        let storage = listing.measure_reclaim(|| {
-            if calls.fetch_add(1, Ordering::Relaxed) >= limit {
-                tripped.store(true, Ordering::Relaxed);
-                true
-            } else {
-                false
-            }
-        });
+        let storage = listing
+            .measure_reclaim(|| {
+                if calls.fetch_add(1, Ordering::Relaxed) >= limit {
+                    tripped.store(true, Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap();
         if tripped.load(Ordering::Relaxed)
             && storage
                 .checkouts
@@ -560,7 +601,8 @@ fn measure_reclaim_skips_kept_checkout_build_output_walks() {
 
     let storage = list_checkouts(&repository.root, &[])
         .unwrap()
-        .measure_reclaim(|| false);
+        .measure_reclaim(|| false)
+        .unwrap();
     assert_eq!(storage.checkouts[0].build_output_bytes, 0, "main skipped");
     assert_eq!(
         named(&storage, "running").build_output_bytes,
@@ -722,7 +764,7 @@ fn six_hundred_fifty_worktrees_are_all_listed_within_the_time_limit() {
     let start = Instant::now();
     let deadline = start + Duration::from_secs(150);
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    let storage = listing.measure(|| Instant::now() >= deadline);
+    let storage = listing.measure(|| Instant::now() >= deadline).unwrap();
     let elapsed = start.elapsed();
     eprintln!(
         "650-worktree storage.measure completed in {:.2}s (checkouts={}, unmeasured={})",
