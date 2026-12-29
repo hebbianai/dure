@@ -59,7 +59,7 @@ fn lease_directory(authority: &Authority) -> std::path::PathBuf {
 /// be using the same path, so check the current phase under its execution lock.
 pub(super) fn retire_execution_lease(authority: &Authority) {
     let path = lease_directory(authority);
-    if dunce::canonicalize(&path).is_ok_and(|canonical| canonical == path) {
+    if dunce::canonicalize(&path).is_ok_and(|canonical| canonical == dunce::simplified(&path)) {
         ExecutionLease::retire(authority);
         let _ = fs::remove_dir(path.parent().expect("lease directory has a parent"));
     }
@@ -75,7 +75,8 @@ fn lease_path_changed(path: &Path, error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
     error.kind() == ErrorKind::NotFound
         || (error.kind() == ErrorKind::AlreadyExists
-            && (path.is_dir() || matches!(path.try_exists(), Ok(false))))
+            && (path.is_dir()
+                || matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)))
 }
 
 /// Only `admit` mints this prefix, and only while holding the execution lease

@@ -482,7 +482,12 @@ async fn acquire_owned_checkout(
     // another writer created since the read.
     if expected_head.is_none()
         && *branch_mode == AgentSpawnBranchModeV1::Create
-        && branch.starts_with("automation-")
+        && branch.strip_prefix("automation-").is_some_and(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
         && read_ref(&request.project_root, &branch_ref)
             .await?
             .is_none()

@@ -8,21 +8,29 @@
 use super::*;
 use crate::git_process::{GIT_TIMEOUT, capture_git_output};
 use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::marker::PhantomData;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const FILE: &str = "lease";
+const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_DELETE_PENDING: i32 = 303;
 const FILE_SHARE_DELETE: u32 = 4;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+enum LeaseMode {
+    Acquire,
+    Retire,
+}
 
 /// Says that the lease is held. A command needs nothing more from it.
 pub struct ExecutionAnchor<'a>(PhantomData<&'a ExecutionLease>);
 
 pub(super) struct ExecutionLease {
-    file: File,
+    _file: File,
     directory: PathBuf,
 }
 
@@ -32,62 +40,83 @@ impl ExecutionLease {
     }
 
     fn hold(directory: PathBuf, wait: Duration) -> Result<Self, GitCheckoutUseError> {
-        Self::open(directory, wait, 0)
-    }
-
-    fn open(directory: PathBuf, wait: Duration, share: u32) -> Result<Self, GitCheckoutUseError> {
-        let deadline = Instant::now() + wait;
-        let file = loop {
-            let opened = fs::create_dir_all(&directory).and_then(|()| {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .share_mode(share)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(directory.join(FILE))
-            });
-            match opened {
-                Ok(file) => break file,
-                // A retiring lease can disappear or be delete-pending between
-                // creating the folder and opening its file.
-                Err(error)
-                    if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-                        || error.kind() == std::io::ErrorKind::PermissionDenied
-                        || lease_path_changed(&directory, &error) =>
-                {
-                    if Instant::now() >= deadline {
-                        return Err(reconciliation_required(
-                            "original Git execution still owns its lease",
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => return Err(execution_error(error)),
+        let file = Self::open(&directory, wait, LeaseMode::Acquire).map_err(|error| {
+            if error.kind() == ErrorKind::TimedOut {
+                reconciliation_required("original Git execution still owns its lease")
+            } else {
+                execution_error(error)
             }
-        };
+        })?;
         if !file.metadata().map_err(execution_error)?.is_file() {
             return Err(reconciliation_required(
                 "creation execution lease is a link",
             ));
         }
-        Ok(Self { file, directory })
+        Ok(Self {
+            _file: file,
+            directory,
+        })
+    }
+
+    fn open(directory: &Path, wait: Duration, mode: LeaseMode) -> io::Result<File> {
+        // Both modes deny every reader and writer. Only retirement allows
+        // deletion through our own handle, and it never creates a lock.
+        let (create, share) = match mode {
+            LeaseMode::Acquire => (true, 0),
+            LeaseMode::Retire => (false, FILE_SHARE_DELETE),
+        };
+        let open = || {
+            if create {
+                fs::create_dir_all(directory)?;
+            }
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(create)
+                .truncate(false)
+                .share_mode(share)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(directory.join(FILE))
+        };
+        let deadline = Instant::now() + wait;
+        let mut denied_since = None;
+        loop {
+            let error = match open() {
+                Ok(file) => return Ok(file),
+                Err(error) => error,
+            };
+            match error.raw_os_error() {
+                Some(ERROR_SHARING_VIOLATION | ERROR_DELETE_PENDING) => {}
+                // Windows also reports deletion in progress as access denied.
+                // Limit that ambiguous retry so an ACL failure returns promptly.
+                Some(ERROR_ACCESS_DENIED)
+                    if denied_since.get_or_insert_with(Instant::now).elapsed()
+                        < Duration::from_millis(100) => {}
+                _ if create && lease_path_changed(directory, &error) => {}
+                _ => return Err(error),
+            }
+            if Instant::now() >= deadline {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub(super) fn retire(authority: &Authority) {
         let directory = lease_directory(authority);
-        // Still deny every reader and writer. Allow deletion through our
-        // own handle's sharing mode only for this final, locked check.
-        let Ok(lease) = Self::open(directory.clone(), GIT_TIMEOUT, FILE_SHARE_DELETE) else {
-            return;
-        };
-        if still_removed(authority) && lease.file.metadata().is_ok_and(|file| file.len() == 0) {
-            let _ = fs::remove_file(directory.join(FILE));
-            drop(lease);
-            // A successor that opened its file first keeps the folder nonempty.
-            let _ = fs::remove_dir(directory);
+        match Self::open(&directory, GIT_TIMEOUT, LeaseMode::Retire) {
+            Ok(file)
+                if file.metadata().is_ok_and(|m| m.is_file() && m.len() == 0)
+                    && still_removed(authority) =>
+            {
+                let _ = fs::remove_file(directory.join(FILE));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound && still_removed(authority) => {}
+            _ => return,
         }
+        // The deletion handle has closed. A successor that opened its file
+        // first keeps the folder nonempty.
+        let _ = fs::remove_dir(directory);
     }
 
     /// Every Git command of this lease has returned, and its Job with it.
@@ -120,6 +149,16 @@ impl ExecutionLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_retirement_never_recreates_a_deleted_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("gone");
+        let error =
+            ExecutionLease::open(&directory, Duration::ZERO, LeaseMode::Retire).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        assert!(!directory.exists());
+    }
 
     #[test]
     fn one_lease_at_a_time_and_its_folder_stays_where_it_is() {

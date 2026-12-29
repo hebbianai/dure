@@ -140,6 +140,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dangling_lease_symlink_is_not_a_directory_removal_race() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lease");
+        std::os::unix::fs::symlink(root.path().join("missing"), &path).unwrap();
+        let error = DirBuilder::new().recursive(true).create(&path).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert!(!lease_path_changed(&path, &error));
+    }
+
+    #[test]
     fn a_waiter_cannot_use_a_directory_opened_before_retirement() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("lease");
