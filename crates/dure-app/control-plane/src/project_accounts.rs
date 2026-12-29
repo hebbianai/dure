@@ -273,16 +273,19 @@ pub(crate) async fn effective_set_for_agent(
     )
 }
 
-pub(crate) async fn effective_set_for_start(
+pub(crate) async fn effective_set_for_start_optional_project(
     state: &ServiceState,
-    project_id: &ProjectIdV1,
+    project_id: Option<&ProjectIdV1>,
     parent_agent: Option<&AgentSpawnParentAgentV1>,
     parent_session: Option<&AgentSpawnParentV1>,
 ) -> Result<StartAccountSet, BackendDispatchError> {
     if !any_records_exist(&state.home)? {
         return Ok(StartAccountSet::default());
     }
-    let target_set = effective_set_for_project(state, project_id)?;
+    let target_set = match project_id {
+        Some(project_id) => effective_set_for_project(state, project_id)?,
+        None => EffectiveAccountSetV1::Unrestricted,
+    };
     let parent_id = match parent_agent {
         Some(parent) => Some(parent.agent_id.clone()),
         None => match parent_session {
@@ -305,12 +308,22 @@ pub(crate) async fn effective_set_for_start(
         MAX_ANCESTOR_HOPS.saturating_sub(1),
     )
     .await?;
-    let cross_project_helper =
-        parent_set.is_restricted() && parent_projects.iter().any(|p| p != project_id);
+    let cross_project_helper = parent_set.is_restricted()
+        && project_id.is_none_or(|pid| parent_projects.iter().any(|p| p != pid));
     Ok(StartAccountSet {
         set: parent_set.intersect(target_set),
         cross_project_helper,
     })
+}
+
+pub(crate) async fn effective_set_for_start(
+    state: &ServiceState,
+    project_id: &ProjectIdV1,
+    parent_agent: Option<&AgentSpawnParentAgentV1>,
+    parent_session: Option<&AgentSpawnParentV1>,
+) -> Result<StartAccountSet, BackendDispatchError> {
+    effective_set_for_start_optional_project(state, Some(project_id), parent_agent, parent_session)
+        .await
 }
 
 async fn observe_identities_in(

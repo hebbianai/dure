@@ -75,16 +75,21 @@ pub(super) async fn choose(
 pub(crate) async fn check_room(
     state: &ServiceState,
     settings: Settings,
+    parent_agent: Option<&dure_app::AgentSpawnParentAgentV1>,
+    parent_session: Option<&dure_app::AgentSpawnParentV1>,
 ) -> Result<(), BackendDispatchError> {
-    let project_set = match &settings.project_id {
-        Some(project_id) => crate::project_accounts::effective_set_for_project(state, project_id)?,
-        None => dure_app::EffectiveAccountSetV1::Unrestricted,
-    };
+    let start_set = crate::project_accounts::effective_set_for_start_optional_project(
+        state,
+        settings.project_id.as_ref(),
+        parent_agent,
+        parent_session,
+    )
+    .await?;
     select(
         state,
         settings,
         None,
-        &project_set,
+        &start_set.set,
         Instant::now() + CHECK_TIME,
     )
     .await?;
