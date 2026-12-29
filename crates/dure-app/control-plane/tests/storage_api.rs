@@ -224,8 +224,7 @@ fn repository() -> TempDir {
     root
 }
 
-/// A worktree the checkout authority created for a Run that has finished.
-fn finished_worktree(repository: &Path, name: &str) -> PathBuf {
+fn active_worktree(repository: &Path, name: &str) -> (PathBuf, OperationIdV1) {
     fs::create_dir_all(repository.join(".worktrees")).unwrap();
     let target = repository.join(".worktrees").join(name);
     let spawn = OperationIdV1::new(format!("spawn-{name}")).unwrap();
@@ -247,6 +246,12 @@ fn finished_worktree(repository: &Path, name: &str) -> PathBuf {
         ],
     );
     creation.activate().unwrap();
+    (target, spawn)
+}
+
+/// A worktree the checkout authority created for a Run that has finished.
+fn finished_worktree(repository: &Path, name: &str) -> PathBuf {
+    let (target, spawn) = active_worktree(repository, name);
     dure_git_checkout::release_git_checkout_registration(
         &dure_git_checkout::capture_git_checkout_registration(&target)
             .unwrap()
@@ -376,12 +381,19 @@ fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
     assert_eq!(whole["unmeasured"], Value::Null);
 
-    // `storage.partial_build_output.v1` is advertised and accepted by `storage.inspect`.
+    // `storage.partial_build_output.v1` and `storage.reclaim_only.v1` are advertised
+    // and accepted by `storage.inspect`.
     assert!(
         control_plane_identity()
             .capabilities
             .contains(&"storage.partial_build_output.v1"),
         "control plane must advertise storage.partial_build_output.v1"
+    );
+    assert!(
+        control_plane_identity()
+            .capabilities
+            .contains(&"storage.reclaim_only.v1"),
+        "control plane must advertise storage.reclaim_only.v1"
     );
     let negotiated = server.request(
         "storage.inspect",
@@ -397,6 +409,74 @@ fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
         2,
         "{negotiated}"
     );
+}
+
+#[test]
+fn a_status_deadline_returns_busy_worktrees_without_waiting_for_holder_names() {
+    use std::time::{Duration, Instant};
+    let server = StorageServer::start();
+    let repo = repository();
+    let root = dunce::canonicalize(repo.path()).unwrap();
+    server.register_project("app", "app", &root);
+    for index in 0..16 {
+        active_worktree(&root, &format!("busy-{index}"));
+    }
+    finished_worktree(&root, "slow");
+    let hook = root.join("fsmonitor.sh");
+    write_fixture_executable(&hook, b"#!/bin/sh\nsleep 8\n");
+    git(&root, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+    git(&root, &["config", "core.fsmonitorHookVersion", "2"]);
+    let start = Instant::now();
+    let response = server.request(
+        "storage.inspect",
+        &["storage.time_limit.v1", "storage.partial_build_output.v1"],
+        json!({ "schemaVersion": 1, "partialBuildOutput": true, "timeLimitMs": 2000 }),
+    );
+    assert!(start.elapsed() < Duration::from_secs(6));
+    let storage = &response["result"]["repositories"][0]["storage"];
+    let entries = storage["checkouts"].as_array().unwrap();
+    assert_eq!(entries.len(), 17, "{storage}");
+    for entry in &entries[1..] {
+        assert_eq!(entry["reclaim"]["hold"], "in_use");
+        assert!(entry["reclaim"].get("heldBy").is_none());
+    }
+    assert_eq!(storage["unmeasured"][0]["branch"], "slow");
+}
+
+#[test]
+fn reclaim_only_keeps_a_finished_worktree_when_its_merge_check_runs_out_of_time() {
+    use std::time::{Duration, Instant};
+    let server = StorageServer::start();
+    let repo = repository();
+    let root = dunce::canonicalize(repo.path()).unwrap();
+    server.register_project("app", "app", &root);
+    git(&root, &["branch", "-M", "main"]);
+    fs::write(root.join(".gitattributes"), "README.md merge=slow\n").unwrap();
+    git(&root, &["add", ".gitattributes"]);
+    git(&root, &["commit", "-m", "select merge driver"]);
+    let finished = finished_worktree(&root, "finished");
+    for (path, text) in [(&root, "main"), (&finished, "finished")] {
+        fs::write(path.join("README.md"), text).unwrap();
+        git(path, &["commit", "-am", text]);
+    }
+    // Force the label pass to outlast the scan without slowing status or listing.
+    git(&root, &["config", "merge.slow.driver", "sleep 8"]);
+    let start = Instant::now();
+    let result = server.request(
+        "storage.inspect",
+        &["storage.reclaim_only.v1", "storage.time_limit.v1"],
+        json!({ "schemaVersion": 1, "reclaimOnly": true, "timeLimitMs": 2000 }),
+    );
+    assert_eq!(result["kind"], BACKEND_RESPONSE_KIND, "{result}");
+    assert!(start.elapsed() < Duration::from_secs(6));
+    let storage = &result["result"]["repositories"][0]["storage"];
+    let entry = &storage["checkouts"][1];
+    assert_eq!(entry["branch"], "finished", "{storage}");
+    assert_eq!(entry["reclaim"]["hold"], Value::Null);
+    assert_eq!(entry["reclaim"].get("sizeBytes"), Some(&Value::Null));
+    assert_eq!(entry["reclaimReason"], Value::Null);
+    assert_eq!(entry["buildOutputIncomplete"], true);
+    assert_eq!(storage["unmeasured"], Value::Null);
 }
 
 #[test]

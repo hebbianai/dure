@@ -12,6 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { t } from "@/lib/i18n";
 import {
+	PROJECT_ACCOUNTS_MOVE_WIDENS_CODE,
+	PROJECT_ACCOUNTS_NOT_ALLOWED_CODE,
+} from "@/lib/ipc/dureProjectAccounts";
+import * as dureProjectAccounts from "@/lib/ipc/dureProjectAccounts";
+import * as windows from "@/lib/workspace/window/windows";
+import {
 	AgentSessionWindowCommandError,
 	agentSessionWindowCommandRefusal,
 } from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
@@ -658,3 +664,106 @@ it.each(["apply", "status", "repair"])(
 		).toBeTruthy();
 	},
 );
+
+it("confirms in place and authorizes manual override when project move widens or leaves allowed accounts (#4643)", async () => {
+	const mainSpy = vi.spyOn(windows, "isMainWindow").mockReturnValue(true);
+	const runSpy = vi
+		.spyOn(dureProjectAccounts, "runWithManualMoveOverride")
+		.mockImplementation(async (_profileId, _agentId, _target, action) =>
+			action({ kind: "local_permit", token: "tok-move" }),
+		);
+	try {
+		f.prepare.mockResolvedValue({
+			agentId: "agent-1",
+			backendProfileId: "local",
+			agentName: "Planner",
+			currentProjectName: "Client App",
+			currentAccountLabel: "Personal",
+			projects: [{ id: "new", displayName: "Open Repo" }],
+			complete: true,
+			preview: f.preview,
+			apply: f.apply,
+			status: f.status,
+			repair: f.repair,
+		});
+		f.preview
+			.mockRejectedValueOnce(
+				Object.assign(new Error("widens"), {
+					code: PROJECT_ACCOUNTS_MOVE_WIDENS_CODE,
+				}),
+			)
+			.mockResolvedValueOnce(plan);
+
+		render(<AgentProjectMove port={port} />);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.title") }),
+		);
+		const select = await screen.findByLabelText(
+			t("agents.projectMove.destination"),
+		);
+		fireEvent.change(select, { target: { value: "new" } });
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+		);
+
+		expect(
+			await screen.findByText(
+				t("agents.projectAccounts.moveWidens", {
+					target: "Open Repo",
+					current: "Client App",
+					agent: "Planner",
+				}),
+			),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.projectAccounts.moveButton", { target: "Open Repo" }),
+			}),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(runSpy).toHaveBeenCalledWith(
+			"local",
+			"agent-1",
+			{ kind: "project", projectId: "new" },
+			expect.any(Function),
+			{ replace: false },
+		);
+		expect(f.preview).toHaveBeenLastCalledWith("new", {
+			kind: "local_permit",
+			token: "tok-move",
+		});
+		expect(f.apply).toHaveBeenCalledWith(plan, {
+			kind: "local_permit",
+			token: "tok-move",
+		});
+
+		// Secondary window refuses without showing override confirmation.
+		mainSpy.mockReturnValue(false);
+		f.preview.mockRejectedValueOnce(
+			Object.assign(new Error("not allowed"), {
+				code: PROJECT_ACCOUNTS_NOT_ALLOWED_CODE,
+			}),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.title") }),
+		);
+		fireEvent.change(
+			await screen.findByLabelText(t("agents.projectMove.destination")),
+			{ target: { value: "new" } },
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+		);
+		expect(
+			await screen.findByText(t("agents.projectAccounts.mainWindowOnly")),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.projectAccounts.moveButton", { target: "Open Repo" }),
+			}),
+		).toBeNull();
+	} finally {
+		mainSpy.mockRestore();
+		runSpy.mockRestore();
+	}
+});

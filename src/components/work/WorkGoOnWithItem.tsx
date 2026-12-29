@@ -95,6 +95,7 @@ function ChatGoOnWithItem({ agent, dropdown }: { agent: Agent; dropdown: boolean
 										backendProfileId: agentManagerBackendProfileId(agent),
 										provider,
 										credentialId: account.id,
+										accountName: accountChoiceLabel(account),
 									}),
 								0,
 							)

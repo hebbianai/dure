@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dure_app_sqlite::SqliteDomainStore;
+use dure_session_runtime::workflow_launch::started_hosts::StartedHosts;
 
 use super::*;
 use crate::managed_structured_runtime::{ManagedProviderExecutable, ManagedProviderKind};
@@ -12,7 +13,7 @@ pub(super) struct ClaudeStructuredRuntimePreparation<'a> {
     pub backend_root: &'a backend_runtime_root::BackendRuntimeRoot,
     pub descriptor: &'a ServiceDescriptor,
     pub hmux_identity: &'a HmuxToolchainIdentity,
-    pub started_hosts: Arc<workflow_launch::started_hosts::StartedHosts>,
+    pub started_hosts: Arc<StartedHosts>,
     pub credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
     pub store: Arc<SqliteDomainStore>,
@@ -107,7 +108,7 @@ pub(super) struct ManagedStructuredRuntimePreparation<'a> {
     pub descriptor: &'a ServiceDescriptor,
     pub provider_launcher_executable: &'a Path,
     pub hmux_identity: &'a HmuxToolchainIdentity,
-    pub started_hosts: Arc<workflow_launch::started_hosts::StartedHosts>,
+    pub started_hosts: Arc<StartedHosts>,
     pub credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
     pub store: Arc<SqliteDomainStore>,

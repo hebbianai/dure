@@ -21,19 +21,43 @@ const RELEASED_HELPER: &str = dure_code_signature::released!("io.hebbian.ade.dic
 /// (scripts/lib/macos-dictation-helper.mjs).
 const DEVELOPMENT_HELPER: &str = "identifier \"io.hebbian.ade.dev.dictation\"";
 /// Decided as scripts/stage-dictation-helper.mjs decides which helper it builds
-/// into this app.
-const HELPER: &str = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
+/// into this app. A release compiles `dure` before its signing step, so without
+/// the identity (#5268), and says `DURE_DICTATION_HELPER=released` instead.
+const OPENS_RELEASED_HELPER: bool = signs_a_release(option_env!("APPLE_SIGNING_IDENTITY"))
+    || names_the_released_helper(option_env!("DURE_DICTATION_HELPER"));
+const HELPER: &str = if OPENS_RELEASED_HELPER {
     RELEASED_HELPER
 } else {
     DEVELOPMENT_HELPER
 };
 /// The bundle identifier of the helper app this build opens: release under a
 /// Developer ID, development otherwise (scripts/lib/macos-dictation-helper.mjs).
-pub const HELPER_BUNDLE_ID: &str = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
+pub const HELPER_BUNDLE_ID: &str = if OPENS_RELEASED_HELPER {
     "io.hebbian.ade.dictation"
 } else {
     "io.hebbian.ade.dev.dictation"
 };
+
+/// Only the exact word counts. The released helper is the stricter of the two:
+/// an app that wants it opens no helper of a checkout.
+const fn names_the_released_helper(value: Option<&str>) -> bool {
+    const RELEASED: &[u8] = b"released";
+    let Some(value) = value else {
+        return false;
+    };
+    let value = value.as_bytes();
+    if value.len() != RELEASED.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < RELEASED.len() {
+        if value[at] != RELEASED[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
 
 const fn signs_a_release(identity: Option<&str>) -> bool {
     const DEVELOPER_ID: &[u8] = b"Developer ID Application: ";
@@ -218,5 +242,19 @@ mod tests {
             HELPER.contains(&format!("identifier \"{HELPER_BUNDLE_ID}\"")),
             "{HELPER} must name {HELPER_BUNDLE_ID}"
         );
+    }
+
+    #[test]
+    fn a_release_compiled_before_its_signing_step_names_the_released_helper() {
+        assert!(names_the_released_helper(Some("released")));
+        for other in [
+            None,
+            Some(""),
+            Some("release"),
+            Some("released "),
+            Some("development"),
+        ] {
+            assert!(!names_the_released_helper(other), "{other:?}");
+        }
     }
 }

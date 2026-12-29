@@ -294,4 +294,7 @@ export const automations: Record<string, string> = {
 		"Pide a un agente que elimine esta programación o que cree una para otro agente.",
 	"automations.agentPrompt.notChanged":
 		"No cambió nada: el agente de esta programación se finalizó o se eliminó.",
+	"automations.autoPause.row.projectAccounts": "la cuenta de la última ejecución no está entre las de su proyecto",
+	"automations.autoPause.projectAccounts": "La última ejecución no pudo iniciarse: {account} no es una de las cuentas de {project}. Elige otra cuenta o añade {account} al proyecto.",
+	"automations.blocked.projectAccounts": "La cuenta no pertenece a las cuentas de este proyecto",
 };

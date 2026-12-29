@@ -39,10 +39,6 @@ export async function registerAgentDurably(
 					state: persistedSlice({
 						...state,
 						agents: [...state.agents, agent],
-						stats: {
-							...state.stats,
-							agentsStarted: state.stats.agentsStarted + 1,
-						},
 					}),
 				},
 				result: "",
@@ -50,6 +46,7 @@ export async function registerAgentDurably(
 		},
 	);
 	if (refusal) throw new Error(refusal);
+	useStore.getState().bumpStats({ agentsStarted: 1 });
 	const { recoverCurrentDurableStoreProjection } = await import(
 		"@/lib/persistence/currentDurableProjectionRecovery"
 	);

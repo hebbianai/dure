@@ -9,6 +9,7 @@ import {
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -36,6 +37,7 @@ export function agentCredentialPort(agentId: string, backendProfileId?: string) 
 			targetCredentialId: string | null,
 			options?: {
 				shareConversations?: true;
+				projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 				stopAtRevision?: number;
 				keepCurrentLogin?: true;
 				/** Another provider the agent goes on with, on its login

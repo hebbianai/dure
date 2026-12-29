@@ -267,6 +267,7 @@ const RECOVERY_HOLDS = [
 	"unlisted",
 	"outside_group",
 	"other_organization",
+	"project_accounts",
 ] as const;
 export type RecoveryHold = (typeof RECOVERY_HOLDS)[number];
 

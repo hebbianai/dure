@@ -26,14 +26,17 @@ use dure_app::{
 };
 use dure_app_sqlite::{SignedOutSwitchPoliciesV1, SqliteDomainStore};
 use dure_phone_hub::signed_answers::{
-    SignedProjectAccount, project_accounts_clear_bytes, project_accounts_set_bytes,
+    SignedManualMoveTarget, SignedProjectAccount, project_accounts_clear_bytes,
+    project_accounts_manual_move_bytes, project_accounts_set_bytes,
 };
 use dure_provider_profile::{
-    ProjectAccountsStorageErrorV1, clear_project_accounts, has_any_project_accounts,
-    list_project_accounts, read_project_accounts, write_project_accounts,
+    ManualMovePermitTargetV1, ProjectAccountsStorageErrorV1, clear_project_accounts,
+    has_any_project_accounts, list_project_accounts, read_project_accounts,
+    verify_manual_move_permit, write_project_accounts,
 };
-use serde::Deserialize;
+use dure_team::identity::{PublicKey, Signature};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::phone_hub::signed_answers::{SignedAppCodes, SignedAppProof, verify_signed_app};
@@ -57,6 +60,92 @@ const SIGNED_CODES: SignedAppCodes = SignedAppCodes {
     used: "project_accounts_answer_used",
     terminal: true,
 };
+const MANUAL_MOVE_SIGNED_CODES: SignedAppCodes = SignedAppCodes {
+    last_file: "project-accounts-moves-last.json",
+    ..SIGNED_CODES
+};
+
+/// Person-confirmed manual-move override proof: a main-window local permit
+/// file on this computer, or an app-key signature on a remote server.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ProjectAccountsManualMoveOverrideV1 {
+    LocalPermit {
+        token: String,
+    },
+    Signed {
+        #[serde(rename = "atMs")]
+        at_ms: u64,
+        key: String,
+        signature: String,
+    },
+}
+
+pub(crate) async fn verify_manual_move_override(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    target: &ManualMovePermitTargetV1,
+    override_proof: Option<&ProjectAccountsManualMoveOverrideV1>,
+    consume: bool,
+) -> Result<bool, BackendDispatchError> {
+    let Some(proof) = override_proof else {
+        return Ok(false);
+    };
+    match proof {
+        ProjectAccountsManualMoveOverrideV1::LocalPermit { token } => {
+            let now = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+            verify_manual_move_permit(&state.home, token, agent_id, target, now, consume)
+                .map_err(|error| not_written_msg(error.to_string()))
+        }
+        ProjectAccountsManualMoveOverrideV1::Signed {
+            at_ms,
+            key,
+            signature,
+        } => {
+            let key = PublicKey::parse(key)
+                .map_err(|_| BackendDispatchError::terminal(SIGNED_CODES.not_signed))?;
+            let signature = Signature::parse(signature)
+                .map_err(|_| BackendDispatchError::terminal(SIGNED_CODES.not_signed))?;
+            let signed = SignedAppProof {
+                at_ms: *at_ms,
+                key,
+                signature,
+            };
+            let signed_target = match target {
+                ManualMovePermitTargetV1::Account {
+                    provider_id,
+                    account_id,
+                } => SignedManualMoveTarget::Account {
+                    provider_id: provider_id.as_str(),
+                    account_id: account_id.as_str(),
+                },
+                ManualMovePermitTargetV1::Project { project_id } => {
+                    SignedManualMoveTarget::Project {
+                        project_id: project_id.as_str(),
+                    }
+                }
+            };
+            let bytes = project_accounts_manual_move_bytes(
+                &state.scope_id,
+                agent_id.as_str(),
+                signed_target,
+                signed.at_ms,
+            );
+            let _one = state.folder_questions.signed.lock().await;
+            let answer = verify_signed_app(
+                &state.home,
+                &signed,
+                &bytes,
+                &MANUAL_MOVE_SIGNED_CODES,
+                not_written_msg,
+            )?;
+            if consume {
+                answer.count(&signed, not_written_msg)?;
+            }
+            Ok(true)
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

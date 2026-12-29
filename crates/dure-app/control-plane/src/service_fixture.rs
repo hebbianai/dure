@@ -3,6 +3,7 @@
 pub(crate) mod goal_provider_smoke;
 mod launch;
 mod prompt;
+pub(crate) mod rehost;
 mod requests;
 mod structured;
 

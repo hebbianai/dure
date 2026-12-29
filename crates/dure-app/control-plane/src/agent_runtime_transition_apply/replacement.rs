@@ -100,7 +100,8 @@ pub(super) async fn admit_replacement(
         Some(target_provider) => {
             let source = &current.intent.source;
             let launch =
-                provider_move::admit(state, body, activation, source, target_provider).await?;
+                provider_move::admit(state, body, activation, source, target_provider, None)
+                    .await?;
             if source.interaction_profile == AgentInteractionProfileV1::NativeCli {
                 provider_move::admit_conversation(
                     state,

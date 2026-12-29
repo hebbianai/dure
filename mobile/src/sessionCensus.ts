@@ -115,6 +115,13 @@ export function createSessionCensus(options: {
   detached: () => void;
   publish: (patch: Partial<CensusState>, background: boolean, visible: boolean) => void;
   reconcile: (publish: (patch: Partial<CensusState>) => void) => Promise<void>;
+  /** Called whenever a Hub catalog read answers (even if the catalog itself did
+   * not change) and on return to the app while Work is visible. */
+  hubAnswered?: (
+    hubSessions: Readonly<Record<string, HubSessions>>,
+    hubErrors: Readonly<Record<string, string>>,
+    force: boolean,
+  ) => void;
 }): {
   refresh: () => Promise<void>;
   /** The Hubs only; `fresh` after this phone changed something there. */
@@ -396,6 +403,9 @@ export function createSessionCensus(options: {
       if (explicit || hubs || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
+      if (active() || explicit || fresh) {
+        options.hubAnswered?.(sessions, hubErrors, explicit || fresh);
+      }
       // The same list can be the first fresh reply since Search or a return.
       // Restart only this computer's clock, without publishing a new list.
       if (probe && readingNow && sessions[hub.id].turnClock === remembered?.turnClock)
@@ -450,7 +460,11 @@ export function createSessionCensus(options: {
   const visible = () => {
     // The foreground redraw projects all elapsed deadlines in one pass.
     finishAt(undefined);
-    if (active()) options.publish({}, true, true);
+    if (active()) {
+      const current = options.current();
+      options.publish({}, true, true);
+      options.hubAnswered?.(current.hubSessions, current.hubErrors, true);
+    }
     sync();
   };
   const show = () => { suspended = false; visible(); };

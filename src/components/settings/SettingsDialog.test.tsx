@@ -34,6 +34,7 @@ vi.mock("@/lib/ipc/dureAccountRecovery",async original=>({
   createAccountRecoveryClient:(profile:string)=>({get:(provider:string,...args:unknown[])=>reads.get(profile,provider,...args)}),
 }));
 vi.mock("./useTrustedFolders",()=>({useTrustedFolders:()=>{reads.trust();return {places:[]}}}));
+vi.mock("./useProjectAccountsSettings",()=>({useProjectAccountsSettings:()=>({places:[],save:vi.fn(),clear:vi.fn(),refresh:vi.fn()})}));
 beforeEach(()=>{
   reads.get.mockReset().mockImplementation(async (profileId,providerId)=>({
     providerId,profiles:[],policy:null,routeAuthority:{profileId},agentRan:null,
@@ -73,15 +74,11 @@ vi.mock("./BackendsPage", () => ({
 
 const space = vi.hoisted(() => ({
   says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
-  personal: undefined as { offered: boolean; on: boolean } | undefined,
   look: vi.fn(),
-  lookPersonal: vi.fn(),
 }));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { look: space.look } }));
-vi.mock("@/lib/team/personalSpace", () => ({ personalSpace: { look: space.lookPersonal } }));
 vi.mock("@/components/team/TeamSpaceRoot", () => ({
   useTeamSpace: () => space.says,
-  usePersonalSpace: () => space.personal,
   useChannelsTabShown: () => false,
 }));
 
@@ -90,7 +87,6 @@ afterEach(() => {
   resetPluginViewCatalogForTests();
   backendsShown.value = true;
   space.says = undefined;
-  space.personal = undefined;
 });
 
 describe("Settings destinations", () => {
@@ -125,18 +121,11 @@ describe("Settings destinations", () => {
     expect(screen.getByRole("tab", { name: page, selected: true })).toBeTruthy();
   });
 
-  it.each(LANGUAGES)("names the page with the personal switch as team availability changes in $id", async ({ id }) => {
+  it.each(LANGUAGES)("reports hosting.personal_off without naming a Settings page in $id", async ({ id }) => {
     await ensureLangLoaded(id);
     setLang(id);
-    space.personal = { offered: true, on: false };
-    const notice = () => <TeamNoticeText notice={{ reason: "hosting.personal_off" }} />;
-    const view = render(notice());
-    expect.soft(view.container.textContent).toContain(t("settings.nav.appearance"));
-    space.says = { offered: true, link: false, hosted: 0 };
-    view.rerender(notice());
-    expect.soft(view.container.textContent).toContain(t("team.flows.settings.title"));
-    space.personal = { offered: false, on: false };
-    view.rerender(notice());
+    const view = render(<TeamNoticeText notice={{ reason: "hosting.personal_off" }} />);
+    expect(view.container.textContent).toBe(t("team.notice.personalOffNoSwitch"));
     expect(view.container.textContent).not.toContain(t("settings.dialog.title"));
   });
 });
@@ -307,7 +296,6 @@ describe("SettingsDialog", () => {
     expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     cleanup();
 
-    space.personal = { offered: true, on: false };
     const snapshot: TeamFlowsSnapshot = {
       hosting: { available: true, phones: [] },
       invites: new Map(),
@@ -320,42 +308,31 @@ describe("SettingsDialog", () => {
       <TeamFlowsProvider
         source={{ snapshot, actions: { readHosting: async () => {} } as TeamFlowsActions }}
       >
-        <div data-testid="notice"><TeamNoticeText notice={{ reason: "hosting.personal_off" }} /></div>
         <SettingsDialog onClose={vi.fn()} initialPage="workspaces" />
       </TeamFlowsProvider>,
     );
     expect(screen.getByRole("heading", { name: workspaces })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
-    expect(screen.getByTestId("notice").textContent).toContain(workspaces);
+    expect(screen.queryAllByRole("switch")).toEqual([]);
     expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
   });
 
   it("asks for team chat's switch as it opens, since an offer from the CLI tells no window", () => {
     space.look.mockClear();
-    space.lookPersonal.mockClear();
     const { rerender } = render(<SettingsDialog onClose={vi.fn()} />);
     rerender(<SettingsDialog onClose={vi.fn()} />);
     expect(space.look).toHaveBeenCalledTimes(1);
-    // And the personal workspace's, which a backend may have begun to offer since.
-    expect(space.lookPersonal).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the personal switch without listing a team page when no team is offered", () => {
-    const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
-    for (const on of [false, true]) {
-      space.personal = { offered: true, on };
-      render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeNull();
-      expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
-      cleanup();
-    }
-    // A backend from before it, or one that hasn't said yet: nothing to turn.
-    for (const personal of [{ offered: false, on: false }, undefined]) {
-      space.personal = personal;
-      render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeNull();
-      cleanup();
-    }
+  it("shows no personal workspace switch on Appearance or Workspaces", () => {
+    render(<SettingsDialog onClose={vi.fn()} initialPage="appearance" />);
+    expect(screen.queryByRole("tab", { name: t("team.flows.settings.title") })).toBeNull();
+    expect(screen.queryByText(/Unread from this computer/i)).toBeNull();
+    expect(screen.queryByText(/Channels tab/i)).toBeNull();
+    cleanup();
+
+    space.says = { offered: true, link: true, hosted: 0 };
+    render(<SettingsDialog onClose={vi.fn()} initialPage="workspaces" />);
+    expect(screen.getAllByRole("switch")).toEqual([screen.getByRole("switch", { name: t("team.space.title") })]);
   });
 
   it("lists Phone in Basic and finds pairing under the former Mobile name", () => {

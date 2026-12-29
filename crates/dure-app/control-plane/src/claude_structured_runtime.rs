@@ -18,6 +18,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 use dure_private_files::Entry;
+use dure_session_runtime::workflow_launch::started_hosts::{Generation, StartedHosts};
 use hmux_client::{
     LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
@@ -54,7 +55,6 @@ use crate::structured_provider_runtime::{
     replacement_provider_conversation_ref, replacement_target_conversation_matches,
     runs_session_generation, transition_owns_structured_source,
 };
-use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 #[cfg(test)]
 mod credential_detail_tests;

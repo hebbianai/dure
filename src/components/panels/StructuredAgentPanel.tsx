@@ -22,7 +22,6 @@ import {
 	refreshAgentRuntimeRepairOf,
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
-import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
@@ -50,6 +49,11 @@ import { useAgentSessionPanePublication } from "@/components/workspace/useAgentS
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import {
+	boundedPaneText,
+	recoveryReadRevision,
+	structuredAgentRecoveryHold,
+} from "@/components/panels/structuredAgentRecoveryHeld";
+import {
 	type StructuredAgentPaneSurface,
 	StructuredAgentPaneRefusal,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
@@ -65,10 +69,6 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import { useBackendStarting } from "@/lib/platform/previousBackend";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
-import {
-	formatRecoveryHeldDetail,
-	type RecoveryGroupAccountNeed,
-} from "@/lib/agents/accountRecoveryContract";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
@@ -89,8 +89,11 @@ import {
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
-import { t } from "@/lib/i18n";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
+import {
+	isProjectAccountsNotAllowed,
+	type ProjectAccountsManualMoveOverrideV1,
+} from "@/lib/ipc/dureProjectAccounts";
 import {
 	launchManagedConversationTargetInSibling,
 	managedConversationLaunchFailureMessage,
@@ -127,7 +130,11 @@ export function StructuredAgentPanel({
 	switchCredential: (
 		agentId: string,
 		targetCredentialId: string | null,
-		options?: { targetProviderId?: Provider; keepCurrentLogin?: true },
+		options?: {
+			targetProviderId?: Provider;
+			keepCurrentLogin?: true;
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
+		},
 	) => Promise<AgentCredentialTransitionResult>;
 	switchToNativeTerminal: (
 		agentId: string,
@@ -363,6 +370,7 @@ export function StructuredAgentPanel({
 	const performAccountSwitch = (
 		accountId: string | null,
 		targetProviderId?: Provider,
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 	): Promise<AgentCredentialTransitionResult> => {
 		const targetAccount = (
 			targetProviderId ? moveLogins : accountChoices
@@ -402,12 +410,25 @@ export function StructuredAgentPanel({
 		return usageLimitHandoffState
 			.settleBy(recoveryAttempt, () =>
 				targetProviderId
-					? switchCredential(agent.id, accountId, { targetProviderId })
+					? switchCredential(agent.id, accountId, {
+							targetProviderId,
+							...(projectAccountsOverride && { projectAccountsOverride }),
+						})
 					: kept !== undefined
 						? switchCredential(agent.id, kept, { keepCurrentLogin: true })
-						: switchCredential(agent.id, accountId),
+						: projectAccountsOverride
+							? switchCredential(agent.id, accountId, {
+									projectAccountsOverride,
+								})
+							: switchCredential(agent.id, accountId),
 			)
 			.catch(async (error: unknown) => {
+				if (
+					isProjectAccountsNotAllowed(error) &&
+					projectAccountsOverride === undefined
+				) {
+					throw error;
+				}
 				// A switch to another provider can't end by keeping this login.
 				const underWay = isSwitchUnderWay(error);
 				const keepsCurrent =
@@ -450,27 +471,14 @@ export function StructuredAgentPanel({
 		recoveryReadRevision(pageRecovery),
 	);
 	const accountName = useAgentAccountName(agent);
-	const heldDetailText = formatRecoveryHeldDetail(recoveryRead?.heldDetail, {
-		refusedReason: (target, source) =>
-			t("agents.recovery.notInGroupWith", { target, source }),
-		groupAccountsPrefix: (list) =>
-			t("agents.recovery.groupAccounts", { accounts: list }),
-		needs: {
-			not_listed: t("agents.recovery.groupNeedNotListed"),
-			signed_out: t("agents.recovery.groupNeedSignedOut"),
-			full: t("agents.recovery.groupNeedFull"),
-			same_login: t("agents.recovery.groupNeedSameLogin"),
-			available: t("agents.recovery.groupNeedAvailable"),
-		} satisfies Record<RecoveryGroupAccountNeed, string>,
+	const { heldDetailText, held } = structuredAgentRecoveryHold({
+		held: recoveryRead?.held,
+		heldDetail: recoveryRead?.heldDetail,
+		accountName,
+		projectName: project?.name,
+		projectId: agent.projectId,
+		backendProfileId,
 	});
-	const boundedHeldDetail = boundedPaneText(heldDetailText) ?? undefined;
-	const held = recoveryRead?.held
-		? {
-				reason: recoveryRead.held,
-				account: accountName ?? t("common.default"),
-				...(boundedHeldDetail ? { detail: boundedHeldDetail } : {}),
-			}
-		: undefined;
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
@@ -641,6 +649,7 @@ export function StructuredAgentPanel({
 							handoffDecision?.kind === "handoff"
 								? handoffDecision.targetName
 								: null,
+						...(handoffDecision?.kind === "handoff" && { switchAccountTargetId: handoffDecision.targetCredentialId }),
 						signIn: signInLabel,
 						signInDirectory:
 							signIn?.kind === "backend" ? signIn.directory : null,
@@ -651,13 +660,23 @@ export function StructuredAgentPanel({
 								? ((resumesOn && resumesAtMs) ?? handoffView.atMs)
 								: null,
 						...(handoffView.kind === "continues" && resumesOn && { continuesOn: resumesOn }),
-						held: handoffView.kind === "continues" && held ? held : null,
+						held:
+							held &&
+							(handoffView.kind === "continues" ||
+								(handoffView.kind === "failed" &&
+									held.reason === "project_accounts"))
+								? held
+								: null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 						goOnWith: providerMove
 							? {
 									provider: providerMove.provider,
 									...(providerMove.named && { account: providerMove.targetName }),
 									moving: providerMove.moving === true,
+									accountId: providerMove.targetCredentialId,
+									accountName:
+										moveLogins.choiceOf(providerMove.targetCredentialId)
+											?.name ?? providerMove.targetCredentialId,
 								}
 							: null,
 						...(goOnWithModel && {
@@ -835,6 +854,8 @@ export function StructuredAgentPanel({
 						forkedAgent,
 					),
 				projectMove: localAgentProjectMovePort(agent.id),
+				confirmManualAccountMove: ({ accountId, targetProviderId, override }) =>
+					performAccountSwitch(accountId, targetProviderId, override).then(() => {}),
 				// The pane's own project move locks it through its presentation.
 				transitioning: false,
 				setTransitioning: setProjectMoveBusy,
@@ -845,25 +866,4 @@ export function StructuredAgentPanel({
 			}}
 		/>
 	);
-}
-
-/** Pane text bounded to what the presentation carries. */
-function boundedPaneText(text: string | undefined): string | null {
-	return text === undefined ? null : text.slice(0, 4_096);
-}
-
-/** What changes when a conversation's recovery moves on: a new attempt, its
- * turn's state, a stop, a wait or a new target. */
-function recoveryReadRevision(
-	recovery: RecoveryObservation | null | undefined,
-): string {
-	return recovery
-		? [
-				recovery.attemptId,
-				recovery.turnState ?? "",
-				recovery.stopped?.kind ?? "",
-				recovery.resumeAtMs ?? "",
-				recovery.target?.profile.referenceId ?? "",
-			].join(":")
-		: "";
 }

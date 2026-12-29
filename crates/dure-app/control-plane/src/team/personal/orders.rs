@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use dure_team::conversation::Message;
+use dure_team::conversation::{Message, dm_parties};
 use dure_team::host::{Answer, Change, Event, Party};
 use dure_team::id::{AgentRef, HomeId, PrincipalId, PrincipalKind, ResourceId};
 use tokio::sync::OnceCell;
@@ -196,9 +196,47 @@ impl Opened {
         seq: u64,
     ) -> bool {
         self.orders_ready(state, home).await
-            && self.orders.lock().by_dm.get(dm).is_some_and(|order| {
-                order.reports.contains(&seq) && order.joined.is_none_or(|joined| seq < joined)
-            })
+            && self
+                .orders
+                .lock()
+                .by_dm
+                .get(dm)
+                .is_some_and(|order| order.report(seq))
+    }
+
+    /// Check the candidates from one answer in one read. When project_orders
+    /// could not identify orders, offer no replies to an uncertain audience.
+    pub(crate) async fn direct_to_person(
+        &self,
+        candidates: Vec<(ResourceId, PrincipalId, u64)>,
+    ) -> BTreeSet<ResourceId> {
+        if candidates.is_empty() || !self.orders.ready.initialized() {
+            return BTreeSet::new();
+        }
+        let person = self.person.clone();
+        let orders = Arc::clone(&self.orders);
+        self.look(move |facts| {
+            candidates
+                .into_iter()
+                .filter_map(|(place, author, seq)| {
+                    if orders
+                        .lock()
+                        .by_dm
+                        .get(&place)
+                        .is_some_and(|o| seq == 1 || o.report(seq))
+                    {
+                        return None;
+                    }
+                    if facts.principal(&author)?.owner.as_ref() != Some(&person) {
+                        return None;
+                    }
+                    let direct = facts.dm_between(&dm_parties(&person, &author))?;
+                    (direct == place).then_some(place)
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub(crate) async fn project_orders(
@@ -291,6 +329,10 @@ impl Opened {
 }
 
 impl Order {
+    fn report(&self, seq: u64) -> bool {
+        self.reports.contains(&seq) && self.joined.is_none_or(|joined| seq < joined)
+    }
+
     /// How many messages after `read`, up to `last`, are not for the person
     /// to read: the lead's order, and each report to it. A notice between
     /// the two stays unread until they open the conversation, which alone

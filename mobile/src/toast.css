@@ -77,6 +77,50 @@
   overflow-wrap: anywhere;
 }
 
+/* 44px touch target around the 30px pill so Undo is easy to hit during its
+   8-second window without making the toast taller. */
+.toast__action {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  margin: -7px -6px;
+  padding: 7px 6px;
+  border: 0;
+  background: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.toast__action-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 600 calc(12.5 * var(--type-chrome))/1.2 var(--font-ui);
+  white-space: nowrap;
+}
+
+.toast__action:active .toast__action-pill {
+  background: var(--glass-chrome);
+}
+
+.toast__action:focus-visible {
+  outline: none;
+}
+
+.toast__action:focus-visible .toast__action-pill {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
 /* The desktop's neutral IconButton: 24px, its own rounding, muted until
    pressed. Negative margins keep a one-line card 38px tall rather than
    letting the control set the row (alert.tsx, owner 2026-09-13). */

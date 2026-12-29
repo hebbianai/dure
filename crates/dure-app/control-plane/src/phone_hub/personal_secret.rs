@@ -1309,7 +1309,7 @@ mod tests {
     fn a_process_under_the_host_started_for_the_agent_is_the_agents() {
         use crate::workflow_launch::CredentialAwareWorkflowSessionLauncher as _;
         use crate::workflow_launch::HmuxWorkflowSessionLauncher;
-        use crate::workflow_launch::started_hosts::Generation;
+        use dure_session_runtime::workflow_launch::started_hosts::Generation;
         let launcher =
             HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
         let exact = |process| hmux_client::exact_local_process_generation(process).expect("read");

@@ -17,7 +17,7 @@ import {
 	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
-import { pathLastFolders } from "@/lib/files/paths";
+import { pathKey, pathKeyInFolder, pathLastFolders, pathNames } from "@/lib/files/paths";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -64,6 +64,19 @@ import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
 const REMOTE_SESSION_KINDS = new Set(["ssh"]);
+
+/** The part of a matched cwd to show below the project heading. */
+function projectSubpath(cwd: string, projectPath: string): string {
+	const folder = pathKey(projectPath);
+	// POSIX matches literally. Keep repeated and trailing slashes in the label.
+	if (pathKeyInFolder(folder, "/")) {
+		return cwd.slice(folder === "/" ? 1 : folder.length + 1);
+	}
+	// A Windows verbatim prefix can appear on just one side of the match.
+	// Count names on the keys, then display the original names.
+	const depth = pathNames(pathKey(cwd)).length - pathNames(folder).length;
+	return depth > 0 ? pathNames(cwd).slice(-depth).join("/") : "";
+}
 
 export function useSpaces(identity: "session" | "pane" = "session") {
 	// 기본 모드 간소화(2026-08-31): managed 승격은 pro 표면 — 프로젝션에서
@@ -248,9 +261,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 						projectIndex.besideAnotherCopy(project.id)
 							? pathLastFolders(project.path)
 							: "",
-						cwd
-							.slice(project.path.length + 1)
-							.replace(/^\.worktrees\//, "worktree/"),
+						projectSubpath(cwd, project.path).replace(/^\.worktrees\//, "worktree/"),
 					]
 						.filter(Boolean)
 						.join("/")

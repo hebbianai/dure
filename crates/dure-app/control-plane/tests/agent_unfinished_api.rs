@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 
 use std::path::Path;
 use std::process::Command;
@@ -247,7 +249,7 @@ struct ServerHarness {
 
 impl ServerHarness {
     async fn start() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = fixture_files::private_tempdir("dure-unfinished-");
         let root = temp.path().to_path_buf();
         let backend_root = root.join("backend");
         let discovery_root = root.join("hmux-discovery");
@@ -526,7 +528,7 @@ async fn chat_failure_dismissal_subscription_and_validation_work_end_to_end() {
     ] {
         let resp = server.call(op, body).await;
         assert_eq!(
-            resp["error"]["code"], "backend_request_invalid",
+            resp["error"]["code"], "agent_activity_request_invalid",
             "expected invalid for {op}: {resp}"
         );
     }

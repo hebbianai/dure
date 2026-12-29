@@ -29,6 +29,7 @@ mod unanswered;
 pub use admission::Admission;
 pub(crate) use unanswered::{STEER_UNANSWERED, steer_unanswered};
 pub(crate) mod continuation;
+pub(crate) mod registry;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
 

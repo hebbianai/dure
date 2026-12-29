@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentSpawnQueryExitCode, collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectProjectCommand, formatProjectCommand } from "../cli/lib/project-client.mjs";
 import { collectProviderLaunchDefaults } from "../cli/lib/provider-launch-defaults.mjs";
@@ -11,14 +12,14 @@ import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
 import { projectRootRefusal } from "../cli/lib/project-root-refusal.mjs";
 
 it("directs Windows users to the main window for a shared project", () => {
-  expect(projectRootRefusal("backend_project_root_writable_by_others", "win32")).toEqual({
+  expect(projectRootRefusal("backend_project_root_writable_by_others", undefined, "win32")).toEqual({
     disposition: "terminal",
     message: "To use a folder other accounts can change, choose it in Dure’s main window.",
   });
 });
 
 it.each(["darwin", "linux"])("keeps the folder permission advice on %s", (platform) => {
-  expect(projectRootRefusal("backend_project_root_writable_by_others", platform).message)
+  expect(projectRootRefusal("backend_project_root_writable_by_others", undefined, platform).message)
     .toContain("chmod go-w <project-folder>");
 });
 
@@ -233,7 +234,7 @@ describe.each([
   },
 ])("$name project root refusal", ({ collect, format }) => {
   it.each([
-    ["backend_project_root_writable_by_others", process.platform === "win32" ? "add it in Dure’s main window" : "chmod go-w <project-folder>"],
+    ["backend_project_root_writable_by_others", process.platform === "win32" ? "choose it in Dure’s main window" : "chmod go-w <project-folder>"],
     ["backend_project_root_unsafe", "a directory you own"],
   ])("explains %s as a terminal folder fix", async (remoteCode, advice) => {
     const report = await collect(async () => {
@@ -246,6 +247,24 @@ describe.each([
     expect(format(report)).toContain(remoteCode);
     expect(format(report)).toContain(report.error.message);
     expect(JSON.stringify(report)).not.toContain("/home/someone");
+  });
+
+  it("names the account that a backend on Windows counts", async () => {
+    const refuse = (otherAccount) => collect(async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: remoteRefusalDetails(backend().profile, {
+          code: "backend_project_root_writable_by_others",
+          message: "private /home/someone/work",
+          details: { disposition: "terminal", otherAccount },
+        }),
+      });
+    });
+    const report = await refuse("second");
+    expect(report.error).toMatchObject({ disposition: "terminal", otherAccount: "second" });
+    expect(report.error.message).toContain("“second” can sign in to this computer");
+    expect(format(report)).toContain(report.error.message);
+    expect(JSON.stringify(report)).not.toContain("/home/someone");
+    expect((await refuse("two\nlines")).error).not.toHaveProperty("otherAccount");
   });
 });
 

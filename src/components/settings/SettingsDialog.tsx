@@ -27,6 +27,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
 import { ProjectReaderSection } from "@/components/settings/ProjectReaderSection";
 import { CloudUses } from "@/components/settings/CloudUses";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
@@ -47,10 +48,10 @@ import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport"
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
-import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
-import { personalSpace } from "@/lib/team/personalSpace";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { teamSpace } from "@/lib/team/teamSpace";
-import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
+import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 
 import type { Provider } from "@/types";
 
@@ -64,6 +65,7 @@ type Destination = {
   server?: string;
   provider?: Provider;
   readerProject?: string;
+  projectAccountsProject?: string;
 };
 
 export function SettingsDialog({
@@ -72,23 +74,26 @@ export function SettingsDialog({
   initialServer,
   initialProvider,
   initialReaderProject,
+  initialProjectAccountsProject,
 }: {
   onClose: () => void;
   initialPage?: PageId;
   initialServer?: string;
   initialProvider?: Provider;
   initialReaderProject?: string;
+  initialProjectAccountsProject?: string;
 }) {
   const mac = isMacPlatform();
   const [apps, setApps] = useState(false);
   useEffect(() => {
     if (mac) void mailSupported().then(setApps);
   }, [mac]);
-  const { team, personal, personalPage } = useWorkspaceSettings();
+  const flows = useOptionalTeamFlows();
+  const teamOffered = useTeamSpace()?.offered;
+  const team = Boolean(flows || teamOffered);
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
-    personalSpace.look();
   }, []);
 
   const [trusted, setTrusted] = useState(false);
@@ -99,34 +104,54 @@ export function SettingsDialog({
     server: initialServer,
     provider: initialProvider,
     readerProject: initialReaderProject,
+    projectAccountsProject: initialProjectAccountsProject,
   });
   const { route, label, server } = destination;
-  const previous = useRef({ initialPage, initialServer, initialProvider, initialReaderProject });
+  const previous = useRef({
+    initialPage,
+    initialServer,
+    initialProvider,
+    initialReaderProject,
+    initialProjectAccountsProject,
+  });
   useEffect(() => {
     if (
       previous.current.initialPage === initialPage &&
       previous.current.initialServer === initialServer &&
       previous.current.initialProvider === initialProvider &&
-      previous.current.initialReaderProject === initialReaderProject
+      previous.current.initialReaderProject === initialReaderProject &&
+      previous.current.initialProjectAccountsProject === initialProjectAccountsProject
     ) {
       return;
     }
-    previous.current = { initialPage, initialServer, initialProvider, initialReaderProject };
+    previous.current = {
+      initialPage,
+      initialServer,
+      initialProvider,
+      initialReaderProject,
+      initialProjectAccountsProject,
+    };
     // Opening Settings while it is open, as ⌘, does, keeps the page and
     // whatever runs in it.
     if (!initialPage) return;
-    show({ route: initialPage, server: initialServer, provider: initialProvider, readerProject: initialReaderProject });
+    show({
+      route: initialPage,
+      server: initialServer,
+      provider: initialProvider,
+      readerProject: initialReaderProject,
+      projectAccountsProject: initialProjectAccountsProject,
+    });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage, initialServer, initialProvider, initialReaderProject]);
+  }, [initialPage, initialServer, initialProvider, initialReaderProject, initialProjectAccountsProject]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
   const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage, apps),
-    [mac, apps, team, backends, personal?.offered, providers, accounts, usage],
+    () => settingsNavigationGroups(mac, team, backends, providers, accounts, usage, apps),
+    [mac, apps, team, backends, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
@@ -355,6 +380,10 @@ export function SettingsDialog({
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
                   <AccountsPage embedded target={destination} />
+                  <ProjectAccountsSection
+                    targetProject={destination.projectAccountsProject}
+                    targetServer={destination.server}
+                  />
                   <ProjectReaderSection readerProject={destination.readerProject} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
@@ -389,7 +418,6 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}

@@ -343,6 +343,10 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Listed accounts the source is signed in to itself, by any login.
     pub(crate) own: Vec<ProviderCredentialProfileV1>,
+    /// Subset of `own` that are not themselves signed out or exhausted for the
+    /// requested model, eligible when leaving an occupied folder that is not
+    /// at a usage limit (#5218).
+    pub(crate) own_usable: Vec<ProviderCredentialProfileV1>,
     /// Read-only predictions cannot prepare a launch to verify a target.
     /// Keep the listing's sign-out result alongside the room it reported.
     pub(crate) listed_signed_out: Vec<ProviderCredentialProfileV1>,
@@ -866,29 +870,14 @@ impl ResolvedProviderCredentialProfileV1 {
     }
 }
 
-/// The provider's own state directory for a resolved launch: the selected
-/// account's profile, or the provider default under `HOME`. Antigravity keeps
-/// its CLI state under `.gemini` in both cases.
 pub(crate) fn provider_state_directory(
     provider_id: &ProviderIdV1,
     resolved: Option<&ResolvedProviderCredentialProfileV1>,
 ) -> Option<PathBuf> {
-    if provider_id.as_str() == "antigravity" {
-        return resolved
-            .map(|profile| profile.directory().join(".gemini"))
-            .or_else(|| {
-                std::env::var_os(crate::person_home::VARIABLE)
-                    .map(PathBuf::from)
-                    .map(|home| home.join(".gemini"))
-            });
-    }
-    resolved
-        .map(|profile| profile.directory().to_path_buf())
-        .or_else(|| {
-            std::env::var_os(crate::person_home::VARIABLE)
-                .map(PathBuf::from)
-                .map(|home| home.join(format!(".{}", provider_id.as_str())))
-        })
+    dure_provider_profile::provider_state_directory(
+        provider_id,
+        resolved.map(ResolvedProviderCredentialProfileV1::directory),
+    )
 }
 
 impl fmt::Debug for ResolvedProviderCredentialProfileV1 {
@@ -2584,7 +2573,11 @@ where
             if own {
                 pool.own.push(account.profile.clone());
             }
-            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
+            let login_unusable = login.signed_in == Some(false) || login.exhausted_for_model(model);
+            if own && !login_unusable {
+                pool.own_usable.push(account.profile.clone());
+            }
+            if own || login_unusable {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
@@ -2944,6 +2937,7 @@ where
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
                 organization: login.organization.clone(),
+                provider_identity: login.group_identity.clone(),
             }
         };
         // A check that found the login signed out needs no question.

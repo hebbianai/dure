@@ -477,3 +477,23 @@ describe("send message option placement", () => {
     expect(c.send.mock.calls[0][2]).toBe(`[dure send · unregistered] ${text}`);
   });
 });
+
+describe("inbox wake selection", () => {
+  it.each(["quiet", "urgent"])("routes --%s through tracked delivery", async (urgency) => {
+    quiet();
+    const c = collaborators();
+    await runSendCommand(["lead", "--" + urgency, "report"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.send).not.toHaveBeenCalled();
+    expect(c.sendTracked.mock.calls[0][2].wakeUrgency).toBe(urgency);
+  });
+
+  it("refuses conflicting wake flags before sending", async () => {
+    quiet();
+    const c = collaborators();
+    await runSendCommand(["lead", "--urgent", "--quiet", "report"], c);
+    expect(c.failures.join(" ")).toContain("--urgent and --quiet");
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.send).not.toHaveBeenCalled();
+  });
+});

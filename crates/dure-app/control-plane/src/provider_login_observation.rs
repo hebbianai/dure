@@ -530,6 +530,10 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// recovery treats as another organization than any agent's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<ProviderOrganizationV1>,
+    /// Exact provider account + organization identity pair (`group_identity`),
+    /// used when saving per-project allowed account sets (#4643).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_identity: Option<String>,
 }
 
 pub(crate) fn supersedes_report(

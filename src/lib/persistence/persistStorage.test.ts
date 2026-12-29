@@ -570,7 +570,7 @@ describe("reference-aware durable storage", () => {
 			...initial,
 			state: {
 				...initialState,
-				stats: { ...initialState.stats, activeMs: initialState.stats.activeMs + 1 },
+				terminalFontSize: initialState.terminalFontSize + 1,
 			},
 		});
 		await vi.waitFor(() => expect(projectionAuthority.requests).toBe(1));
@@ -603,7 +603,7 @@ describe("reference-aware durable storage", () => {
 		const final = readApp(storage);
 		expect(final.agents).toEqual([]);
 		expect(layoutPanelIds(final.layouts["space-a"])).toEqual([]);
-		expect(final.stats.activeMs).toBe(initialState.stats.activeMs + 1);
+		expect(final.terminalFontSize).toBe(initialState.terminalFontSize + 1);
 	});
 
 	it("rebases an unrelated edit created during recovery over an authoritative Agent removal", async () => {
@@ -646,7 +646,7 @@ describe("reference-aware durable storage", () => {
 			...initial,
 			state: {
 				...initialState,
-				stats: { ...initialState.stats, activeMs: initialState.stats.activeMs + 1 },
+				terminalFontSize: initialState.terminalFontSize + 1,
 			},
 		});
 		await projection.flush();
@@ -655,7 +655,7 @@ describe("reference-aware durable storage", () => {
 		const final = readApp(storage);
 		expect(final.agents).toEqual([]);
 		expect(layoutPanelIds(final.layouts["space-a"])).toEqual([]);
-		expect(final.stats.activeMs).toBe(initialState.stats.activeMs + 1);
+		expect(final.terminalFontSize).toBe(initialState.terminalFontSize + 1);
 	});
 
 	it("accepts writes while nested ancestor freezes release independently", async () => {
@@ -1052,6 +1052,7 @@ describe("reference-aware durable storage", () => {
 		});
 
 		persisted.setItem("agent-ide", firstProjection);
+		await Promise.resolve();
 		persisted.setItem("agent-ide", secondProjection);
 		await expect(persisted.flush()).rejects.toBe(authority.failure);
 		await persisted.transact("agent-ide", (current) => ({
@@ -1151,6 +1152,7 @@ describe("reference-aware durable storage", () => {
 		});
 
 		persisted.setItem("agent-ide", firstProjection);
+		await Promise.resolve();
 		persisted.setItem("agent-ide", fullSecondProjection);
 
 		await expect(persisted.flush()).resolves.toBeUndefined();
@@ -1703,7 +1705,7 @@ describe("reference-aware durable storage", () => {
 			...initial,
 			state: {
 				...initial.state,
-				stats: { ...initial.state.stats, agentsStarted: 2 },
+				terminalFontSize: 16,
 			},
 		});
 		await writeDurably(workflowWriter, "agent-ide", {
@@ -1715,10 +1717,7 @@ describe("reference-aware durable storage", () => {
 		});
 
 		const final = readApp(storage);
-		expect(final.stats).toEqual({
-			...initial.state.stats,
-			agentsStarted: 2,
-		});
+		expect(final.terminalFontSize).toBe(16);
 		expect(final.agents).toEqual([{ ...source, started: false }]);
 	});
 

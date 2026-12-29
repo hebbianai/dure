@@ -1,0 +1,115 @@
+name: Backend tests on Windows
+
+# The backend's own tests (crates/dure-app/control-plane) on Windows, on main
+# every night. They take four machines about half an hour each, longer than a
+# change should wait (#2866), so neither a pull request, the merge queue nor a
+# release waits for them. A red night opens an issue. To check a branch, dispatch
+# this workflow on it.
+on:
+  schedule:
+    # 00:41 in Seoul, off the hour.
+    - cron: "41 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-on-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Backend tests on Windows (${{ matrix.part }})
+    if: github.event_name != 'schedule' || github.repository == 'hebbianai/dure'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: library 1/3, tests: --lib --bins --partition slice:1/3 }
+          - { part: library 2/3, tests: --lib --bins --partition slice:2/3 }
+          - { part: library 3/3, tests: --lib --bins --partition slice:3/3 }
+          - { part: programs, tests: --cargo-profile dev --test * }
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - name: Keep the work folder from other accounts
+        # On some machines every signed-in account may change what is on this
+        # drive, and Dure starts no program that others can change.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          # Everyone, signed-in accounts and users; then the system, administrators and this account.
+          icacls $env:GITHUB_WORKSPACE /inheritance:r /remove "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545"
+          icacls $env:GITHUB_WORKSPACE /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          $kept = 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $rules = (Get-Acl $env:GITHUB_WORKSPACE).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          $others = $rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $kept }
+          if ($others) { $others | Out-String | Write-Host; throw 'Other accounts still have rights to the work folder.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install cargo-nextest
+        shell: bash
+        env:
+          VERSION: 0.9.154
+          SHA256: f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40
+        run: |
+          archive="cargo-nextest-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$archive"
+          echo "$SHA256 *$archive" | sha256sum --check
+          tar -xzf "$archive" -C ~/.cargo/bin cargo-nextest.exe
+          rm "$archive"
+      - name: Install the pinned Claude Agent SDK
+        run: corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts
+      - name: Put Node where only this account writes
+        # Other accounts may change the runner's tool cache, and Dure starts no
+        # program from such a folder.
+        shell: bash
+        run: |
+          mkdir -p "$HOME/node"
+          cp "$(command -v node)" "$HOME/node/node.exe"
+          echo "DURE_NODE_BIN=$(cygpath -w "$HOME/node/node.exe")" >> "$GITHUB_ENV"
+      - name: Name the temporary folder in full
+        # The runner names it RUNNER~1, and some tests compare it with the name
+        # Windows resolves it to.
+        shell: bash
+        run: |
+          temporary=$(cygpath -wl "$TEMP")
+          printf '%s\n' "TEMP=$temporary" "TMP=$temporary" >> "$GITHUB_ENV"
+          echo "$temporary"
+      - name: Test the backend on Windows
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -f # `--test *` is Cargo's own pattern
+          pnpm app:windows:test $TESTS
+
+  report:
+    name: Report a failed night
+    needs: test
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.test.result != 'success' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The nightly backend tests on Windows did not pass on main
+      body: >-
+        The [backend's tests on Windows](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        did not pass on ${{ github.sha }}. Each red job names its failed tests at the end of its log.
+        No merge or release waits for them. On a Windows computer, `pnpm app:windows:test NAME` runs one test.

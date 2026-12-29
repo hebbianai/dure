@@ -62,6 +62,7 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
 /// A Codex Chat goes on in Claude's, in the same conversation of the same
 /// Agent: a new Claude conversation takes over and is handed the work.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -129,6 +130,7 @@ async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
 /// The person's message was waiting before Claude failed its first start: the
 /// next one is told once what was done, before that message, which stays.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -208,6 +210,7 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
 /// ends right after the commit has not lost it. Until then the new provider
 /// takes nothing, neither what waits nor what is sent now.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -286,6 +289,7 @@ async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it()
 /// unread. Nothing reaches it, also while the person goes back and that fails,
 /// and another try at the move adds no second handover.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -346,6 +350,7 @@ async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
 /// move, tried again, brings the handover ahead of them. So for a move whose
 /// commit was refused and for one whose first start failed.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_refused_way_back_leaves_what_waits() {
     for start_fails in [false, true] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
