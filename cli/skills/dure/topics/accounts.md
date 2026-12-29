@@ -26,7 +26,19 @@ there is that host's default login, which the child gets anyway.
 dure accounts list                 # each login: its IDs, sign-in, limits used, agents on it
 dure accounts list --running       # only agents with a confirmed live session
 dure accounts usage --hours 24     # calls and tokens per agent, for Claude and Codex
+dure accounts usage --hours 24 --compare  # include the preceding 24 hours
 ```
+
+Usage reads provider records on the selected backend. Under an agent's total,
+`itself` counts its conversation, `its forks` counts its subagents and forks,
+and `unknown` counts calls whose origin the records don't identify. A worker
+registered in Dure has its own row. Copied history counts once. Agents with
+only their own calls show just the total.
+
+`--compare` uses two adjacent windows of the same length. Check each window
+for incomplete results. In `--json`, each row's `breakdown` has exact counts
+for `itself`, `forks` and `unknown`. The `previous` window has its own rows and
+`complete` flag. Older backends return only the current totals.
 
 Running agents come first, with the latest turn's age and model when known.
 Use `--json` for the full list. If a Host or session cannot be read, the agent's

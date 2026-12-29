@@ -8,6 +8,7 @@
 // provider가 늘어도 페이지를 고칠 필요가 없다 — 새 provider는 매니페스트에만
 // 추가된다.
 
+import { providerSkipArgument } from "@/lib/agents/providerPermissions";
 import { PROVIDERS, type Provider, type ProviderSpec } from "@/types";
 
 export type ProviderCapabilityKey =
@@ -75,7 +76,7 @@ export function providerCapabilitiesFor(
 				: (spec.loginCmd ?? (spec.configEnv ? spec.cmd : undefined)),
 		),
 		capability("accountPage", spec.accountUrl),
-		capability("skipPermissions", spec.skipPermFlag),
+		capability("skipPermissions", provider && providerSkipArgument(provider)),
 		capability("workflowDelegate", spec.workflowDelegate ? spec.cmd : undefined),
 		capability("model", spec.modelFlag),
 		capability("headless", spec.headlessFlag),

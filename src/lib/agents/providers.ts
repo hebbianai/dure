@@ -1,3 +1,4 @@
+import { providerSkipArgument } from "@/lib/agents/providerPermissions";
 import {
 	ProviderCredentialUnsupportedError,
 	providerCredentialCapability,
@@ -219,7 +220,7 @@ function applyPermissionFlag(
 	base: string,
 	enabled: boolean,
 ): string {
-  const flag = (enabled ? spec(provider).skipPermFlag : undefined)
+  const flag = (enabled ? providerSkipArgument(provider) : undefined)
     ?? (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
   if (!flag) return base;
   const start = spec(provider).cmd;

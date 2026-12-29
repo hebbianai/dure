@@ -1,45 +1,3 @@
-//! Where the phone hub's identity lives once this backend hosts it:
-//! `<DURE_HOME>/phone-hub/`, and the lock that lets one process host it.
-//!
-//! # One writer
-//!
-//! Only the holder of the host lock (`<DURE_HOME>/phone-hub.lock`) reads or
-//! writes the directory, and only the holder dials the relay with its
-//! identity. The relay keeps the *last* registration per `server_id`, so two
-//! processes holding one identity would take the phones from each other
-//! without either noticing: the lock makes that impossible instead of
-//! unlikely.
-//!
-//! # Moving the app's identity here
-//!
-//! The desktop app kept the identity in its app data directory. [`adopt`]
-//! moves it here as one step, so paired phones keep their pin and their
-//! tokens:
-//!
-//! - every file is written into a staging directory first, owner-only and
-//!   durable, and the staging directory becomes `phone-hub/` with one
-//!   `rename`. A crash leaves either no home or a whole one, never half an
-//!   identity;
-//! - the app's own copies are then renamed, not deleted, to names an older
-//!   app does not load ([`MOVED_SUFFIX`]);
-//! - a home that already holds a *different* identity is kept as it is, and
-//!   both are reported ([`Adoption::Conflict`]): the person chooses, nothing
-//!   is overwritten.
-//!
-//! # Never minted, never restored from a copy
-//!
-//! Opening the home fails closed: a missing file is reported, never
-//! re-minted, since a new identity is a hub no paired phone can pin. The
-//! record ([`HostRecord`]) names the directory it was written in, so a copied
-//! or restored `DURE_HOME` does not take the relay route on its own
-//! ([`HomeIdentity::is`]).
-//!
-//! # Whose home it is
-//!
-//! A home is an app channel's, whose app is its screen, or a full Host's own
-//! hub's, which no app is the screen of (#2247). The record keeps which
-//! ([`HomeOwner`]), and a home never changes from one to the other.
-
 use crate::backend_log::event::{FileStep, OwnFile};
 use crate::backend_log::record_file_failed;
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
@@ -84,7 +42,47 @@ const IDENTITY_FILES: [&str; 4] = [CERTIFICATE_FILE, KEY, SERVER_ID, DEVICES];
 const APP_RECORD_VERSION: u16 = 1;
 const HOST_RECORD_VERSION: u16 = 2;
 
-/// The phone hub's home in one `DURE_HOME`.
+/// Where the phone hub's identity lives once this backend hosts it:
+/// `<DURE_HOME>/phone-hub/`, and the lock that lets one process host it.
+///
+/// # One writer
+///
+/// Only the holder of the host lock (`<DURE_HOME>/phone-hub.lock`) reads or
+/// writes the directory, and only the holder dials the relay with its
+/// identity. The relay keeps the *last* registration per `server_id`, so two
+/// processes holding one identity would take the phones from each other
+/// without either noticing: the lock makes that impossible instead of
+/// unlikely.
+///
+/// # Moving the app's identity here
+///
+/// The desktop app kept the identity in its app data directory. [`adopt`]
+/// moves it here as one step, so paired phones keep their pin and their
+/// tokens:
+///
+/// - every file is written into a staging directory first, owner-only and
+///   durable, and the staging directory becomes `phone-hub/` with one
+///   `rename`. A crash leaves either no home or a whole one, never half an
+///   identity;
+/// - the app's own copies are then renamed, not deleted, to names an older
+///   app does not load ([`MOVED_SUFFIX`]);
+/// - a home that already holds a *different* identity is kept as it is, and
+///   both are reported ([`Adoption::Conflict`]): the person chooses, nothing
+///   is overwritten.
+///
+/// # Never minted, never restored from a copy
+///
+/// Opening the home fails closed: a missing file is reported, never
+/// re-minted, since a new identity is a hub no paired phone can pin. The
+/// record ([`HostRecord`]) names the directory it was written in, so a copied
+/// or restored `DURE_HOME` does not take the relay route on its own
+/// ([`HomeIdentity::is`]).
+///
+/// # Whose home it is
+///
+/// A home is an app channel's, whose app is its screen, or a full Host's own
+/// hub's, which no app is the screen of (#2247). The record keeps which
+/// ([`HomeOwner`]), and a home never changes from one to the other.
 #[derive(Clone)]
 pub(crate) struct HubHome {
     dure_home: PathBuf,
@@ -712,5 +710,7 @@ fn rename_app_copies(app_data: &Path) -> Result<(), ControlPlaneError> {
 }
 
 #[cfg(test)]
-#[path = "home_tests.rs"]
-mod tests;
+/// The host lock of `dure_home`, which no other backend holds in the test.
+pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
+    HubHome::in_dure_home(dure_home).lock_host_in_test()
+}

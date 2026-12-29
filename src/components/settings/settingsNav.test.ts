@@ -141,6 +141,8 @@ describe("Settings by subject", () => {
       ["updates", "agents.update.auto.title"],
       ["updates", "settings.general.appUpdates.betaTitle"],
       ["macos", "settings.macosPerms.usb.label"],
+      ["macos", "settings.macosPerms.accessibility.v27.label"],
+      ["macos", "settings.macosPerms.accessibility.v273.label"],
       ["shortcuts", "app.quickMessage.title"],
       ...allShortcuts().map(s => ["shortcuts", s.command]),
     ]) {
