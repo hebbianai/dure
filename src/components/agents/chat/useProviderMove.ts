@@ -42,7 +42,8 @@ export function useProviderMoveLogins(
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
-	// An older backend moves Chats alone, or terminals one way, and says so.
+	// An older backend moves fewer agents, such as Chats to Codex alone, and
+	// says which.
 	const asks = target !== undefined && asksBackendForMove(target, terminal);
 	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
 	useEffect(() => {
