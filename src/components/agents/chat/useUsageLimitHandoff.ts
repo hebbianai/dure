@@ -206,7 +206,7 @@ export function useUsageLimitHandoff({
 			const heldVars = held
 				? {
 						account: held.account,
-						project: held.project ?? t("common.project"),
+						project: held.project ?? t("automations.project"),
 					}
 				: undefined;
 			const error =

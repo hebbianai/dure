@@ -541,7 +541,7 @@ export function ChatTurnFailureActions({
 			? t("agents.chat.turnFailure.heldDeleted")
 			: undefined;
 	const projectAccountsHold = held?.reason === "project_accounts";
-	const heldProject = held?.project ?? t("common.project");
+	const heldProject = held?.project ?? t("automations.project");
 	const projectAccountsNote = projectAccountsHold
 		? recovery?.continuesAtMs !== undefined
 			? t("agents.chat.recovery.heldProjectAccountsAt", {

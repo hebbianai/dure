@@ -364,7 +364,7 @@ export function automaticPauseText(
 		reason === "project_accounts"
 			? t("automations.autoPause.projectAccounts", {
 					account: context?.account ?? t("common.default"),
-					project: context?.project ?? t("common.project"),
+					project: context?.project ?? t("automations.project"),
 				})
 			: last
 				? t(`automations.autoPause.${last}`)

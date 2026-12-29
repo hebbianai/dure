@@ -140,7 +140,7 @@ describe("ProjectAccountsSection", () => {
 		expect(
 			screen.getByText(
 				t("settings.projectAccounts.outsideAgentsOne", {
-					agents: "Reviewer (Personal)",
+					agents: "Reviewer (other)",
 				}),
 			),
 		).toBeTruthy();

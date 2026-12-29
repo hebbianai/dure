@@ -159,12 +159,9 @@ export async function prepareAgentProjectMove(
 			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 		) {
 			preDispatch();
-			const plan = await client.preview(
-				agentId,
-				projectId,
-				authority,
-				projectAccountsOverride,
-			);
+			const plan = await (projectAccountsOverride
+				? client.preview(agentId, projectId, authority, projectAccountsOverride)
+				: client.preview(agentId, projectId, authority));
 			if (
 				plan.source.revision !== sourceRevision ||
 				(conversation != null && plan.providerConversationRef !== conversation)
@@ -215,7 +212,9 @@ export async function prepareAgentProjectMove(
 			}
 			attempted = true;
 			try {
-				await client.apply(plan, mutationAuthority, projectAccountsOverride);
+				await (projectAccountsOverride
+					? client.apply(plan, mutationAuthority, projectAccountsOverride)
+					: client.apply(plan, mutationAuthority));
 			} catch (error) {
 				// What became of the move, by the classifier `dure runs move`
 				// reads it with: done, or refused with the runtime still as it
