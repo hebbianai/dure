@@ -706,6 +706,7 @@ mod tests {
                 startup_gate: None,
                 input_reason: None,
                 fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
             }),
             provider_conversation_identity: None,
             process_load: None,
@@ -956,6 +957,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
         let observer = delivery(SnapshotProjection::new(false, false));

@@ -1043,6 +1043,8 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 error: None,
             }),
             paid_usage: true,
+            reset_group_windows: Vec::new(),
+            stale_unknown_groups: Vec::new(),
         }),
         organization: Some(ProviderOrganizationV1 {
             id: "org-work".into(),
@@ -1575,8 +1577,14 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
                     },
                 ],
                 // The Gemini weekly window reset since; its group is still
-                // one the reading names.
+                // one the reading names, and the expired bucket stays internal
+                // in `reset_group_windows` (omitted from the serialized wire).
                 quota_groups: vec!["Claude and GPT models".into(), "Gemini Models".into()],
+                reset_group_windows: vec![GroupUsageWindowV1 {
+                    group: "Gemini Models".into(),
+                    window: "weekly".into(),
+                    usage: window(55.0, Some(NOW_S - 10), captured),
+                }],
                 last_check: Some(UsageCheckV1 {
                     checked_at_ms: captured * 1000,
                     error: None,
@@ -1588,6 +1596,8 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
     );
     // The Gemini weekly quota reset since the reading, so it is left out.
     let served = serde_json::to_value(&observe_at(Some(&profile), &["acc-work"]).usage).unwrap();
+    assert!(served.get("resetGroupWindows").is_none());
+    assert!(served.get("staleUnknownGroups").is_none());
     assert_eq!(
         served["groupWindows"][0],
         json!({"group": "Gemini Models", "window": "5h", "usedPercent": 30.0,
