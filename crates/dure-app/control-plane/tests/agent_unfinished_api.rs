@@ -11,23 +11,29 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentGoalPutRequestV1, AgentGoalStatusV1,
-    AgentGoalStore as _, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
-    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderConversationPlanV1,
-    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1,
-    AgentRecordV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1,
-    AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore as _,
-    AgentRuntimeReplacementV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore as _, AgentTimelineEpochV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_SPAWN_SCHEMA_VERSION_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentExecutionProfileV1,
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore as _, AgentGoalWriter, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentInteractionSessionIdV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
+    AgentProviderConversationPlanV1, AgentProviderEventCommitV1, AgentProviderEventIdentityV1,
+    AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
+    AgentRuntimeCloseStore as _, AgentRuntimeReplacementV1, AgentRuntimeSelectionV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionAdvanceRequestV1,
+    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnAuthorityV1, AgentSpawnJournalEventBodyV1,
+    AgentSpawnJournalEventV1, AgentSpawnJournalStore as _, AgentSpawnLaunchPlanV1,
+    AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1, AgentSpawnPreviewRequestV1,
+    AgentSpawnRuntimePlanV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
+    AgentSpawnStageInputsV1, AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1,
+    AgentTimelineEpochV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
     AgentTimelineLifecycleStateV1 as Lc, AgentTimelineMessageRoleV1 as Role,
-    AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1, DomainStore as _,
-    OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
-    PullRequestEventKindV1, PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
-    WorkspaceIdV1, WorkspaceRecordV1,
+    AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1, CapabilityIdV1,
+    DomainStore as _, OperationEventIdV1, OperationIdV1, ProjectIdV1, ProjectRecordV1,
+    ProviderIdV1, ProviderPermissionModeV1, PullRequestEventKindV1, PullRequestEventSubjectV1,
+    PullRequestEventV1, PullRequestRefV1, RuntimeKindIdV1, WorkflowSessionGenerationV1,
+    WorkspaceIdV1, WorkspaceRecordV1, create_agent_spawn_plan_v1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_backend_client::local_stream::{LocalStream, connect_to_own};
@@ -790,14 +796,149 @@ async fn explicit_stop_reports_only_with_dirty_worktree_and_excludes_pr_merged()
         .store
         .upsert_workspace(&WorkspaceRecordV1 {
             workspace_id: workspace_id.clone(),
-            project_id,
+            project_id: project_id.clone(),
             root_path: worktree.to_string_lossy().into_owned(),
-            base_commit_sha: Some(base_sha),
+            base_commit_sha: Some(base_sha.clone()),
             created_at_ms: now,
             updated_at_ms: now,
         })
         .await
         .unwrap();
+    let branch = "agent/unfinished-dirty";
+    let spawn_op = OperationIdV1::new("run-stop-wt").unwrap();
+    let plan = create_agent_spawn_plan_v1(AgentSpawnPlanDraftV1 {
+        schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
+        operation_id: spawn_op.clone(),
+        authority: AgentSpawnAuthorityV1 {
+            backend_id: server.endpoint.backend_id.clone(),
+            backend_generation: server.endpoint.generation.clone(),
+            project_id: project_id.clone(),
+            root_id: "root_0123456789abcdef0123456789abcdef".into(),
+            repository_id: "repo_fedcba9876543210fedcba9876543210".into(),
+        },
+        request: AgentSpawnPreviewRequestV1 {
+            schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
+            idempotency_key: "api-stop-wt-spawn".into(),
+            project_id,
+            provider_id: provider_id.clone(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            agent_name: "Stopped".into(),
+            worktree: AgentSpawnWorktreePolicyV1::Dedicated {
+                base_commit_sha: base_sha,
+                branch: branch.into(),
+                branch_mode: Default::default(),
+                checkout_path: None,
+            },
+            provider_conversation_ref: AgentProviderConversationPlanV1::fresh(),
+            permission_mode: AgentSpawnPermissionModeV1::Default,
+            prompt_digest: None,
+            setup_command: None,
+            model: None,
+            effort: None,
+            interaction_preference: None,
+            parent: None,
+            parent_agent: None,
+            parent_client: None,
+            send_delivery: None,
+            agent_name_supplied: false,
+        },
+        agent_id: agent_id.clone(),
+        workspace_id: workspace_id.clone(),
+        launch: AgentSpawnLaunchPlanV1::NativeCli {
+            session_id: "sess-stop-wt".into(),
+            runtime: AgentSpawnRuntimePlanV1 {
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                required_capabilities: vec![CapabilityIdV1::new("session.create").unwrap()],
+            },
+        },
+        provider_launch_defaults: None,
+    })
+    .unwrap();
+    let lease = AgentSpawnWorkspaceLeaseV1::for_dedicated(&workspace_id, branch).unwrap();
+    for (seq, body) in [
+        (
+            1,
+            AgentSpawnJournalEventBodyV1::Planned {
+                plan: Box::new(plan.clone()),
+            },
+        ),
+        (
+            2,
+            AgentSpawnJournalEventBodyV1::StagePrepared {
+                attempt: 1,
+                inputs: AgentSpawnStageInputsV1::Worktree {
+                    workspace_id: plan.workspace_id.clone(),
+                    project_root_id: plan.authority.root_id.clone(),
+                    repository_id: plan.authority.repository_id.clone(),
+                    policy: plan.request.worktree.clone(),
+                },
+            },
+        ),
+        (
+            3,
+            AgentSpawnJournalEventBodyV1::StageCommitted {
+                attempt: 1,
+                evidence: AgentSpawnStageEvidenceV1::Worktree {
+                    workspace_id: plan.workspace_id.clone(),
+                    disposition: AgentSpawnStageDispositionV1::CreatedDureOwned,
+                    lease: Some(lease),
+                },
+            },
+        ),
+        (
+            4,
+            AgentSpawnJournalEventBodyV1::StagePrepared {
+                attempt: 1,
+                inputs: AgentSpawnStageInputsV1::RuntimeLaunch {
+                    agent_id: plan.agent_id.clone(),
+                    workspace_id: plan.workspace_id.clone(),
+                    session_id: "sess-stop-wt".into(),
+                    runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                    provider_id: plan.request.provider_id.clone(),
+                    provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
+                    permission_mode: plan.request.permission_mode.clone(),
+                    setup_command: None,
+                    model: None,
+                    effort: None,
+                },
+            },
+        ),
+        (
+            5,
+            AgentSpawnJournalEventBodyV1::StageCommitted {
+                attempt: 1,
+                evidence: AgentSpawnStageEvidenceV1::RuntimeLaunch {
+                    launch_idempotency_key: Some("spawn-runtime:run-stop-wt".into()),
+                    session: WorkflowSessionGenerationV1 {
+                        session_id: "sess-stop-wt".into(),
+                        workspace_id: plan.workspace_id.as_str().into(),
+                        provider_id: plan.request.provider_id.clone(),
+                        runner_principal: "runner".into(),
+                        runner_instance: "inst".into(),
+                        channel_epoch: "1".into(),
+                        host_instance_id: "host".into(),
+                        terminal_epoch: "ep-stop-wt".into(),
+                    },
+                    initial_prompt_accepted: false,
+                    startup_gate: None,
+                },
+            },
+        ),
+        (6, AgentSpawnJournalEventBodyV1::Succeeded),
+    ] {
+        server
+            .store
+            .append_agent_spawn_event(&AgentSpawnJournalEventV1 {
+                event_id: OperationEventIdV1::new(format!("ev-stop-wt-{seq}")).unwrap(),
+                operation_id: spawn_op.clone(),
+                sequence: seq,
+                plan_token: plan.plan_token.clone(),
+                body,
+                recorded_at_ms: now + i64::from(seq),
+            })
+            .await
+            .unwrap();
+    }
     server
         .store
         .upsert_agent(&AgentRecordV1 {
