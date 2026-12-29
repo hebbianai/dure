@@ -97,3 +97,130 @@ pub(crate) async fn exchange_over_test_connection(
     handled.await.unwrap().unwrap();
     response
 }
+
+pub(crate) fn receipt(value: &Value) -> DelegateOnceReceiptV1 {
+    serde_json::from_value(value["receipt"].clone()).unwrap()
+}
+
+pub(crate) fn orchestration_backend_request(
+    state: &ServiceState,
+    request_id: &str,
+    method: &str,
+    body: Value,
+) -> BackendRequest {
+    BackendRequest {
+        schema_version: 1,
+        api_version: BACKEND_PROTOCOL_API.into(),
+        kind: BACKEND_REQUEST_KIND.into(),
+        request_id: request_id.into(),
+        operation: "orchestration.invoke".into(),
+        expected: ExpectedBackend {
+            scope_id: None,
+            backend_id: BACKEND_ID.into(),
+            generation: state.descriptor.generation.clone(),
+            protocol: ExpectedProtocol {
+                minimum: ProtocolVersion { major: 1, minor: 0 },
+                maximum: ProtocolVersion { major: 1, minor: 0 },
+            },
+            required_capabilities: vec!["orchestration.invoke".into()],
+        },
+        body: json!({
+            "apiVersion": "dure.orchestration/v1",
+            "method": method,
+            "body": body,
+        }),
+        connection: None,
+        input_origin: None,
+    }
+}
+
+pub(crate) async fn invoke_orchestration(
+    state: &ServiceState,
+    request_id: &str,
+    method: &str,
+    body: Value,
+) -> Value {
+    dispatch(
+        state,
+        &orchestration_backend_request(state, request_id, method, body),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("orchestration method {method} failed: {error:?}"))
+}
+
+pub(crate) async fn bind_fixture_worker_context(
+    state: &ServiceState,
+    active: &DelegateOnceReceiptV1,
+) -> Value {
+    let target = json!({
+        "authority": { "workspaceId": "workspace-1" },
+        "runId": active.run_id,
+        "taskId": active.task_id,
+        "dispatchId": active.dispatch_id,
+        "generation": active.generation,
+    });
+    invoke_orchestration(
+        state,
+        "orchestration-context-worker",
+        "dispatch.context",
+        json!({
+            "schemaVersion": 1,
+            "target": target,
+            "session": active.session,
+            "integrationReceipt": {
+                "installRootRef": "install-root-fixture",
+                "version": "fixture-v1",
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "channel": "test",
+                "capabilities": [
+                    "event_cursor_v1",
+                    "idempotent_delivery_receipt_v1",
+                    "interaction_message_v1",
+                    "interaction_decision_v1",
+                    "mcp_stdio_v1"
+                ]
+            },
+            "idempotencyKey": "bind-worker-context-1",
+            "resolvedAtMs": 1_100
+        }),
+    )
+    .await
+}
+
+pub(crate) fn existing_session_run_body() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "workflowKindRef": "workflow.existing-session-reporting",
+        "task": {
+            "summary": "Report the current managed session",
+            "instructions": "Publish durable Markdown updates and decisions through the orchestration service."
+        },
+        "session": {
+            "sessionId": "coordinator-session",
+            "workspaceId": "coordinator-workspace",
+            "providerId": "codex",
+            "runnerPrincipal": "coordinator-runner",
+            "runnerInstance": "coordinator-instance",
+            "channelEpoch": "1",
+            "hostInstanceId": "coordinator-host",
+            "terminalEpoch": "coordinator-terminal"
+        },
+        "integrationReceipt": {
+            "installRootRef": "install-codex-fixture",
+            "version": "fixture-v1",
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "channel": "test",
+            "capabilities": [
+                "event_cursor_v1",
+                "idempotent_delivery_receipt_v1",
+                "interaction_message_v1",
+                "interaction_decision_v1",
+                "mcp_stdio_v1"
+            ]
+        },
+        "runtimeRef": "runtime.hmux",
+        "targetReference": "orchestration.current-session",
+        "idempotencyKey": "run-create-existing-session-1",
+        "createdAtMs": 1_050
+    })
+}

@@ -1,7 +1,7 @@
 use super::phone_hub_chat_tests::hosted;
-use super::runtime_native_rehost_tests::ready_hmux_session_json;
 use super::*;
 use crate::phone_hub::test_support::Phone;
+use crate::service_fixture::rehost::ready_hmux_session_json;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
