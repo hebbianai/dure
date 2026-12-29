@@ -66,7 +66,7 @@ impl Log {
         // SessionMeta at the head owns the thread and fork identity.
         read_lines(path, 0, size, MAX_LINE, &mut None, |line| {
             if let Some(line) = line.filter(|l| l.contains("session_meta")) {
-                self.read("codex", line, from, &mut Default::default());
+                self.read("codex", line, from, &mut Default::default(), usize::MAX);
             }
             false
         })?;
@@ -133,7 +133,7 @@ impl Log {
                 if let Ok(line) = std::str::from_utf8(bytes)
                     && line.contains("token_count")
                 {
-                    self.read("codex", line, from, &mut Default::default());
+                    self.read("codex", line, from, &mut Default::default(), usize::MAX);
                     if self.baseline.is_some() {
                         self.before = 0;
                         return Ok(());

@@ -5,11 +5,13 @@ use super::{
     FileStamp, RecentFiles, Resume, ResumePlan, claude_record, codex_conversation_id, codex_tokens,
     read_lines, resume_at, scan_plan,
 };
+use dure_app::AgentSpawnModelSelectionV1;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     ops::ControlFlow::{self, Break, Continue},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -55,6 +57,8 @@ pub enum Origin {
 
 pub struct Call {
     pub origin: Origin,
+    /// Model observed in this message or turn. Never inferred from today's agent settings.
+    pub model: Option<Arc<str>>,
     pub provider: &'static str,
     pub conversation: String,
     pub account: Option<String>,
@@ -93,6 +97,7 @@ struct Log {
     has_writer: bool,
     account: Option<String>,
     origin: Origin,
+    turn_model: Option<Arc<str>>,
     spawn_parent: Option<String>,
     parent: Option<String>,
     fork_at: Option<i64>,
@@ -110,6 +115,7 @@ struct Log {
 type Counts = (u64, u64, u64);
 struct Event {
     at: i64,
+    model: Option<Arc<str>>,
     counts: Counts,
     last: Option<Box<Counts>>,
     message: Option<Box<str>>,
@@ -117,6 +123,11 @@ struct Event {
     writes: u64,
     cumulative: bool,
     origin: Origin,
+}
+
+fn observed_model(value: &Value) -> Option<Arc<str>> {
+    let model = AgentSpawnModelSelectionV1::parse(value.as_str()?).ok()?;
+    Some(Arc::from(model.as_str()))
 }
 
 fn id(value: Option<&str>) -> Option<String> {
@@ -219,17 +230,49 @@ impl Log {
         self.events.push(event);
     }
 
-    fn read(&mut self, provider: &str, line: &str, from: i64, messages: &mut MessageIndex) {
+    fn read(
+        &mut self,
+        provider: &str,
+        line: &str,
+        from: i64,
+        messages: &mut MessageIndex,
+        cap: usize,
+    ) {
         let claude = provider == "claude";
         if !line.contains(if claude { "\"usage\"" } else { "token_count" })
-            && (claude || !line.contains("session_meta"))
+            && (claude
+                || ![
+                    "session_meta",
+                    "turn_context",
+                    "task_started",
+                    "task_complete",
+                    "turn_aborted",
+                ]
+                .iter()
+                .any(|marker| line.contains(marker)))
         {
             return;
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             self.broken = true;
+            self.turn_model = None;
             return;
         };
+        if !claude {
+            if v["type"] == "turn_context" {
+                self.turn_model = observed_model(&v["payload"]["model"]);
+                return;
+            }
+            if v["type"] == "event_msg"
+                && matches!(
+                    v["payload"]["type"].as_str(),
+                    Some("task_started" | "task_complete" | "turn_aborted")
+                )
+            {
+                self.turn_model = None;
+                return;
+            }
+        }
         let timestamp = v["timestamp"]
             .as_str()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -291,8 +334,9 @@ impl Log {
             if (r.input, r.output, r.cache_read, r.cache_write) == (0, 0, 0, 0) {
                 return;
             }
-            let event = Event {
+            let mut event = Event {
                 at,
+                model: observed_model(&v["message"]["model"]),
                 counts: (r.input, r.output, r.cache_read),
                 last: None,
                 message: id(r.id.as_deref().or_else(|| v["uuid"].as_str()))
@@ -316,6 +360,18 @@ impl Log {
                 let index = *messages.entry(key).or_insert(self.events.len());
                 if let Some(old) = self.events.get_mut(index) {
                     if prefer_claude(&event, old).unwrap_or(event.at >= old.at) {
+                        // A streamed update can omit the model. The key is
+                        // the same message and session, never another call.
+                        self.retained -= old.retained_bytes();
+                        if event.model.is_none() {
+                            event.model = old.model.take();
+                        }
+                        // The counts replace an existing slot. If there is
+                        // no space for new metadata keep those counts intact.
+                        if self.retained + event.retained_bytes() > cap {
+                            event.model = None;
+                        }
+                        self.retained += event.retained_bytes();
                         *old = event;
                     }
                     return;
@@ -332,7 +388,7 @@ impl Log {
                 .as_object()
                 .map(|_| codex_tokens(&info["total_token_usage"]));
             if let Some(counts) = total.or(last) {
-                let event = Event::codex(at, counts, last, total.is_some());
+                let mut event = Event::codex(at, counts, last, total.is_some());
                 if at < from {
                     if event.cumulative && self.baseline.is_none_or(|(t, _)| at >= t) {
                         self.baseline = Some((at, counts));
@@ -345,6 +401,11 @@ impl Log {
                         None => self.baseline.map(|(_, counts)| counts),
                     };
                     if !event.cumulative || before != Some(counts) {
+                        event.model = match info.get("model").or_else(|| v["payload"].get("model"))
+                        {
+                            Some(value) => observed_model(value),
+                            None => self.turn_model.clone(),
+                        };
                         self.push(event);
                     }
                 }
@@ -361,6 +422,7 @@ impl Event {
             last: last.map(Box::new),
             message: None,
             session: None,
+            model: None,
             writes: 0,
             cumulative,
             origin: Origin::Unknown,
@@ -371,6 +433,10 @@ impl Event {
     fn retained_bytes(&self) -> usize {
         let allocation = |n: usize| n.next_multiple_of(16);
         size_of::<Self>()
+            + self
+                .model
+                .as_ref()
+                .map_or(0, |s| allocation(s.len() + 2 * size_of::<usize>()))
             + self.message.as_ref().map_or(0, |s| allocation(s.len()))
             + self.session.as_ref().map_or(0, |s| allocation(s.len()))
             + self
@@ -627,8 +693,9 @@ impl CallCache {
                     }
                     let before = log.events.len();
                     if let Some(line) = line {
-                        log.read(name, line, from, &mut messages);
+                        log.read(name, line, from, &mut messages, cap - retained);
                     } else {
+                        log.turn_model = None;
                         log.broken = true;
                     }
                     if retained + log.retained > cap {
@@ -1021,6 +1088,7 @@ impl Scan {
             self.calls.push(Call {
                 provider,
                 conversation: conversation.to_owned(),
+                model: e.model.clone(),
                 origin,
                 account: log.account.clone(),
                 at: e.at,
@@ -1215,7 +1283,7 @@ mod tests {
     #[test]
     fn a_shared_session_id_is_not_a_registered_writer() {
         let mut log = Log::default();
-        log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new());
+        log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new(), MAX_RETAINED_BYTES);
         assert_eq!(
             log.codex_owner(&|id| id == "root", &mut Ancestry::default()),
             ("root", Origin::Fork)

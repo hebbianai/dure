@@ -659,6 +659,7 @@ mod tests {
         );
         let call = |session: &str, account: &str| Call {
             origin: Origin::Unknown,
+            model: None,
             provider: "claude",
             conversation: session.into(),
             account: Some(account.into()),
