@@ -27,7 +27,8 @@ export interface DictationProvider {
 	/** Selects or starts downloading the offered model for future recordings. */
 	chooseFasterModel?(turn: number, model: FasterModelWire): Promise<void>;
 	/** Opens the microphone, for a recording the others name by the same
-	 * number. A cancel ends it also while this has not resolved. */
+	 * number. Rejects with model_missing before opening if the model is
+	 * absent or still downloading. A cancel can end an opening turn. */
 	start(turn: number): Promise<void>;
 	cancel(turn: number): Promise<void>;
 	finish(turn: number): Promise<DictationTranscriptWire>;
