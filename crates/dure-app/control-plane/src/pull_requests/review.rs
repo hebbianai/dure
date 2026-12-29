@@ -68,12 +68,22 @@ pub(crate) async fn dispatch(
         .unwrap_or_else(|message| json!({"schemaVersion":1,"state":"refused","message":message})))
 }
 
+fn waiting_question(q: &Review, reader: &str) -> Value {
+    let d = &q.details;
+    let mut item = json!({"id":q.id.to_string(),"authorId":d.author,"readerId":q.reader,
+        "number":d.number,"url":d.url,"head":q.head,"reader":reader,"askedMs":d.asked});
+    if let Some(files) = &d.files {
+        item["files"] = json!(files);
+    }
+    item
+}
+
 async fn waiting(state: &ServiceState) -> Result<Value, String> {
     let before = crate::now_ms().map_err(failed)? - 3_600_000;
     let mut questions = Vec::new();
     let store = &state.store;
     for q in store.waiting_reviews(before).await.map_err(failed)? {
-        let d = q.details;
+        let d = &q.details;
         if !store
             .review_agent_present(&d.author)
             .await
@@ -86,12 +96,7 @@ async fn waiting(state: &ServiceState) -> Result<Value, String> {
             .await
             .map_err(failed)?
             .unwrap_or_else(|| q.reader.to_string());
-        let mut item = json!({"id":q.id.to_string(),"authorId":d.author,"readerId":q.reader,
-            "number":d.number,"url":d.url,"head":q.head,"reader":reader,"askedMs":d.asked});
-        if let Some(files) = d.files {
-            item["files"] = json!(files);
-        }
-        questions.push(item);
+        questions.push(waiting_question(&q, &reader));
     }
     Ok(json!({"schemaVersion":1,"questions":questions,
         "canAnswer":agent_process::can_prove_desktop(state)}))
@@ -613,7 +618,7 @@ pub(crate) async fn decide(
     event: &PullRequestEventV1,
     reader: &AgentIdV1,
     rev: &HeadRevision,
-    observation: Observation,
+    mut observation: Observation,
     answer: Option<Reply<'_>>,
 ) -> Result<Value, String> {
     let store = &state.store;
@@ -622,14 +627,30 @@ pub(crate) async fn decide(
     let head = &rev.head_ref_oid;
     let mut reissue = None;
     let mut retried = false;
-    let q = if let Some(Reply {
-        old,
-        choice,
-        reason,
-        person_head,
-    }) = answer
-    {
-        let person = person_head.is_some();
+    let stale = |current: Option<&Review>, person: bool| {
+        if let Some(q) = current
+            && q.reader == *reader
+            && q.by_person == person
+            && q.details.base == rev.base_ref_name
+            && q.details.proof.is_some()
+        {
+            return format!(
+                "Your yes carried over to {}. To change it, answer question {}.",
+                &head[..7],
+                q.id
+            );
+        }
+        format!(
+            "PR #{} now waits for {name}'s yes on {} against {}.",
+            event.pull_request.number,
+            &head[..7],
+            rev.base_ref_name
+        )
+    };
+    let mut moved_since = None;
+    if let Some(reply) = &answer {
+        let old = reply.old;
+        let person = reply.person_head.is_some();
         if old.by_person && !person {
             return Err(format!(
                 "The person already answered for PR #{} at {}.",
@@ -637,36 +658,41 @@ pub(crate) async fn decide(
                 &old.head[..7]
             ));
         }
-        if person && old.opening == event.event_id && &old.head != head && old.state == "waiting" {
-            store
-                .retire_review(&old.opening, head, Some(old.revision))
-                .await
-                .map_err(failed)?;
-        }
-        if person_head.is_some_and(|shown| shown != head)
-            || old.opening != event.event_id
-            || &old.head != head
-            || old.details.base != rev.base_ref_name
+        if old.opening != event.event_id || reply.person_head.is_some_and(|shown| shown != old.head)
         {
-            if let Some(q) = &observation.current
-                && q.reader == *reader
-                && q.by_person == person
-                && q.details.base == rev.base_ref_name
-                && q.details.proof.is_some()
-            {
-                return Err(format!(
-                    "Your yes carried over to {}. To change it, answer question {}.",
-                    &head[..7],
-                    q.id
-                ));
-            }
-            return Err(format!(
-                "PR #{} now waits for {name}'s yes on {} against {}.",
-                event.pull_request.number,
-                &head[..7],
-                rev.base_ref_name
-            ));
+            return Err(stale(observation.current.as_ref(), person));
         }
+        if &old.head != head || old.details.base != rev.base_ref_name {
+            // Only a card for the still-open question can follow the PR.
+            // The answer itself never follows it.
+            if !person
+                || old.revision != observation.version
+                || old.state != "waiting"
+                || !store.review_still_waiting(old).await.map_err(failed)?
+            {
+                return Err(stale(observation.current.as_ref(), person));
+            }
+            observation.files = owned_files(state, observation.checkout.as_deref(), rev).await;
+            if observation.files.as_ref().is_some_and(Vec::is_empty) {
+                store
+                    .retire_review(&old.opening, head, Some(old.revision))
+                    .await
+                    .map_err(failed)?;
+                return Err(stale(observation.current.as_ref(), person));
+            }
+            observation.project = old.details.project.clone();
+            observation.backend = old.details.backend.clone();
+            moved_since = Some(old.details.asked);
+        }
+    }
+    let q = if let Some(Reply {
+        old,
+        choice,
+        reason,
+        person_head,
+    }) = answer.filter(|_| moved_since.is_none())
+    {
+        let person = person_head.is_some();
         if let Some(current) = &observation.current
             && current.id == old.id
             && current.by_person == person
@@ -691,7 +717,7 @@ pub(crate) async fn decide(
             reader.clone(),
             head.clone(),
             rev.base_ref_name.clone(),
-            now,
+            moved_since.unwrap_or(now),
         );
         q.details.files = observation.files;
         q.details.backend = observation.backend;
@@ -751,6 +777,15 @@ pub(crate) async fn decide(
         .map_err(failed)?
         .ok_or("The review changed while Dure checked GitHub. Try again.")?;
     state.pull_requests.review_changed.notify_one();
+    if let Some(asked) = moved_since {
+        if saved.state != "waiting" || saved.details.asked != asked {
+            return Err(stale(Some(&saved), true));
+        }
+        return Ok(
+            json!({"schemaVersion":1,"state":"moved","base":rev.base_ref_name,
+            "question":waiting_question(&saved, &name)}),
+        );
+    }
     Ok(result(&saved, &name, retried))
 }
 

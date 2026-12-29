@@ -250,6 +250,13 @@ impl SqliteDomainStore {
         rows.iter().map(Review::read).collect()
     }
 
+    pub async fn review_still_waiting(&self, question: &Review) -> Result<bool, Error> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pull_request_questions q
+            JOIN pull_request_review_messages m ON m.id=q.revision
+            WHERE q.request_id=? AND q.revision=? AND q.state='waiting' AND (m.delivery<>'cancelled' OR m.reason='reader_ended'))")
+            .bind(question.id).bind(question.revision).fetch_one(&self.pool).await.map_err(failed)
+    }
+
     /// The latest answer or outstanding question per URL, across all listed Runs.
     /// An explanation has no revision. Cancelling delivery of a question retires
     /// it, while an answer stands even before the author has heard it.
@@ -303,8 +310,8 @@ impl SqliteDomainStore {
 
     /// A new head frees the reader even if the new head isn't ready, or
     /// changes only unowned files and will never need a question.
-    /// A stale answer can retire only the question it checked, never one
-    /// that arrived while the forge was answering.
+    /// A stale answer retires only the revision it checked, even when
+    /// the base changed but the head stayed the same.
     pub async fn retire_review(
         &self,
         opening: &str,
@@ -312,8 +319,8 @@ impl SqliteDomainStore {
         revision: Option<i64>,
     ) -> Result<(), Error> {
         sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled',reason=CASE WHEN state<>'waiting' THEN reason END
-            WHERE state IN ('waiting','notice','blocked') AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=? AND head<>?
-            AND state='waiting' AND (?3 IS NULL OR revision=?3))
+            WHERE state IN ('waiting','notice','blocked') AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=?
+            AND state='waiting' AND ((?3 IS NULL AND head<>?2) OR revision=?3))
             AND (delivery<>'cancelled' OR reason='reader_ended')")
             .bind(opening).bind(head).bind(revision).execute(&self.pool).await.map_err(failed)?;
         Ok(())

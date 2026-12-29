@@ -336,6 +336,8 @@ export const work: Record<string, string> = {
 	"work.review.noAnswer": "{reader} から {time} 以降、返答がありません。",
 	"work.review.changes": "{author} の {pr} で変更されたファイル:",
 	"work.review.unreadFiles": "{author} の {pr} では、{reader} が読むべきファイルが変更されています。",
+	"work.review.moved": "{pr} は現在、{base} を基準としたコミット {head} について、{reader} の承認を待っています。",
+	"work.review.signedApp": "{reader} の代わりに回答できるのは、署名済みの macOS アプリだけです。",
 	"work.review.merge": "{head} でマージしてもよいですか？",
 	"work.review.notYet": "まだです",
 	"work.review.write": "{reader} にメッセージを送る",

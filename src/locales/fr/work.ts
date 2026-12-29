@@ -336,6 +336,8 @@ export const work: Record<string, string> = {
 	"work.review.noAnswer": "{reader} n’a pas répondu depuis {time}.",
 	"work.review.changes": "La {pr} de {author} modifie ces fichiers :",
 	"work.review.unreadFiles": "La {pr} de {author} modifie des fichiers que {reader} doit lire.",
+	"work.review.moved": "La {pr} attend désormais que {reader} approuve le commit {head} par rapport à la branche {base}.",
+	"work.review.signedApp": "Vous ne pouvez répondre à la place de {reader} que dans l’application macOS signée.",
 	"work.review.merge": "Peut-on fusionner cette version ({head}) ?",
 	"work.review.notYet": "Pas encore",
 	"work.review.write": "Écrivez à {reader}",

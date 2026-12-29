@@ -77,6 +77,7 @@ it("names the date without a weekday and leaves every long path whole and select
 it("offers the conversation and reader setting without answer controls when it cannot answer", () => {
 	show({ canAnswer: false, files: undefined });
 	expect(document.body.textContent).toContain("Orbit's PR #42 changes files Finch should read.");
+	expect(screen.getByText("Answering in Finch's place works only in the signed macOS app.").classList.contains("text-muted-foreground")).toBe(true);
 	expect(document.body.textContent).toContain("Write to Finch, or choose another reader in Settings.");
 	expect(screen.queryByText(/7ac412e|Not yet|Yes/)).toBeNull();
 	const write = screen.getByRole("link", { name: "Write to Finch" });
@@ -104,7 +105,7 @@ it("leaves only the project link when the local reader is gone, even with a serv
 });
 
 it("goes back, requires a reason within the byte limit, and keeps it verbatim on refusal until the next list", async () => {
-	const message = "PR #42 now waits for Finch's yes on 6ae32d9 against main.";
+	const message = "The review changed while Dure checked GitHub. Try again.";
 	const reason = "  Keep {reader} $&\n이유  ";
 	const resolve = pendingAnswer();
 	show({ files: undefined });
@@ -134,4 +135,57 @@ it("goes back, requires a reason within the byte limit, and keeps it verbatim on
 	expect(screen.queryByRole("alert")).toBeNull();
 	expect(screen.queryByRole("textbox")).toBeNull();
 	expect(screen.queryByText(/7ac412e/)).toBeNull();
+});
+
+it("keeps the focused draft through a move and requires a fresh press on the new commit", async () => {
+	const reason = "  Keep the payments.\n이유  ";
+	const { authority, canAnswer, ...listed } = review;
+	const next = { ...listed, id: "17", head: "6ae32d9".padEnd(40, "a"), files: ["db/archive.sql"] };
+	const resolve = pendingAnswer();
+	show();
+	await press("Not yet");
+	const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+	fireEvent.change(field, { target: { value: reason } });
+	button("Send").focus();
+	await press("Send");
+	await act(async () => resolve({ result: { schemaVersion: 1, state: "moved", base: "main", question: next } }));
+	const status = screen.getByRole("status");
+	expect(status.textContent).toBe("PR #42 now waits for Finch's yes on 6ae32d9 against main.");
+	expect(status.classList.contains("text-status-warn")).toBe(true);
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(screen.getByText("Can it be merged at 6ae32d9?")).toBeTruthy();
+	expect(document.querySelector("li code")?.textContent).toBe("db/archive.sql");
+	expect(document.activeElement).toBe(field);
+	expect(field.value).toBe(reason);
+	fireEvent.click(button("Send"));
+	expect(mocks.request).toHaveBeenCalledTimes(1);
+	const finish = pendingAnswer();
+	await press("Send");
+	expect(screen.queryByRole("status")).toBeNull();
+	expect(mocks.request).toHaveBeenLastCalledWith("agent_runtime.pr_review.person_answer.v1",
+		{ schemaVersion: 1, id: next.id, head: next.head, answer: "not-yet", reason }, { kind: "exact", authority });
+	await act(async () => finish({ result: { schemaVersion: 1, state: "not-yet" } }));
+	expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("restores keyboard focus after a base change and clears the status on Back", async () => {
+	const resolve = pendingAnswer();
+	show();
+	const yes = button("Yes");
+	yes.focus();
+	await press("Yes");
+	// jsdom keeps focus on disabled buttons. Chromium returns it to the body.
+	document.body.tabIndex = -1;
+	document.body.focus();
+	document.body.removeAttribute("tabindex");
+	expect(document.activeElement).toBe(document.body);
+	await act(async () => resolve({ result: {
+		schemaVersion: 1, state: "moved", base: "release", question: { ...review, id: "18" },
+	} }));
+	expect(screen.getByRole("status").textContent).toContain("7ac412e against release.");
+	expect(document.activeElement).toBe(yes);
+	expect(yes.getAttribute("aria-disabled")).toBe("true");
+	fireEvent.click(button("Not yet"));
+	fireEvent.click(button("Back"));
+	expect(screen.queryByRole("status")).toBeNull();
 });

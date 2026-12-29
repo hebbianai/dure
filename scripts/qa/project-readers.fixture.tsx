@@ -65,6 +65,13 @@ const answer = (result: object) => ({
 	result: { schemaVersion: 1, ...result },
 });
 const choices = new Map([["payments", "finch"], ["accounts", "lark"], ["warehouse", "finch"]]);
+const question = {
+	id: "12", authorId: lead.id, readerId: "finch", reader: "Finch",
+	number: 42, url: reviews[0].url, head: reviews[0].review.head, askedMs: new Date().setHours(14, 5, 0, 0),
+	files: view === "long"
+		? Array.from({ length: 12 }, (_, i) => "services/payments/refunds/region-" + (i + 1) + "/migrations/keep-old-payments.sql")
+		: ["db/payments.sql", "db/refunds.sql"],
+};
 bridge.invoke = async (cmd, args) => {
 	if (cmd === "agent_pull_request") {
 		const match = reviews.find(({ worker }) => worker.branch === args?.branch);
@@ -74,16 +81,13 @@ bridge.invoke = async (cmd, args) => {
 	const body = args?.body as Record<string, string>;
 	switch (args?.operation) {
 		case "agent_runtime.pr_review.waiting.v1":
-			return answer({ canAnswer: view !== "read-only", questions: [{
-				id: "12", authorId: lead.id, readerId: "finch", reader: "Finch",
-				number: 42, url: reviews[0].url, head: reviews[0].review.head, askedMs: new Date().setHours(14, 5, 0, 0),
-				files: view === "long"
-					? Array.from({ length: 12 }, (_, i) => "services/payments/refunds/region-" + (i + 1) + "/migrations/keep-old-payments.sql")
-					: ["db/payments.sql", "db/refunds.sql"],
-			}] });
+			return answer({ canAnswer: view !== "read-only", questions: [question] });
 		case "agent_runtime.pr_review.person_answer.v1":
+			if (view === "moved" && body.id === question.id) {
+				return answer({ state: "moved", base: "main", question: { ...question, id: "13", head: "6ae32d9".padEnd(40, "0") } });
+			}
 			return answer(view === "refused"
-				? { state: "refused", message: "PR #42 now waits for Finch's yes on 6ae32d9 against main." }
+				? { state: "refused", message: "The review changed while Dure checked GitHub. Try again." }
 				: { state: body.answer });
 		case "projects.resolve":
 			return answer({ project: projects.find(({ path }) => path === body.path), root: body.path });
@@ -124,9 +128,9 @@ if (view !== "settings" && view !== "team") {
 }
 
 const root = document.getElementById("root")!;
-// ui:capture waits for a populated root. The refusal needs a real answer
+// ui:capture waits for a populated root. These scenes need a real answer
 // after the initial hold, which can take longer than network idle.
-if (view === "refused") root.id = "pending-review";
+if (view === "refused" || view === "moved") root.id = "pending-review";
 createRoot(root).render(
 	<TooltipProvider>
 		{view === "settings" ? <div className="px-6 py-4"><ProjectReaderSection /></div>
@@ -136,9 +140,9 @@ createRoot(root).render(
 	</TooltipProvider>,
 );
 
-// Use the card's own field, press guard and refusal.
+// Use the card's own field, press guard and response.
 function writeReason() {
-	if (document.querySelector('[role="alert"]')) {
+	if (root.querySelector(view === "moved" ? '[role="status"]' : '[role="alert"]')) {
 		root.id = "root";
 		return;
 	}
@@ -158,4 +162,4 @@ function writeReason() {
 	}
 	requestAnimationFrame(writeReason);
 }
-if (view === "reason" || view === "refused") writeReason();
+if (view === "reason" || view === "refused" || view === "moved") writeReason();

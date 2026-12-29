@@ -6,6 +6,20 @@ const LIST: &str = "agent_runtime.pr_review.waiting.v1";
 const PERSON: &str = "agent_runtime.pr_review.person_answer.v1";
 
 impl Project {
+    fn merge_main(&mut self) {
+        let rev = self.pull.revision.as_mut().unwrap();
+        rev.base_ref_oid = commit(self.repo.path(), "base", "base");
+        git(&self.checkout, &["merge", "--no-edit", "main"]);
+        rev.head_ref_oid = git(&self.checkout, &["rev-parse", "HEAD"]);
+    }
+
+    fn show_revision(&mut self) {
+        crate::pull_requests::tests::review_forge(Arc::get_mut(&mut self.state).unwrap())(
+            "OPEN",
+            self.pull.revision.clone().unwrap(),
+        );
+    }
+
     async fn age(&self, minutes: i64) -> i64 {
         let asked = crate::now_ms().unwrap() - minutes * MINUTE;
         let db = review_db(&self.state).await;
@@ -183,7 +197,10 @@ async fn simultaneous_answers_count_once_even_if_both_say_yes() {
 
 #[tokio::test]
 async fn the_person_answers_only_the_full_head_the_forge_still_reports() {
-    let mut p = asked().await;
+    let mut p = Project::new(None, "").await;
+    p.setting(json!({"readerId":p.reader,"backend":"work"}))
+        .await;
+    p.see().await;
     let card = p.card().await;
     let mut wrong = card.clone();
     wrong["head"] = json!(&card["head"].as_str().unwrap()[..7]);
@@ -191,35 +208,105 @@ async fn the_person_answers_only_the_full_head_the_forge_still_reports() {
     let q = p.question().await.unwrap();
     p.push("another");
     let new = p.pull.revision.clone().unwrap();
-    crate::pull_requests::tests::review_forge(Arc::get_mut(&mut p.state).unwrap())(
-        "OPEN",
-        new.clone(),
-    );
-    assert_eq!(
-        p.person(&card).await["message"],
-        format!(
-            "PR #12 now waits for Finch's yes on {} against main.",
-            &new.head_ref_oid[..7]
-        )
-    );
+    let pull = p.passed();
+    crate::pull_requests::tests::answer_together(Arc::get_mut(&mut p.state).unwrap(), pull);
+    let wire = test_request(&p.state, PERSON, &[PERSON], card.clone());
+    let request = serde_json::from_value(wire).unwrap();
+    let second = crate::pull_requests::review::dispatch(&p.state, &request, None);
+    let (one, two) = tokio::join!(p.person(&card), second);
+    let two = two.unwrap();
+    let moved = if one["state"] == "moved" { one } else { two };
+    let question = &moved["question"];
+    assert_eq!(moved["state"], "moved", "{moved}");
+    assert_eq!(moved["base"], "main");
+    assert_eq!(question["head"], new.head_ref_oid);
+    assert_eq!(question["askedMs"], q.details.asked);
+    assert_eq!(question["files"], json!(["another", "db/new.sql"]));
     assert_eq!(
         p.state.store.review(q.id).await.unwrap().unwrap().revision,
         q.revision
     );
-    assert!(p.question().await.is_none());
-    assert_eq!(p.waiting().await, json!([]));
+    assert_eq!(p.waiting().await, json!([question]));
     p.see().await;
+    assert_eq!(p.waiting().await, json!([question]));
+    p.deliver().await;
+    assert_eq!(p.told("review PR #12"), 1);
+    assert_eq!(p.told("yes --backend work"), 1);
+    assert_eq!(
+        p.question().await.unwrap().details.project,
+        q.details.project
+    );
+    assert_eq!(p.person(&card).await["state"], "refused");
+    let next =
+        json!({"schemaVersion":1,"id":question["id"],"head":question["head"],"answer":"yes"});
+    assert_eq!(p.person(&next).await["state"], "yes");
+    assert!(p.question().await.unwrap().by_person);
     assert_eq!(p.waiting().await, json!([]));
+}
+
+#[tokio::test]
+async fn only_the_person_moves_a_waiting_question_to_a_new_base() {
+    let mut p = asked().await;
+    let card = p.card().await;
+    let rev = p.pull.revision.as_mut().unwrap();
+    rev.base_ref_name = "release".into();
+    p.show_revision();
+    let late = p.reader_answer(&card).await;
+    assert_eq!(
+        late["message"],
+        format!(
+            "PR #12 now waits for Finch's yes on {} against release.",
+            &card["head"].as_str().unwrap()[..7]
+        )
+    );
+    assert_eq!(p.waiting().await[0]["id"], card["id"]);
+    let moved = p.person(&card).await;
+    assert_eq!(moved["state"], "moved");
+    assert_eq!(moved["base"], "release");
+    assert_ne!(moved["question"]["id"], card["id"]);
+    assert_eq!(p.waiting().await, json!([moved["question"]]));
+}
+
+#[tokio::test]
+async fn a_new_base_with_no_owned_changes_retires_the_question() {
+    let mut p = asked().await;
+    let card = p.card().await;
+    let rev = p.pull.revision.as_mut().unwrap();
+    rev.base_ref_name = "release".into();
+    rev.base_ref_oid = rev.head_ref_oid.clone();
+    p.show_revision();
+    assert_eq!(p.person(&card).await["state"], "refused");
+    assert_eq!(p.waiting().await, json!([]));
+}
+
+#[tokio::test]
+async fn moving_to_a_clean_merge_needs_no_second_yes() {
+    let mut p = asked().await;
+    assert_eq!(p.person(&p.card().await).await["state"], "yes");
+    git(&p.checkout, &["switch", "-c", "temporary"]);
+    p.push("temporary");
+    p.see().await;
+    let card = p.card().await;
+    git(&p.checkout, &["switch", "-"]);
+    p.merge_main();
+    p.show_revision();
+    let reply = p.person(&card).await;
+    assert_eq!(reply["state"], "refused");
+    assert!(
+        reply["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your yes carried over")
+    );
+    assert_eq!(p.waiting().await, json!([]));
+    assert_eq!(p.listed().await[0]["review"]["state"], "yes");
 }
 
 #[tokio::test]
 async fn a_clean_merge_keeps_the_persons_yes() {
     let mut p = asked().await;
     assert_eq!(p.person(&p.card().await).await["state"], "yes");
-    let rev = p.pull.revision.as_mut().unwrap();
-    rev.base_ref_oid = commit(p.repo.path(), "base", "base");
-    git(&p.checkout, &["merge", "--no-edit", "main"]);
-    rev.head_ref_oid = git(&p.checkout, &["rev-parse", "HEAD"]);
+    p.merge_main();
     p.see().await;
     let review = &p.listed().await[0]["review"];
     assert_eq!(review["head"], p.question().await.unwrap().head);

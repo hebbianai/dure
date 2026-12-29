@@ -215,7 +215,7 @@ it("shows the waiting conversation and every review card at both widths in Engli
     const fixture = UI_CAPTURE_FIXTURES[name];
     expect(fixture.viewport.width).toBe(width);
     const views = uiCaptureViews(fixture);
-    for (const scene of ["files", "long", "reason", "refused", "read-only", "list"]) {
+    for (const scene of ["files", "long", "reason", "moved", "refused", "read-only", "list"]) {
       for (const lang of ["en", "ko"]) {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: scene + "-" + lang, theme });
       }

@@ -120,3 +120,13 @@ it("never offers a short commit, unsafe URL or incomplete file list", async () =
 		expect(reviews()).toEqual([]);
 	}
 });
+
+it("rejects malformed or unrelated replacements without evicting the listed question", async () => {
+	await refresh();
+	for (const patch of [{ head: "6ae32d9" }, { files: [null] }, { readerId: "someone" }, { url: "file:///pull/42" }]) {
+		request.mockResolvedValueOnce({ result: { schemaVersion: 1, state: "moved", base: "main",
+			question: { ...question, id: "13", ...patch } } });
+		await expect(answerWaitingReview(waitingReview)).rejects.toThrow();
+		expect(reviews()).toEqual([waitingReview]);
+	}
+});

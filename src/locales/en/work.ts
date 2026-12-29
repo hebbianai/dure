@@ -335,6 +335,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.review.noAnswer": "{reader} hasn't answered since {time}.",
 	"work.review.changes": "{author}'s {pr} changes:",
 	"work.review.unreadFiles": "{author}'s {pr} changes files {reader} should read.",
+	"work.review.moved": "{pr} now waits for {reader}'s yes on {head} against {base}.",
+	"work.review.signedApp": "Answering in {reader}'s place works only in the signed macOS app.",
 	"work.review.merge": "Can it be merged at {head}?",
 	"work.review.notYet": "Not yet",
 	"work.review.write": "Write to {reader}",

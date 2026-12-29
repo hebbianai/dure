@@ -151,30 +151,41 @@ export async function readWaitingReviews(profiles: readonly DureBackendProfileSu
 	// The backend alone knows whether it can prove who answers: the check
 	// that refuses an answer also fills this field.
 	const canAnswer = result.canAnswer === true && backendProfileDeclares("local", profiles, PERSON_ANSWER);
-	return result.questions.map((value): WaitingReview => {
-		const question = asRecord(value);
-		if (!question) invalidReader();
-		const { id, authorId, readerId, reader, number, url, head, askedMs, files } = question;
-		if (
-			typeof id !== "string" || !/^[1-9]\d*$/.test(id) ||
-			!isDureDomainIdV1(authorId) || !isDureDomainIdV1(readerId) ||
-			typeof reader !== "string" || !reader.trim() || !positiveInteger(number) ||
-			typeof url !== "string" || !url.startsWith("https://") || !url.endsWith(`/pull/${number}`) ||
-			!isReviewHead(head) || !nonNegativeInteger(askedMs) || askedMs > 8.64e15 ||
-			(files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length)))
-		) invalidReader();
-		return { id, authorId, readerId, reader, number, url, head, askedMs, files, authority, canAnswer };
-	});
+	return result.questions.map((value) => waitingReview(value, authority, canAnswer));
+}
+
+function waitingReview(value: unknown, authority: DureBackendRouteAuthorityV1, canAnswer: boolean): WaitingReview {
+	const question = asRecord(value);
+	if (!question) invalidReader();
+	const { id, authorId, readerId, reader, number, url, head, askedMs, files } = question;
+	if (
+		typeof id !== "string" || !/^[1-9]\d*$/.test(id) ||
+		!isDureDomainIdV1(authorId) || !isDureDomainIdV1(readerId) ||
+		typeof reader !== "string" || !reader.trim() || !positiveInteger(number) ||
+		typeof url !== "string" || !url.startsWith("https://") || !url.endsWith(`/pull/${number}`) ||
+		!isReviewHead(head) || !nonNegativeInteger(askedMs) || askedMs > 8.64e15 ||
+		(files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length)))
+	) invalidReader();
+	return { id, authorId, readerId, reader, number, url, head, askedMs, files, authority, canAnswer };
 }
 
 /** A person's decision stays on the generation and full commit they saw. */
 export async function answerReview(
-	{ id, head, authority, canAnswer }: WaitingReview,
+	original: WaitingReview,
 	choice: { answer: "yes" } | { answer: "not-yet"; reason: string },
 ) {
+	const { id, head, authority, canAnswer } = original;
 	if (!canAnswer || authority.profileId !== "local" || authority.target.source !== "local") invalidReader();
 	const { result } = await localRequest()(PERSON_ANSWER,
 		{ schemaVersion: 1, id, head, ...choice }, { kind: "exact", authority });
 	if (result.state === "refused" && typeof result.message === "string") throw new Error(result.message);
+	if (result.state === "moved") {
+		const { base } = result;
+		const question = waitingReview(result.question, authority, canAnswer);
+		if (typeof base !== "string" || !base.trim() || question.authorId !== original.authorId ||
+			question.readerId !== original.readerId || question.url !== original.url || question.number !== original.number ||
+			(question.id === id && question.head === head)) invalidReader();
+		return { state: result.state, base, question };
+	}
 	if (result.state !== choice.answer) invalidReader();
 }

@@ -53,9 +53,13 @@ export function installWaitingReviews() {
 }
 
 export async function answerWaitingReview(question: WaitingReview, reason?: string) {
-	await answerReview(question, reason === undefined ? { answer: "yes" } : { answer: "not-yet", reason });
+	const moved = await answerReview(question, reason === undefined ? { answer: "yes" } : { answer: "not-yet", reason });
 	useAgentAttention.setState(({ waitingReviews }) => ({
-		waitingReviews: waitingReviews.filter((item) => item.id !== question.id || item.head !== question.head ||
-			!sameDureBackendRouteAuthority(item.authority, question.authority)),
+		waitingReviews: waitingReviews.flatMap((item) => {
+			if (item.id !== question.id || item.head !== question.head ||
+				!sameDureBackendRouteAuthority(item.authority, question.authority)) return item;
+			return moved ? { ...moved.question, canAnswer: item.canAnswer } : [];
+		}),
 	}));
+	return moved;
 }

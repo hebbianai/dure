@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ActivityDot } from "@/components/agents/StatusBits";
 import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { FilePath } from "@/components/common/FilePath";
@@ -17,10 +17,6 @@ import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { cn } from "@/lib/utils";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-
-function focusReason(field: HTMLTextAreaElement | null) {
-	field?.focus();
-}
 
 function WriteToReader({ question, projectId }: { question: WaitingReview; projectId: string }) {
 	const { reader, readerId } = question;
@@ -53,18 +49,34 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 	const { reader, askedMs, number, url, head, files, canAnswer } = question;
 	const today = useLocalDayTick();
 	const heading = useId();
+	const field = useRef<HTMLTextAreaElement>(null);
+	const submit = useRef<HTMLButtonElement>(null);
+	const [moved, setMoved] = useState<{ id: string; base: string }>();
 	const [writing, setWriting] = useState(false);
 	const [reason, setReason] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const { held, answers, pressHandlers } = useHeldAnswers(stack, [canAnswer, writing]);
+	const pr = t("work.side.team.pr", { number });
+	const commit = head.slice(0, 7);
+	useEffect(() => {
+		if (writing) field.current?.focus();
+	}, [writing]);
+	useEffect(() => {
+		if (!moved || busy) return;
+		// Disabling Send or Yes can drop focus. Leave it alone if the person moved elsewhere.
+		if (document.activeElement === document.body || document.activeElement === submit.current)
+			(field.current ?? submit.current)?.focus();
+	}, [moved, busy]);
 	const tooLong = writing && new TextEncoder().encode(reason).length > 8192;
 	const [before, after] = tAround(files?.length ? "work.review.changes" : "work.review.unreadFiles", "pr", { author, reader });
 	const send = async () => {
 		setBusy(true);
+		setMoved(undefined);
 		setError(undefined);
 		try {
-			await answerWaitingReview(question, writing ? reason : undefined);
+			const next = await answerWaitingReview(question, writing ? reason : undefined);
+			if (next) setMoved({ id: next.question.id, base: next.base });
 		} catch (cause) {
 			setError(errorMessage(cause));
 		} finally {
@@ -83,7 +95,7 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 					{t("work.review.noAnswer", { reader, time: dayAndClockIn(currentLang(), askedMs, today) })}
 				</h3>
 				<p>
-					{before}<ExternalTextLink href={url}>{t("work.side.team.pr", { number })}</ExternalTextLink>{after}
+					{before}<ExternalTextLink href={url}>{pr}</ExternalTextLink>{after}
 				</p>
 				{files && files.length > 0 && (
 					<ul className="space-y-1">
@@ -92,20 +104,26 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 				)}
 				{canAnswer ? (
 					<>
-						<p className="mt-1 font-medium">{t("work.review.merge", { head: head.slice(0, 7) })}</p>
+						{moved?.id === question.id && (
+							<p role="status" className="text-status-warn">
+								{t("work.review.moved", { pr, reader, head: commit, base: moved.base })}
+							</p>
+						)}
+						<p className="mt-1 font-medium">{t("work.review.merge", { head: commit })}</p>
 						{writing && (
 							<Textarea
-								ref={focusReason}
+								ref={field}
 								aria-label={t("workspace.health.field.reason")}
 								placeholder={t("workspace.health.field.reason")}
 								value={reason}
-								disabled={busy}
+								readOnly={busy}
 								onChange={(event) => setReason(event.target.value)}
 							/>
 						)}
 						<ErrorText>{tooLong ? t("work.review.tooLong") : error}</ErrorText>
 						<div className="mt-1 flex flex-wrap gap-2">
 							<Button
+								ref={submit}
 								size="sm"
 								aria-disabled={held || undefined}
 								disabled={busy || (writing && (!reason.trim() || tooLong))}
@@ -114,6 +132,7 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 								{writing ? t("agents.chat.send") : t("workspace.paneInfo.value.yes")}
 							</Button>
 							<Button size="sm" variant="outline" disabled={busy} onClick={() => {
+								if (writing) setMoved(undefined);
 								setWriting(!writing);
 								setError(undefined);
 							}}>
@@ -121,7 +140,12 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 							</Button>
 						</div>
 					</>
-				) : <WriteToReader question={question} projectId={projectId} />}
+				) : (
+					<>
+						<p className="text-muted-foreground">{t("work.review.signedApp", { reader })}</p>
+						<WriteToReader question={question} projectId={projectId} />
+					</>
+				)}
 			</div>
 		</section>
 	);

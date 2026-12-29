@@ -102,13 +102,14 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
 	));
 	if (!questions.length) return null;
+	// A new revision restarts the press guard while the PR keeps its draft and focus.
 	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
 	return (
 		<AsksPlace>
 			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
-				{questions.map((question, index) => (
+				{questions.map((question) => (
 					<WorkWaitingReview
-						key={stack[index]}
+						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
 						question={question}
 						author={title || agent.displayName || agent.name}
 						projectId={agent.projectId}
