@@ -1410,3 +1410,118 @@ async fn get_and_remove_return_restore_payload_for_undo_and_single_field_recover
     assert_eq!(re_enqueued["item"]["title"], "steady-owl");
     assert_eq!(re_enqueued["item"]["position"], 1);
 }
+
+#[tokio::test]
+async fn start_now_after_folder_trust_block_retries_and_opens_folder_question() {
+    struct UntrustedFolderPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for UntrustedFolderPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn takes_folder_trust(
+            &self,
+            _provider_id: &ProviderIdV1,
+            _directory: Option<&Path>,
+        ) -> bool {
+            true
+        }
+
+        fn workspace_trusted(
+            &self,
+            _provider_id: &ProviderIdV1,
+            _directory: Option<&Path>,
+            _workspace: &Path,
+        ) -> Result<bool, &'static str> {
+            Ok(false)
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![
+        LaunchOutcome::Fail(crate::folder_questions::DECLINED),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(UntrustedFolderPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
+    let folder = root.path().join("untrusted-project");
+    fs::create_dir_all(&folder).unwrap();
+    let folder_str = folder.canonicalize().unwrap().to_str().unwrap().to_owned();
+
+    let mut start = start_body("q-folder-trust-1", "claude", "Check untrusted folder");
+    start["place"] = json!({ "kind": "folder", "path": folder_str });
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-folder-trust-1",
+            "start": start,
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Without an app following folder questions, the first launch fails with
+    // folder declined; automatic ticks hold it with trustRequired + canStartNow.
+    agent_start_queue::tick(&state, 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    agent_start_queue::tick(&state, 30_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "folder_unavailable"
+    );
+    assert_eq!(listed["items"][0]["waitReason"]["trustRequired"], true);
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+
+    // Once the desktop app follows folder questions, pressing Start now retries
+    // with a fresh attempt key and opens Dure's own folder trust question (#4448).
+    let _app = state.folder_questions.changes().feed();
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        started["started"]["receipt"]["recovery"]["error_code"],
+        crate::folder_questions::WAITING
+    );
+    let questions = crate::folder_questions::list(&state, &json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(questions["questions"].as_array().unwrap().len(), 1);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}

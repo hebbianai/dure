@@ -17,6 +17,7 @@ import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { WorkWaitingQueueBand } from "@/components/work/WorkWaitingQueueBand";
+import { useWorkStartQueueSshHosts } from "@/components/work/useWorkStartQueueAccounts";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useBackendStarting, useBackendStartTold } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -33,7 +34,11 @@ import {
 } from "@/lib/work/workListViewOptions";
 import { useWorkListViewStore } from "@/lib/work/workListViewStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { queueMatchesSearch } from "@/lib/work/workStartQueue";
+import {
+	queuedEntryServerName,
+	queueMatchesSearch,
+	type QueuedWorkEntry,
+} from "@/lib/work/workStartQueue";
 import {
 	allQueuedWorkEntries,
 	useWorkStartQueueStore,
@@ -105,6 +110,16 @@ export function WorkConversationList({ className }: { className?: string }) {
 		[leaveMatch, select],
 	);
 
+	const sshHosts = useWorkStartQueueSshHosts();
+	const serverNameOf = useCallback(
+		(entry: QueuedWorkEntry) =>
+			queuedEntryServerName(
+				entry.profileId,
+				queueByProfile[entry.profileId]?.routeAuthority,
+				sshHosts,
+			),
+		[queueByProfile, sshHosts],
+	);
 	const queuedEntries = useMemo(
 		() => allQueuedWorkEntries(queueByProfile),
 		[queueByProfile],
@@ -112,9 +127,11 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const visibleQueuedEntries = useMemo(
 		() =>
 			found && query !== null
-				? queuedEntries.filter((entry) => queueMatchesSearch(entry, query))
+				? queuedEntries.filter((entry) =>
+						queueMatchesSearch(entry, query, serverNameOf(entry)),
+					)
 				: queuedEntries,
-		[found, query, queuedEntries],
+		[found, query, queuedEntries, serverNameOf],
 	);
 	const nowMs = Date.now();
 	const activeQueueSelectedKey = newOpen ? null : selectedQueueKey;
@@ -292,6 +309,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									collapsed={false}
 									nowMs={nowMs}
 									lang={lang}
+									serverNameOf={serverNameOf}
 									onToggleCollapsed={toggleQueueCollapsed}
 								/>
 							)}
@@ -318,6 +336,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									collapsed={queueCollapsed}
 									nowMs={nowMs}
 									lang={lang}
+									serverNameOf={serverNameOf}
 									onToggleCollapsed={toggleQueueCollapsed}
 								/>
 							)}

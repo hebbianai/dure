@@ -9,8 +9,11 @@ import {
 	type QueuedStartSummary,
 	type QueuedStartWaitReason,
 } from "@/lib/ipc/dureAgentStartQueue";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { serverName } from "@/lib/team/direct/directServers";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
-import { PROVIDERS, type Provider } from "@/types";
+import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
 
 export { WORKING_AGENTS_MAX_LIMIT, WORKING_AGENTS_MIN_LIMIT };
 
@@ -61,12 +64,31 @@ export function parseQueueItemKey(
 	};
 }
 
+interface QueueWaitReasonContext {
+	readonly serverName?: string | null;
+	readonly providerId?: string | null;
+}
+
+/** Resolves the display name of the remote server a queued start belongs to, or
+ * `null` when the start is waiting on this computer. */
+export function queuedEntryServerName(
+	profileId: string,
+	routeAuthority: DureBackendRouteAuthorityV1 | undefined,
+	sshHosts: readonly SshHostConfig[],
+): string | null {
+	if (profileId === LOCAL_BACKEND_PROFILE) return null;
+	if (routeAuthority?.target.source === "ssh") {
+		return serverName(routeAuthority.target, sshHosts);
+	}
+	return sshHosts.find((host) => host.id === profileId)?.name ?? profileId;
+}
+
 /** Whether Start now is enabled for a queued item:
  * - Enabled when waiting only for room on this computer (or no wait reason).
+ * - Enabled when folder trust needs the person's answer (Start now opens Dure's
+ *   trust question) or when a non-unreadable launch/setup block can be retried.
  * - Disabled when the login has no room (`usage_limit`) or when a removed
- *   account, model, or permission must be replaced first.
- * - Enabled for transient launch failures (`fromLaunch: true`) once pre-launch
- *   checks pass, so the person can retry on demand. */
+ *   account, model, or permission must be replaced first. */
 export function canStartQueuedItemNow(
 	item: Pick<QueuedStartSummary, "canStartNow" | "waitReason" | "unreadable">,
 ): boolean {
@@ -82,9 +104,15 @@ export function canStartQueuedItemNow(
 		case "model_unavailable":
 		case "unknown":
 			return false;
-		case "sign_in_required":
 		case "folder_unavailable":
+			return reason.trustRequired
+				? item.canStartNow
+				: item.canStartNow && reason.fromLaunch;
 		case "start_blocked":
+			return reason.code === "agent_start_queue_unreadable_row"
+				? false
+				: item.canStartNow;
+		case "sign_in_required":
 			return item.canStartNow && reason.fromLaunch;
 	}
 }
@@ -131,21 +159,41 @@ export function formatQueueAddedTime(
 	return dayAndClockIn(language, createdAtMs, nowMs);
 }
 
-/** Formats why a queued start is waiting, with reset times using `dayAndClockIn`. */
+/** Formats why a queued start is waiting, with reset times using `dayAndClockIn`.
+ * Every reason is a complete sentence (fact then step). When `context.serverName`
+ * is non-null, computer-scoped lines name that server instead of "this computer". */
 export function formatQueueWaitReason(
 	reason: QueuedStartWaitReason | null,
 	nowMs: number,
 	language: string = currentLang(),
+	context?: QueueWaitReasonContext,
 ): string {
+	const server = context?.serverName?.trim() || null;
+	const provider =
+		queueProviderLabel(context?.providerId ?? null) ?? t("common.provider");
 	if (!reason) return t("work.queue.reason.waiting");
 	switch (reason.kind) {
 		case "computer_busy":
-			if (reason.memoryCritical) return t("work.queue.reason.memoryBusy");
-			if (reason.loadCritical) return t("work.queue.reason.loadBusy");
-			return t("work.queue.reason.computerBusy", {
-				working: reason.workingAgents,
-				limit: reason.maxWorking,
-			});
+			if (reason.memoryCritical) {
+				return server
+					? t("work.queue.reason.memoryBusyOnServer", { server })
+					: t("work.queue.reason.memoryBusy");
+			}
+			if (reason.loadCritical) {
+				return server
+					? t("work.queue.reason.loadBusyOnServer", { server })
+					: t("work.queue.reason.loadBusy");
+			}
+			return server
+				? t("work.queue.reason.computerBusyOnServer", {
+						server,
+						working: reason.workingAgents,
+						limit: reason.maxWorking,
+					})
+				: t("work.queue.reason.computerBusy", {
+						working: reason.workingAgents,
+						limit: reason.maxWorking,
+					});
 		case "usage_limit": {
 			const target = loginTargetLabel(reason.providerId, reason.accountName);
 			if (reason.resetsAtMs !== null) {
@@ -179,15 +227,20 @@ export function formatQueueWaitReason(
 					})
 				: t("work.queue.reason.modelUnavailable");
 		case "folder_unavailable":
-			return reason.trustRequired
-				? t("work.queue.reason.folderTrust")
+			if (reason.trustRequired) {
+				return t("work.queue.reason.folderTrust", { provider });
+			}
+			return server
+				? t("work.queue.reason.folderMissingOnServer", { server })
 				: t("work.queue.reason.folderMissing");
 		case "start_blocked":
 			if (reason.code === "agent_start_queue_unreadable_row") {
 				return t("work.queue.reason.unreadable");
 			}
 			if (reason.code === "not_installed") {
-				return t("work.queue.reason.notInstalled");
+				return server
+					? t("work.queue.reason.notInstalledOnServer", { provider, server })
+					: t("work.queue.reason.notInstalled", { provider });
 			}
 			return t("work.queue.reason.startBlocked");
 		case "unknown":
@@ -250,6 +303,7 @@ export function patchQueuedStartRestore(
 export function queueMatchesSearch(
 	entry: QueuedWorkEntry,
 	rawQuery: string,
+	serverName?: string | null,
 ): boolean {
 	const query = rawQuery.trim().toLowerCase();
 	if (!query) return true;
@@ -262,5 +316,6 @@ export function queueMatchesSearch(
 		item.providerId,
 		provider,
 		item.notePreview,
+		serverName,
 	].some((value) => typeof value === "string" && value.toLowerCase().includes(query));
 }

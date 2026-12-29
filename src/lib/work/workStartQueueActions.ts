@@ -10,10 +10,14 @@ import {
 	type QueuedStartRestore,
 } from "@/lib/ipc/dureAgentStartQueue";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
+import { asRecord } from "@/lib/payloadGuards";
 import { showErrorToast, showToast } from "@/lib/toast";
+import { useStore } from "@/store";
 import {
 	formatQueueWaitReason,
 	patchQueuedStartRestore,
+	queuedEntryServerName,
 	queueItemKey,
 	type QueuedStartFieldPatch,
 	type QueuedWorkEntry,
@@ -34,13 +38,27 @@ function routeAuthorityFor(profileId: string) {
 	return useWorkStartQueueStore.getState().byProfile[profileId]?.routeAuthority;
 }
 
-function formatStartNowError(error: unknown): string {
+function formatStartNowError(
+	error: unknown,
+	entry: QueuedWorkEntry,
+): string {
 	if (
 		error instanceof DureBackendRequestError &&
 		error.code === "agent_start_queue_start_blocked"
 	) {
 		const reason = parseQueuedStartWaitReason(error.details?.waitReason);
-		if (reason) return formatQueueWaitReason(reason, Date.now());
+		if (reason) {
+			const route = routeAuthorityFor(entry.profileId);
+			const serverName = queuedEntryServerName(
+				entry.profileId,
+				route,
+				useStore.getState().sshHosts,
+			);
+			return formatQueueWaitReason(reason, Date.now(), undefined, {
+				serverName,
+				providerId: entry.item.providerId,
+			});
+		}
 	}
 	return error instanceof Error ? error.message : String(error);
 }
@@ -50,7 +68,7 @@ export async function startQueuedWorkItemNow(
 	entry: QueuedWorkEntry,
 ): Promise<boolean> {
 	try {
-		await startQueuedAgentNow(
+		const result = await startQueuedAgentNow(
 			entry.profileId,
 			entry.item.queueId,
 			routeAuthorityFor(entry.profileId),
@@ -58,11 +76,16 @@ export async function startQueuedWorkItemNow(
 		const store = useWorkStartQueueStore.getState();
 		if (store.selectedKey === entry.key) store.clearSelection();
 		refreshWorkStartQueue(entry.profileId);
-		showToast(t("work.queue.toast.started", { title: entry.item.title }));
+		const receipt = asRecord(asRecord(result.started)?.receipt);
+		if (waitsForFolderTrust(receipt)) {
+			showToast(t("work.new.folderWaits"));
+		} else {
+			showToast(t("work.queue.toast.started", { title: entry.item.title }));
+		}
 		return true;
 	} catch (error) {
 		refreshWorkStartQueue(entry.profileId);
-		showErrorToast(formatStartNowError(error));
+		showErrorToast(formatStartNowError(error, entry));
 		return false;
 	}
 }
@@ -262,7 +285,13 @@ export async function replaceQueuedWorkItemField(
 			await syncProfileSnapshot(profileId);
 			const nextKey = queueItemKey(profileId, outcome.item.queueId);
 			useWorkStartQueueStore.getState().select(nextKey);
-			showToast(t("work.queue.toast.updated", { title: detail.title }));
+			const toastKey =
+				patch.kind === "account"
+					? "work.queue.toast.accountChanged"
+					: patch.kind === "model"
+						? "work.queue.toast.modelChanged"
+						: "work.queue.toast.permissionChanged";
+			showToast(t(toastKey, { title: detail.title }));
 			return outcome.item.queueId;
 		}
 		refreshWorkStartQueue(profileId);

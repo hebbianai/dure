@@ -49,6 +49,7 @@ import {
 	canStartQueuedItemNow,
 	formatQueueAddedTime,
 	formatQueueWaitReason,
+	queuedEntryServerName,
 	queueProviderLabel,
 	queueRecoveryKind,
 	type QueuedStartFieldPatch,
@@ -61,7 +62,10 @@ import {
 	startQueuedWorkItemNow,
 } from "@/lib/work/workStartQueueActions";
 import { useWorkStartQueueStore } from "@/lib/work/workStartQueueStore";
-import { useWorkStartQueueAccounts } from "./useWorkStartQueueAccounts";
+import {
+	useWorkStartQueueAccounts,
+	useWorkStartQueueSshHosts,
+} from "./useWorkStartQueueAccounts";
 import { PROVIDERS, type Provider } from "@/types";
 
 export interface WorkWaitingQueueDetailProps {
@@ -70,6 +74,8 @@ export interface WorkWaitingQueueDetailProps {
 	readonly initialDetail?: QueuedStartDetail;
 	/** Optional clock override for deterministic tests and captures. */
 	readonly nowMs?: number;
+	/** Optional remote server display name override for tests and captures. */
+	readonly serverName?: string | null;
 	readonly loadDetail?: (
 		profileId: string,
 		queueId: string,
@@ -131,6 +137,7 @@ export function WorkWaitingQueueDetail({
 	entry,
 	initialDetail,
 	nowMs: fixedNowMs,
+	serverName: serverNameOverride,
 	loadDetail = defaultLoadDetail,
 	onStartNow = startQueuedWorkItemNow,
 	onReorder = reorderQueuedWorkItem,
@@ -197,6 +204,14 @@ export function WorkWaitingQueueDetail({
 		? detail.providerId
 		: undefined;
 	const accounts = useWorkStartQueueAccounts();
+	const sshHosts = useWorkStartQueueSshHosts();
+	const routeAuthority = useWorkStartQueueStore(
+		(state) => state.byProfile[entry.profileId]?.routeAuthority,
+	);
+	const serverName =
+		serverNameOverride !== undefined
+			? serverNameOverride
+			: queuedEntryServerName(entry.profileId, routeAuthority, sshHosts);
 	const isLocal = entry.profileId === LOCAL_BACKEND_PROFILE;
 	const logins = useBackendLogins(
 		recoveryKind === "account" && provider ? entry.profileId : undefined,
@@ -233,7 +248,10 @@ export function WorkWaitingQueueDetail({
 	);
 
 	const canStartNow = canStartQueuedItemNow(detail);
-	const reasonText = formatQueueWaitReason(detail.waitReason, nowMs, lang);
+	const reasonText = formatQueueWaitReason(detail.waitReason, nowMs, lang, {
+		serverName,
+		providerId: detail.providerId,
+	});
 	const addedText = formatQueueAddedTime(detail.createdAtMs, nowMs, lang);
 	const attachments = Array.isArray(detail.restore?.start.attachments)
 		? detail.restore.start.attachments.filter(
@@ -508,7 +526,7 @@ export function WorkWaitingQueueDetail({
 						{detail.projectName && (
 							<>
 								<dt className="text-muted-foreground">
-									{t("work.queue.detail.folder")}
+									{t("work.new.folder")}
 								</dt>
 								<dd className="m-0 min-w-0 text-foreground break-words [overflow-wrap:anywhere]">
 									{detail.projectName}
@@ -518,7 +536,7 @@ export function WorkWaitingQueueDetail({
 						{providerLabel && (
 							<>
 								<dt className="text-muted-foreground">
-									{t("work.queue.detail.provider")}
+									{t("common.provider")}
 								</dt>
 								<dd className="m-0 min-w-0 text-foreground">{providerLabel}</dd>
 							</>
@@ -526,7 +544,7 @@ export function WorkWaitingQueueDetail({
 						{detail.accountName && (
 							<>
 								<dt className="text-muted-foreground">
-									{t("work.queue.detail.account")}
+									{t("work.new.account")}
 								</dt>
 								<dd className="m-0 min-w-0 text-foreground break-words [overflow-wrap:anywhere]">
 									{detail.accountName}
@@ -536,7 +554,7 @@ export function WorkWaitingQueueDetail({
 						{detail.model && (
 							<>
 								<dt className="text-muted-foreground">
-									{t("work.queue.detail.model")}
+									{t("agents.chat.modelLabel")}
 								</dt>
 								<dd className="m-0 min-w-0 text-foreground">
 									{detail.effort

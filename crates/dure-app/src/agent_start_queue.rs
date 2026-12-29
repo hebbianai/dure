@@ -167,11 +167,20 @@ impl QueuedStartWaitReasonV1 {
         }
     }
 
-    /// Start now is allowed when the item waits only for room on this computer,
-    /// or is held after a launch failure so the person can retry on demand.
+    /// Start now is allowed when waiting for room on this computer, when
+    /// folder trust needs the person's answer, when a non-unreadable launch or
+    /// setup block can be retried on demand, or after a held launch failure.
     #[must_use]
     pub fn allows_start_now(&self) -> bool {
-        matches!(self, Self::ComputerBusy { .. }) || self.is_from_launch()
+        match self {
+            Self::ComputerBusy { .. } => true,
+            Self::FolderUnavailable {
+                trust_required: true,
+                ..
+            } => true,
+            Self::StartBlocked { code, .. } => code != UNREADABLE_QUEUED_ROW_CODE,
+            other => other.is_from_launch(),
+        }
     }
 }
 
@@ -669,6 +678,27 @@ mod tests {
         assert!(reason.is_held_launch_failure(1_000));
         assert!(reason.allows_start_now());
         assert!(!unreadable_wait_reason().allows_start_now());
+        assert!(
+            QueuedStartWaitReasonV1::FolderUnavailable {
+                trust_required: true,
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            !QueuedStartWaitReasonV1::FolderUnavailable {
+                trust_required: false,
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            QueuedStartWaitReasonV1::StartBlocked {
+                code: "not_installed".into(),
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
 
         let room = ComputerRoomV1 {
             working_agents: 0,

@@ -39,11 +39,12 @@ document.documentElement.lang = lang;
 
 const baseScene = scene.replace(/-ko$/, "");
 const route = testDureBackendRouteAuthority("local", "qa-gen-1", "local");
-const answer = (result: unknown) => ({
+const serverRoute = testDureBackendRouteAuthority("ssh-build-box", "qa-ssh-gen-1", "ssh-build-box");
+const answer = (result: unknown, forRoute = route) => ({
 	schemaVersion: 1,
-	backendId: route.backend.id,
-	backendGeneration: route.backend.generation,
-	routeAuthority: route,
+	backendId: forRoute.backend.id,
+	backendGeneration: forRoute.backend.generation,
+	routeAuthority: forRoute,
 	result,
 });
 
@@ -275,7 +276,34 @@ const DETAILS: QueuedStartDetail[] = [
 ];
 
 const activeDetails = baseScene === "many" ? DETAILS : DETAILS.slice(0, 3);
-const detailById = new Map(activeDetails.map((item) => [item.queueId, item]));
+const SERVER_DETAIL: QueuedStartDetail = {
+	queueId: "queue-server-1",
+	idempotencyKey: "key-queue-server-1",
+	position: 1,
+	title: "Run Linux integration suite",
+	projectName: "cedar",
+	providerId: "codex",
+	accountName: "Work",
+	model: "gpt-5.4",
+	effort: "high",
+	permissionMode: "require_approvals",
+	notePreview: "Run the full Linux integration tests and check release artifacts.",
+	note: "Run the full Linux integration tests on build-box and report any flaky timings or missing artifacts.",
+	createdAtMs: NOW - 6 * MINUTE,
+	updatedAtMs: NOW - 6 * MINUTE,
+	waitReason: {
+		kind: "computer_busy",
+		workingAgents: 4,
+		maxWorking: 4,
+		loadCritical: false,
+		memoryCritical: false,
+	},
+	canStartNow: true,
+	unreadable: false,
+};
+const detailById = new Map(
+	[...activeDetails, SERVER_DETAIL].map((item) => [item.queueId, item]),
+);
 
 const bridge = (
 	window as unknown as {
@@ -301,7 +329,11 @@ if (bridge) {
 			if (op === "agent_spawn.queue.get") {
 				const body = (args.body ?? {}) as { queueId?: string };
 				const item = body.queueId ? detailById.get(body.queueId) : undefined;
-				if (item) return answer({ schemaVersion: 1, item, room });
+				if (item) {
+					const forRoute =
+						item.queueId === SERVER_DETAIL.queueId ? serverRoute : route;
+					return answer({ schemaVersion: 1, item, room }, forRoute);
+				}
 			}
 			if (op === "agent_spawn.queue.limit_get") {
 				return answer({ schemaVersion: 1, room });
@@ -534,6 +566,16 @@ if (baseScene.startsWith("settings-")) {
 	useStore.setState((prev) => ({
 		projects: [project],
 		agents,
+		sshHosts: [
+			{
+				id: "ssh-build-box",
+				name: "build-box",
+				host: "backend.example.test",
+				port: 22,
+				user: "dure",
+				auth: "auto",
+			},
+		],
 		accounts: [
 			{
 				id: "claude-personal",
@@ -589,10 +631,18 @@ if (baseScene.startsWith("settings-")) {
 
 	useWorkStartQueueStore.getState().setProfileSnapshot("local", {
 		supported: true,
-		items: activeDetails,
+		items: baseScene === "server" ? activeDetails.slice(0, 2) : activeDetails,
 		room,
 		routeAuthority: route,
 	});
+	if (baseScene === "server") {
+		useWorkStartQueueStore.getState().setProfileSnapshot("ssh-build-box", {
+			supported: true,
+			items: [SERVER_DETAIL],
+			room,
+			routeAuthority: serverRoute,
+		});
+	}
 
 	if (baseScene === "composer-limited") {
 		useWorkStartQueueStore.getState().clearSelection();
@@ -621,7 +671,11 @@ if (baseScene.startsWith("settings-")) {
 		useWorkConversationStore.setState({ selected: null, opening: null, all: true });
 		useWorkStartQueueStore
 			.getState()
-			.select(queueItemKey("local", selectedQueueId));
+			.select(
+				baseScene === "server"
+					? queueItemKey("ssh-build-box", SERVER_DETAIL.queueId)
+					: queueItemKey("local", selectedQueueId),
+			);
 	}
 
 	const narrow = baseScene === "narrow";

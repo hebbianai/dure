@@ -25,6 +25,7 @@ export interface WorkWaitingQueueBandProps {
 	readonly collapsed: boolean;
 	readonly nowMs: number;
 	readonly lang: string;
+	readonly serverNameOf?: (entry: QueuedWorkEntry) => string | null;
 	readonly onToggleCollapsed: () => void;
 	readonly onSelect?: (key: string) => void;
 	readonly onStartNow?: (entry: QueuedWorkEntry) => Promise<boolean>;
@@ -52,6 +53,7 @@ export function WorkWaitingQueueBand({
 	collapsed,
 	nowMs,
 	lang,
+	serverNameOf,
 	onToggleCollapsed,
 	onSelect = selectQueuedWorkItem,
 	onStartNow = startQueuedWorkItemNow,
@@ -124,6 +126,10 @@ export function WorkWaitingQueueBand({
 							item.waitReason,
 							nowMs,
 							lang,
+							{
+								serverName: serverNameOf?.(entry) ?? null,
+								providerId: item.providerId,
+							},
 						);
 						return (
 							<li key={entry.key}>

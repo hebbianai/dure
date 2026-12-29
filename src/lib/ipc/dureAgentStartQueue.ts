@@ -14,11 +14,11 @@ import {
 } from "./dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
-export const AGENT_START_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
+const AGENT_START_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
 export const WORKING_AGENTS_MIN_LIMIT = 1;
 export const WORKING_AGENTS_MAX_LIMIT = 32;
 
-export type QueuedStartSource = "desktop_or_cli" | "phone";
+type QueuedStartSource = "desktop_or_cli" | "phone";
 
 export type QueuedStartWaitReason =
 	| {
@@ -177,7 +177,7 @@ export interface EnqueueAgentStartInput {
 	readonly ephemeral?: boolean;
 }
 
-export function predatesAgentStartQueue(error: unknown): boolean {
+function predatesAgentStartQueue(error: unknown): boolean {
 	return (
 		dureBackendCapabilityMissing(error, AGENT_START_QUEUE_CAPABILITY) ||
 		(error instanceof DureBackendRequestError &&

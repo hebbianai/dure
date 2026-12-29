@@ -18,7 +18,7 @@ import {
 
 /** Backstop poll interval for queued agent starts and computer room. Mutations
  * and local backend restarts refresh immediately via `refreshWorkStartQueue`. */
-export const START_QUEUE_REFRESH_MS = 10_000;
+const START_QUEUE_REFRESH_MS = 10_000;
 
 /** Transient failed reads a profile's last queue snapshot outlives before clearing. */
 export const START_QUEUE_FAILED_READS_KEPT = 2;

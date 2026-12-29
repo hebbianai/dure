@@ -1292,5 +1292,5 @@ export const settingsEnglishTranslations = {
 	"settings.agents.workingLimit.desc": "Starts past this number wait in line until an agent finishes.",
 	"settings.agents.workingLimit.autoCount": "Auto ({count})",
 	"settings.agents.workingLimit.limit": "Limit",
-	"settings.agents.workingLimit.failed": "Could not save the working-agent limit. Try again.",
+	"settings.agents.workingLimit.failed": "Couldn't save the limit. Try again.",
 } satisfies EnglishTranslationDictionary;

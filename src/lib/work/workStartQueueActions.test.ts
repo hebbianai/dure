@@ -39,6 +39,7 @@ vi.mock("@/lib/toast", () => ({
 import {
 	removeQueuedWorkItemWithUndo,
 	replaceQueuedWorkItemField,
+	startQueuedWorkItemNow,
 } from "./workStartQueueActions";
 
 const route = testDureBackendRouteAuthority("local", "gen-1", "local");
@@ -216,5 +217,29 @@ describe("workStartQueueActions", () => {
 		expect(
 			useWorkStartQueueStore.getState().byProfile.local?.items[0]?.queueId,
 		).toBe("queue-2");
+		expect(mocks.showToast).toHaveBeenCalledWith(
+			t("work.queue.toast.modelChanged", { title: detail.title }),
+		);
+	});
+
+	it("shows folder trust guidance instead of a started toast when Start now parks on folder trust", async () => {
+		mocks.startQueuedAgentNow.mockResolvedValueOnce({
+			queueId: "queue-1",
+			alreadyStarted: false,
+			started: {
+				receipt: {
+					state: "retry_required",
+					recovery: {
+						kind: "retry_required",
+						error_code: "agent_spawn_waiting_for_folder_trust",
+					},
+				},
+			},
+			routeAuthority: route,
+		});
+
+		const ok = await startQueuedWorkItemNow(entry);
+		expect(ok).toBe(true);
+		expect(mocks.showToast).toHaveBeenCalledWith(t("work.new.folderWaits"));
 	});
 });

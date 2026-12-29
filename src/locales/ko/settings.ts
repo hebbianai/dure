@@ -1289,5 +1289,5 @@ export const settings: Record<string, string> = {
 	"settings.agents.workingLimit.desc": "이 수를 넘는 시작 요청은 작업 중인 에이전트가 끝날 때까지 대기합니다.",
 	"settings.agents.workingLimit.autoCount": "자동 ({count})",
 	"settings.agents.workingLimit.limit": "제한",
-	"settings.agents.workingLimit.failed": "동시 작업 에이전트 제한을 저장하지 못했습니다. 다시 시도하세요.",
+	"settings.agents.workingLimit.failed": "제한을 저장하지 못했습니다. 다시 시도하세요.",
 };

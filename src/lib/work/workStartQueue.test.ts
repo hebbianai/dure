@@ -186,7 +186,7 @@ describe("workStartQueue domain helpers", () => {
 		).toBeNull();
 	});
 
-	it("formats wait reasons and Added times with dayAndClockIn (clock today, date+clock another day)", () => {
+	it("formats wait reasons and Added times with dayAndClockIn (clock today, date+clock another day) and names remote servers", () => {
 		const nowMs = new Date(2026, 6, 15, 10, 0).getTime();
 		const todayReset = new Date(2026, 6, 15, 14, 30).getTime();
 		const tomorrowReset = new Date(2026, 6, 16, 9, 15).getTime();
@@ -202,8 +202,9 @@ describe("workStartQueue domain helpers", () => {
 			nowMs,
 			"en",
 		);
-		expect(todayText).toContain(dayAndClockIn("en", todayReset, nowMs));
-		expect(todayText).toContain("Claude Code (Work)");
+		expect(todayText).toBe(
+			`Claude Code (Work) is at its limit until ${dayAndClockIn("en", todayReset, nowMs)}.`,
+		);
 
 		const tomorrowText = formatQueueWaitReason(
 			{
@@ -216,7 +217,53 @@ describe("workStartQueue domain helpers", () => {
 			nowMs,
 			"en",
 		);
-		expect(tomorrowText).toContain(dayAndClockIn("en", tomorrowReset, nowMs));
+		expect(tomorrowText).toBe(
+			`Codex is at its limit until ${dayAndClockIn("en", tomorrowReset, nowMs)}.`,
+		);
+
+		const serverBusy = formatQueueWaitReason(
+			{
+				kind: "computer_busy",
+				workingAgents: 4,
+				maxWorking: 4,
+				loadCritical: false,
+				memoryCritical: false,
+			},
+			nowMs,
+			"en",
+			{ serverName: "build-box" },
+		);
+		expect(serverBusy).toBe(
+			"Waits for room on build-box (4 of 4 working).",
+		);
+
+		const folderTrust = formatQueueWaitReason(
+			{
+				kind: "folder_unavailable",
+				trustRequired: true,
+				fromLaunch: false,
+			},
+			nowMs,
+			"en",
+			{ providerId: "claude" },
+		);
+		expect(folderTrust).toBe(
+			"Claude Code doesn't trust this folder yet. Start now asks you.",
+		);
+
+		const notInstalledOnServer = formatQueueWaitReason(
+			{
+				kind: "start_blocked",
+				code: "not_installed",
+				fromLaunch: false,
+			},
+			nowMs,
+			"en",
+			{ serverName: "build-box", providerId: "codex" },
+		);
+		expect(notInstalledOnServer).toBe(
+			"Codex isn't installed on build-box. Install it, then press Start now.",
+		);
 
 		expect(formatQueueAddedTime(todayReset, nowMs, "en")).toBe(
 			dayAndClockIn("en", todayReset, nowMs),

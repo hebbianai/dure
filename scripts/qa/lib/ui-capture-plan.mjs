@@ -503,8 +503,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-start-queue": {
     page: "scripts/qa/work-start-queue.fixture.html",
     viewport: { width: 920, height: 560 },
-    scenes: ["few", "many", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
-    about: "Work waiting-in-line band, detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
+    scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
