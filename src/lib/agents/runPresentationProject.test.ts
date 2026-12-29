@@ -49,6 +49,19 @@ describe("Run presentation project resolution", () => {
 		).rejects.toMatchObject({ code: "client_project_ambiguous" });
 		expect(ensureProject).not.toHaveBeenCalled();
 	});
+
+	it("matches Windows project roots across slash, case, and extended-length spellings (#5195)", async () => {
+		const win: Project = { ...project, id: "win-1", path: "C:\\Users\\Dev\\Repo" };
+		const dup: Project = { ...project, id: "win-2", path: "c:/users/dev/repo/" };
+		const ensureProject = vi.fn(async () => win);
+
+		await expect(
+			resolveRunPresentationProject([win], "\\\\?\\C:\\Users\\Dev\\Repo\\", undefined, ensureProject, fail),
+		).resolves.toBe(win);
+		await expect(
+			resolveRunPresentationProject([win, dup], "C:\\Users\\Dev\\Repo", undefined, ensureProject, fail),
+		).rejects.toMatchObject({ code: "client_project_ambiguous" });
+	});
 });
 
 it("every view of a Run registers its project the same way, and as no person's choice", async () => {

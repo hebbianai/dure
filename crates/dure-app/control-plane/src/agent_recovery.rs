@@ -1014,6 +1014,56 @@ async fn limit_is_over(
     Ok(ends_at_ms.is_some_and(|ends_at_ms| ends_at_ms <= now_ms))
 }
 
+/// Whether the stop that recovery took up as `attempt_id` still stands, for a
+/// move that waits for its person's answer about the folder.
+pub(crate) async fn move_still_wanted(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    attempt_id: &str,
+    target: &dure_app::ProviderRecoveryAccountV1,
+) -> Result<bool, &'static str> {
+    let attempts = state
+        .store
+        .agent_recovery_attempts(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let Some(mut record) = attempts
+        .into_iter()
+        .last()
+        .filter(|record| record.attempt_id() == attempt_id)
+    else {
+        return Ok(false);
+    };
+    let now_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let over = match &record {
+        AgentRecoveryAttemptV1::Native(native) => {
+            native.continuation != dure_app::AgentNativeRecoveryContinuationV1::NotStarted
+                || native
+                    .native_failure
+                    .go_on_window
+                    .is_some_and(|window| window.limit_ends_at_ms <= now_ms)
+        }
+        AgentRecoveryAttemptV1::Conversation(_) => record
+            .resume_at_ms()
+            .is_some_and(|resume_at_ms| resume_at_ms <= now_ms),
+    };
+    if over || record.stopped() == Some(&AgentRecoveryStopV1::Superseded) {
+        return Ok(false);
+    }
+    // An earlier target's failed start leaves its journal and no source.
+    let after_failed_target = matches!(
+        read_locked(state, agent_id).await,
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
+            if record.owns_runtime_operation(&transition.intent.operation_id)
+    );
+    // The attempt set that account aside: its person's permission and the
+    // failure decide, not whether it waits for a reset instead. An Agent that
+    // exited by itself isn't moved, as recovery itself wouldn't.
+    *record.target_mut() = Some(target.clone());
+    let may_start = may_start(state, &record, after_failed_target).await?;
+    Ok(matches!(may_start, MayStartV1::Yes | MayStartV1::Undecided))
+}
+
 /// Why the attempt's Agent can't go on with the other provider it holds once
 /// its terminal has no unsent text: Dure can't read its conversation.
 async fn unread_conversation(
@@ -1591,6 +1641,7 @@ pub(crate) async fn advance(
     }
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
+        Box::pin(crate::folder_questions::moves::look_again(state, agent_id)).await;
     }
     if !matches!(result, Ok(AgentRecoveryHoldV1::WaitsUntil(_))) {
         state.native_limits.release_text(agent_id);
@@ -2106,7 +2157,7 @@ async fn advance_attempt(
 /// The stable native terminal runtime of an Agent and its exact Host
 /// observation, or `None` when the Agent is not one. Each caller decides
 /// what a Host that cannot answer means for it.
-async fn stable_native(
+pub(crate) async fn stable_native(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<

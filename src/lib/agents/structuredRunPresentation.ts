@@ -1,4 +1,5 @@
 import { keptByPlace } from "@/lib/agents/agentHostReferences";
+import { pathKey } from "@/lib/files/paths";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	type AgentCanonicalSpawnV1,
@@ -187,7 +188,7 @@ export function projectStructuredRunAgent(
 			existing.name !== run.agentName ||
 			existing.provider !== run.providerId ||
 			(existing.projectId !== project.id && !keptByPlace(existing)) ||
-			existing.worktreePath !== location.path ||
+			pathKey(existing.worktreePath) !== pathKey(location.path) ||
 			existing.branch !== location.branch ||
 			existing.runtimeBinding !== undefined ||
 			(existing.canonicalSpawn !== undefined &&

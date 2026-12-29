@@ -219,8 +219,7 @@ async fn a_followed_message_starts_no_agent_without_an_inbox() {
 async fn a_stop_does_not_wait_for_a_message_that_is_typed_again() {
     let mut rested = rested_with("codex", false).await;
     let refusing = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail("not_ready", false); 40]);
-    let typed = Arc::clone(&refusing.requests);
-    rested.state.workflow_prompt_deliverer = Arc::new(refusing);
+    rested.state.workflow_prompt_deliverer = Arc::new(refusing.clone());
     let body = rested.body("hello?");
     let sending = async {
         let started = std::time::Instant::now();
@@ -228,7 +227,7 @@ async fn a_stop_does_not_wait_for_a_message_that_is_typed_again() {
         (answer, started.elapsed())
     };
     let stopping = async {
-        while typed.lock().unwrap().is_empty() {
+        while refusing.requests().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let asked = std::time::Instant::now();

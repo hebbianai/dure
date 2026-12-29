@@ -80,10 +80,9 @@ export function WorkConversationEmpty({ profile }: { profile: string }) {
 }
 
 /** A terminal reached directly over SSH has no backend history to wait for. */
-export function useWorkFirstBox({ app, profile, id, session }: WorkListAgent) {
-	const { runtime, state, observed } = useNativeAgentResponseState(app);
-	const ended = session === "ended" || (observed && state === "exited");
-	const terminal = !ended && writesToWorkTerminal(app);
+export function useWorkFirstBox({ app, profile, id }: WorkListAgent) {
+	const { runtime } = useNativeAgentResponseState(app);
+	const terminal = writesToWorkTerminal(app);
 	const finding = useFindWorkConversation(profile, id, terminal);
 	return { finding, terminal, box: workRowBox({ written: false, app }, runtime) };
 }

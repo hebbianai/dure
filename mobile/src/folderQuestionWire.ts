@@ -24,6 +24,8 @@ export interface HubFolderQuestion {
 	asked_by?: string;
 	/** The schedule whose run the start is: Don't trust pauses it. */
 	schedule?: string;
+	/** The Agent runs already, and moves to the provider once it is trusted. */
+	moves?: boolean;
 	/** The start can only be ended. */
 	account_gone?: boolean;
 	/** Where the start waits, when that is a server the computer has added. */

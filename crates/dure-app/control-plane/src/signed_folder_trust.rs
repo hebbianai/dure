@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use dure_app::{AgentSpawnJournalStore, OperationIdV1};
+use dure_app::OperationIdV1;
 use dure_phone_hub::signed_answers::{
     TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
 };
@@ -27,8 +27,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::agent_spawn_support::store_error;
-use crate::folder_questions::{Asked, asked};
+use crate::folder_questions::{Asked, asked, asked_agent};
 use crate::owner_write_access::{AccountDirectory, SystemAccounts};
 use crate::phone_hub::signed_answers::{
     FreshSignedApp as Fresh, SignedAppCodes, SignedAppProof as Signed, verify_signed_app,
@@ -211,11 +210,9 @@ pub(crate) async fn give_by(
             "No agent waits there for this folder, provider and account.",
         )
     };
-    let agent = async || {
-        let receipt = state.store.agent_spawn_receipt(&operation_id).await;
-        receipt.map_err(store_error)?.ok_or_else(not_asked)
-    };
-    let agent_id = agent().await?.plan.agent_id;
+    let agent_id = asked_agent(state, &operation_id)
+        .await?
+        .ok_or_else(not_asked)?;
     // Taken while the start goes on or ends: then its question is no more.
     let lock = state.agent_operations.try_acquire(&agent_id);
     let lock = lock.ok_or_else(not_asked)?;
@@ -224,7 +221,7 @@ pub(crate) async fn give_by(
         provider,
         account,
     };
-    if asked(state, &agent().await?).await?.as_ref() != Some(&question) {
+    if asked(state, &operation_id).await?.as_ref() != Some(&question) {
         return Err(not_asked());
     }
     answer.count(&signed, storage_failure_msg)?;

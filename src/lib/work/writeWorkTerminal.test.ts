@@ -54,6 +54,7 @@ describe("Work's first message to a terminal agent", () => {
 		["this computer", managedAgentFixture(), "local", "waiting"],
 		["a server's backend", remote("server"), "server", "waiting"],
 		["a server's unreachable backend", remote("server"), "server", "unknown"],
+		["an ended agent of an unreachable backend", remote("server"), "server", "exited"],
 	] as const)("keeps the existing conversation path for %s", async (_, app, profile, state) => {
 		showAgents(app);
 		useAgentAttention.setState({ displayStates: { [app.id]: state } });
@@ -99,14 +100,14 @@ describe("Work's first message to a terminal agent", () => {
 		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
-	it("writes nothing to an ended session and says that it has ended", async () => {
+	it("writes nothing when the ended session has no recorded conversation", async () => {
 		useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } });
 		change(place, () => ({ body: "Hello" }));
 		expect(await send()).toEqual({ taken: false, kept: false });
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Hello", sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalEnded"));
+		expect(noticeText(draft().notice!, undefined)).toBe(t("agents.update.state.conversationUnknown"));
 	});
 
 	it.each(["before", "during"] as const)("keeps the whole draft if a question appears %s upload", async (when) => {
@@ -216,6 +217,23 @@ describe("Work's first message to a terminal agent", () => {
 		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
 		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
 	});
+
+	it.each(["unknown", "not_written"] as const)(
+		"does not replay an exit reported after command dispatch (%s)", async (deliveryState) => {
+			const error = new ManagedAgentInputError("hmux_session_exited", "exited during input");
+			error.deliveryState = deliveryState;
+			vi.mocked(input.sendHmuxAgentCommandInput).mockRejectedValue(error);
+			const first = vi.spyOn(input, "sendHmuxInitialAgentPrompt");
+			change(place, () => ({ body: "Wait" }));
+			expect(await send()).toEqual({ taken: false, kept: false });
+			expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Wait", true, 0);
+			expect(first).not.toHaveBeenCalled();
+			expect(draft()).toMatchObject({
+				body: "Wait", sending: false,
+				notice: { reason: deliveryState === "unknown" ? "terminal.unconfirmed" : "terminal.refused" },
+			});
+		},
+	);
 
 	it.each(["unknown", "body_written_submit_unknown"] as const)(
 		"keeps the words and warns without retrying when delivery is %s", async (state) => {

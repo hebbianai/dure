@@ -118,6 +118,17 @@ describe("the clean-up that Dure's uninstaller on Windows runs", () => {
     expect(ended.some((folder) => folder.includes("hmux") || folder.includes("channels"))).toBe(false);
   });
 
+  it("removes Dure's Windows extension from Qwen Code and keeps neighboring extensions", async () => {
+    const { file, leave, there } = computer();
+    const extension = ".qwen/extensions/dure-lifecycle-windows-v1";
+    const other = ".qwen/extensions/other/hooks/hooks.json";
+    file(`${extension}/hooks/hooks.json`, "{}");
+    file(other, "{}");
+    expect(await leave()).toEqual([]);
+    expect(there(extension)).toBe(false);
+    expect(there(other)).toBe(true);
+  });
+
   it("leaves a folder of the person's whose name begins like one of Dure's files", async () => {
     const { file, leave, there } = computer();
     file(".dure/managed-clients/invoice.txt");

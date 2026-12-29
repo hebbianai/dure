@@ -749,7 +749,7 @@ mod tests {
             }
         }
 
-        let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
         state.credential_profiles =
             Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
                 root.path().to_path_buf(),

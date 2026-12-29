@@ -668,4 +668,55 @@ describe("listUnlistedAgent", () => {
 		await expect(listUnlistedAgent("agent-area", {}, using as never)).rejects.toBe(error);
 		expect(using.presentEndedTerminal).not.toHaveBeenCalled();
 	});
+
+	it("lists a headless Windows Chat Run in Work across slash, case, and default worktree spellings (#5195)", async () => {
+		const winProject = { id: "app-win", name: "repo", path: "C:\\Users\\Dev\\Repo", kind: "local", isRepo: true } as Project;
+		const work = { profile: "local", current: () => true };
+
+		// Dedicated worktree without explicit rootPath (falls back to defaultWorktreePath).
+		const dedicatedCtx = {
+			...context,
+			project: { projectId: "project-1", rootPath: "C:\\Users\\Dev\\Repo\\" },
+			workspace: { ...context.workspace, rootPath: "c:/users/dev/repo/.worktrees/area" },
+		};
+		const usingDedicated = chatDeps({
+			inspect: vi.fn().mockResolvedValue({ ...chat, projectionContext: dedicatedCtx }),
+			readRunLaunch: vi.fn().mockResolvedValue({
+				...chatLaunch,
+				worktree: { kind: "dedicated", branch: "agent/area", directoryName: "area" },
+			}),
+			readProjects: () => [winProject],
+		});
+		expect(await listUnlistedAgent("agent-area", { work }, usingDedicated as never)).toBe(true);
+		expect(usingDedicated.presentChat).toHaveBeenCalledWith(
+			expect.objectContaining({ interactionSessionId: "interaction-area" }),
+			winProject,
+			{ agentId: "agent-lead" },
+			1_797_000_000_000,
+			routeAuthority.target,
+		);
+
+		// Project root with extended-length prefix vs normal Windows path.
+		const rootCtx = {
+			...context,
+			project: { projectId: "project-1", rootPath: "\\\\?\\C:\\Users\\Dev\\Repo\\" },
+			workspace: { ...context.workspace, rootPath: "C:/Users/Dev/Repo" },
+		};
+		const usingRoot = chatDeps({
+			inspect: vi.fn().mockResolvedValue({ ...chat, projectionContext: rootCtx }),
+			readRunLaunch: vi.fn().mockResolvedValue({
+				...chatLaunch,
+				worktree: { kind: "project_root" },
+			}),
+			readProjects: () => [winProject],
+		});
+		expect(await listUnlistedAgent("agent-area", { work }, usingRoot as never)).toBe(true);
+		expect(usingRoot.presentChat).toHaveBeenCalledWith(
+			expect.objectContaining({ worktree: { kind: "project_root" } }),
+			winProject,
+			{ agentId: "agent-lead" },
+			1_797_000_000_000,
+			routeAuthority.target,
+		);
+	});
 });

@@ -1,19 +1,11 @@
 import type { AgentRunReceiptWorktree } from "@/lib/agents/agentRunWorkspacePresentation";
+import { validAbsolutePath } from "@/lib/ipc/dureAgentRunWorktree";
 import { isRecord } from "@/lib/payloadGuards";
 import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 import { containsCliControlCharacter } from "./cliTextBoundary";
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]) {
 	return Object.keys(value).every((key) => allowed.includes(key));
-}
-
-function absolutePath(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		value.startsWith("/") &&
-		value.length <= 4096 &&
-		!containsCliControlCharacter(value)
-	);
 }
 
 function boundedName(value: unknown): value is string {
@@ -37,7 +29,7 @@ export function parseRunPresentationWorktree(
 		return onlyKeys(value, ["kind", "branch", "rootPath"]) &&
 			typeof value.branch === "string" &&
 			value.branch.length > 0 &&
-			absolutePath(value.rootPath)
+			validAbsolutePath(value.rootPath)
 			? {
 					kind: "existing_checkout",
 					branch: value.branch,
@@ -50,7 +42,7 @@ export function parseRunPresentationWorktree(
 			!onlyKeys(value, ["kind", "sourceAgentId", "rootPath"]) ||
 			typeof value.sourceAgentId !== "string" ||
 			!/^[A-Za-z0-9][A-Za-z0-9._:+-]{0,511}$/.test(value.sourceAgentId) ||
-			!absolutePath(value.rootPath)
+			!validAbsolutePath(value.rootPath)
 		)
 			return null;
 		return {
@@ -70,7 +62,7 @@ export function parseRunPresentationWorktree(
 		directoryName.includes("/") ||
 		directoryName.includes("\\") ||
 		directoryName !== worktreeDirectoryName(branch) ||
-		(rootPath !== undefined && !absolutePath(rootPath))
+		(rootPath !== undefined && !validAbsolutePath(rootPath))
 	)
 		return null;
 	return {

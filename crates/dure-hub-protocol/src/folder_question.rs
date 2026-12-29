@@ -74,6 +74,10 @@ pub struct HubFolderQuestion {
     /// Don't trust pauses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// The Agent runs already: the question is about its move to the provider,
+    /// and Don't trust leaves it where it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moves: bool,
     /// The start's account is gone, so it can only be ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_gone: bool,
