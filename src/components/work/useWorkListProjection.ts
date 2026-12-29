@@ -11,6 +11,7 @@ import { workRowName } from "@/lib/work/conversationList";
 import { collectActiveLeadKeys, finishedClock, isFinishedWorkRow } from "@/lib/work/finishedAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
+import { useTeamGithubVersion } from "@/lib/work/workTeamGithub";
 import { confirmedTurns, forgetTurn, watchWorkTurns, workTurnReads, workTurnVerdicts } from "@/lib/work/workTurnReads";
 import {
 	projectWorkListView,
@@ -132,6 +133,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		useCallback((notify) => watchWorkTurns(reads, notify), [reads]),
 		workTurnVerdicts,
 	);
+	useTeamGithubVersion();
 	const unfinished = useAgentUnfinished(useShallow(unfinishedAgents));
 	const finish = useMemo(
 		() => ({ nowMs, turns: confirmedTurns(reads, completed), unfinished }),

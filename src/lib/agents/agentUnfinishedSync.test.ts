@@ -14,6 +14,7 @@ import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
@@ -60,10 +61,13 @@ describe("agentUnfinishedSync & store", () => {
 	const readProgress = () => vi.fn<NonNullable<AgentUnfinishedBackends["progress"]>>();
 	const current = (profile = "local") =>
 		useAgentUnfinished.getState().progress.get(profile)?.get(item.lead);
-	function start(progress: ReturnType<typeof readProgress>) {
+	function start(
+		progress: ReturnType<typeof readProgress>,
+		direct?: Pick<AgentUnfinishedBackends, "directRows" | "subscribeDirect">,
+	) {
 		let notify: AgentChangeListener = () => {};
 		stop = installAgentUnfinishedSync({
-			read: async () => new Map(), progress,
+			read: async () => new Map(), progress, ...direct,
 			watch(listener) {
 				notify = listener;
 				return () => {};
@@ -93,12 +97,94 @@ describe("agentUnfinishedSync & store", () => {
 		await vi.advanceTimersByTimeAsync(1);
 		expect(progress).toHaveBeenCalledTimes(2);
 		notify("local", ["worker"]);
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(9_999);
+		expect(progress).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(1);
 		expect(progress).toHaveBeenCalledTimes(3);
 		sidebar.setTab("spaces");
 		notify("local");
 		await vi.advanceTimersByTimeAsync(600_000);
 		expect(progress).toHaveBeenCalledTimes(3);
+	});
+
+	it("coalesces a burst at ten seconds from the start, even if the first read takes time", async () => {
+		useWindowSidebarStore.getState().setTab("work");
+		useStore.setState({ agents: [managedAgentFixture({ id: "lead" })] });
+		let resolve!: (result: typeof snapshot) => void;
+		const progress = readProgress().mockResolvedValue(snapshot)
+			.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+		const notify = start(progress);
+		notify("local", ["worker"]);
+		await vi.advanceTimersByTimeAsync(6_000);
+		resolve(snapshot);
+		await vi.advanceTimersByTimeAsync(3_999);
+		notify("local");
+		expect(progress).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(progress).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(progress).toHaveBeenCalledTimes(2);
+		notify("local");
+		expect(progress).toHaveBeenCalledTimes(3);
+	});
+
+	it("cancels the pending read when hidden, outside Work, on backend removal and on disposal", async () => {
+		const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+		vi.stubGlobal("document", page);
+		const sidebar = useWindowSidebarStore.getState();
+		sidebar.setTab("work");
+		// A direct conversation can come and go without starting app-store save timers.
+		const row: DirectConversation = {
+			key: "local dm", source: { profile: "local" }, conversation: "dm", kind: "dm",
+			with: [{ principal: "agent", kind: "agent", agentId: "lead" }],
+			newest: { seq: 1, atMs: 1, author: "person", text: "", files: 0 },
+			lastReadSeq: 1, unread: 0, notSent: false,
+		};
+		let rows = [row];
+		let reconcile!: () => void;
+		await vi.advanceTimersByTimeAsync(20_000);
+		const progress = readProgress().mockResolvedValue(snapshot);
+		const notify = start(progress, {
+			directRows: () => rows,
+			subscribeDirect(listener) {
+				reconcile = listener;
+				return () => {};
+			},
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		const timers = vi.getTimerCount();
+		expect(timers).toBe(1);
+		notify("local");
+		notify("local");
+		expect(vi.getTimerCount()).toBe(timers + 1);
+		page.visibilityState = "hidden";
+		page.dispatchEvent(new Event("visibilitychange"));
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(progress).toHaveBeenCalledTimes(1);
+		page.visibilityState = "visible";
+		page.dispatchEvent(new Event("visibilitychange"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(progress).toHaveBeenCalledTimes(2);
+		notify("local");
+		sidebar.setTab("spaces");
+		expect(vi.getTimerCount()).toBe(timers);
+		sidebar.setTab("work");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(progress).toHaveBeenCalledTimes(3);
+		notify("local");
+		rows = [];
+		reconcile();
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(progress).toHaveBeenCalledTimes(3);
+		rows = [row];
+		reconcile();
+		await vi.advanceTimersByTimeAsync(0);
+		notify("local");
+		stop?.();
+		stop = undefined;
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it("keeps the last read on failure, invents nothing and clears a returned claim", async () => {
@@ -115,7 +201,7 @@ describe("agentUnfinishedSync & store", () => {
 		expect(current()).toBeUndefined();
 		for (const expected of [[item], [item], [item], undefined]) {
 			notify("local");
-			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(10_000);
 			expect(current()).toEqual(expected);
 		}
 	});
@@ -147,6 +233,14 @@ describe("agentUnfinishedSync & store", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(current()?.[0].issue).toBe("9");
 		expect(current("server")?.[0].issue).toBe("5212");
+		// The fallback read on the server and the local change each started
+		// their own ten-second window. Only the server changed again.
+		notify("server", ["worker"]);
+		await vi.advanceTimersByTimeAsync(9_999);
+		expect(current("server")?.[0].issue).toBe("5212");
+		await vi.advanceTimersByTimeAsync(1);
+		expect(current("server")?.[0].issue).toBe("9");
+		expect(progress.mock.calls.slice(3)).toEqual([["local"], ["server"]]);
 	});
 
 	it("does not apply a reply overtaken by a feed reconnect on the same profile", async () => {

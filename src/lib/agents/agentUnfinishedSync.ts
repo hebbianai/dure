@@ -23,6 +23,18 @@ import { useWindowSidebarStore, windowMainView } from "@/lib/sidebar/windowSideb
 /** How long a backend rests after a transport failure before retrying. */
 export const UNFINISHED_RETRY_MS = 60_000;
 const PROGRESS_REFRESH_MS = 5 * 60_000;
+const PROGRESS_MIN_GAP_MS = 10_000;
+
+interface ProgressSchedule {
+	earliest: number;
+	refreshAt: number;
+	timer?: ReturnType<typeof setTimeout>;
+}
+
+function cancelPendingRead(schedule: ProgressSchedule) {
+	clearTimeout(schedule.timer);
+	schedule.timer = undefined;
+}
 
 export interface AgentUnfinishedBackends {
 	read: typeof readAgentUnfinished;
@@ -111,33 +123,46 @@ export function installAgentUnfinishedSync(
 	const open = new Set<string>();
 	/** Agent IDs invalidated while a list request for their profile was in flight. */
 	const dirtyWhileOpen = new Map<string, Set<string> | "all">();
-	// A missed change invalidates the whole profile, even when the feed
-	// names only a worker. Reuse the unfinished retry tick for the fallback.
-	const nextProgress = new Map<string, number>();
+	// Reuse the unfinished retry tick for the five-minute fallback. Only a
+	// change inside the minimum gap needs a timer, shared by the whole profile.
+	const schedules = new Map<string, ProgressSchedule>();
 	const readingProgress = new Set<string>();
-	const subscribed = new Set<string>();
+	const feeds = new Map<string, "open" | "withdrawn">();
+	let retryTimer: ReturnType<typeof setInterval> | undefined;
 
 	const readProgress = async (profile: string) => {
-		if (!backends.progress || readingProgress.has(profile) ||
-			(nextProgress.get(profile) ?? 0) > Date.now()) return;
+		if (!backends.progress || feeds.get(profile) === "withdrawn") return;
+		const schedule: ProgressSchedule = schedules.get(profile) ?? { earliest: 0, refreshAt: 0 };
+		schedules.set(profile, schedule);
+		const now = Date.now();
+		if (readingProgress.has(profile) || schedule.refreshAt > now) return;
+		if (schedule.earliest > now) {
+			schedule.timer ??= setTimeout(() => {
+				schedule.timer = undefined;
+				step();
+			}, schedule.earliest - now);
+			return;
+		}
+		cancelPendingRead(schedule);
+		schedule.earliest = now + PROGRESS_MIN_GAP_MS;
+		schedule.refreshAt = now + PROGRESS_REFRESH_MS;
 		readingProgress.add(profile);
-		nextProgress.set(profile, Date.now() + PROGRESS_REFRESH_MS);
 		try {
 			const { items, complete } = await backends.progress(profile);
-			// A change or a withdrawn profile during the read invalidates
-			// the answer. An incomplete empty read couldn't read the claims.
-			if (!disposed && nextProgress.has(profile) && (complete || items.length)) {
+			// Ordinary changes queue a follow-up. Only a replaced backend or
+			// closed view invalidates the answer from this one.
+			if (schedules.get(profile) === schedule && (complete || items.length)) {
 				useAgentUnfinished.getState().applyProgress(profile, items);
 			}
 		} catch (error) {
-			if (!disposed && nextProgress.has(profile) && workClaimProgressUnsupported(error)) {
-				nextProgress.set(profile, Infinity);
+			if (schedules.get(profile) === schedule && workClaimProgressUnsupported(error)) {
+				if (schedule.refreshAt) schedule.refreshAt = Infinity;
 				useAgentUnfinished.getState().applyProgress(profile, []);
 			}
 			// A transport failure says nothing about the last known claims.
 		} finally {
 			readingProgress.delete(profile);
-			if (!nextProgress.has(profile)) step();
+			if (schedules.get(profile)?.refreshAt === 0) step();
 		}
 	};
 
@@ -202,8 +227,24 @@ export function installAgentUnfinishedSync(
 		if (disposed) return;
 		const byProfile = targets();
 		prune(byProfile);
-		for (const profile of nextProgress.keys()) {
-			if (!byProfile.has(profile)) nextProgress.delete(profile);
+		const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+		if (visible && byProfile.size) {
+			retryTimer ??= setInterval(() => {
+				resting.clear();
+				step();
+			}, UNFINISHED_RETRY_MS);
+		} else {
+			clearInterval(retryTimer);
+			retryTimer = undefined;
+		}
+		const workOpen = windowMainView() === "work";
+		const workVisible = workOpen && visible;
+		for (const [profile, schedule] of schedules) {
+			if (!workVisible || !byProfile.has(profile)) cancelPendingRead(schedule);
+			if (!workOpen || !byProfile.has(profile)) schedules.delete(profile);
+		}
+		for (const profile of feeds.keys()) {
+			if (!byProfile.has(profile)) feeds.delete(profile);
 		}
 		// A change while hidden already invalidated the next read, but
 		// the old snapshot must still go when the profile leaves.
@@ -211,8 +252,6 @@ export function installAgentUnfinishedSync(
 		for (const profile of store.progress.keys()) {
 			if (!byProfile.has(profile)) store.applyProgress(profile, []);
 		}
-		const workVisible = windowMainView() === "work" &&
-			(typeof document === "undefined" || document.visibilityState !== "hidden");
 		for (const [profileId, ids] of byProfile) {
 			if (workVisible) void readProgress(profileId);
 			if (
@@ -261,33 +300,33 @@ export function installAgentUnfinishedSync(
 		step();
 	};
 	const stopWatching = backends.watch((profileId, agentIds) => {
-		nextProgress.delete(profileId);
+		const schedule = schedules.get(profileId);
+		if (schedule) schedule.refreshAt = 0;
 		changed(profileId, agentIds);
 	}, (profileId) => {
-		subscribed.add(profileId);
+		feeds.set(profileId, "open");
 		changed(profileId);
 	}, (profileId) => {
-		if (subscribed.delete(profileId)) nextProgress.delete(profileId);
+		if (feeds.get(profileId) !== "open") return;
+		feeds.set(profileId, "withdrawn");
+		const schedule = schedules.get(profileId);
+		if (schedule) cancelPendingRead(schedule);
+		schedules.delete(profileId);
 	});
 	const stopSidebar = useWindowSidebarStore.subscribe((state, previous) => {
-		if (state.tab !== previous.tab && state.tab === "work") {
-			nextProgress.clear();
-			step();
-		}
+		if (state.tab !== previous.tab && (state.tab === "work" || previous.tab === "work")) step();
 	});
 	if (typeof document !== "undefined") document.addEventListener("visibilitychange", step);
-	const timer = setInterval(() => {
-		resting.clear();
-		step();
-	}, UNFINISHED_RETRY_MS);
 	step();
 	return () => {
 		disposed = true;
+		for (const schedule of schedules.values()) cancelPendingRead(schedule);
+		schedules.clear();
 		unsubscribeStore();
 		unsubscribeDirect?.();
 		stopWatching();
 		stopSidebar();
 		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", step);
-		clearInterval(timer);
+		clearInterval(retryTimer);
 	};
 }

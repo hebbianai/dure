@@ -6,18 +6,28 @@ import { WorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
+import { unfinishedAgents, useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { setLang } from "@/lib/i18n";
 import { readWorkClaimProgress } from "@/lib/ipc/dureWorkClaims";
+import { ghIssueSummaries } from "@/lib/ipc/github";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { noChoices } from "@/lib/work/workSections";
+import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
+vi.mock("@/lib/ipc/github", async (original) => ({
+	...await original<object>(),
+	ghIssueSummaries: vi.fn(),
+}));
 
 const lead = managedAgentFixture({ id: "lead" });
+const checkout = { id: lead.projectId, name: "repo", kind: "local", path: "/repo", isRepo: true } as const;
+const summary = {
+	number: 5212, title: "Refresh expired tokens", closed: false, url: "https://github.com/example/repo/issues/5212",
+};
 const issue = {
 	repository: "/repo/.git", lead: lead.id, issue: "5212", state: "no_worker",
 	claimedAtMs: 1, owner: null, evidence: [{ kind: "claim", agentId: lead.id }],
@@ -33,7 +43,7 @@ async function answer(...items: unknown[]) {
 	act(() => useAgentUnfinished.getState().applyProgress("local", result.items));
 }
 
-function show() {
+function show(withTeam = true) {
 	return render(
 		<TooltipProvider>
 			<WorkConversationRow
@@ -46,7 +56,7 @@ function show() {
 				under={false} pinMark={false} markedUnread={false} selected={false}
 			/>
 			<WorkWriteFirst profile="local" agentId={lead.id} name={lead.name} />
-			<WorkSide agent={lead} tab="team" onSelectTab={() => {}} onClose={() => {}} />
+			{withTeam && <WorkSide agent={lead} tab="team" onSelectTab={() => {}} onClose={() => {}} />}
 		</TooltipProvider>,
 	);
 }
@@ -56,11 +66,80 @@ const bar = () => document.querySelector<HTMLElement>('[data-slot="work-unfinish
 describe("claimed issues in Work", () => {
 	beforeEach(() => {
 		setLang("en");
+		workTeamGithubCache.clear();
+		vi.mocked(ghIssueSummaries).mockReset().mockResolvedValue(new Map());
 		useStore.setState({ agents: [lead], projects: [] });
 		useAgentAttention.setState({ displayStates: { lead: "waiting" } });
 		useAgentUnfinished.setState({ items: {}, progress: new Map() });
 	});
 	afterEach(cleanup);
+
+	it("uses the cache alone to exclude closed issues before choosing the lead's reason and count", async () => {
+		useStore.setState({ projects: [checkout] });
+		const closed = { ...issue, evidence: [ended] };
+		await answer(closed, { ...issue, issue: "5213" });
+		show(false);
+		expect(bar()?.textContent).toBe("The agent on #5212 ended before it delivered");
+		expect(ghIssueSummaries).not.toHaveBeenCalled();
+		vi.mocked(ghIssueSummaries).mockResolvedValue(new Map([[5212, { ...summary, closed: true }]]));
+		await act(() => workTeamGithubCache.ensureIssues(checkout.path, [5212]));
+		expect(screen.getAllByText("Nobody is working on #5213 yet")).toHaveLength(2);
+		await answer(closed);
+		expect(bar()).toBeNull();
+		expect(document.body.textContent).not.toContain("#5212");
+		const { applyProgress, progress } = useAgentUnfinished.getState();
+		act(() => applyProgress("server", progress.get("local")!.get(lead.id)!));
+		expect(unfinishedAgents(useAgentUnfinished.getState())).toEqual({ "server:lead": true });
+		expect(ghIssueSummaries).toHaveBeenCalledTimes(1);
+	});
+
+	it("batches unstaffed local titles only in Team and reuses them when reopened", async () => {
+		useStore.setState({ projects: [checkout] });
+		await answer(issue, { ...issue, issue: "5213", state: "waiting_for_room" },
+			{ ...issue, issue: "5214", repository: "/other/.git" });
+		vi.mocked(ghIssueSummaries).mockResolvedValue(new Map([
+			[5212, summary],
+			[5213, { number: 5213, title: "Retire old tokens", closed: true, url: "https://github.com/example/repo/issues/5213" }],
+		]));
+		const first = show();
+		expect(await screen.findByText(summary.title)).toBeTruthy();
+		expect(ghIssueSummaries).toHaveBeenCalledExactlyOnceWith("/repo", [5212, 5213]);
+		fireEvent.click(screen.getByRole("button", { name: "#5212" }));
+		expect(openExternalUrl).toHaveBeenCalledWith(summary.url);
+		expect(screen.queryByText("Retire old tokens")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: /Finished/ }));
+		expect(screen.getByText("Retire old tokens")).toBeTruthy();
+		expect(screen.queryByText("Waiting to start")).toBeNull();
+		first.unmount();
+		show();
+		expect(screen.getByText(summary.title)).toBeTruthy();
+		expect(ghIssueSummaries).toHaveBeenCalledTimes(1);
+	});
+
+	it("defers the Team lookup until the window is visible", async () => {
+		useStore.setState({ projects: [checkout] });
+		await answer(issue);
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		try {
+			show();
+			expect(ghIssueSummaries).not.toHaveBeenCalled();
+			visibility.mockReturnValue("visible");
+			act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+			expect(ghIssueSummaries).toHaveBeenCalledExactlyOnceWith("/repo", [5212]);
+		} finally {
+			visibility.mockRestore();
+		}
+	});
+
+	it.each([{ ...checkout, kind: "ssh" as const }, { ...checkout, isRepo: false }])(
+		"skips a project without a local checkout (%j)", async (project) => {
+			useStore.setState({ projects: [project] });
+			await answer(issue);
+			show();
+			expect(screen.getByText("Nobody on it yet")).toBeTruthy();
+			expect(ghIssueSummaries).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each([
 		["no_worker", [{ ...ended, agentId: lead.id, status: "resting" }], "Nobody on it yet", "Nobody is working on #5212 yet"],

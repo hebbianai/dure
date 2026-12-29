@@ -3,7 +3,7 @@
 // surface and offers "Go on" (resuming stopped/exited agents through
 // `resumeFromWork` before sending the continuation via `useGoOnTarget`) and
 // "It's fine" (durable backend dismissal synced across windows and devices).
-import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useGoOnTarget } from "@/components/agents/chat/useGoOn";
 import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
@@ -22,7 +22,7 @@ import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation
 import {
 	useAgentUnfinished,
 	useAgentUnfinishedItem,
-	useLeadProgress,
+	useUnstaffedClaims,
 } from "@/lib/agents/agentUnfinishedStore";
 import { noteUntold } from "@/lib/hub/modelOffers";
 import { t } from "@/lib/i18n";
@@ -67,8 +67,6 @@ function ClaimBar({ notice, lead }: {
 	lead?: Agent;
 }) {
 	const project = useWorkAgentProject(lead);
-	// A Team lookup can supply an address while the notice is on screen.
-	useSyncExternalStore(workTeamGithubCache.subscribe, workTeamGithubCache.getVersion, workTeamGithubCache.getVersion);
 	return (
 		<WaitBar slot="work-unfinished-bar" tone="neutral" stacked>
 			<p className="min-w-0 [overflow-wrap:anywhere]">
@@ -99,7 +97,7 @@ export function WorkUnfinishedBar({
 	readonly agentId: string;
 }) {
 	const entry = useAgentUnfinishedItem(profile, agentId);
-	const claims = useLeadProgress(profile, agentId);
+	const claims = useUnstaffedClaims(profile, agentId);
 	const key = unfinishedKey(profile, agentId);
 	const candidate = useProfiledAgent(agentId, profile);
 	const app =

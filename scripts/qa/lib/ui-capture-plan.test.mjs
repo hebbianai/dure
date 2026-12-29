@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { issueTitles, teamProgress } from "../work-side.fixture-issues.ts";
 import {
   parseUiCaptureArguments,
   UI_CAPTURE_FIXTURES,
@@ -223,6 +224,16 @@ describe("ui:capture fixtures", () => {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
       }
     }
+  });
+
+  it("pairs an unstaffed title with the claimed agent that asks a question in team-progress", () => {
+    const lead = { id: "lead" };
+    const waiting = { id: "token-migration" };
+    const { agents, items } = teamProgress(false, 1, lead, { id: "runner" }, waiting);
+    expect(agents).toContain(waiting);
+    expect(items).toContainEqual(expect.objectContaining({ issue: "410", lead: lead.id, owner: waiting.id }));
+    const unstaffed = items.find((item) => item.state === "no_worker");
+    expect(issueTitles[unstaffed.issue]).toBe("Refresh expired tokens");
   });
 
   it("shows command messages in both languages at the minimum and a wider window size", () => {

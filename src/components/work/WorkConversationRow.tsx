@@ -26,7 +26,7 @@ import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { UnfinishedText } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentUnfinishedItem, useLeadProgress } from "@/lib/agents/agentUnfinishedStore";
+import { useAgentUnfinishedItem, useUnstaffedClaims } from "@/lib/agents/agentUnfinishedStore";
 import { structuredActivityDisplayState } from "@/lib/agents/structuredAgentRuntime";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
@@ -312,7 +312,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	const said = useAgentWords(row, markedUnread, need, unlisted, backend);
 	const agentId = row.agent?.id ?? unlistedAgentId;
 	const unfinished = useAgentUnfinishedItem(backend, agentId);
-	const claims = useLeadProgress(backend, agentId);
+	const claims = useUnstaffedClaims(backend, agentId);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));

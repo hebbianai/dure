@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 import type { WorkClaimProgressV1, WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import {
+	claimCheckout,
 	claimIssueUrl,
 	parseClaimIssueNumber,
 	type TeamBranchPullRequest,
@@ -14,6 +15,18 @@ import {
 import type { Project, Provider } from "@/types";
 
 type TeamClaim = WorkClaimRecordV1 & { readonly profile?: string };
+
+interface TeamProgress {
+	profile: string;
+	items: readonly WorkClaimProgressV1[];
+	project?: Project;
+}
+
+function leadCheckout(progress: TeamProgress | undefined, repository: string) {
+	if (!progress?.project?.isRepo) return;
+	const project = claimCheckout(repository, progress.project);
+	return project?.kind === "local" ? project.path : undefined;
+}
 
 function progressLabel(item: WorkClaimProgressV1): string {
 	switch (item.state) {
@@ -184,6 +197,7 @@ interface TeamBranchTarget {
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
+	progress?: TeamProgress,
 ): {
 	readonly issuesByRepo: readonly {
 		readonly repoPath: string;
@@ -193,6 +207,17 @@ export function collectTeamGithubTargets(
 } {
 	const issuesByRepoMap = new Map<string, Set<number>>();
 	const branches: TeamBranchTarget[] = [];
+	const addIssue = (repoPath: string, number: number) => {
+		const numbers = issuesByRepoMap.get(repoPath) ?? new Set<number>();
+		numbers.add(number);
+		issuesByRepoMap.set(repoPath, numbers);
+	};
+
+	for (const item of progress?.items ?? []) {
+		const path = leadCheckout(progress, item.repository);
+		const number = parseClaimIssueNumber(item.issue);
+		if (path && number !== undefined) addIssue(path, number);
+	}
 
 	for (const agent of agents) {
 		if (!agent.localRepoPath) continue;
@@ -200,12 +225,9 @@ export function collectTeamGithubTargets(
 		if (!record) continue;
 		const number = parseClaimIssueNumber(record.claim.issue);
 		if (number !== undefined) {
-			let set = issuesByRepoMap.get(agent.localRepoPath);
-			if (!set) {
-				set = new Set<number>();
-				issuesByRepoMap.set(agent.localRepoPath, set);
-			}
-			set.add(number);
+			// A worker can have its own worktree for an issue already in the lead's batch.
+			const path = leadCheckout(progress, record.claim.repository);
+			if (!path || !issuesByRepoMap.get(path)?.has(number)) addIssue(agent.localRepoPath, number);
 		}
 		if (record.claim.branch) {
 			branches.push({
@@ -334,7 +356,7 @@ export function buildWorkTeamJobs({
 }: {
 	agents: readonly TeamAgentFact[];
 	claims: readonly TeamClaim[];
-	progress?: { profile: string; items: readonly WorkClaimProgressV1[]; project?: Project };
+	progress?: TeamProgress;
 	github: TeamGithubLookup;
 	failedChecks?: ReadonlySet<string>;
 	reviews?: ReadonlyMap<string, PullRequestReview>;
@@ -406,9 +428,10 @@ export function buildWorkTeamJobs({
 		const allEnded = groupAgents.every((agent) => agent.displayState === "exited");
 		const atMs = newestTimestamp(group.entries);
 
-		// Look up cached GitHub issue title/open-closed from any local agent on the job.
-		let issueSummary: GitHubIssueSummary | null | undefined;
-		if (group.issueNumber !== undefined) {
+		const checkout = claim && leadCheckout(progress, claim.repository);
+		let issueSummary = checkout && group.issueNumber !== undefined
+			? github.issue(checkout, group.issueNumber) : undefined;
+		if (!issueSummary && group.issueNumber !== undefined) {
 			for (const agent of groupAgents) {
 				if (!agent.localRepoPath) continue;
 				const looked = github.issue(agent.localRepoPath, group.issueNumber);
@@ -441,12 +464,12 @@ export function buildWorkTeamJobs({
 			}
 		}
 
-		// A lead's claimed issue stays open through merge. Only jobs outside
-		// that snapshot use issue closure and the agent's own status (#4301).
-		const isFinished = claim
-			? claim.state === "released"
-			: !groupAgents.some((agent) => agent.unconfirmed && agent.waits) &&
-				(issueSummary?.closed === true || (!hasClaim && allEnded));
+		// A question or an unconfirmed message (#4301) still needs the person,
+		// even after release. Closure alone never ends active work or review.
+		const closed = issueSummary?.closed === true && (!claim ||
+			claim.state === "no_worker" || claim.state === "waiting_for_room" || claim.state === "unknown");
+		const isFinished = !waits && (claim?.state === "released" ||
+			(closed && !working) || (!claim && !hasClaim && allEnded));
 
 		if (
 			!claim && isFinished &&
@@ -484,16 +507,12 @@ export function buildWorkTeamJobs({
 		}
 		const unconfirmed = !subtitle && primary?.unconfirmed === true;
 
-		const bucket: TeamJobRow["bucket"] = isFinished
-			? "finished"
-			: waits && !claim
-				? "waiting"
-				: "inProgress";
+		const bucket = waits ? "waiting" : isFinished ? "finished" : "inProgress";
 
 		const row: TeamJobRow = {
 			key: group.key,
 			title,
-			...(claim && { progress: progressLabel(claim) }),
+			...(claim && !closed && { progress: progressLabel(claim) }),
 			...(subtitle ? { subtitle } : {}),
 			...(unconfirmed ? { unconfirmed: true as const } : {}),
 			...(group.issueNumber === undefined

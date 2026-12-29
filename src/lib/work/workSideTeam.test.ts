@@ -100,6 +100,54 @@ describe("matchClaimToAgent", () => {
 });
 
 describe("buildWorkTeamJobs", () => {
+	const held = {
+		repository: "/work/dure/.git", issue: "418", lead: "lead", claimedAtMs: 1,
+		owner: "worker", evidence: [],
+	} as const;
+	const closed = githubLookup({ 418: { number: 418, title: "Login", closed: true } });
+
+	it.each(["no_worker", "waiting_for_room", "running", "in_review", "merged", "released", "unknown"] as const)(
+		"keeps a claimed %s job with a question or unconfirmed message in Waits for you", (state) => {
+			for (const request of [{ waitingWords: "May I continue?" }, { unconfirmed: true as const }]) {
+				const worker = agent({ id: "worker", title: "Login", displayState: "waiting", waits: true, ...request });
+				const jobs = buildWorkTeamJobs({
+					agents: [worker], claims: [], nowMs: NOW, github: closed,
+					progress: { profile: "local", items: [{ ...held, state }] },
+				});
+				expect(jobs.waiting).toMatchObject([{
+					selectKey: worker.selectKey, issueNumber: 418,
+					...(worker.unconfirmed ? { unconfirmed: true } : { subtitle: "May I continue?" }),
+				}]);
+				expect(jobs.finished).toEqual([]);
+				expect(jobs.inProgress).toEqual([]);
+			}
+		},
+	);
+
+	it.each(["no_worker", "waiting_for_room", "unknown"] as const)(
+		"folds a closed %s issue without a state line unless work continues", (state) => {
+			for (const displayState of ["waiting", "working"] as const) {
+				const worker = agent({ id: "worker", title: "Login", displayState });
+				const jobs = buildWorkTeamJobs({
+					agents: [worker], claims: [], nowMs: NOW, github: closed,
+					progress: { profile: "local", items: [{ ...held, state }] },
+				});
+				const bucket = displayState === "working" ? "inProgress" : "finished";
+				expect(jobs[bucket]).toMatchObject([{ issueNumber: 418, title: "Login" }]);
+				expect(jobs[bucket][0].progress).toBeUndefined();
+			}
+		},
+	);
+
+	it("keeps a working agent on a closed issue in progress without a lead claim", () => {
+		const worker = agent({ id: "worker", title: "Login" });
+		const jobs = buildWorkTeamJobs({
+			agents: [worker], claims: [claim({ holder: "fix", sessionId: worker.sessionId, issue: "418" })],
+			nowMs: NOW, github: closed,
+		});
+		expect(jobs.inProgress).toMatchObject([{ selectKey: worker.selectKey }]);
+	});
+
 	it("keeps each of a worker's claims on the corresponding issue, even if only one Run is named", () => {
 		const worker = agent({ id: "w", title: "worker" });
 		const item = { repository: "/work/dure/.git", issue: "20", lead: "lead", claimedAtMs: 1,

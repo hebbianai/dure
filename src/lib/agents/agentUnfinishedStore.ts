@@ -9,6 +9,8 @@ import {
 } from "@/lib/ipc/dureAgentUnfinished";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { claimRepositoryPath, parseClaimIssueNumber, useTeamGithubVersion, workTeamGithubCache } from "@/lib/work/workTeamGithub";
 
 function sameWorktree(
 	a: AgentUnfinishedV1["worktree"],
@@ -219,8 +221,18 @@ export function useLeadProgress(profile: string | undefined, lead: string | unde
 	);
 }
 
-export function hasUnstaffedWork(claims: readonly WorkClaimProgressV1[] | undefined) {
-	return claims?.some((claim) => claim.state === "no_worker") ?? false;
+function unstaffed(profile: string, claim: WorkClaimProgressV1) {
+	if (claim.state !== "no_worker") return false;
+	// Only Team fetches issues. A server's checkout can have the very same path.
+	if (profile !== LOCAL_BACKEND_PROFILE) return true;
+	const number = parseClaimIssueNumber(claim.issue);
+	return !number || !workTeamGithubCache.peekIssue(claimRepositoryPath(claim.repository), number)?.closed;
+}
+
+export function useUnstaffedClaims(profile: string | undefined, lead: string | undefined) {
+	const claims = useLeadProgress(profile, lead);
+	useTeamGithubVersion(profile === LOCAL_BACKEND_PROFILE && !!claims);
+	return profile ? claims?.filter((claim) => unstaffed(profile, claim)) : undefined;
 }
 
 /** The list and its cleanup both leave a quiet lead with unstaffed work visible. */
@@ -228,7 +240,7 @@ export function unfinishedAgents({ items, progress }: AgentUnfinishedState) {
 	const visible: Record<string, unknown> = { ...items };
 	for (const [profile, leads] of progress) {
 		for (const [lead, claims] of leads) {
-			if (hasUnstaffedWork(claims)) {
+			if (claims.some((claim) => unstaffed(profile, claim))) {
 				visible[unfinishedKey(profile, lead)] = true;
 			}
 		}

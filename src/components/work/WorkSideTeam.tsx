@@ -191,7 +191,7 @@ function TeamRow({
 						<span
 							className={cn(
 								"min-w-0 flex-1 text-xs text-foreground",
-								row.progress ? "[overflow-wrap:anywhere]" : "truncate",
+								row.progress || !selectKey ? "[overflow-wrap:anywhere]" : "truncate",
 								row.waits ? "font-medium" : "font-normal",
 							)}
 						>
