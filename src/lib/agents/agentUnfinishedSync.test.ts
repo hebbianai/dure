@@ -68,7 +68,7 @@ describe("agentUnfinishedSync & store", () => {
 			directRows: () => [],
 		});
 
-		await vi.runAllTimersAsync();
+		await vi.advanceTimersByTimeAsync(0);
 		expect(read).toHaveBeenCalledTimes(1);
 		expect(
 			useAgentUnfinished.getState().items[

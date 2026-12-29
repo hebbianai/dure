@@ -112,6 +112,7 @@ describe("unfinishedNotice", () => {
 			key: "ssh-box dm-1",
 			waits: false,
 			direct: {
+				kind: "dm",
 				source: { profile: "ssh-box" },
 				with: [
 					{ kind: "agent", agentId: "agent-unlisted", here: true, name: "u" },

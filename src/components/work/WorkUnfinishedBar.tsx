@@ -90,11 +90,7 @@ export function WorkUnfinishedBar({
 							disabled={goOn.told || dismissing}
 							onClick={() => void goOn.run()}
 						>
-							{t(
-								goOn.told
-									? "agents.chat.recovery.wentOn"
-									: "work.unfinished.goOn",
-							)}
+							{t("work.unfinished.goOn")}
 						</Button>
 					)}
 					<Button

@@ -6,23 +6,13 @@ import {
 	dismissAgentUnfinished,
 	readAgentUnfinished,
 } from "@/lib/ipc/dureAgentUnfinished";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
+
+const envelope = agentRuntimeBackendEnvelope();
+const LOCAL_BACKEND_PROFILE = envelope.routeAuthority.profileId;
 
 function okEnvelope(result: Record<string, unknown>) {
-	return {
-		schemaVersion: 1,
-		apiVersion: "dure.backend-transport/v1",
-		kind: "dure.backend.response",
-		requestId: "req-1",
-		backend: {
-			id: "dure-local",
-			generation: "local-v1-gen",
-			protocol: { major: 1, minor: 0 },
-			capabilities: ["agent_unfinished.v1"],
-			observedAtMs: 1_700_000_000_000,
-		},
-		result,
-	};
+	return { ...envelope, result };
 }
 
 describe("dureAgentUnfinished", () => {

@@ -122,13 +122,11 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 			screen.getByText(/Ran out of turns before committing\./),
 		).toBeTruthy();
 
-		const goOnBtn = screen.getByRole("button", { name: "Go on" });
+		const goOnBtn = screen.getByRole<HTMLButtonElement>("button", { name: "Go on" });
 		fireEvent.click(goOnBtn);
 		await waitFor(() => {
 			expect(writeFirstMock).toHaveBeenCalledTimes(1);
-			expect(
-				screen.getByRole("button", { name: "Told it to go on" }),
-			).toBeTruthy();
+			expect(goOnBtn.disabled).toBe(true);
 		});
 
 		const dismissBtn = screen.getByRole("button", { name: "It's fine" });
