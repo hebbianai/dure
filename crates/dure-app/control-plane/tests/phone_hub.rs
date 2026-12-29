@@ -4,3 +4,16 @@ use support::*;
 
 #[path = "phone_hub/mod.rs"]
 mod phone_hub;
+
+use dure_private_files::{NotOwnerOnly, assert_owner_directory};
+use file_access::owner_file;
+
+#[path = "../src/owner_write_access/account.rs"]
+mod owner_write_access;
+
+#[path = "phone_hub/team/mod.rs"]
+#[allow(
+    dead_code,
+    reason = "the service also drives the team host and its gate"
+)]
+mod team;
