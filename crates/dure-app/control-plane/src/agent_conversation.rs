@@ -293,7 +293,7 @@ pub trait AgentProviderCommands: Send + Sync {
         false
     }
 
-    /// A cloud steer enters the provider's own queue. Losing the receipt
+    /// Whether a steer enters the provider's own queue. Losing the receipt
     /// cannot tell us whether that input will start another turn.
     fn queues_steers(&self) -> bool {
         false
