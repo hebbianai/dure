@@ -1269,7 +1269,8 @@ where
         if is_exact_failed_target_successor(&existing, failed, &target, profile) {
             return Ok(existing);
         }
-        if existing != *failed {
+        // Seen again since it was recorded, it is the same start.
+        if !existing.same_history_authority(failed) {
             return Err(conflict());
         }
         self.retire_failed_binding_at(&existing, transition.replacement_workspace.as_ref())
