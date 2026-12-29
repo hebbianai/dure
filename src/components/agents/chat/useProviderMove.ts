@@ -4,7 +4,7 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -17,10 +17,7 @@ import type { AccountProfile, Agent, Project, Provider } from "@/types";
 /** The provider `agent` can go on with as the same agent (#2857), and its
  * logins there: none while its own logins or its permission mode are unread,
  * which would read as none with room. A login in a recovery group moves only
- * inside its group (#4643). One whose folder was last read to hold its own
- * files where Dure shares the provider's is passed over while another is
- * there; alone it stays, since its person may have cleaned it: the backend
- * looks before anything stops. */
+ * inside its group (#4643). */
 export function useProviderMoveLogins(
 	agent: Agent,
 	{
@@ -76,8 +73,7 @@ export function useProviderMoveLogins(
 		provider && !own.inRecoveryGroup(currentCredentialId)
 			? choices.filter((account) => !inRecoveryGroup(account.id))
 			: [];
-	const free = pool.filter((account) => !account.blocked);
-	return { provider, choiceOf, pool: free.length > 0 ? free : pool };
+	return { provider, choiceOf, pool };
 }
 
 /** The provider an agent can go on with and its logins, and the move there. */
@@ -112,6 +108,9 @@ interface ProviderMovePress {
 	/** Refused in a way another press can't change, such as the
 	 * organization rule: the offer doesn't come back for this failure. */
 	readonly final?: boolean;
+	/** Refused for that login's own folder: another login may take the
+	 * agent. */
+	readonly folderTaken?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -176,6 +175,7 @@ export function useProviderMovePress({
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
 				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				folderTaken: isOccupiedFolderFailure(error),
 			});
 			throw error;
 		}
@@ -186,9 +186,9 @@ export function useProviderMovePress({
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,
 		// Only a failure another press may get past (no answer, a busy backend,
 		// a move Dure couldn't learn of) offers the move again.
-		// Another login than the refused one is the person's to choose, by name.
+		// After a taken folder, another login is the person's to choose, by name.
 		offer:
-			pressed?.final && (!move?.named || move.targetCredentialId === pressed.offer.targetCredentialId)
+			pressed?.final && !(pressed.folderTaken && move?.targetCredentialId !== pressed.offer.targetCredentialId)
 				? undefined
 				: move,
 		// Its line goes once the failure is answered.

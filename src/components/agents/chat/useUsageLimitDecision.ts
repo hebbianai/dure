@@ -184,7 +184,7 @@ export function useUsageLimitDecision({
 	const failedCredentialId = credentialFailure?.login?.credentialId;
 	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
-	const movePoolKey = movePool.map((account) => account.id).join(",");
+	const movePoolKey = movePool.map((account) => `${account.id}${account.blocked ? "!" : ""}`).join(",");
 
 	useEffect(() => {
 		// A new episode (or none) invalidates the previous decision at once,
@@ -274,18 +274,21 @@ export function useUsageLimitDecision({
 				const others = movePoolRef.current;
 				if (next.kind !== "refused" || !moveProvider || !stoppedAtLimit(failureReason))
 					return;
-				const across = decideUsageLimitHandoff({
-					currentCredentialId: undefined,
-					pool: others,
-					observations: accountUsageObservations(
-						moveProvider,
-						report,
-						others,
+				const withRoom = (among: readonly AccountChoice[]) => {
+					const across = decideUsageLimitHandoff({
+						currentCredentialId: undefined,
+						pool: among,
+						observations: accountUsageObservations(moveProvider, report, among, nowSec),
 						nowSec,
-					),
-					nowSec,
-				});
-				const target = across.kind === "handoff" && others.find(({ id }) => id === across.targetCredentialId);
+					});
+					return across.kind === "handoff"
+						? among.find(({ id }) => id === across.targetCredentialId)
+						: undefined;
+				};
+				// One whose folder was last read to hold its own files comes after
+				// every other with room. It is still offered: its person may have
+				// cleaned the folder, and the backend looks before anything stops.
+				const target = withRoom(others.filter((account) => !account.blocked)) ?? withRoom(others);
 				if (target) {
 					setMove({
 						provider: moveProvider,
