@@ -518,7 +518,7 @@ fn unstarted_account(home: &Path) -> PathBuf {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn only_the_default_login_reaches_the_probe_on_windows() {
+async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let default = home.join(".codex");
@@ -540,9 +540,14 @@ async fn only_the_default_login_reaches_the_probe_on_windows() {
         read_profile(&missing, "1.2.3", home, &default, true, &account)
             .await
             .unwrap_err(),
-        UNAVAILABLE
+        "codex_usage_probe_spawn_failed"
     );
-    assert_eq!(std::fs::read_dir(account).unwrap().count(), 1);
+    // The account got its links to the shared state first, and kept its login.
+    assert_eq!(
+        dunce::canonicalize(account.join("skills")).unwrap(),
+        dunce::canonicalize(default.join("skills")).unwrap()
+    );
+    assert_eq!(std::fs::read(account.join("auth.json")).unwrap(), b"{}\n");
 }
 
 #[cfg(unix)]
