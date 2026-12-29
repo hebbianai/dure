@@ -75,7 +75,7 @@ describe("the backend operations windows send", () => {
 		const declared = new Set<string>(capabilities);
 		const answer = operations.local["agent_runtime.pr_review.person_answer.v1"];
 		expect(Object.entries(platformCapabilities).filter(([, names]) => names.includes(answer))
-			.map(([platform]) => platform).sort()).toEqual(["linux", "macos"]);
+			.map(([platform]) => platform).sort()).toEqual(["macos"]);
 		const asked = Object.values(operations).flatMap((listed) =>
 			Object.values(listed),
 		);
