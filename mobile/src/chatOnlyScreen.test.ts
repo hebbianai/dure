@@ -62,6 +62,50 @@ describe("the conversation on screen", () => {
 		made.sends = false;
 	});
 
+	it("keeps a resting Codebuff transcript readable without a wake hint or Write action", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
+		const session = { ...hub.sessions.find((row) => row.presentation?.restingSinceMs)!, provider_id: "codebuff", last_conversation: true };
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(), write: vi.fn(),
+			asks: { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+		});
+		try {
+			const page = screens.render({ source, session }, vi.fn());
+			expect(screens.restingWrite({ source, session })).toBeUndefined();
+			expect(page.querySelector(".chat__closed button")).toBeNull();
+			expect(page.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+			expect(page.textContent).not.toContain(t("chat.restingWake"));
+		} finally {
+			screens.dispose();
+		}
+	});
+
+	it("keeps a resting Codebuff chat read-only but lets a running agent take messages", () => {
+		const [hub] = workFixture(false).hubs;
+		const screens = open();
+		const show = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			const session = { ...hub!.sessions[0]!, provider_id: "codebuff", ready: true, lifecycle: "ready", agent_chat: true, presentation };
+			const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+			return screens.render({ source, session }, vi.fn());
+		};
+		try {
+			const sleeping = show({ displayState: "exited", restingSinceMs: 1 });
+			expect(sleeping.querySelector(".chat__composer")).toBeNull();
+			expect(sleeping.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+			const running = show({ displayState: "working" });
+			expect(running.querySelector(".chat__composer")).not.toBeNull();
+			expect(running.querySelector(".chat__closed")).toBeNull();
+			const rested = show({ displayState: "exited", restingSinceMs: 2 });
+			expect(rested.querySelector(".chat__composer")).toBeNull();
+			expect(rested.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+		} finally {
+			screens.dispose();
+		}
+	});
+
 	it("offers writing on a transcript opened offline only while its computer is available", () => {
 		const listing = workFixture(false, Date.now(), RESTING);
 		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;

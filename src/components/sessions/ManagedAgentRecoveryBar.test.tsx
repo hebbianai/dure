@@ -735,7 +735,7 @@ describe("ManagedAgentRecoveryBar", () => {
 	// Hub restart / failed census (#326): the census projects
 	// lifecycle=unavailable, health=stale_transport, inputAllowed=false for a
 	// Host it could not reach, with no claim about the Host process itself.
-	it("waits for an unreachable Host with Refresh instead of offering replacement", async () => {
+	it.each(["codex", "codebuff"] as const)("waits for an unreachable %s Host with Refresh instead of offering replacement", async (provider) => {
 		const key = hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId);
 		const unreachable = {
 			...useStore.getState().hmuxSessionMetadata[key],
@@ -745,6 +745,7 @@ describe("ManagedAgentRecoveryBar", () => {
 		};
 		useStore.setState({
 			agentActivity: { [agent.id]: "working" },
+			agents: [{ ...agent, provider }],
 			hmuxSessionMetadata: { [key]: unreachable },
 		});
 		publishHmuxPaneHealthObservation(paneHealthId, {

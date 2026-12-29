@@ -226,8 +226,11 @@ export async function collectRunsCommand({
     // backend runtime projection still owns their account and recovery.
     const selected = resolved.run ?? resolved.agent;
     const owner = (agent = selected) => ({ ...asked, ...(resolved.run ? { run: agent } : { agent }) });
-    const ended = shutdownRefusal(resolved.runtime?.result?.receipt?.providerId ?? selected.providerId);
-    if (ended && ["resume", "switch-account"].includes(action)) return failure(ended, owner());
+    const shutdownFor = (runtime) => shutdownRefusal(runtime?.result?.receipt?.providerId ?? selected.providerId);
+    if (["resume", "switch-account"].includes(action)) {
+      const ended = shutdownFor(resolved.runtime);
+      if (ended) return failure(ended, owner());
+    }
     // Only an Agent with a Run record gets here without a runtime.
     if (resolved.runtime?.result?.state === "unmanaged") {
       return failure({ code: NO_RUNTIME_CODES[action],
@@ -333,6 +336,7 @@ export async function collectRunsCommand({
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch, ...(accountSwitch.supersededBy && { supersededBy: accountSwitch.supersededBy }), ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
     if (action === "show") {
+      const ended = shutdownFor(runtime);
       const refused = ended ?? await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,

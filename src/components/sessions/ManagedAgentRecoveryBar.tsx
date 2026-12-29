@@ -276,7 +276,7 @@ export function ManagedAgentRecoveryBar({
 			<X />
 		</IconButton>
 	);
-	if (ended && (visible || activity === "exited")) {
+	if (!reconnectingNotice && ended && (visible || activity === "exited")) {
 		if (suspended) return null;
 		return <SessionMessage placement={placement} text={ended} actions={forceConversationSelection && dismissSelection} />;
 	}

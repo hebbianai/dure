@@ -137,7 +137,7 @@ export function opensChatOnly(
  * Whether a chat-owned agent ended with nobody knowing how its last turn in a
  * cloud ended (#4607): its computer reads the conversation and takes no
  * message for it. One that rests ended too, for a phone that knows no more, and
- * a message wakes it.
+ * a message wakes it only while the provider can still launch.
  */
 export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_chat" | "presentation">>): boolean {
   const shown = session.presentation;
@@ -156,7 +156,7 @@ export function resumableAgentId(session: RemoteSession & Partial<HubProbeSessio
 /** A resting terminal has no prompt. Only its computer's agent ID can open
  * the person's conversation, whether or not it also serves a transcript. */
 export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
-  if (!personal || session.ready || session.agent_chat || sessionRestingSince(session) === undefined) return undefined;
+  if (!personal || session.ready || session.agent_chat || isShutdownProvider(session.provider_id) || sessionRestingSince(session) === undefined) return undefined;
   return session.presentation?.agentId?.trim() || undefined;
 }
 

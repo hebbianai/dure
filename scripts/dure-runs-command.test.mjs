@@ -7193,6 +7193,19 @@ it("keeps a Chat selection readable even with a future restart state", async () 
   expect(report.continuation).toBeUndefined();
 });
 
+it("shows the current provider's continuation after moving from Codebuff to Codex", async () => {
+  const f = fixture();
+  f.entry.providerId = f.receipt.plan.request.providerId = "codebuff";
+  f.runtime.receipt.providerId = f.runtime.projectionContext.agent.providerId = "codex";
+  f.runtime.pendingNativeRehost = { state: "applying", operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  expect(report).toMatchObject({ ok: true, run: { providerId: "codebuff" }, runtime: { receipt: { providerId: "codex" } } });
+  expect(report.resumeRefusal).toBeUndefined();
+  expect(report.continuation.finish).toContain("held-1");
+  expect(formatRunsCommand(report)).toContain("Finish: dure hmux rehost finish");
+  expect(formatRunsCommand(report)).not.toContain("Codebuff shut down");
+});
+
 it("finishes on the execution host and only prints Finish for an applying restart", async () => {
   const f = fixture();
   f.backend.profile = { id: "remote-build", transport: { kind: "ssh" } };
