@@ -2662,17 +2662,19 @@ where
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
         if self.stop_unsettled_start(context, earlier).await? {
             // Claude names its conversation while it runs, after the start was
-            // recorded: the next one goes on in the conversation as it is now.
+            // recorded: the next one goes on in the conversation as it is now,
+            // unless another was asked for, as for a terminal after `/clear`.
             let current = self.replacement_context(earlier).await?.binding;
             let own = current.same_runtime_authority(earlier);
-            let named = ClaudeStructuredOpenRequestV1 {
-                provider_conversation_ref: if own {
-                    current.provider_conversation_ref.clone()
-                } else {
-                    request.provider_conversation_ref.clone()
-                },
-                ..request.clone()
-            };
+            let mut named = request.clone();
+            if own
+                && request.provider_conversation_ref.is_none()
+                && earlier.provider_conversation_ref.is_none()
+            {
+                named
+                    .provider_conversation_ref
+                    .clone_from(&current.provider_conversation_ref);
+            }
             let context = ClaudeRuntimeContext {
                 binding: current.clone(),
                 ..context.clone()
