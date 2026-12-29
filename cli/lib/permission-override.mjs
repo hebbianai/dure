@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { PROVIDERS, shutdownRefusal } from "./contracts/provider-catalog.mjs";
 export { PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 
 const permissions = JSON.parse(readFileSync(new URL("./provider-permissions.json", import.meta.url), "utf8"));
@@ -11,6 +11,8 @@ const nameFor = (provider) => Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[pro
  * provider rules, even if those rules do not ask before running commands. */
 export function permissionRefusal(provider, override, action = "start") {
   if (override === undefined) return null;
+  const ended = action === "start" && shutdownRefusal(provider);
+  if (ended) return ended;
   const policy = policyFor(provider);
   const name = nameFor(provider);
   const code = "permission_mode_unsupported";

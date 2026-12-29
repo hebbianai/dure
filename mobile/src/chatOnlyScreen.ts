@@ -9,6 +9,7 @@
  */
 
 import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
@@ -28,7 +29,7 @@ import type { CopyText } from "./chatCodeBlock";
 import { closedLine, createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
 import { resumeAction, type ResumeNavigation } from "./sessionResume";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
 import type { PlaceReach } from "./personalInbox";
@@ -193,7 +194,7 @@ function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
 }
 
 /** The chat a chat-only screen shows, made for its row. */
-function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
+function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): ChatOnlyController {
   if ("talk" in screen) return talkOf(screen.talk, deps);
   const { source, session } = screen;
   const offers = session;
@@ -257,8 +258,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
         const wait = here ? faultWait(now, nowMs) : undefined;
         return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
       },
-      ...(chatForReading(session)
-        ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
+      ...(shutdown || chatForReading(session)
+        ? { closed: closedLine({ shutdown, activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
       watch: offers.chat_watch === true ? (notice, load) => ipc.hubAgentChatWatch(source.id, target, notice, load) : undefined,
     });
@@ -280,6 +281,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
     holdBack: deps.holdBack,
+    shutdown,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     write: restingSinceMs === undefined || !offers.presentation?.agentId ? undefined : () => restingWrite(screen, deps),
@@ -373,13 +375,16 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
     render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
-      const forReading = !("talk" in screen) && chatForReading(screen.session);
-      // One that was started again takes messages. The other way round, the
-      // computer refuses them, and what the person typed stays.
-      if (kept?.key !== key || (kept.forReading && !forReading)) {
+      const session = "talk" in screen ? undefined : screen.session;
+      const shutdown = session && sessionRestingSince(session) !== undefined
+        ? providerShutdown(session.provider_id, currentLanguage()) : undefined;
+      const forReading = !!shutdown || (!!session && chatForReading(session));
+      // Keep an open draft through an unconfirmed cloud turn. A provider
+      // shutdown closes the composer as soon as the agent rests.
+      if (kept?.key !== key || (kept.forReading && !forReading) || (shutdown && !kept.forReading)) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        const chat = leaving.get(key) ?? chatOf(screen, deps);
+        const chat = leaving.get(key) ?? chatOf(screen, deps, shutdown && t("agents.startFailure.providerShutdown", shutdown));
         kept = { key, hubId: source.id, chat, page: createAgentChatPage((container) => chat.mount(container)), forReading };
         leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);

@@ -29,9 +29,7 @@ fn wire(
 }
 
 fn canonical(repository: &TempDir) -> String {
-    repository
-        .path()
-        .canonicalize()
+    dunce::canonicalize(repository.path())
         .unwrap()
         .to_string_lossy()
         .into_owned()

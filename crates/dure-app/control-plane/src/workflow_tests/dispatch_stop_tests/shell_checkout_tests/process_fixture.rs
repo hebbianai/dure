@@ -60,20 +60,17 @@ pub(super) async fn reconcile_abandoned(
 #[tokio::test]
 #[ignore = "launched only by the isolated shell process-loss fixture"]
 async fn create_child() {
-    let guardian = PathBuf::from(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").unwrap())
-        .canonicalize()
-        .unwrap();
-    let root = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap())
-        .canonicalize()
-        .unwrap();
+    let guardian = dunce::canonicalize(PathBuf::from(
+        std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").unwrap(),
+    ))
+    .unwrap();
+    let root = dunce::canonicalize(PathBuf::from(std::env::var_os(ROOT_ENV).unwrap())).unwrap();
     assert!(root.starts_with(&guardian) && root != guardian);
     let request: ManagedCreateRequest =
         serde_json::from_str(&std::env::var(REQUEST_ENV).unwrap()).unwrap();
     request.validate().unwrap();
     assert!(
-        request
-            .provider_cwd()
-            .canonicalize()
+        dunce::canonicalize(request.provider_cwd())
             .unwrap()
             .starts_with(&root)
     );

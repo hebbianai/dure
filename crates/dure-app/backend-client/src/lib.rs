@@ -29,6 +29,8 @@ pub mod route_authority;
 mod ssh;
 pub mod ssh_references;
 pub mod ssh_route;
+#[cfg(unix)]
+pub mod standard_streams;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(all(test, unix))]

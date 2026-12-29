@@ -125,3 +125,14 @@ describe("buildLaunchOffer", () => {
 		]);
 	});
 });
+
+it("omits shutdown providers for SSH and local targets despite stale installation data", () => {
+	const offer = buildLaunchOffer({
+		spaces: [space("a", "A")],
+		projects: [project("one", "One"), project("two", "Two", "ssh")],
+		installedKinds: ["codebuff", "codex"],
+		kinds: ["codebuff", "codex"],
+		boxLabel: () => "",
+	});
+	expect(offer.kinds.map(({ id }) => id)).toEqual(["codex"]);
+});
