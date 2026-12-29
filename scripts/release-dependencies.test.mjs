@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
 import {
@@ -602,14 +602,20 @@ describe("a release that starts from the archive, with Cargo", () => {
   // Compiling and Fresh lines read below carry no color codes, even in a job
   // that sets CARGO_TERM_COLOR=always for every step. The fixture's workspace
   // lies outside the repository, whose rust-toolchain.toml then picks no Rust:
-  // it keeps the pinned one, which a host with no rustup default needs.
+  // the fixture's Cargo and the one pack and unpack run keep the pinned Rust,
+  // which a host with no rustup default needs.
+  const rustToolchain = rustToolchainTestEnvironment();
+  beforeAll(() => {
+    for (const [key, value] of Object.entries(rustToolchain)) vi.stubEnv(key, value);
+  });
+  afterAll(() => vi.unstubAllEnvs());
   const environment = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
         ([name]) => !/^(CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER)$/.test(name),
       ),
     ),
-    ...rustToolchainTestEnvironment(),
+    ...rustToolchain,
   };
   function cargo(root, ...args) {
     const env = { ...environment, CARGO_TARGET_DIR: path.join(root, "ws/target"), CARGO_TERM_COLOR: "never" };
