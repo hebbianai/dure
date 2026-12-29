@@ -36,9 +36,14 @@ use crate::provider_timeline_journal::{LostStarts, accept_input, session_start};
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 mod commands;
+/// The files an edit changes, as the card that asks for it names them
+/// (#2569). Codex's question carries neither a path nor a reason; the edit it
+/// is about, which Codex reports just before it, has the paths.
 mod edited_files;
 mod events;
 mod history;
+/// A Codex approval as the common pending request: what it asks, and whether
+/// that says everything.
 mod pending;
 mod projection;
 mod turn_failure;
