@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::{
     AgentConversationApiErrorV1, AgentConversationRuntimeRegistry,
@@ -28,7 +29,6 @@ use crate::claude_sdk_host_supervisor::{
 use crate::claude_timeline_bridge::{
     ClaudeQueryMoves, ClaudeTimelineBridge, ClaudeTimelineBridgeError,
 };
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
 mod predecessor_hosts;
@@ -2204,7 +2204,7 @@ mod tests {
         let activity = |state: &str, pending: u64, background: Option<u64>| {
             evidence(state, pending, background).and_then(AgentActivityEvidence::busy_reason)
         };
-        use crate::hmux_session_inspection::AgentBusyReason as Reason;
+        use crate::activity::AgentBusyReason as Reason;
 
         assert_eq!(
             activity("waiting_for_input", 0, Some(2)),

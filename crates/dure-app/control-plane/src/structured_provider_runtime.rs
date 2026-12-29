@@ -10,11 +10,11 @@ use dure_app::{
     ProviderPermissionModeV1, WorkflowSessionGenerationV1,
 };
 
+use crate::activity::AgentActivityEvidence;
 use crate::claude_structured_runtime::{
     ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeErrorV1, ClaudeStructuredRuntimeManager,
     RecordedFailure,
 };
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;

@@ -10,6 +10,7 @@ mod account_sharing_log;
 mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
+mod activity;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 mod agent_compaction;
