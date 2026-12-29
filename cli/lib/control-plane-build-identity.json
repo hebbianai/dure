@@ -61,6 +61,7 @@
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
       "agent_runtime.pr_review.v1",
+      "agent_runtime.pr_review.waiting.v1",
       "agent_runtime.projection.inspect",
       "agent_runtime.resting.list.v1",
       "agent_runtime.native_session.list.v1",
@@ -240,6 +241,7 @@
     ],
     "platformCapabilities": {
       "macos": [
+        "agent_runtime.pr_review.person_answer.v1",
         "apps.relay.v1"
       ],
       "linux": [

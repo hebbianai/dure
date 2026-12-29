@@ -14,6 +14,8 @@ import { onOpenSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { resetPluginViewCatalogForTests } from "@/components/plugins/usePluginViewCatalog";
 import type { PageId } from "./settingsNav";
 import { useStore } from "@/store";
+import * as projects from "@/lib/ipc/dureProjects";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const reads = vi.hoisted(()=>({
   get:vi.fn(),
@@ -140,6 +142,29 @@ describe("Settings destinations", () => {
 });
 
 describe("SettingsDialog", () => {
+  it("scrolls to the author project's reader after the backend resolves its folder", async () => {
+    const previous = useStore.getState().projects;
+    const read = vi.spyOn(projects, "readProjectReader").mockResolvedValue({
+      projectId: "run-name", reader: null, readerId: null, ended: false, paths: ["src/"],
+      authority: testDureBackendRouteAuthority("dure-local", "generation"),
+    });
+    const scroll = vi.fn();
+    const before = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      useStore.setState({ projects: [{ id: "desktop", kind: "local", path: "/app", isRepo: true, name: "Payments" }] });
+      render(<SettingsDialog initialPage="agents" initialReaderProject="desktop" onClose={vi.fn()} />);
+      const field = await screen.findByRole("combobox", { name: "Payments" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(scroll.mock.contexts).toContain(field);
+    } finally {
+      if (before) HTMLElement.prototype.scrollIntoView = before;
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      read.mockRestore();
+      useStore.setState({ projects: previous });
+    }
+  });
+
   it("opens on appearance and language without reading accounts", () => {
     // 첫 방문 랜딩은 가장 단순한 페이지여야 한다(철학 불변조건 11: 간결한
     // 기본값). Accounts는 설정 중 가장 복잡한 표면이라 기본 랜딩으로 부적합.

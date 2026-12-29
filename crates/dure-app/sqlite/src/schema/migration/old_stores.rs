@@ -361,6 +361,48 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
+async fn pr_review_before_person_answers_keeps_the_pending_readers_message() {
+    let rows = Rows::read();
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps::record()
+        .await
+        .iter()
+        .take_while(|step| step.to <= 123)
+    {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 123);
+    builder.connection.close().await.unwrap();
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 123 && step.to == 124 && !step.rebuilds)
+    );
+    let pending = store.pending_reviews(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let old = &pending[0].question;
+    assert_eq!(old.reader.as_str(), "agent-2");
+    assert!(!old.by_person);
+    assert_eq!(
+        old.details.reason.as_deref(),
+        Some("Please check the release build.")
+    );
+    let by: Option<String> =
+        sqlx::query_scalar("SELECT answered_by FROM pull_request_review_messages WHERE id=1")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(by, None);
+}
+
+#[tokio::test]
 async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_undecided() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();

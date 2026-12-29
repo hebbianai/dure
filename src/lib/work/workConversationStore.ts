@@ -17,6 +17,10 @@ export interface WorkConversationPlace {
 	conversation: string;
 }
 
+/** A reply can also be requested by an agent's row key, even before
+ * there is a conversation on the backend. */
+type ComposerTarget = WorkConversationPlace | string;
+
 /** A conversation asked for by place, as a click on an agent's alert asks
  * (#3105). */
 export interface WorkOpening extends WorkConversationPlace {
@@ -45,8 +49,9 @@ export interface WorkOpenedMatch {
 
 /** What is open now; an answer asked for and an opened match end once another
  * one is selected. */
-const nowOpen = (state: { answerAsked: string | null; match: WorkOpenedMatch | null }, open: OpenConversations) => ({
+const nowOpen = (state: { answerAsked: string | null; match: WorkOpenedMatch | null; compose: ComposerTarget | null }, open: OpenConversations) => ({
 	...open,
+	compose: typeof state.compose === "string" && state.compose !== open.selected ? null : state.compose,
 	match: state.match?.row === open.selected ? state.match : null,
 	answerAsked: state.answerAsked === open.selected ? state.answerAsked : null,
 });
@@ -68,15 +73,15 @@ interface WorkConversationSelection extends OpenConversations {
 	/** The row itself was picked, not a message in it. */
 	leaveMatch(): void;
 	/** Only an explicit reply action asks the newly mounted composer for focus. */
-	compose: WorkConversationPlace | null;
+	compose: ComposerTarget | null;
 	/** The row opened from outside Work to answer its agent (#4173): its column
 	 * shows the agent's own terminal, once, where only that takes the answer.
 	 * Kept a moment for an agent whose state is not read yet. */
 	answerAsked: string | null;
 	/** The column of `key` took what was asked. */
 	answerTaken(key: string): void;
-	requestComposer(place: WorkConversationPlace): void;
-	composerFocused(place: WorkConversationPlace): void;
+	requestComposer(place: ComposerTarget): void;
+	composerFocused(place: ComposerTarget): void;
 	/** The row dragged out of this window's list; null while none is. */
 	dragged: string | null;
 	/** How many conversations the main area has room for side by side
@@ -118,10 +123,17 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	answerTaken: (key) => {
 		if (get().answerAsked === key) set({ answerAsked: null });
 	},
-	requestComposer: (compose) => set({ compose }),
+	requestComposer: (compose) => {
+		if (typeof compose === "string") get().select(compose);
+		set({ compose });
+	},
 	composerFocused: (place) => {
 		const current = get().compose;
-		if (current?.organization === place.organization && current.conversation === place.conversation) set({ compose: null });
+		if (typeof place === "string" || typeof current === "string") {
+			if (current === place) set({ compose: null });
+		} else if (current?.organization === place.organization && current.conversation === place.conversation) {
+			set({ compose: null });
+		}
 	},
 	dragged: null,
 	room: Number.POSITIVE_INFINITY,
