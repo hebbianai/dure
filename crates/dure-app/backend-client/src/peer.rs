@@ -159,10 +159,9 @@ pub fn program(stream: &LocalStream) -> Option<Program> {
 impl Program {
     /// The same connection held by another process, for tests.
     pub fn of_another_process(&self) -> Self {
-        Self {
-            process: self.process.another_generation(),
-            ..self.clone()
-        }
+        let mut other = self.clone();
+        other.process = self.process.another_generation();
+        other
     }
 }
 
@@ -782,7 +781,11 @@ fn another_start(process: &Exact) -> Exact {
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[tokio::test]
 async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() {
-    let (backend, _app) = LocalStream::pair().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("backend.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let _app = LocalStream::connect(&path).await.unwrap();
+    let (backend, _) = listener.accept().await.unwrap();
     let opened = program(&backend).unwrap();
     assert_eq!(program(&backend).as_ref(), Some(&opened));
     assert_eq!(opened.process.process_id(), std::process::id());

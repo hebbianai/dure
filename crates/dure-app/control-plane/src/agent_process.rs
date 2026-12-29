@@ -428,13 +428,19 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_connection_counts_only_while_the_program_that_opened_it_holds_it() {
-        let (backend, app) = LocalStream::pair().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("backend.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let _app = LocalStream::connect(&path).await.unwrap();
+        let (backend, _) = listener.accept().await.unwrap();
         let opened = dure_backend_client::peer::program(&backend).unwrap();
         assert!(is_still(Some(&opened), &backend));
         assert!(!is_still(Some(&opened.of_another_process()), &backend));
         // The system didn't say when it was accepted.
         assert!(!is_still(None, &backend));
-        drop(app);
+        // A connection the system names no program for.
+        let (unnamed, _other) = LocalStream::pair().unwrap();
+        assert!(!is_still(Some(&opened), &unnamed));
     }
 
     #[test]
