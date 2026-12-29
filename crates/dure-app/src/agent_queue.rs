@@ -362,8 +362,18 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         sessions: &'a [AgentInteractionSessionIdV1],
     ) -> DomainStoreFuture<'a, BTreeMap<AgentInteractionSessionIdV1, AgentQueuedInputWaitV1>>;
 
+    /// The newest handover of a move that left the Agent at rest
+    /// ([`crate::AgentNoticeV1::hands_over_at_rest`]) which no provider has
+    /// taken with a turn yet: the next turn's provider is given it first.
+    fn unread_handover<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+    ) -> DomainStoreFuture<'a, Option<String>>;
+
     /// Atomically claims the oldest input and prepares its existing turn effect.
-    /// A replay never obtains permission to execute that effect again.
+    /// A replay never obtains permission to execute that effect again. The
+    /// handover of a move that left the Agent at rest is recorded taken on the
+    /// way and starts no turn.
     fn prepare_queued_agent_turn<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,

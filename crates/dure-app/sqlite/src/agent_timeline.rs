@@ -3873,6 +3873,35 @@ async fn append_user_on(
     Ok(())
 }
 
+/// Records `notice`, which `intent`'s input is, without starting a turn.
+pub(crate) async fn append_notice_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    notice: dure_app::AgentNoticeV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let item = AgentTimelineItemDraftV1 {
+        item_id: stable_item_id(
+            "user-message",
+            &(
+                intent.interaction_session_id.clone(),
+                intent.client_message_id.clone(),
+            ),
+        )?,
+        turn_id: None,
+        client_message_id: Some(intent.client_message_id.clone()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Notice {
+            notice,
+            markdown: intent.input.clone(),
+        },
+        created_at_ms: at_ms,
+    };
+    append_item_on(connection, binding, &item).await?;
+    Ok(())
+}
+
 pub(crate) async fn complete_turn_effect(
     pool: &SqlitePool,
     completion: &AgentCompleteTurnEffectV1,

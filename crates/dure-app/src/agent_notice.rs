@@ -279,6 +279,14 @@ impl AgentNoticeV1 {
         }
     }
 
+    /// Whether this is the handover of a move that continues no stopped turn:
+    /// the Agent rests, so its next turn's provider is given it, and it
+    /// starts none.
+    #[must_use]
+    pub fn hands_over_at_rest(&self) -> bool {
+        self.from_provider.is_some() && self.stopped_by.is_none()
+    }
+
     fn moved(stopped_by: Option<AgentTurnFailureReasonV1>, provider: Option<ProviderIdV1>) -> Self {
         Self {
             kind: AgentNoticeKindV1::AccountMove,
