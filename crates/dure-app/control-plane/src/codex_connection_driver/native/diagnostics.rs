@@ -8,14 +8,14 @@ use std::{
     path::Path,
 };
 
-pub(super) struct Diagnostics {
+pub(crate) struct Diagnostics {
     file: File,
     recent: VecDeque<Value>,
     sequence: u64,
 }
 
 impl Diagnostics {
-    pub(super) fn open(directory: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(directory: &Path) -> std::io::Result<Self> {
         Ok(Self {
             file: dure_private_files::create_private_file(&directory.join("lifecycle.json"))?,
             recent: VecDeque::new(),
@@ -23,7 +23,7 @@ impl Diagnostics {
         })
     }
 
-    pub(super) fn record(
+    pub(crate) fn record(
         &mut self,
         message: &Value,
         report: Option<&AgentStateReport>,
@@ -78,54 +78,5 @@ impl Diagnostics {
         let length = self.file.stream_position()?;
         self.file.set_len(length)?;
         self.file.flush()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn retains_only_bounded_lifecycle_metadata_not_provider_payloads() {
-        let root = tempfile::tempdir().unwrap();
-        let mut diagnostics = Diagnostics::open(root.path()).unwrap();
-        let fence = SessionFence {
-            session_id: "session".into(),
-            workspace_id: "workspace".into(),
-            runner_principal: "user".into(),
-            runner_instance: "runner".into(),
-            channel_epoch: 1,
-            host_instance_id: "host".into(),
-            terminal_epoch: "epoch".into(),
-        };
-        let payload = json!({"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn", "items": ["PRIVATE BODY"], "error": "PRIVATE TOKEN"}}});
-        for _ in 0..140 {
-            diagnostics
-                .record(&payload, None, &fence, "ignored")
-                .unwrap();
-        }
-        diagnostics
-            .record(
-                &json!({"method": "item/agentMessage/delta", "params": {"delta": "PRIVATE BODY"}}),
-                None,
-                &fence,
-                "ignored",
-            )
-            .unwrap();
-        let path = root.path().join("lifecycle.json");
-        let bytes = std::fs::read_to_string(&path).unwrap();
-        assert!(!bytes.contains("PRIVATE"));
-        let entries: Vec<Value> = serde_json::from_str(&bytes).unwrap();
-        assert_eq!(entries.len(), 128);
-        assert_eq!(entries[127]["sequence"], 140);
-        assert_eq!(entries[127]["conversationId"], "thread");
-        assert!(dure_private_files::Entry::at(&path).unwrap().owner_only());
-        #[cfg(unix)]
-        assert_eq!(
-            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
     }
 }

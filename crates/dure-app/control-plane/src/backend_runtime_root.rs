@@ -8,13 +8,12 @@ use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, assert_owner_directory};
 
+#[path = "backend_endpoint.rs"]
+mod endpoint;
+pub(crate) use endpoint::endpoint_in;
+
 const BACKEND_ALIAS_DIGEST_HEX: usize = 16;
 const UNIX_SOCKET_PATH_LIMIT: usize = 100;
-
-/// The socket `name` of the runtime `directory` below an address root.
-pub(crate) fn endpoint_in(address_root: &Path, directory: &str, name: &str) -> PathBuf {
-    address_root.join(directory).join(name)
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BackendRuntimeRoot {

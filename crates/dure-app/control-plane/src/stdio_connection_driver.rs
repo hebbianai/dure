@@ -30,7 +30,7 @@ pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Messages for the agent it has not read yet.
 const MAX_QUEUED: usize = 256;
 /// Receipts of prompts, the oldest answered making room for the next.
-const MAX_PROMPTS: usize = 16_384;
+pub(crate) const MAX_PROMPTS: usize = 16_384;
 
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
 type Socket = WebSocketStream<LocalStream>;
@@ -372,34 +372,4 @@ impl PromptReceipts {
 pub(crate) fn prompt_digest(params: &Map<String, Value>) -> String {
     let bytes = serde_json::to_vec(params).expect("a JSON object serializes");
     format!("{:x}", Sha256::digest(bytes))
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_full_book_of_receipts_gives_up_its_oldest_answered_one() {
-        let mut receipts = PromptReceipts::default();
-        for index in 0..MAX_PROMPTS {
-            let key = format!("m{index}");
-            receipts.insert(key.clone(), "digest".into());
-            receipts.answer(&key, json!({"result": index}));
-        }
-        receipts.insert("next".into(), "digest".into());
-        assert_eq!(receipts.get("m0"), None);
-        assert_eq!(receipts.get("m1"), Some(Some(&json!({"result": 1}))));
-        assert_eq!(receipts.get("next"), Some(None));
-        assert_eq!(receipts.admission("other", "digest"), Admission::Busy);
-        assert_eq!(receipts.admission("next", "else"), Admission::Conflict);
-        assert_eq!(receipts.admission("next", "digest"), Admission::Pending);
-        receipts.answer("next", json!({"result": "done"}));
-        assert_eq!(
-            receipts.admission("next", "digest"),
-            Admission::Answered(json!({"result": "done"}))
-        );
-        assert_eq!(receipts.admission("other", "digest"), Admission::New);
-    }
 }

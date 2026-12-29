@@ -2,7 +2,6 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { AccountSharingDialog } from "@/components/agents/AccountSharingDialog";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
-import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { type AgentAccountChoices, useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
@@ -12,7 +11,6 @@ import {
 	type AccountToShare,
 	readAccountsToShare,
 } from "@/lib/agents/accountConversationSharing";
-import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
 import {
 	accountSwitchFailureSentence,
 	isOccupiedFolderFailure,
@@ -187,18 +185,6 @@ export function useAgentAccountSwitch({
 		revision: number;
 		agreed?: SharingRequest;
 	}>(runtimeOwnerKey);
-	// Servers are offered for an agent whose accounts are on this computer.
-	const servers = useAccountServersOffer({
-		agentId: agent.id,
-		provider: agent.provider,
-		accounts: accountChoices.choices,
-		currentId: agentCredentialReferenceId(agent) ?? null,
-		enabled:
-			supportsAccounts(agent.provider) &&
-			!accountChoices.backend &&
-			project?.kind === "local",
-		open: accountMenuOpen,
-	});
 
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
 	const backendSwitch = usesBackendCredentialSwitch(agent);
@@ -317,9 +303,6 @@ export function useAgentAccountSwitch({
 				: undefined,
 		);
 		setRemoteRecoveryAccount(undefined);
-		const pickedChoice = accountId
-			? accountChoices.choiceOf(accountId)
-			: undefined;
 		// A login on a remote backend has no folder here: nothing to repair
 		// or sign in on this computer's side.
 		const localTarget = accountChoices.localAccount(accountId);
@@ -337,7 +320,6 @@ export function useAgentAccountSwitch({
 							await port.switch(kept, { keepCurrentLogin: true });
 							return;
 						}
-						// Any ticked servers were copied on the first attempt.
 						if (stopAtRevision !== undefined) {
 							await port.switch(accountId, {
 								stopAtRevision,
@@ -349,15 +331,7 @@ export function useAgentAccountSwitch({
 							agreed
 								? port.switch(accountId, { shareConversations: true })
 								: port.switch(accountId);
-						// Skip copying MCP servers into an account folder already
-						// reported as occupied, while still letting the backend
-						// re-check the live folder so a freshly cleared folder succeeds
-						// and a still-occupied folder refuses before busy (#3530).
-						if (pickedChoice?.blocked) {
-							await runSwitch();
-						} else {
-							await servers.switchTo(accountId, runSwitch);
-						}
+						await runSwitch();
 						setSharing(undefined);
 					} catch (error) {
 						if (isSwitchUnderWay(error) && stopAtRevision === undefined) {
@@ -437,7 +411,6 @@ export function useAgentAccountSwitch({
 	};
 	const cancelPendingAccountSwitch = () => {
 		setAccountFailure(undefined);
-		noteSwitchByHand(agent.id);
 		void port.cancelPending().catch(reportAccountFailure);
 	};
 	const { backend } = accountChoices;
@@ -517,7 +490,6 @@ export function useAgentAccountSwitch({
 					...(backend?.failed ? { accountsFailure: backend } : {}),
 					accountsChecking: !!backend?.observing,
 					signIn: signIn.actions,
-					...(servers.offer ? { servers: servers.offer } : {}),
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,

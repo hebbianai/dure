@@ -5,6 +5,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
+import { isDeletedMessage } from "@/lib/agents/chat/deletedMessage";
 import { type LostAnswer, lostAnswer } from "@/lib/agents/chat/lostAnswer";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
@@ -491,7 +492,10 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 		case "error":
 			return true;
 		case "provider_evidence":
-			return readCloudPushRequest(row.item.body) !== undefined;
+			return (
+				readCloudPushRequest(row.item.body) !== undefined ||
+				isDeletedMessage(row.item.body)
+			);
 		default:
 			return false;
 	}
@@ -515,8 +519,9 @@ function standaloneBlocks(
  * conversation contract permits one active turn, so unkeyed rows between its
  * durable start and terminal lifecycle belong to that turn. Provider evidence
  * remains durable but is intentionally absent from the transcript, except for
- * the hooks that don't run now (`currentSkippedHooksRow`) and what Dure says
- * about a cloud agent's branch. */
+ * the hooks that don't run now (`currentSkippedHooksRow`), what Dure says
+ * about a cloud agent's branch, and a message its sender deleted, which
+ * stands where it stood (`isDeletedMessage`). */
 export function projectAgentChatTranscript(
 	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
@@ -573,7 +578,9 @@ export function projectAgentChatTranscript(
 		}
 		// A queue's state row draws nothing: `showInputOnce` has read it.
 		if (
-			(body.type === "provider_evidence" && !readCloudPushRequest(body)) ||
+			(body.type === "provider_evidence" &&
+				!readCloudPushRequest(body) &&
+				!isDeletedMessage(body)) ||
 			body.type === "queued_input" ||
 			summarized(row.item)
 		)

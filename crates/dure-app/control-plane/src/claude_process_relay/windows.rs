@@ -31,13 +31,13 @@ pub(super) const SIGTERM: i32 = 15;
 /// when Claude ends while another process holds its output open.
 const OUTPUT_POLL: Duration = Duration::from_millis(10);
 
-pub(super) struct HostReader {
+pub(crate) struct HostReader {
     runtime: Arc<Runtime>,
     half: LocalReadHalf,
     hung_up: watch::Receiver<bool>,
 }
 
-pub(super) struct HostWriter {
+pub(crate) struct HostWriter {
     runtime: Arc<Runtime>,
     half: Option<LocalWriteHalf>,
     hangs_up: watch::Sender<bool>,
