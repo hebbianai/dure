@@ -13,7 +13,9 @@
 // to go on with; `held` while its move by itself waits for unsent text; `moved`
 // on Codex with the line of its move and its offer, `allowed` once that was
 // pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
-// the kinds it is on for. Each takes `-narrow` and `-ko`.
+// the kinds it is on for. `back-` before `limit`, `moving`, `unsent`, `folder`,
+// `untold` and `arrived` is the same from Codex to Claude Code, `moving` while a
+// press is on its way and `arrived` once it was. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
@@ -24,6 +26,7 @@ import { WorkMain } from "@/components/work/WorkMain";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -104,7 +107,9 @@ const STATES: Record<string, Partial<RecoveryFault> | "failed" | undefined> = {
 	unreached: { cause: "connection_lost", unreached: true },
 	"gave-up": "failed",
 };
-const shown = scene.replace(/-ko$/, "").replace(/-narrow$/, "").replace(/^(many|narrow)$/, "lost");
+const back = scene.startsWith("back-");
+const [source, target] = back ? (["codex", "claude"] as const) : (["claude", "codex"] as const);
+const shown = scene.replace(/^back-/, "").replace(/-ko$/, "").replace(/-narrow$/, "").replace(/^(many|narrow)$/, "lost");
 const REFUSALS: Record<string, { code: string; details: Record<string, unknown> } | undefined> = {
 	unsent: { code: "agent_runtime_source_busy", details: { disposition: "retry_same", reasonCode: "controller_input_pending" } },
 	unread: { code: "agent_runtime_provider_conversation_unavailable", details: { disposition: "terminal" } },
@@ -112,17 +117,18 @@ const REFUSALS: Record<string, { code: string; details: Record<string, unknown> 
 };
 const refusal = REFUSALS[shown];
 const held = shown === "held";
-const limited = shown === "limit" || held || refusal !== undefined;
+const moving = shown === "moving";
+const limited = shown === "limit" || moving || held || refusal !== undefined;
 const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
-const onCodex = shown === "untold" || moved;
+const onTarget = shown === "untold" || shown === "arrived" || moved;
 const rule = shown.startsWith("rule-") ? shown.slice(5) : undefined;
 const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith("many") ? Object.values(STATES)[at] : undefined));
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
-		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: onCodex ? "codex" : "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onCodex || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
-		...(limited && { credentialId: "claude-work" }),
+		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: onTarget ? target : source, sessionId: `session-${name}`,
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onTarget || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
+		...(limited && { credentialId: `${source}-work` }),
 	}),
 );
 const each = <T,>(value: (at: number) => T | undefined) =>
@@ -164,16 +170,17 @@ let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
 	goOnWith: rule === "chats" || rule === "both" ? [codexLogin] : [],
 	terminalsGoOnWith: rule === "terminals" || rule === "both" ? [codexLogin] : [],
 };
-if (limited || onCodex || rule) bridge.invoke = async (command, args) => {
+if (limited || onTarget || rule) bridge.invoke = async (command, args) => {
 	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
 	if (command === "usage_recent_snapshot") {
-		const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+		const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", back ? 12 : 100)], codexLogins: [read("codex-work", back ? 100 : 12)], antigravityLogins: [], codexAccounts: [] };
 		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 	}
 	if (command === "dure_backend_profiles")
 		return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
 	if (command === "dure_backend_route_assert") return authority;
 	if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
+	if (command === "dure_backend_request" && moving) return new Promise(() => {});
 	if (command === "dure_backend_request" && request?.operation?.startsWith("provider_recovery.")) {
 		const { operation, body } = request;
 		const claude = body?.providerId === "claude";
@@ -213,7 +220,7 @@ if (limited) {
 				ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
 				routeAuthority: authority,
 				selectionRevision: 1,
-				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
+				launchSelection: { model: back ? "gpt-6.3-astra" : "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
 			},
 		},
 	}));
@@ -221,9 +228,9 @@ if (limited) {
 		recoveryWaits: { [id]: resetsAtMs },
 		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
 	});
-	if (refusal) press(t("agents.chat.recovery.goOnWith", { provider: "Codex" }));
+	if (refusal || moving) press(t("agents.chat.recovery.goOnWith", { provider: PROVIDERS[target].label }));
 }
-if (onCodex) {
+if (onTarget && shown !== "arrived") {
 	useStore.setState({
 		sessionScheduleNotices: {
 			[agents[0].sessionId]: {
@@ -256,7 +263,7 @@ createRoot(document.getElementById("root")!).render(
 			</main>
 			{shown === "folder" && <div className="fixed right-4 bottom-4 z-50 w-96 max-w-[calc(100vw-2rem)]">
 				<FolderQuestionCorner hidden={false} waiting={[{
-					operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: "codex", account: "codex-work",
+					operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: target, account: `${target}-work`,
 					agentId: agents[0].id, agentName: agents[0].name, askedBy: null, schedule: null, moves: true, askedAtMs: NOW, accountGone: false,
 				}]} />
 			</div>}
