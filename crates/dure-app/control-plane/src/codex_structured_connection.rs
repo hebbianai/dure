@@ -108,7 +108,8 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .map_err(failed_at("config/read"))?;
         let configuration: InstructionConfiguration =
             serde_json::from_value(configuration).map_err(|_| launch_failed())?;
-        let context = crate::agent_goal::tool_instructions(&binding.agent_id);
+        let context =
+            crate::structured_provider_runtime::goal::tool_instructions(&binding.agent_id);
         let instructions = match configuration.config.developer_instructions {
             Some(existing) => format!("{existing}\n\n{context}"),
             None => context,

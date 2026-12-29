@@ -10,8 +10,6 @@
 //! the desktop's own views use. A provider that keeps no transcript file has
 //! none to read here.
 
-use std::path::Path;
-
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
 };
@@ -120,30 +118,4 @@ async fn transcript_page(
     .map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)?
     .map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)?;
     serde_json::to_value(activity).map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)
-}
-
-/// Where a Codex thread's history from turn `turn_id` on starts in the
-/// thread's rollout under the provider `home`: the cursor [`read`] pages the
-/// older history before, in the same rollout. `None` when the rollout or its
-/// record of the turn cannot be found.
-pub(crate) fn codex_turn_start_cursor(home: &Path, thread_id: &str, turn_id: &str) -> Option<u64> {
-    transcript::codex_turn_start_cursor(&home.join("sessions"), thread_id, turn_id)
-        .ok()
-        .flatten()
-        .filter(|cursor| *cursor > 0)
-}
-
-/// Where the records of turn `turn_id` of a Codex thread end in the thread's
-/// rollout under the provider `home`, looking back from `before`: the floor
-/// [`read`] pages a gap above `before` down to. `None` when the rollout or a
-/// record of the turn before `before` cannot be found.
-pub(crate) fn codex_turn_end_cursor(
-    home: &Path,
-    thread_id: &str,
-    turn_id: &str,
-    before: u64,
-) -> Option<u64> {
-    transcript::codex_turn_end_cursor(&home.join("sessions"), thread_id, turn_id, before)
-        .ok()
-        .flatten()
 }

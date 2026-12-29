@@ -67,6 +67,7 @@ pub(crate) struct StructuredProviderWorkspaceOpenReceiptV1 {
 
 mod agent_id;
 mod error_kind;
+pub(crate) mod goal;
 pub(crate) use agent_id::AGENT_ID_ENVIRONMENT_KEY;
 pub(crate) use error_kind::StructuredProviderRuntimeErrorKindV1;
 
