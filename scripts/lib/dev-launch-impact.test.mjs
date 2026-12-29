@@ -254,6 +254,7 @@ describe("dev launch impact authority", () => {
       "hmux",
       "crates/hebbian-process-sampler",
       "crates/dure-app/provider-hooks",
+      "crates/dure-app/code-signature",
     ]);
     for (const path of [
       "hmux/src/runtime.rs",

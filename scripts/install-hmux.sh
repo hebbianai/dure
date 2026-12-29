@@ -280,7 +280,7 @@ else
   hmux_revision=$(git rev-parse --short=12 HEAD)
   if [ -n "$(
     git status --porcelain --untracked-files=normal -- \
-      hmux cli/lib/first-prompt-words.json crates/hebbian-process-sampler crates/dure-app/provider-hooks
+      hmux cli/lib/first-prompt-words.json crates/hebbian-process-sampler crates/dure-app/provider-hooks crates/dure-app/code-signature
   )" ]; then
     echo "refusing to install a dirty Hmux build without an explicit HMUX_BUILD_ID" >&2
     exit 1

@@ -192,7 +192,9 @@ png = "0.18"
 webview2-com = "0.39"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dure-code-signature = { path = "../crates/dure-app/code-signature" }
 dure-dictation = { path = "../crates/dure-app/dictation", features = ["helper"] }
+tar = "0.4"
 block2 = "0.6"
 # A team key is added to the keychain and never updated, and the build's own
 # signature decides its keystore class (`src/team/keystore.rs`).

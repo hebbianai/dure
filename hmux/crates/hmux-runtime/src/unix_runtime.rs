@@ -6242,7 +6242,7 @@ fn hostname() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
-fn runtime_log(message: &str) {
+pub(crate) fn runtime_log(message: &str) {
     let Some(path) = env::var_os("HMUX_RUNTIME_LOG").filter(|value| !value.is_empty()) else {
         return;
     };
