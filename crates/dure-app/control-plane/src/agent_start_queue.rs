@@ -131,6 +131,7 @@ pub(crate) async fn enqueue_scheduled_occurrence(
         }
     }
     let request = da::QueuedStartRequestV1 {
+        issue: None,
         schema_version: da::AGENT_START_QUEUE_SCHEMA_VERSION_V1,
         start_body,
         permission_inherited: false,
@@ -363,6 +364,21 @@ impl QueuedStartHost for QueueHost<'_> {
     }
     fn wake(&self) {
         self.state.start_queue.wake.notify_one();
+    }
+    fn issue_changed(&self) {
+        self.state.agent_unfinished.claims_changed(None);
+    }
+    fn issue_repository(&self, root: std::path::PathBuf) -> QueueFuture<'_, Option<String>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                dure_git_checkout::locate_checkout(&root)
+                    .ok()
+                    .map(|c| c.git_common_dir)
+            })
+            .await
+            .ok()
+            .flatten()
+        })
     }
     fn config(&self) -> da::QueueHostStaticConfig<'_> {
         da::QueueHostStaticConfig {

@@ -978,6 +978,7 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
 
     let queue_id = dure_app::QueueItemIdV1::new("queue-auto-edit").unwrap();
     let req = dure_app::QueuedStartRequestV1 {
+        issue: None,
         schema_version: 1,
         start_body: json!({
             "schemaVersion": 1,
@@ -2119,6 +2120,164 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     assert_eq!(items[1]["queueId"], helper_b_id);
     assert_eq!(items[1]["waitReason"]["kind"], "usage_limit");
     assert_eq!(items[1]["waitReason"]["providerId"], "claude");
+}
+
+#[tokio::test]
+async fn progress_tracks_an_interrupted_queue_entry_and_the_worker_that_starts() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    crate::service_fixture::trust_in_codex(&state.home, root.path());
+    let repo = dure_git_checkout::locate_checkout(root.path())
+        .unwrap()
+        .git_common_dir;
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "issue-project".into(),
+        "Issue project".into(),
+        dunce::canonicalize(root.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+    )
+    .unwrap();
+    let request = serde_json::from_value(json!({"schemaVersion":1,"claim":{
+        "repository":repo,"holder":"coordinator-1","issue":"8"
+    }}))
+    .unwrap();
+    state
+        .store
+        .put_work_claim(&request, 1, Some(AgentIdV1::new("coordinator-1").unwrap()))
+        .await
+        .unwrap();
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(40.0),
+            logical_cores: Some(8),
+        }),
+    );
+    let mut start = start_body("q-issue", "codex", "Secret task");
+    start["place"] = json!({"kind":"project","projectId":"issue-project"});
+    start["interactionPreference"] = json!("native_cli");
+    start["parentAgent"] = json!({"agentId":"coordinator-1"});
+    let result = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion":1,"idempotencyKey":"q-issue","issue":"8","start":start
+        }),
+        vec![CAPABILITY.into(), "work_claim.progress.v1".into()],
+    )
+    .await
+    .unwrap();
+    let id = dure_app::QueueItemIdV1::new(result["item"]["queueId"].as_str().unwrap()).unwrap();
+    let progress = async || {
+        let result = crate::work_claim::invoke(
+            &state,
+            "work_claim.progress",
+            &json!({"schemaVersion":1}),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!result.to_string().contains("Secret task"));
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        result["items"][0].clone()
+    };
+    let waiting = progress().await;
+    assert_eq!(waiting["state"], "waiting_for_room", "{waiting}");
+    assert_eq!(waiting["owner"], Value::Null);
+    assert_eq!(
+        waiting["evidence"][1],
+        json!({"kind":"queued_start","queueId":id,"reason":"computer_busy","interrupted":false})
+    );
+    let login = dure_app::QueuedStartWaitReasonV1::SignInRequired {
+        provider_id: Some("codex".into()),
+        account_name: Some("private-login".into()),
+        from_launch: false,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&login), now_ms().unwrap())
+        .await
+        .unwrap();
+    let blocked = progress().await;
+    assert_eq!(blocked["evidence"][1]["reason"], "sign_in_required");
+    assert!(!blocked.to_string().contains("private-login"));
+    let reason = dure_app::QueuedStartWaitReasonV1::StartBlocked {
+        code: "agent_spawn_failed".into(),
+        from_launch: true,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&reason), now_ms().unwrap())
+        .await
+        .unwrap();
+    let stopped = progress().await;
+    assert_eq!(stopped["state"], "no_worker", "{stopped}");
+    assert_eq!(stopped["owner"], Value::Null);
+    assert_eq!(stopped["evidence"][1]["interrupted"], true);
+    assert!(launcher.requests().is_empty());
+    set_load(&state, None);
+    state
+        .store
+        .update_queued_agent_start_wait(&id, None, now_ms().unwrap())
+        .await
+        .unwrap();
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let claims = state.store.work_claims(Some(&repo)).await.unwrap().0;
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    let worker = claims
+        .iter()
+        .find(|c| c.claim.holder != "coordinator-1")
+        .unwrap();
+    assert_eq!(worker.claim.issue.as_deref(), Some("8"));
+    assert_eq!(worker.claim.session_id.as_ref(), Some(&worker.claim.holder));
+    assert!(worker.claim.workspace_id.is_some());
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    // The fake launcher starts no Host. A receipt alone cannot prove liveness.
+    let started = progress().await;
+    assert_eq!(started["state"], "unknown", "{started}");
+    assert_eq!(started["owner"], Value::Null);
+    assert!(
+        started["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "run")
+    );
+    use dure_app::DomainStore;
+    let agent = worker.agent_id.as_ref().unwrap();
+    let auth = state
+        .store
+        .agent_checkpoint_binding_authority(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut runtime = crate::host_pass::tests::resting(1);
+    runtime["terminal_epoch"] = json!(auth.terminal_epoch);
+    runtime["activity"] = json!("working");
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(crate::service_fixture::PROBE_RECEIPT),
+        json!({"results":[{
+            "sessionId":auth.binding.session_id,"workspaceId":auth.runtime_workspace_id,
+            "runnerPrincipal":auth.runner_principal,"runnerInstance":auth.runner_instance,
+            "hostInstanceId":auth.host_instance_id,"channelEpoch":auth.channel_epoch,
+            "terminalEpoch":auth.terminal_epoch,"status":"healthy","agentRuntimeState":runtime
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let running = progress().await;
+    assert_eq!(running["state"], "running", "{running}");
+    assert_eq!(running["owner"], json!(agent));
 }
 
 #[tokio::test]

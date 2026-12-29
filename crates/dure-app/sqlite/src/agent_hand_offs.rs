@@ -308,6 +308,7 @@ mod tests {
 
         let queue_id = queue_id_for_key("local", "split-queued").unwrap();
         let req = QueuedStartRequestV1 {
+            issue: None,
             schema_version: AGENT_START_QUEUE_SCHEMA_VERSION_V1,
             start_body: serde_json::json!({
                 "schemaVersion": 1,

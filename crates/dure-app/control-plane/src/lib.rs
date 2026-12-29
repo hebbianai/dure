@@ -4730,7 +4730,18 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
-        work_claim::PUT | "work_claim.list" | "work_claim.release" => {
+        work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
+            if request.operation == "work_claim.progress"
+                && !request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|c| c == dure_app::WORK_CLAIM_PROGRESS_CAPABILITY)
+            {
+                return Err(BackendDispatchError::terminal(
+                    "backend_capability_required",
+                ));
+            }
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }

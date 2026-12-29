@@ -191,6 +191,12 @@ impl QueuedStartWaitReasonV1 {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct QueuedIssueV1 {
+    pub repository: String,
+    pub issue: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedHandOffV1 {
@@ -210,6 +216,9 @@ pub struct RestingDirectReportV1 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedStartRequestV1 {
+    /// Stored alongside the strict request JSON so older schedulers can still launch it.
+    #[serde(skip)]
+    pub issue: Option<Box<QueuedIssueV1>>,
     pub schema_version: u16,
     /// Exact `agent_spawn.start` body with concrete permissions captured at enqueue time.
     pub start_body: serde_json::Value,
@@ -263,6 +272,7 @@ impl QueuedStartRequestV1 {
     #[must_use]
     pub fn same_caller_intent(&self, other: &Self) -> bool {
         if self.schema_version != other.schema_version
+            || self.issue != other.issue
             || self.source != other.source
             || self.title != other.title
             || self.notify != other.notify
@@ -866,6 +876,7 @@ mod tests {
     #[test]
     fn caller_intent_ignores_display_names_and_inherited_permission_drift() {
         let base = QueuedStartRequestV1 {
+            issue: None,
             schema_version: 1,
             start_body: json!({
                 "schemaVersion": 1,
@@ -920,6 +931,7 @@ mod tests {
         let strict_defaults = make_defaults(ProviderLaunchPermissionModeV1::RequireApprovals);
 
         let mut request = QueuedStartRequestV1 {
+            issue: None,
             schema_version: 1,
             start_body: json!({
                 "schemaVersion": 1,
