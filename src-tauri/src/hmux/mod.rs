@@ -311,10 +311,10 @@ pub struct ManagedRecoveryLaunchRequest {
     rows: u16,
     columns: u16,
     terminal_environment: TerminalEnvironment,
-    /// Dure moved the resumed conversation to another account. The app asks
-    /// its backend; the screen does not send it.
+    /// What Dure did to the resumed conversation before. The app asks its
+    /// backend; the screen does not send it.
     #[serde(skip)]
-    account_moved: bool,
+    moved: crate::conversation_account::Moved,
     /// The provider features the launch turns on, which the app also asks
     /// its backend.
     #[serde(skip)]
@@ -334,13 +334,13 @@ impl LocalRecovery {
         if let Some(launch) = &mut request.managed_launch {
             let launch_features =
                 crate::launch_features::turned_on(app, &request.recovery_id, &launch.provider_id);
-            launch.account_moved = crate::conversation_account::moved(
-                app,
-                &request.recovery_id,
-                &launch.provider_id,
-                request.conversation_id.as_deref(),
-            )
-            .await;
+            let start = crate::conversation_account::Start {
+                launch_id: &request.recovery_id,
+                provider_id: &launch.provider_id,
+                conversation_id: request.conversation_id.as_deref(),
+                replaces: Some((&request.session_id, &request.workspace_id)),
+            };
+            launch.moved = crate::conversation_account::moved(app, start).await;
             launch.launch_features = launch_features.await;
         }
         Self(request)
@@ -1818,7 +1818,7 @@ mod tests {
             adapter_supports_explicit_resume: false,
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
-                account_moved: false,
+                moved: Default::default(),
                 launch_features: Default::default(),
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,

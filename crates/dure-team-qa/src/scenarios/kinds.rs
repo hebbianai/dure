@@ -90,6 +90,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             action_id: id(),
             account_id: None,
             confirm_restart: false,
+            confirm_outside_project: None,
         },
         HubRequest::ConversationTranscriptV1 {
             box_id: id(),

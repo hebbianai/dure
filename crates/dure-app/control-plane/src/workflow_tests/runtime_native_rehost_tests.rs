@@ -515,7 +515,7 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
         request.operation = "agent_runtime.conversation_account.inspect".into();
         assert_eq!(
             dispatch(&state, &request).await.unwrap(),
-            json!({ "schemaVersion": 1, "moved": moved }),
+            json!({ "schemaVersion": 1, "moved": moved, "namesDefaultMode": false }),
             "{provider} {conversation}"
         );
     }
