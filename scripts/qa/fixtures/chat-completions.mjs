@@ -268,9 +268,10 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
     }, "running " + evidence.providerId + " agent before first input");
     const state = async () => (await show()).agentRuntimeState;
     const hermes = evidence.providerId === "hermes";
+    const initialStatus = hermes || evidence.providerId === "goose" ? "idle" : "done";
     const initial = await waitFor(async () => {
       const current = await state();
-      return current?.activity === "waiting" && current.program_status?.state === (hermes ? "idle" : "done") && current;
+      return current?.activity === "waiting" && current.program_status?.state === initialStatus && current;
     }, "empty launch settled");
     assert.equal(Number(initial.turn_completed_count ?? 0), 0, "empty launch counted as a turn");
     const finishTurn = async (name, expected) => {
