@@ -2,10 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { installWaitingReviews } from "@/lib/agents/waitingReviews";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import { setLang } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
 import type { Agent } from "@/types";
 import { ProjectReaderSection } from "./ProjectReaderSection";
@@ -49,6 +53,47 @@ afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
 	publishConversationPlace("cloud", undefined);
+});
+
+it("focuses the requested app project's selector as its row arrives among other projects", async () => {
+	useStore.setState({ projects: [project, { ...project, id: "other", name: "Market", path: "/work/market" }] });
+	request.mockResolvedValueOnce({ routeAuthority: authority, result: { project: { id: "market" }, root: "/work/market" } })
+		.mockImplementation(async (_, body) => ({ result: { ...off, projectId: body.projectId } }));
+	const view = render(<ProjectReaderSection readerProject="other" />);
+	expect(await screen.findByRole("combobox", { name: "Shop" })).toBeTruthy();
+	const market = await screen.findByRole("combobox", { name: "Market" });
+	await waitFor(() => expect(document.activeElement).toBe(market));
+	view.rerender(<ProjectReaderSection readerProject="desktop" />);
+	expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Shop" }));
+});
+
+it("reads waiting reviews immediately after a successful handover, never on a refusal", async () => {
+	request.mockResolvedValueOnce({ result: chosen });
+	render(<ProjectReaderSection />);
+	const trigger = await screen.findByRole("combobox");
+	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local")] });
+	const list = (questions: unknown[]) => ({ routeAuthority: authority, result: { schemaVersion: 1, questions, canAnswer: false } });
+	request.mockResolvedValueOnce(list([waitingReview]));
+	const stop = installWaitingReviews();
+	try {
+		const waiting = () => useAgentAttention.getState().waitingReviews;
+		await waitFor(() => expect(waiting()).toHaveLength(1));
+		const count = () => request.mock.calls.filter(([op]) => op === "agent_runtime.pr_review.waiting.v1").length;
+		request.mockResolvedValueOnce({ result: { state: "refused", message: "Try again." } });
+		openSelect(trigger);
+		fireEvent.click(screen.getAllByRole("option")[1]);
+		expect(await screen.findByText("Try again.")).toBeTruthy();
+		expect(count()).toBe(1);
+		request.mockResolvedValueOnce({ result: { ...chosen, readerId: "bird-1" } }).mockResolvedValueOnce(list([]));
+		openSelect(trigger);
+		fireEvent.click(screen.getAllByRole("option")[1]);
+		await waitFor(() => expect(count()).toBe(2));
+		expect(waiting()).toEqual([]);
+	} finally {
+		stop();
+		useBackendCompatibilityStore.setState({ profiles: [] });
+		useAgentAttention.setState({ waitingReviews: [] });
+	}
 });
 
 it("chooses by ID among local readers with the same name and turns the setting off", async () => {

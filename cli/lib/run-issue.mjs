@@ -1,12 +1,12 @@
-import { inspectRepository, requestClaim } from "./claim-command.mjs";
+import { inspectRepository, requestClaim, supportsIssueClaims } from "./claim-command.mjs";
 import { issueOwners } from "./handoff.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** Only the planned project can identify the repository. Never resolve a
  * remote path on this computer or fall back to the caller's checkout. */
-export async function prepareIssue({ issue, root, backend, requestBackend, registry, deadlineMs, warn }) {
+export async function prepareIssue({ issue, root, backend, requestBackend, registry, deadlineMs, warn, environment = process.env, collect }) {
   if (!root || backend.profile?.transport.kind !== "local") return null;
-  const scope = { backend, registry, requestBackend, environment: process.env, deadlineMs: Math.min(1000, deadlineMs ?? 1000) };
+  const scope = { backend, registry, requestBackend, environment, collect, deadlineMs: Math.min(1000, deadlineMs ?? 1000) };
   try {
     const checkout = inspectRepository(root);
     if (!checkout) return null;
@@ -28,10 +28,11 @@ export async function prepareIssue({ issue, root, backend, requestBackend, regis
       const claim = { repository, holder: sessionId, issue, paths: [], sessionId, workspaceId };
       try {
         // The worker can make a more specific claim before its launcher gets
-        // the receipt. A put replaces that holder's entire record.
+        // the receipt. Older backends would also overwrite any other issue.
         const latest = await list();
-        const current = latest.claims.find((entry) => entry.claim.holder === sessionId);
-        if (current) return { ...result, recorded: current.claim.issue === issue };
+        const current = latest.claims.filter((entry) => entry.claim.holder === sessionId);
+        if (current.some((entry) => entry.claim.issue === issue)) return { ...result, recorded: true };
+        if (current.some((entry) => !entry.claim.issue || !supportsIssueClaims(backend))) return { ...result, recorded: false };
         if (!latest.complete) return result;
         const put = await requestClaim(scope, "work_claim.put", { schemaVersion: 1, claim, dryRun: false });
         return { ...result, recorded: put.recorded === true };

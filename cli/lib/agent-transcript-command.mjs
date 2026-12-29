@@ -32,8 +32,10 @@ Options:
 
 The transcript includes conversation turns, agent responses, and tool calls. A chat
 session that did not end cleanly shows as "Session ended" with its exit status or the
-reason Dure ended it. A message the agent has received but not taken up yet, because
-it is still busy with work of its own, shows as queued ("held": true with --json).
+reason Dure ended it. A Codex Cloud turn whose local connection dropped shows as
+"Cloud contact lost" ("kind": "cloud_contact_lost", "code": "cloud_client_lost" with
+--json), not as a turn failure. A message the agent has received but not taken up yet,
+because it is still busy with work of its own, shows as queued ("held": true with --json).
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.
 An Agent the app's list does not hold is found on the backend by its Run name, Agent ID,
@@ -259,9 +261,9 @@ export async function collectBackendAgentTranscript({
   return cloud ? { ...transcript, cloud } : transcript;
 }
 
-export function formatBackendAgentTranscript(transcript, { json = false } = {}) {
+export function formatBackendAgentTranscript(transcript, { json = false, backendId } = {}) {
   const { cloud } = transcript;
-  const text = formatAgentTranscript(transcript, { json });
+  const text = formatAgentTranscript(transcript, { json, backendId });
   if (json || !cloud) return text;
   const asked = cloud.pushRequest ? `${cloud.pushRequest.message}\n\n` : "";
   if (cloud.provider === "antigravity") return `${cloud.message}\n\n${text}`;

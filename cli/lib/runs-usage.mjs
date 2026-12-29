@@ -8,7 +8,7 @@ import { parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { formatCommandRows, rowsNamed } from "./command-help.mjs";
 import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
-import { isPermissionOverride } from "./permission-override.mjs";
+import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
 
 /** The actions of `dure runs` that take one agent, or none for `list`. */
 export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery",

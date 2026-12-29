@@ -12,6 +12,7 @@ import {
 } from "@/lib/agents/needsPerson";
 import { readNeedsPerson, selectAgentExitFailures } from "@/lib/agents/needsPersonFacts";
 import type { HmuxSessionFailure } from "@/lib/ipc/hmuxContracts";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
@@ -56,6 +57,18 @@ afterEach(() => {
 });
 
 describe("needsPersonOf", () => {
+	it("counts a local author's review once, after its own request and never on a server", () => {
+		const id = waitingReview.authorId;
+		const author = managedAgentFixture({ id });
+		useStore.setState({ agents: [author] });
+		useAgentAttention.setState({ waitingReviews: [waitingReview], displayStates: { [id]: "blocked" } });
+		expect(readNeedsPerson().get(id)).toEqual({ reason: "approval" });
+		useAgentAttention.setState({ displayStates: { [id]: "waiting" } });
+		expect([...readNeedsPerson()]).toEqual([[id, { reason: "input", sinceMs: waitingReview.askedMs }]]);
+		useStore.setState({ agents: [{ ...author, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) }] });
+		expect(readNeedsPerson().has(id)).toBe(false);
+	});
+
 	it("names every display state that needs a person, and only those", () => {
 		expect(new Set(Object.keys(NEEDS_PERSON_REASON_BY_STATE))).toEqual(
 			NEEDS_PERSON_DISPLAY_STATES,

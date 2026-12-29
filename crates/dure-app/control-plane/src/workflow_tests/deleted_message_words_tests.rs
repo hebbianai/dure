@@ -350,17 +350,34 @@ async fn given_back(deleted: bool, held: bool) -> Seen {
     let _ = conversation.await;
 
     let word = input(&binding, "message-word", &format!("{WORD}, please"));
-    takes(&state, word.clone(), false).await;
+    state
+        .store
+        .record_agent_turn_intent(&word, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
     let again = dure_app::refused_steer_queue_id("message-word");
     let again = AgentStartTurnIntentV1 {
         client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
         turn_id: AgentTurnIdV1::new(&again).unwrap(),
-        ..word
+        ..word.clone()
     };
     let mut kept = places(root.path()).await;
     if deleted && held {
         sender_deletes(&state, &binding).await;
     }
+    state
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: word.interaction_session_id,
+            runtime: word.runtime,
+            client_message_id: word.client_message_id,
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "turn_not_running" })),
+            updated_at_ms: word.requested_at_ms,
+        })
+        .await
+        .unwrap();
     state.store.enqueue_agent_turn(&again, None).await.unwrap();
     kept.extend(places(root.path()).await);
     if deleted && !held {
