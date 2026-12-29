@@ -3,7 +3,7 @@ use crate::ServiceState;
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::workflow_launch::started_hosts::Generation;
 use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
-use dure_backend_client::local_stream::LocalStream;
+use dure_backend_client::{local_stream::LocalStream, peer::Program};
 use hmux_client::ProcessDescriptor;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -21,9 +21,16 @@ pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
     dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
+/// Whether the program that opened this connection, as noted when it was
+/// accepted, is still the one at its other end. Unknown is no.
+pub(crate) fn is_still(opened: Option<&Program>, stream: &LocalStream) -> bool {
+    opened.is_some() && dure_backend_client::peer::program(stream).as_ref() == opened
+}
+
 /// Lazily checks on the socket itself (never on unrelated connections) that
 /// the connected caller matches the desktop app binary rather than a CLI
-/// command, script, shell, SSH gateway, or agent runtime (#4898).
+/// command, script, shell, SSH gateway, or agent runtime (#4898), and still is
+/// the program that opened the connection.
 ///
 /// - Release-signed macOS backend: requires the Apple Developer ID signed,
 ///   hardened-runtime desktop app (`io.hebbian.ade`) via `peer::desktop`.
@@ -41,11 +48,17 @@ pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
 pub(crate) fn check_local_desktop_peer(
     state: &ServiceState,
     stream: &LocalStream,
+    opened: Option<&Program>,
     peer: Option<&Peer>,
 ) -> Result<bool, &'static str> {
+    // Windows names no program yet: a test that allows the caller goes on.
+    #[cfg(any(not(test), target_os = "linux", target_os = "macos"))]
+    if !is_still(opened, stream) {
+        return Err("backend_operation_unavailable");
+    }
     #[cfg(test)]
     if state.storage_inspection.test_allows_desktop_caller() {
-        let _ = (stream, peer);
+        let _ = (stream, opened, peer);
         return Ok(can_prove_desktop(state));
     }
 
@@ -407,6 +420,18 @@ mod tests {
             process_id: pid,
             start_marker: format!("start-{pid}"),
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_connection_counts_only_while_the_program_that_opened_it_holds_it() {
+        let (backend, app) = LocalStream::pair().unwrap();
+        let opened = dure_backend_client::peer::program(&backend).unwrap();
+        assert!(is_still(Some(&opened), &backend));
+        assert!(!is_still(Some(&opened.of_another_process()), &backend));
+        // The system didn't say when it was accepted.
+        assert!(!is_still(None, &backend));
+        drop(app);
     }
 
     #[test]

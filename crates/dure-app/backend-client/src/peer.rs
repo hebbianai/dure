@@ -116,6 +116,48 @@ fn peer_by_pid(stream: &LocalStream) -> Option<ProcessDescriptor> {
     hmux_client::exact_local_process_generation(pid).ok()
 }
 
+/// The program at the other end of a connection. Read once when the connection
+/// is accepted and again for a request, it is equal only while the same
+/// process still runs the same program.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Program {
+    /// On macOS the audit token, which is another one once the process runs
+    /// another program.
+    process: Exact,
+    #[cfg(target_os = "linux")]
+    file: LocalFileIdentity,
+}
+
+/// None where the system doesn't say, or the process changed meanwhile.
+pub fn program(stream: &LocalStream) -> Option<Program> {
+    #[cfg(target_os = "linux")]
+    {
+        let process = request_process(stream)?;
+        let running = format!("/proc/{}/exe", process.process_id);
+        let file = LocalFileIdentity::at(Path::new(&running)).ok()?;
+        (request_process(stream).as_ref() == Some(&process)).then_some(Program {
+            process: Exact(process),
+            file,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    exact_peer(stream).map(|process| Program { process })
+}
+
+#[cfg(all(
+    feature = "test-support",
+    any(target_os = "linux", target_os = "macos")
+))]
+impl Program {
+    /// The same connection held by another process, for tests.
+    pub fn of_another_process(&self) -> Self {
+        Self {
+            process: self.process.another_generation(),
+            ..self.clone()
+        }
+    }
+}
+
 /// The listener at the other end of `stream` bound `path` itself: its socket
 /// wasn't moved or linked there from another path.
 pub fn bound_at(stream: &LocalStream, path: &Path) -> bool {
@@ -213,7 +255,7 @@ pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(&canonical_exe) else {
         return false;
     };
-    if !meta.is_file() {
+    if !meta.is_file() || in_a_bundle_without_the_command(&canonical_exe) {
         return false;
     }
     if meta.uid() == 0 {
@@ -229,6 +271,20 @@ pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
         return false;
     };
     is_trusted_desktop_binary_for(&canonical_exe, &own_exe)
+}
+
+/// The app's bundle carries the `dure` command. A bundle without it is another
+/// program, such as the one that starts sessions, whatever its name.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn in_a_bundle_without_the_command(canonical_exe: &Path) -> bool {
+    let Some(contents) = canonical_exe
+        .parent()
+        .filter(|folder| folder.ends_with("Contents/MacOS"))
+        .and_then(Path::parent)
+    else {
+        return false;
+    };
+    !contents.join("Resources/resources/dure-cli").is_dir()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -460,8 +516,17 @@ macro_rules! release {
 #[cfg(target_os = "macos")]
 pub const RELEASE: &str = release!("dure-control-plane");
 
+/// Every release of the app has a version from 0.1 on. The program that starts
+/// sessions carries the app's identifier with a version below that.
 #[cfg(target_os = "macos")]
-const DESKTOP_RELEASE: &str = release!("io.hebbian.ade");
+macro_rules! app_version {
+    () => {
+        "info[CFBundleShortVersionString] >= \"0.1\""
+    };
+}
+
+#[cfg(target_os = "macos")]
+const DESKTOP_RELEASE: &str = concat!(release!("io.hebbian.ade"), " and ", app_version!());
 
 #[cfg(target_os = "macos")]
 pub enum BackendProgram {
@@ -691,4 +756,87 @@ fn trusted_desktop_binary_path_matches_installed_bundles_and_restricts_local_bui
         !is_trusted_desktop_binary_for(&dev_bin, &stable_channel_backend),
         "a non-dev/qa channel backend must refuse a local Cargo build folder"
     );
+}
+
+/// The connection's program is the one that ran when it was accepted.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[tokio::test]
+async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() {
+    let (backend, _app) = LocalStream::pair().unwrap();
+    let opened = program(&backend).unwrap();
+    assert_eq!(program(&backend).as_ref(), Some(&opened));
+    assert_eq!(opened.process.process_id(), std::process::id());
+    #[cfg(target_os = "linux")]
+    {
+        let another_file = tempfile::NamedTempFile::new().unwrap();
+        let replaced = Program {
+            file: LocalFileIdentity::at(another_file.path()).unwrap(),
+            ..opened.clone()
+        };
+        assert_ne!(replaced, opened);
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn a_bundle_without_the_command_is_not_the_app_even_where_only_root_writes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let contents = tmp.path().join("Dure.app/Contents");
+    let folder = contents.join("MacOS");
+    std::fs::create_dir_all(&folder).unwrap();
+    let executable = folder.join("Dure");
+    std::fs::write(&executable, b"program").unwrap();
+    let trusted = || {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let trusted = is_trusted_desktop_binary_path(&executable);
+        // Restore write permission so tempfile cleanup succeeds.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        trusted
+    };
+    assert!(!trusted());
+    std::fs::create_dir_all(contents.join("Resources/resources/dure-cli")).unwrap();
+    assert!(trusted());
+}
+
+/// The version part of the app's requirement, asked of bundles signed here:
+/// only a release has the rest of it.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_apps_requirement_leaves_out_a_program_with_its_identifier_and_no_release_version() {
+    use security_framework::os::macos::code_signing::SecRequirement;
+
+    DESKTOP_RELEASE.parse::<SecRequirement>().unwrap();
+    let ours: SecRequirement = concat!("identifier \"io.hebbian.ade\" and ", app_version!())
+        .parse()
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let is_the_app = |name: &str, version: &str| {
+        let app = root.path().join(name);
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::copy("/usr/bin/true", contents.join("MacOS/Dure")).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            format!(
+                "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Dure</string>\
+                 <key>CFBundleIdentifier</key><string>io.hebbian.ade</string>{version}</dict></plist>"
+            ),
+        )
+        .unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .status()
+            .unwrap();
+        assert!(signed.success());
+        dure_code_signature::sealed_code_hash(&app, &ours).is_some()
+    };
+    let version =
+        |value: &str| format!("<key>CFBundleShortVersionString</key><string>{value}</string>");
+    assert!(is_the_app("Release.app", &version("0.3.96")));
+    assert!(is_the_app("Later.app", &version("1.0.0")));
+    assert!(!is_the_app("Sessions.app", &version("0.0.1")));
+    assert!(!is_the_app("Unversioned.app", ""));
 }
