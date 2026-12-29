@@ -19,10 +19,11 @@ import { createTranscriptLog } from "./chatLogRow";
 import { element, loader } from "./dom";
 import { ENDED_LINE, type EndedRead, endedRead } from "./endedChat";
 import { t } from "./i18n";
-import type { ResumeProblem } from "./sessionResume";
+import { resumeProblemText, type ResumeProblem } from "./sessionResume";
 import type { ConversationTranscriptAnswer } from "./ipc";
 import type { OpenProblem } from "./personalCommands";
 import { relativeTime } from "./relativeTime";
+import { createTalkAskArea } from "./talkAskArea";
 
 export interface EndedChatOptions {
   /** Read the conversation the computer recorded, whole. */
@@ -41,6 +42,8 @@ export interface EndedChatOptions {
   /** Opens Work, or returns why the conversation could not open. */
   readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
   readonly resume?: () => Promise<ResumeProblem | undefined>;
+  /** Quiet unfinished-agent bar above the closed footer (#4859). */
+  readonly unfinished?: () => HTMLElement | undefined;
   readonly now?: () => number;
 }
 
@@ -62,9 +65,17 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 
   const older = element("p", "chat__older", t("chat.older"));
   const closed = closedLine(options, (options.now ?? Date.now)());
+  const unfinishedArea = options.unfinished
+    ? createTalkAskArea({
+        card: () => options.unfinished?.(),
+        aboutChanged: () => {},
+        resized: () => frame.followEnd(),
+      })
+    : undefined;
   const frame = createChatFrame({
     className: "ended-chat",
     top: older,
+    ...(unfinishedArea ? { aboveComposer: [unfinishedArea.root] } : {}),
     closed: closed.line,
     refresh: () => void ask(),
   });
@@ -114,9 +125,13 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 
   log.show(undefined);
   paintStatus();
+  unfinishedArea?.paint();
 
   return {
-    listed: closed.listed,
+    listed() {
+      closed.listed?.();
+      unfinishedArea?.paint();
+    },
     mount(container) {
       frame.mount(container);
     },
@@ -165,13 +180,11 @@ export function closedLine(
       }
       if (!problem) return;
       if (problem === "refused") {
-        state.textContent = t("terminal.recovery.resumeRefused");
+        state.textContent = resumeProblemText(problem);
         button.remove();
         return;
       }
-      state.textContent = problem === "account_unavailable"
-        ? t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") })
-        : t(problem === "folder_gone" ? "agents.startFailure.folderGone" : "terminal.recovery.resumeFailed");
+      state.textContent = resumeProblemText(problem);
       button.textContent = t("terminal.recovery.resume");
       button.removeAttribute("aria-busy");
       button.disabled = false;

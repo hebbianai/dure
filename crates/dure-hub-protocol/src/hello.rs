@@ -437,6 +437,12 @@ pub enum HubRequest {
         /// `--confirm-restart`.
         #[serde(default)]
         confirm_restart: bool,
+        /// Present when the person confirmed moving an agent to an account
+        /// outside its project's allowed accounts (#4643 Step B). Names the
+        /// agent, project, and set the person read; requires the phone to be
+        /// allowed to answer (`may_answer.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm_outside_project: Option<crate::session_account::OutsideProjectConfirm>,
     },
     /// Resume the exact conversation offered on this ended terminal row.
     ResumeSessionV1 {
@@ -868,6 +874,19 @@ pub enum HubRequest {
         /// It goes on as soon as its provider answers. Otherwise it stays
         /// stopped after this fault.
         go_on: bool,
+    },
+    /// Dismisses an unfinished-agent notice for its current episode on this
+    /// box's backend ("It's fine", `agent_unfinished.rs`, #4859).
+    ///
+    /// A write, admitted from phones that may send the agent a prompt.
+    /// Answered with `agent_unfinished::HubDismissUnfinishedResult`. The phone
+    /// sends it only for a row whose `presentation.unfinished.dismissable` is
+    /// true; an older hub never sets it and reads this as [`Self::Unsupported`].
+    DismissUnfinishedV1 {
+        /// The row's agent id.
+        agent_id: String,
+        /// The row's `presentation.unfinished.episode`.
+        episode: String,
     },
     /// The Hosts this phone reaches by itself, through the phone hub each of
     /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
@@ -1488,6 +1507,7 @@ mod tests {
             action_id: "press-1".to_string(),
             account_id: Some("account-spare".to_string()),
             confirm_restart: true,
+            confirm_outside_project: None,
         };
         for request in [read, switch] {
             let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
@@ -1516,7 +1536,26 @@ mod tests {
                 action_id: "a".to_string(),
                 account_id: None,
                 confirm_restart: false,
+                confirm_outside_project: None,
             }
+        );
+
+        let confirmed = HubRequest::SwitchSessionAccountV1 {
+            session_id: "s".to_string(),
+            action_id: "a2".to_string(),
+            account_id: Some("acct-spare".to_string()),
+            confirm_restart: true,
+            confirm_outside_project: Some(crate::session_account::OutsideProjectConfirm {
+                agent_id: "agent-1".to_string(),
+                project_id: "project-1".to_string(),
+                project_name: "Client Portal".to_string(),
+                set_tag: "v1:abc".to_string(),
+            }),
+        };
+        let framed = encode_hello_for("t", confirmed.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            confirmed
         );
     }
 
@@ -1554,6 +1593,27 @@ mod tests {
                 "kind": "settle_fault_v1",
                 "attempt_id": "attempt-1",
                 "go_on": true,
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    #[test]
+    fn dismissing_an_unfinished_notice_round_trips() {
+        let request = HubRequest::DismissUnfinishedV1 {
+            agent_id: "agent-1".to_string(),
+            episode: "rest:term:ep1:1".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "dismiss_unfinished_v1",
+                "agent_id": "agent-1",
+                "episode": "rest:term:ep1:1",
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
