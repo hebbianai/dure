@@ -1779,7 +1779,11 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
     assert_eq!(
         target.timeline_epoch,
         earlier
-            .replacement_timeline_epoch(Some("conversation-after-clear"), &target.runtime)
+            .replacement_timeline_epoch(
+                &earlier.provider_id,
+                Some("conversation-after-clear"),
+                &target.runtime
+            )
             .unwrap()
     );
     assert!(!target.history_complete);

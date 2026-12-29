@@ -534,7 +534,11 @@ async fn a_replacement_onto_another_conversation_opens_an_empty_timeline_for_it(
         replaced.timeline_epoch,
         cleared
             .binding
-            .replacement_timeline_epoch(Some("conversation-after-clear"), &runtime(2))
+            .replacement_timeline_epoch(
+                &cleared.binding.provider_id,
+                Some("conversation-after-clear"),
+                &runtime(2)
+            )
             .unwrap(),
         "the store opens the epoch the binding's rule names",
     );

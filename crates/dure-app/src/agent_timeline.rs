@@ -269,14 +269,20 @@ impl AgentInteractionBindingV1 {
     /// `/clear` in the Terminal does, opens a new, empty epoch named by its
     /// target runtime. That conversation's history then seeds the new epoch
     /// as on a first move into Chat, and the earlier rows stay under their
-    /// own epoch.
+    /// own epoch. Under another `provider` than this binding's it stays the
+    /// same timeline too: also when the Agent goes back to the conversation
+    /// it left there, as after a move that could not finish.
     pub fn replacement_timeline_epoch(
         &self,
+        provider: &ProviderIdV1,
         conversation: Option<&str>,
         target: &AgentProviderRuntimeFenceV1,
     ) -> Result<AgentTimelineEpochV1, DomainStoreErrorV1> {
         let conversation = match conversation {
-            Some(conversation) if !self.continues_provider_conversation(Some(conversation)) => {
+            Some(conversation)
+                if *provider == self.provider_id
+                    && !self.continues_provider_conversation(Some(conversation)) =>
+            {
                 conversation
             }
             _ => return Ok(self.timeline_epoch.clone()),
@@ -2299,7 +2305,7 @@ mod tests {
         for continuing in [None, Some("conversation-before-clear")] {
             assert_eq!(
                 source
-                    .replacement_timeline_epoch(continuing, &target)
+                    .replacement_timeline_epoch(&source.provider_id, continuing, &target)
                     .unwrap(),
                 source.timeline_epoch,
                 "a replacement that continues the conversation keeps its timeline",
@@ -2307,12 +2313,20 @@ mod tests {
         }
 
         let cleared = source
-            .replacement_timeline_epoch(Some("conversation-after-clear"), &target)
+            .replacement_timeline_epoch(
+                &source.provider_id,
+                Some("conversation-after-clear"),
+                &target,
+            )
             .unwrap();
         assert_ne!(cleared, source.timeline_epoch);
         assert_eq!(
             source
-                .replacement_timeline_epoch(Some("conversation-after-clear"), &target)
+                .replacement_timeline_epoch(
+                    &source.provider_id,
+                    Some("conversation-after-clear"),
+                    &target
+                )
                 .unwrap(),
             cleared,
             "a replayed replacement names the same epoch",
@@ -2323,7 +2337,11 @@ mod tests {
         };
         assert_ne!(
             source
-                .replacement_timeline_epoch(Some("conversation-after-clear"), &other_target)
+                .replacement_timeline_epoch(
+                    &source.provider_id,
+                    Some("conversation-after-clear"),
+                    &other_target
+                )
                 .unwrap(),
             cleared,
             "each replacement opens its own epoch",
@@ -2334,14 +2352,29 @@ mod tests {
         let unbound = binding();
         assert_ne!(
             unbound
-                .replacement_timeline_epoch(Some("conversation-after-clear"), &target)
+                .replacement_timeline_epoch(
+                    &source.provider_id,
+                    Some("conversation-after-clear"),
+                    &target
+                )
                 .unwrap(),
             unbound.timeline_epoch,
         );
-        assert_eq!(
-            unbound.replacement_timeline_epoch(None, &target).unwrap(),
-            unbound.timeline_epoch,
-        );
+        for (provider, conversation) in [
+            (unbound.provider_id.clone(), None),
+            // Back to the conversation it left at another provider.
+            (
+                ProviderIdV1::new("another-provider").unwrap(),
+                Some("conversation-it-left"),
+            ),
+        ] {
+            assert_eq!(
+                unbound
+                    .replacement_timeline_epoch(&provider, conversation, &target)
+                    .unwrap(),
+                unbound.timeline_epoch,
+            );
+        }
     }
 
     #[test]

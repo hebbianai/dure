@@ -3620,6 +3620,7 @@ fn is_exact_replacement_target(
             failed.new_timeline_epoch(target_runtime, "")
         } else {
             failed.replacement_timeline_epoch(
+                &candidate.provider_id,
                 request.provider_conversation_ref.as_deref(),
                 target_runtime,
             )

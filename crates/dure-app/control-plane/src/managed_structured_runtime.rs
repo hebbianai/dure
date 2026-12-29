@@ -311,7 +311,7 @@ where
         .await
     }
 
-    async fn open_replacement_runtime(
+    pub(crate) async fn open_replacement_runtime(
         &self,
         request: StructuredProviderOpenRequestV1,
         transition: &AgentRuntimeTransitionRecordV1,
@@ -344,8 +344,7 @@ where
         )?;
         request.provider_conversation_ref = replacement_provider_conversation_ref(
             request.provider_conversation_ref.as_deref(),
-            // Another provider's Chat has no conversation to resume here.
-            failed_target.filter(|_| transition.left_with_another_provider().is_none()),
+            failed_target,
         );
         let existing = self
             .conversation_service
@@ -354,6 +353,7 @@ where
             .map_err(|_| unavailable())?;
         let binding = match &transition.intent.source_authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                let binding = transition.left_with_another_provider().unwrap_or(binding);
                 let existing = existing.ok_or_else(conflict)?;
                 if let Some(failed) = failed_target {
                     if is_exact_failed_target_successor(
@@ -1903,8 +1903,9 @@ fn transition_failed_structured_binding<'a>(
     transition: &'a AgentRuntimeTransitionRecordV1,
 ) -> Result<Option<&'a AgentInteractionBindingV1>, Error> {
     transition.validate().map_err(|_| conflict())?;
-    if let Some(left) = transition.left_with_another_provider() {
-        return Ok(Some(left));
+    // Another provider's Chat is replaced as the source of a move is.
+    if transition.left_with_another_provider().is_some() {
+        return Ok(None);
     }
     let authority = transition
         .replacement_authority

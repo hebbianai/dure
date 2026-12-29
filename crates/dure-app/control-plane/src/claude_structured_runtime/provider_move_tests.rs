@@ -17,6 +17,13 @@ use dure_app_sqlite::SqliteDomainStore;
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
+use crate::managed_structured_runtime::{
+    ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+    ManagedStructuredRuntimeManager,
+};
+use crate::structured_provider_runtime::{
+    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
+};
 
 /// The programs a launch runs.
 struct Programs {
@@ -37,6 +44,15 @@ struct Fixture {
 }
 
 async fn stopped_codex_chat(
+    programs: impl FnOnce(&Path) -> Programs,
+    environment: impl FnOnce(&Path) -> BTreeMap<String, String>,
+) -> Fixture {
+    stopped_chat(("codex", CLAUDE_PROVIDER_ID), programs, environment).await
+}
+
+/// A Chat of `source` that a move to `target` stopped.
+async fn stopped_chat(
+    (source, target): (&str, &str),
     programs: impl FnOnce(&Path) -> Programs,
     environment: impl FnOnce(&Path) -> BTreeMap<String, String>,
 ) -> Fixture {
@@ -63,7 +79,7 @@ async fn stopped_codex_chat(
     let project_id = ProjectIdV1::new("project-moved").unwrap();
     let workspace_id = WorkspaceIdV1::new("workspace-moved").unwrap();
     let agent_id = AgentIdV1::new("agent-moved").unwrap();
-    let codex_id = ProviderIdV1::new("codex").unwrap();
+    let codex_id = ProviderIdV1::new(source).unwrap();
     let root_path = workspace.to_string_lossy().into_owned();
     store
         .upsert_project(&ProjectRecordV1 {
@@ -158,7 +174,7 @@ async fn stopped_codex_chat(
             requested_at_ms: 5,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
-            target_provider_id: Some(ProviderIdV1::new(CLAUDE_PROVIDER_ID).unwrap()),
+            target_provider_id: Some(ProviderIdV1::new(target).unwrap()),
         })
         .await
         .unwrap();
@@ -234,21 +250,217 @@ fn assert_goes_on(moved: &AgentInteractionBindingV1, codex: &AgentInteractionBin
     assert_ne!(moved.runtime, codex.runtime);
 }
 
+/// Programs no test here starts.
+fn unused_programs(folder: &Path) -> Programs {
+    let program = crate::fixture_programs::never_started(folder.parent().unwrap());
+    Programs {
+        hmux_runtime: program.clone(),
+        relay: program.clone(),
+        node: program.clone(),
+        entrypoint: program,
+    }
+}
+
+/// The move `transition` of the Chat `source` couldn't start its `target`, and
+/// the person resumes the Agent: the Chat it left there, and the way back.
+async fn goes_back(
+    store: &SqliteDomainStore,
+    source: &AgentInteractionBindingV1,
+    transition: &AgentRuntimeTransitionRecordV1,
+    target: &str,
+) -> (AgentInteractionBindingV1, AgentRuntimeTransitionRecordV1) {
+    let failed = store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime.clone(),
+            source_execution_profile: source.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "unsettled-target".into(),
+                provider_epoch: "unsettled-server".into(),
+            },
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: None,
+            target_provider_id: Some(ProviderIdV1::new(target).unwrap()),
+            replaced_at_ms: 7,
+        })
+        .await
+        .unwrap();
+    let parked = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: transition.intent.operation_id.clone(),
+            expected_journal_revision: transition.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                failure: dure_app::AgentRuntimeTargetFailureV1 {
+                    kind: dure_app::AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    provider_code: "start_failed".into(),
+                    check: None,
+                },
+                replacement_authority:
+                    dure_app::AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                        authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                            AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                                binding: failed.clone(),
+                            },
+                        ))),
+                    },
+                replacement_workspace: None,
+            },
+            advanced_at_ms: 8,
+        })
+        .await
+        .unwrap();
+    let mut back = parked.intent.clone();
+    back.operation_id = OperationIdV1::new("back").unwrap();
+    back.idempotency_key = "back-key".into();
+    back.target_provider_id = None;
+    back.target_launch_selection = None;
+    back.requested_at_ms = 9;
+    store
+        .supersede_agent_runtime_transition(&dure_app::AgentRuntimeTransitionSupersedeRequestV1 {
+            schema_version: 1,
+            operation_id: parked.intent.operation_id.clone(),
+            expected_journal_revision: parked.journal_revision,
+            superseded_at_ms: 9,
+            successor_intent: back.clone(),
+        })
+        .await
+        .unwrap();
+    let transition = store
+        .agent_runtime_transition(&back.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(transition.left_with_another_provider(), Some(&failed));
+    (failed, transition)
+}
+
+/// A move from Claude to Codex whose first start failed: the Agent goes back
+/// to the Claude conversation it had, in the same timeline, on a new runtime.
+#[tokio::test]
+async fn a_claude_chat_comes_back_after_a_move_that_could_not_finish() {
+    let fixture = stopped_chat((CLAUDE_PROVIDER_ID, "codex"), unused_programs, |_| {
+        BTreeMap::new()
+    })
+    .await;
+    let Fixture {
+        store,
+        manager,
+        codex: claude,
+        transition,
+        ..
+    } = &fixture;
+    let (failed, transition) = goes_back(store, claude, transition, "codex").await;
+
+    let request = ClaudeStructuredOpenRequestV1 {
+        provider_conversation_ref: claude.provider_conversation_ref.clone(),
+        ..request(&claude.agent_id)
+    };
+    assert!(replacement_dispatch(&transition, &request).is_ok());
+    let returned = manager
+        .prepare_structured_replacement(&request, &transition, None)
+        .await
+        .unwrap();
+    assert_eq!(returned.provider_id.as_str(), CLAUDE_PROVIDER_ID);
+    assert_eq!(
+        returned.provider_conversation_ref,
+        claude.provider_conversation_ref
+    );
+    assert_eq!(returned.timeline_epoch, claude.timeline_epoch);
+    assert_eq!(returned.binding_revision, failed.binding_revision + 1);
+    assert_ne!(returned.runtime, claude.runtime);
+    // Applied again, as after a backend restart, it finds its own target.
+    assert_eq!(
+        manager
+            .prepare_structured_replacement(&request, &transition, None)
+            .await
+            .unwrap(),
+        returned
+    );
+}
+
+/// The other direction, on the manager that runs Codex.
+#[tokio::test]
+async fn a_codex_chat_comes_back_after_a_move_that_could_not_finish() {
+    let fixture = stopped_codex_chat(unused_programs, |_| BTreeMap::new()).await;
+    let Fixture {
+        root,
+        store,
+        codex,
+        transition,
+        ..
+    } = &fixture;
+    let (failed, transition) = goes_back(store, codex, transition, CLAUDE_PROVIDER_ID).await;
+    let program = root.path().join("exits-at-launch");
+    crate::fixture_executable::write_fixture_executable(&program, "#!/bin/sh\nexit 97\n");
+    let conversations = Arc::new(AgentConversationService::new(Arc::clone(store)));
+    let state_root = root.path().join("runtime-state");
+    let manager = ManagedStructuredRuntimeManager::new(
+        ManagedStructuredRuntimeConfiguration::new(
+            "backend-moved",
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, program.clone()),
+            program.clone(),
+            program,
+            root.path().join("discovery"),
+            state_root.clone(),
+            state_root,
+        )
+        .unwrap(),
+        Arc::new(ProviderCredentialProfileRegistry::new(
+            root.path().to_path_buf(),
+            Arc::clone(store),
+        )),
+        Arc::clone(&conversations),
+        Arc::new(AgentConversationRuntimeRegistry::default()),
+        Arc::clone(store),
+    );
+    let request = StructuredProviderOpenRequestV1 {
+        agent_id: codex.agent_id.clone(),
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: codex.provider_conversation_ref.clone(),
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+    };
+    // The program exits at launch; the binding is replaced first. Applied
+    // again, as after a backend restart, it finds its own target.
+    let mut returned = None;
+    for _ in 0..2 {
+        let error = manager
+            .open_replacement_runtime(
+                request.clone(),
+                &transition,
+                ProviderStateEnvironment::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_ne!(
+            error.kind,
+            StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
+            "{error:?}"
+        );
+        let binding = conversations
+            .binding(&codex.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.provider_id, codex.provider_id);
+        assert_eq!(
+            binding.provider_conversation_ref,
+            codex.provider_conversation_ref
+        );
+        assert_eq!(binding.timeline_epoch, codex.timeline_epoch);
+        assert_eq!(binding.binding_revision, failed.binding_revision + 1);
+        let earlier = returned.replace(binding.clone());
+        assert!(earlier.is_none_or(|earlier| earlier == binding));
+    }
+}
+
 #[tokio::test]
 async fn a_codex_chat_is_taken_over_once_by_a_new_claude_conversation() {
-    let fixture = stopped_codex_chat(
-        |folder| {
-            let program = crate::fixture_programs::never_started(folder.parent().unwrap());
-            Programs {
-                hmux_runtime: program.clone(),
-                relay: program.clone(),
-                node: program.clone(),
-                entrypoint: program,
-            }
-        },
-        |_| BTreeMap::new(),
-    )
-    .await;
+    let fixture = stopped_codex_chat(unused_programs, |_| BTreeMap::new()).await;
     let Fixture {
         manager,
         codex,

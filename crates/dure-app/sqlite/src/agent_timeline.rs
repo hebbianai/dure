@@ -833,10 +833,12 @@ async fn replace_runtime_on(
     }
     let target_timeline_epoch = if handover {
         current.new_timeline_epoch(&replacement.target, "")?
-    } else if returns_to.is_some() {
-        current.timeline_epoch.clone()
     } else {
         current.replacement_timeline_epoch(
+            replacement
+                .target_provider_id
+                .as_ref()
+                .unwrap_or(&current.provider_id),
             replacement.provider_conversation_ref.as_deref(),
             &replacement.target,
         )?
