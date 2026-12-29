@@ -519,6 +519,7 @@ export async function sendHmuxAgentCommandInput(
 export async function sendHmuxInitialAgentPrompt(
 	agent: Agent,
 	prompt: string,
+	expectedConversation?: { providerId: string; conversationId: string },
 ): Promise<HmuxInitialAgentPromptReceipt> {
 	const launchBinding = agent.runtimeBinding;
 	if (launchBinding?.runtime !== "hmux_managed_v1") {
@@ -538,6 +539,10 @@ export async function sendHmuxInitialAgentPrompt(
 	if (isRemoteHmuxPaneBinding(launchBinding)) {
 		const conversation = managedConversationId(agent);
 		const sameTarget = () => sameRemoteManagedBinding(current.binding, launchBinding) &&
+			(!expectedConversation || (
+				expectedConversation.providerId === current.agent.provider &&
+				expectedConversation.conversationId === conversation
+			)) &&
 			(!conversation || managedConversationId(current.agent) === conversation);
 		if (!sameTarget()) {
 			throw notWrittenBeforeDispatch(
@@ -557,7 +562,8 @@ export async function sendHmuxInitialAgentPrompt(
 		} catch (error) {
 			throw notWrittenBeforeDispatch(error, "remote_hmux_session_unavailable");
 		}
-		if (!sameTarget()) {
+		if (!sameTarget() ||
+			(expectedConversation && resolution.session.providerId !== expectedConversation.providerId)) {
 			throw notWrittenBeforeDispatch(
 				new Error(
 					"remote managed Hmux generation changed during route resolution",
@@ -576,14 +582,24 @@ export async function sendHmuxInitialAgentPrompt(
 				"remote_hmux_managed_generation_unavailable",
 			);
 		}
-		return remoteHmuxInitialAgentPrompt({
+		const receipt = await remoteHmuxInitialAgentPrompt({
 			target: resolution.target,
 			session: resolution.session,
 			prompt,
+			...(expectedConversation && { expectedConversation }),
 		}).catch(rethrowInitialAgentPromptFailure);
+		// Only a fresh launch can leave its first prompt with the Host.
+		if (expectedConversation && receipt.held) {
+			throw new ManagedAgentInputError(
+				"remote_hmux_initial_agent_prompt_receipt_invalid",
+				"The Host held a prompt for an existing conversation.",
+			);
+		}
+		return receipt;
 	}
 
 	if (
+		expectedConversation ||
 		!sameHmuxManagedLaunchBinding(current.binding, launchBinding) ||
 		!launchBinding.stopFence
 	) {

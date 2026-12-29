@@ -1207,6 +1207,12 @@ fn report_resume(replay: &mut TerminalReplay) {
 
 #[test]
 fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
+    let conversation = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "gemini".into(),
+        expected_conversation_id: "original".into(),
+        accepts_input_while_working: false,
+        limit_hold_until_unix_ms: None,
+    };
     for reported in [false, true] {
         let mut replay = silent_launch();
         seed_resume(&mut replay);
@@ -1227,14 +1233,17 @@ fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
             .ingest_output_at(resuming().as_bytes(), during)
             .unwrap();
         assert!(replay.prepare_agent_prompt(&target).is_none());
+        assert!(replay.prepare_agent_prompt(&conversation).is_none());
         let history = format!("{CLEAR_HISTORY}\x1b[?2026h{RESTORED}\r\n\x1b[?2026l");
         replay.ingest_output_at(history.as_bytes(), during).unwrap();
         assert!(replay.prepare_agent_prompt(&target).is_none());
         replay.ingest_output_at(&empty(), during).unwrap();
         replay.follow_startup_editor(during + Duration::from_millis(999));
         assert!(replay.prepare_agent_prompt(&target).is_none());
+        assert!(replay.prepare_agent_prompt(&conversation).is_none());
         replay.follow_startup_editor(during + Duration::from_secs(1));
         assert!(replay.prepare_agent_prompt(&target).is_some());
+        assert!(replay.prepare_agent_prompt(&conversation).is_some());
     }
 }
 

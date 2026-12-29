@@ -119,6 +119,7 @@ it("resumes the persisted provider conversation in its checkout before sending o
 	expect(ssh.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
 		target: expect.objectContaining({ hostId: host.id }),
 		session: expect.objectContaining({ sessionId: next.sessionId, terminalEpoch: "new-epoch" }),
+		expectedConversation: { providerId: agent.provider, conversationId },
 		prompt: buildQuickDispatchPrompt(note.body, ["/saved/log.txt"]),
 	}));
 	expect(useAgentAttention.getState().armedCompletions).toEqual({ [next.sessionId]: true });
@@ -343,6 +344,7 @@ it.each(["unknown", "waiting"] as const)("continues once when the Host discovers
 	expect(ssh.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId, cwd: agent.worktreePath }));
 	expect(ssh.upload).toHaveBeenCalledOnce();
 	expect(ssh.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+		expectedConversation: { providerId: agent.provider, conversationId },
 		prompt: buildQuickDispatchPrompt(note.body, ["/saved/log.txt"]),
 	}));
 	expect(draft()).toMatchObject({ body: "", files: [], sending: false });
@@ -366,12 +368,34 @@ it.each([
 	expect(draft()).toMatchObject({ body: note.body, sending: false, notice: { reason } });
 });
 
-it("accepts a prompt held by the Host without a second submit", async () => {
+it("keeps a resumed draft and never repeats a prompt unexpectedly held by the Host", async () => {
 	ssh.input.mockResolvedValue({ terminalEpoch: "new-epoch", recordId: "1", held: true });
-	expect(await send()).toEqual({ taken: true, kept: false, resumed: true });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
+	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.unconfirmed" } });
+	expect(useAgentAttention.getState().armedCompletions).toEqual({});
+	expect(ssh.input).toHaveBeenCalledOnce();
+});
+
+it("accepts a held prompt only on an explicit fresh start without a second submit", async () => {
+	useStore.setState({ agents: [{ ...agent, runtimeBinding: { ...binding, initialPromptDigest: undefined } }] });
+	ssh.input.mockResolvedValue({ terminalEpoch: "new-epoch", recordId: "1", held: true });
+	expect(await resume()).toEqual({ taken: true, kept: false, resumed: true });
+	expect(ssh.input.mock.calls[0][0]).not.toHaveProperty("expectedConversation");
 	expect(ssh.input).toHaveBeenCalledOnce();
 	expect(await send()).toBeUndefined();
 	expect(useAgentAttention.getState().armedCompletions[useStore.getState().agents[0].sessionId]).toBe(true);
+});
+
+it("does not submit when the resumed catalog names a different provider", async () => {
+	ssh.upload.mockImplementationOnce(async () => {
+		const [next] = useStore.getState().agents;
+		const ready = catalog(next.sessionId, "ready", "new-epoch");
+		ssh.catalog.mockResolvedValue({ ...ready, sessions: [{ ...ready.sessions[0], providerId: "other" }] });
+		return ["/saved/log.txt"];
+	});
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
+	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.changed" } });
+	expect(ssh.input).not.toHaveBeenCalled();
 });
 
 it("does not blame unsent terminal text when the provider is still starting", async () => {
@@ -380,6 +404,19 @@ it("does not blame unsent terminal text when the provider is still starting", as
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.refused" } });
 	expect(ssh.input).toHaveBeenCalledOnce();
 });
+
+it.each(["hmux_capability_missing", "hmux_agent_prompt_runtime_changed"])(
+	"preserves the draft without a fallback when the Host refuses a targeted prompt with %s",
+	async (code) => {
+		ssh.input.mockRejectedValue({ code, message: "Unavailable", deliveryState: "not_written" });
+		expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
+		expect(ssh.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			expectedConversation: { providerId: agent.provider, conversationId },
+		}));
+		expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.refused" } });
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
+	},
+);
 
 it.each(["unknown_attachment", "terminal.too_long"] as const)("checks %s before any SSH operation", async (reason) => {
 	const invalid = reason === "unknown_attachment"

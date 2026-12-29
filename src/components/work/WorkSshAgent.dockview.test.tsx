@@ -363,7 +363,9 @@ it.each(["Send", "Resume", "About", "retry", "change rows"])(
 				conversationId: agent.conversationId, cwd: agent.worktreePath,
 				target: expect.objectContaining({ hostId: host.id }), sessionId: next.sessionId,
 			}));
-			expect(send).toHaveBeenCalledExactlyOnceWith(next, "Continue here");
+			expect(send).toHaveBeenCalledExactlyOnceWith(next, "Continue here", {
+				providerId: agent.provider, conversationId: agent.conversationId,
+			});
 			expect(command).not.toHaveBeenCalled();
 			expect(draft()).toMatchObject({ body: "Continue here", sending: true });
 			if (action === "change rows") {
@@ -409,7 +411,9 @@ it("reconnects a failed exact create and sends the pending draft once", async ()
 		await act(async () => { expect(await view.result.current.recovery.startSession?.()).toBe(true); });
 		expect(create).toHaveBeenCalledTimes(2);
 		expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0]);
-		expect(first).toHaveBeenCalledExactlyOnceWith(useStore.getState().agents[0], "Continue");
+		expect(first).toHaveBeenCalledExactlyOnceWith(useStore.getState().agents[0], "Continue", {
+			providerId: prompted.provider, conversationId: prompted.conversationId,
+		});
 		expect(draftAt(useComposerDrafts.getState(), place)).toMatchObject({ body: "", files: [], sending: false });
 	} finally {
 		unwatch();

@@ -91,11 +91,11 @@ function resumeFailure(cause: unknown): TeamNotice {
  * Never give the launch a draft: Work submits it once, after that receipt. */
 async function resumeWorkTerminal(
 	agent: TerminalAgent,
-	action?: ResumeAction,
+	fresh: boolean,
+	panelId?: string,
 ): Promise<TerminalAgent | TeamNotice> {
 	const { runtimeBinding: binding } = agent;
 	const conversation = managedConversationId(agent);
-	const fresh = action?.fresh && workStartsFresh(agent);
 	if (!fresh && !safeOpaqueId(conversation)) return { reason: "terminal.conversation_unknown" };
 	const state = useStore.getState();
 	const host = currentHost(agent);
@@ -107,7 +107,7 @@ async function resumeWorkTerminal(
 		binding.sessionId !== agent.sessionId || !sameManagedCreateSource(currentAgent(agent), agent) ||
 		state.agents.filter(({ id }) => id === agent.id).length !== 1)
 		return { reason: "terminal.changed" };
-	await resumeEndedAgent(agent, action?.panelId);
+	await resumeEndedAgent(agent, panelId);
 	const next = currentAgent(agent);
 	if (!next?.runtimeBinding.stopFence || !appKeepsRemoteSession(next) ||
 		(binding.stopFence && next.sessionId === agent.sessionId) ||
@@ -150,26 +150,30 @@ function refused(reason: string): WriteFirstOutcome {
 	return { taken: false, notice: { reason } };
 }
 
+type Delivery = "running" | "fresh" | "resume";
+
 /** Only a catalog-confirmed exit before command dispatch returns undefined.
  * Nothing after dispatch, including a lost reply, can trigger a second write. */
-async function submit(agent: TerminalAgent, text: string, resumed: boolean): Promise<WriteFirstOutcome | undefined> {
+async function submit(agent: TerminalAgent, text: string, delivery: Delivery): Promise<WriteFirstOutcome | undefined> {
 	const refusal = terminalRefusal(agent, text);
 	if (refusal) return refusal;
 	try {
-		// A create receipt confirms the PTY. The Host waits for the provider
-		// and may keep its first prompt until the startup dialog closes.
-		if (resumed) await sendHmuxInitialAgentPrompt(agent, text);
+		if (delivery === "resume") {
+			const conversationId = managedConversationId(agent);
+			if (!conversationId) return refused("terminal.conversation_unknown");
+			await sendHmuxInitialAgentPrompt(agent, text, { providerId: agent.provider, conversationId });
+		} else if (delivery === "fresh") await sendHmuxInitialAgentPrompt(agent, text);
 		else await sendHmuxAgentCommandInput(agent, text, true, 0);
 	} catch (error) {
 		if (!agentInputNotWritten(error)) return refused("terminal.unconfirmed");
 		if (error instanceof ManagedAgentInputError && error.beforeDispatch) {
-			if (!resumed && error.code === "hmux_session_exited") return undefined;
+			if (delivery === "running" && error.code === "hmux_session_exited") return undefined;
 			const notice = routeNotice(error.code) ?? routeNotice(error.message);
 			if (notice) return { taken: false, notice };
 		}
 		const code = error instanceof Error && "code" in error ? error.code : undefined;
 		if (code === "pane_changed") return refused("terminal.changed");
-		if (!resumed && code === "hmux_input_draft_pending") {
+		if (delivery === "running" && code === "hmux_input_draft_pending") {
 			const state = displayState(agent);
 			return refused(state === "limit" || state === "signedOut" ? "terminal.menu" : "terminal.draft");
 		}
@@ -196,7 +200,7 @@ export async function writeWorkTerminal(
 	const host = currentHost(agent);
 	let text = body;
 	let uploaded = false;
-	const deliver = async (target: TerminalAgent, resumed: boolean) => {
+	const deliver = async (target: TerminalAgent, delivery: Delivery) => {
 		if (uploads.length && !uploaded) {
 			const beforeUpload = terminalRefusal(target, body.trim());
 			if (beforeUpload) return beforeUpload;
@@ -213,11 +217,11 @@ export async function writeWorkTerminal(
 				(managedConversationId(target) && managedConversationId(current) !== managedConversationId(target)))
 				return refused("terminal.changed");
 		}
-		return submit(target, text, resumed);
+		return submit(target, text, delivery);
 	};
 
 	if (!action && !needsResume(agent)) {
-		const outcome = await deliver(agent, false);
+		const outcome = await deliver(agent, "running");
 		if (outcome) return { outcome };
 		// The catalog saw exit before the app did. Reuse files only on the
 		// very same server and recheck the session before attempting Resume.
@@ -225,13 +229,14 @@ export async function writeWorkTerminal(
 			return { outcome: refused("terminal.changed") };
 	}
 
+	const fresh = !!action?.fresh && workStartsFresh(agent);
 	let next: TerminalAgent | TeamNotice;
 	try {
-		next = await resumeWorkTerminal(agent, action);
+		next = await resumeWorkTerminal(agent, fresh, action?.panelId);
 	} catch (cause) {
 		return { outcome: { taken: false, notice: resumeFailure(cause) }, cause };
 	}
 	if ("reason" in next) return { outcome: { taken: false, notice: next } };
 	if (!body.trim() && !files.length) return { resumed: true };
-	return { resumed: true, outcome: await deliver(next, true) };
+	return { resumed: true, outcome: await deliver(next, fresh ? "fresh" : "resume") };
 }
