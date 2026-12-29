@@ -28,32 +28,62 @@ use crate::agent_timeline::{
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
-/// The oldest input that waits and can join a running turn, of those `$only`
-/// keeps. A steer refused by the current process (`?2`, `?3`) waits under its
-/// second ID for a new turn or a new process instead, so the same process is
-/// never asked in a loop; once another process serves the conversation, it may
-/// join a running turn again (#5208). An unconfirmed (`?4`) fallback stays
-/// excluded for every kind, and an unanswered (`?5`) fallback stays excluded
-/// for a person's message and `dure send`, while Dure's own child results and
-/// inbox messages may join once more on a new process with a duplicate note.
-macro_rules! next_input {
-    ($only:literal, $unanswered:literal) => {
-        concat!(
-            "FROM agent_queued_turns AS queued \
-             WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' ",
-            $only,
-            " AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
-                WHERE failed.interaction_session_id = queued.interaction_session_id \
-                  AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
-                  AND substr(queued.client_message_id, -7) = '-queued' \
-                  AND ((failed.state = 'failed' \
-                        AND failed.runtime_generation = ?2 \
-                        AND failed.provider_epoch = ?3) \
-                    OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?4 ",
-            $unanswered,
-            "))"
-        )
-    };
+pub(crate) const SAME_TURN_REFUSAL_PAUSES_MS: &[i64] = &[
+    60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000,
+];
+const MAX_REQUEUEABLE_ID_LEN: usize = 153;
+
+fn clean_refusal_sql(alias: &str) -> String {
+    format!(
+        "{alias}.state = 'failed' AND {alias}.runtime_generation = ?2 \
+         AND {alias}.provider_epoch = ?3 AND {alias}.turn_id = ?6 \
+         AND {alias}.provider_receipt_json IS NOT NULL \
+         AND COALESCE(json_extract({alias}.provider_receipt_json, '$.errorCode'), '') NOT IN (?4, ?5)"
+    )
+}
+
+const ORIGINAL_SQL: &str = "failed.interaction_session_id = queued.interaction_session_id \
+     AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+     AND substr(queued.client_message_id, -7) = '-queued'";
+
+/// The immediate parent is a clean refusal. Stop at the first missing or
+/// different ancestor, with at most one primary-key lookup per further step.
+/// Selection and the continuation timer use exactly the same deadline.
+static RETRY_AT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use std::fmt::Write;
+    let mut sql = String::from("failed.updated_at_ms + CASE ");
+    let (&cap, steps) = SAME_TURN_REFUSAL_PAUSES_MS.split_last().unwrap();
+    let refusal = clean_refusal_sql("ancestor");
+    for (i, pause) in steps.iter().enumerate() {
+        let length = 7 * (i + 2);
+        write!(sql,
+            "WHEN substr(queued.client_message_id, -{length}, 7) != '-queued' \
+             OR NOT EXISTS (SELECT 1 FROM agent_turn_effects AS ancestor \
+               WHERE ancestor.interaction_session_id = queued.interaction_session_id \
+                 AND ancestor.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - {length}) \
+                 AND {refusal}) THEN {pause} "
+        ).unwrap();
+    }
+    write!(sql, "ELSE {cap} END").unwrap();
+    sql
+});
+
+const PERSON_SQL: &str = "EXISTS (SELECT 1 FROM agent_person_inputs AS person \
+    WHERE person.interaction_session_id = queued.interaction_session_id \
+      AND person.client_message_id = queued.client_message_id)";
+const SENT_SQL: &str = "EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
+    WHERE sent.interaction_session_id = queued.interaction_session_id \
+      AND sent.client_message_id = queued.client_message_id)";
+
+pub(crate) fn next_retry_sql() -> String {
+    format!(
+        "SELECT MIN({}) FROM agent_queued_turns AS queued CROSS JOIN agent_turn_effects AS failed \
+         WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
+           AND length(queued.client_message_id) <= {MAX_REQUEUEABLE_ID_LEN} \
+           AND {ORIGINAL_SQL} AND {} AND (NOT ?7 OR {PERSON_SQL} OR {SENT_SQL})",
+        *RETRY_AT_SQL,
+        clean_refusal_sql("failed")
+    )
 }
 
 /// Which waiting input is looked for.
@@ -78,35 +108,48 @@ impl Waiting {
 
     pub(crate) fn next_batch(self) -> String {
         format!(
-            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?6",
+            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?8",
             self.eligible()
         )
     }
 
-    const fn eligible(self) -> &'static str {
-        match self {
-            Self::Person => next_input!(
-                "AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
-                 WHERE person.interaction_session_id = queued.interaction_session_id \
-                   AND person.client_message_id = queued.client_message_id)",
-                "OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?5"
-            ),
-            Self::NonPerson => next_input!(
-                "AND NOT EXISTS (SELECT 1 FROM agent_person_inputs AS person \
-                 WHERE person.interaction_session_id = queued.interaction_session_id \
-                   AND person.client_message_id = queued.client_message_id)",
-                "OR (json_extract(failed.provider_receipt_json, '$.errorCode') = ?5 \
-                     AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
-                         WHERE sent.interaction_session_id = queued.interaction_session_id \
-                           AND sent.client_message_id = queued.client_message_id))"
-            ),
-            Self::Sent => next_input!(
-                "AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
-                 WHERE sent.interaction_session_id = queued.interaction_session_id \
-                   AND sent.client_message_id = queued.client_message_id)",
-                "OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?5"
-            ),
-        }
+    fn eligible(self) -> String {
+        let origin = match self {
+            Self::Person => PERSON_SQL.into(),
+            Self::NonPerson => format!("NOT {PERSON_SQL}"),
+            Self::Sent => SENT_SQL.into(),
+        };
+        let protected = if self == Self::NonPerson {
+            SENT_SQL
+        } else {
+            "1"
+        };
+        // A lost reply waits for another process, and for personal or sent
+        // input it stays excluded forever. Only definite refusals use a timer.
+        format!(
+            "FROM agent_queued_turns AS queued \
+             WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
+               AND length(queued.client_message_id) <= {MAX_REQUEUEABLE_ID_LEN} \
+               AND {origin} AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
+                 WHERE {ORIGINAL_SQL} AND ( \
+                    json_extract(failed.provider_receipt_json, '$.errorCode') = ?4 \
+                    OR (json_extract(failed.provider_receipt_json, '$.errorCode') = ?5 AND {protected}) \
+                    OR (failed.state = 'failed' AND failed.runtime_generation = ?2 \
+                        AND failed.provider_epoch = ?3 AND (failed.provider_receipt_json IS NULL \
+                        OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?5)) \
+                    OR ({} AND (?7 IS NULL OR {} > ?7))))",
+            clean_refusal_sql("failed"),
+            *RETRY_AT_SQL
+        )
+    }
+
+    pub(crate) fn position(self) -> String {
+        format!(
+            "SELECT COUNT(*), MAX(queued.client_message_id = ?8), \
+             COUNT(*) FILTER (WHERE queued.queued_sequence < (SELECT queued_sequence \
+                FROM agent_queued_turns WHERE interaction_session_id = ?1 AND client_message_id = ?8)) {}",
+            self.eligible()
+        )
     }
 }
 
@@ -114,6 +157,8 @@ pub(crate) async fn next_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     runtime: &AgentProviderRuntimeFenceV1,
+    turn_id: &AgentTurnIdV1,
+    at_ms: Option<i64>,
     waiting: Waiting,
 ) -> Result<Option<String>, DomainStoreErrorV1> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(waiting.next()))
@@ -122,6 +167,8 @@ pub(crate) async fn next_on(
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind(turn_id.as_str())
+        .bind(at_ms)
         .fetch_optional(connection)
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))
@@ -131,6 +178,8 @@ async fn next_batch_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     runtime: &AgentProviderRuntimeFenceV1,
+    turn_id: &AgentTurnIdV1,
+    at_ms: Option<i64>,
     waiting: Waiting,
     limit: i64,
 ) -> Result<Vec<String>, DomainStoreErrorV1> {
@@ -140,6 +189,8 @@ async fn next_batch_on(
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind(turn_id.as_str())
+        .bind(at_ms)
         .bind(limit)
         .fetch_all(connection)
         .await
@@ -153,10 +204,14 @@ pub(crate) async fn next_for_person_turn_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     runtime: &AgentProviderRuntimeFenceV1,
+    turn_id: &AgentTurnIdV1,
+    at_ms: Option<i64>,
 ) -> Result<Option<String>, DomainStoreErrorV1> {
-    Ok(first_on(connection, session, runtime, PERSON_TURN)
-        .await?
-        .map(|(_, input)| input))
+    Ok(
+        first_on(connection, session, runtime, turn_id, at_ms, PERSON_TURN)
+            .await?
+            .map(|(_, input)| input),
+    )
 }
 
 const PERSON_TURN: &[Waiting] = &[Waiting::Person, Waiting::Sent];
@@ -171,10 +226,12 @@ async fn first_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     runtime: &AgentProviderRuntimeFenceV1,
+    turn_id: &AgentTurnIdV1,
+    at_ms: Option<i64>,
     order: &[Waiting],
 ) -> Result<Option<(Waiting, String)>, DomainStoreErrorV1> {
     for &waiting in order {
-        if let Some(input) = next_on(connection, session, runtime, waiting).await? {
+        if let Some(input) = next_on(connection, session, runtime, turn_id, at_ms, waiting).await? {
             return Ok(Some((waiting, input)));
         }
     }
@@ -251,7 +308,7 @@ pub(crate) async fn active_context_input_id_on(
     .map_err(|error| map_sqlx("read_active_context_action_input", error))
 }
 
-fn is_context_action_input(id: &str, context_input_id: Option<&str>) -> bool {
+pub(crate) fn is_context_action_input(id: &str, context_input_id: Option<&str>) -> bool {
     let Some(cid) = context_input_id else {
         return false;
     };
@@ -520,7 +577,7 @@ pub(crate) async fn prepare(
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
     let binding = validate_current_runtime(&mut tx, session, runtime).await?;
-    let Some(candidate) = candidate_on(&mut tx, &binding).await? else {
+    let Some(candidate) = candidate_on(&mut tx, &binding, Some(at_ms)).await? else {
         return Ok(None);
     };
     let batch = if candidate.bucket != Waiting::Person {
@@ -528,6 +585,8 @@ pub(crate) async fn prepare(
             &mut tx,
             session,
             runtime,
+            &candidate.turn_id,
+            Some(at_ms),
             candidate.bucket,
             MAX_QUEUED_BATCH_SCAN,
         )
@@ -720,9 +779,10 @@ pub(crate) async fn given_again_on(
 /// restart. Direct input and a queued start have no drain.
 pub(crate) async fn drain_sender_on(
     connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<Option<bool>, DomainStoreErrorV1> {
-    if drained_on(connection, intent).await?.is_none() {
+    if drained_on(connection, binding, intent).await?.is_none() {
         return Ok(None);
     }
     let (person, client) = sender_on(connection, intent).await?;
@@ -750,22 +810,20 @@ impl Candidate {
         }
         let mut ahead = 0;
         for &waiting in self.order {
-            let sql = format!(
-                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?6) FROM \
-                 (SELECT client_message_id, ROW_NUMBER() OVER (ORDER BY queued_sequence) - 1 AS place {})",
-                waiting.eligible()
-            );
-            let (total, position): (i64, Option<i64>) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(self.queued.intent.interaction_session_id.as_str())
-                .bind(&self.runtime.runtime_generation)
-                .bind(&self.runtime.provider_epoch)
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
-                .bind(message.as_str())
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("read_queued_steer_position", error))?;
-            if let Some(position) = position {
+            let (total, found, position): (i64, Option<bool>, i64) =
+                sqlx::query_as(sqlx::AssertSqlSafe(waiting.position()))
+                    .bind(self.queued.intent.interaction_session_id.as_str())
+                    .bind(&self.runtime.runtime_generation)
+                    .bind(&self.runtime.provider_epoch)
+                    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                    .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+                    .bind(self.turn_id.as_str())
+                    .bind(None::<i64>)
+                    .bind(message.as_str())
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("read_queued_steer_position", error))?;
+            if found == Some(true) {
                 return Ok(Some(ahead + position));
             }
             ahead += total;
@@ -774,10 +832,10 @@ impl Candidate {
     }
 }
 
-pub(crate) async fn candidate_on(
+async fn steerable_turn_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-) -> Result<Option<Candidate>, DomainStoreErrorV1> {
+) -> Result<Option<(AgentTurnIdV1, bool)>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     let Some(active) = active_turn_for_session(connection, binding).await? else {
         return Ok(None);
@@ -792,11 +850,53 @@ pub(crate) async fn candidate_on(
     let person_turn =
         crate::agent_person_inputs::turn_has_person_input_on(connection, session, &active.turn_id)
             .await?;
-    // A refused steer's second ID waits for a new turn or a new process
-    // instead of retrying the same provider endlessly (#5208). The person's
-    // own messages always go first.
+    Ok(Some((active.turn_id, person_turn)))
+}
+
+pub(crate) async fn next_retry_at_ms(
+    pool: &SqlitePool,
+    session: &AgentInteractionSessionIdV1,
+    runtime: &AgentProviderRuntimeFenceV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| map_sqlx("next_queued_steer_retry", e))?;
+    let binding = validate_current_runtime(&mut tx, session, runtime).await?;
+    let Some((turn_id, person_turn)) = steerable_turn_on(&mut tx, &binding).await? else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(next_retry_sql()))
+        .bind(session.as_str())
+        .bind(&runtime.runtime_generation)
+        .bind(&runtime.provider_epoch)
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind(turn_id.as_str())
+        .bind(person_turn)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx("next_queued_steer_retry", e))
+}
+
+pub(crate) async fn candidate_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    at_ms: Option<i64>,
+) -> Result<Option<Candidate>, DomainStoreErrorV1> {
+    let Some((turn_id, person_turn)) = steerable_turn_on(connection, binding).await? else {
+        return Ok(None);
+    };
     let order = if person_turn { PERSON_TURN } else { ANY_TURN };
-    let Some((bucket, source)) = first_on(connection, session, &binding.runtime, order).await?
+    let Some((bucket, source)) = first_on(
+        connection,
+        &binding.interaction_session_id,
+        &binding.runtime,
+        &turn_id,
+        at_ms,
+        order,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -809,10 +909,14 @@ pub(crate) async fn candidate_on(
     Ok(Some(Candidate {
         queued,
         bucket,
-        turn_id: active.turn_id,
+        turn_id,
         order,
         runtime: binding.runtime.clone(),
     }))
+}
+
+pub(crate) fn can_requeue(intent: &AgentStartTurnIntentV1) -> bool {
+    requeued(intent).is_ok()
 }
 
 fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
@@ -1479,9 +1583,10 @@ async fn copy_sent_on(
 
 pub(crate) async fn is_drained_on(
     connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    Ok(drained_on(connection, intent).await?.is_some())
+    Ok(drained_on(connection, binding, intent).await?.is_some())
 }
 
 /// The queue's record of `intent` when a running turn claimed it there and
@@ -1489,6 +1594,7 @@ pub(crate) async fn is_drained_on(
 /// and for input that began a turn of its own.
 async fn drained_on(
     connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<Option<AgentQueuedTurnRecordV1>, DomainStoreErrorV1> {
     let Some(queued) = receipt_on(
@@ -1505,17 +1611,7 @@ async fn drained_on(
     }
     // A caller may choose the same turn ID as the active turn. Its start
     // row, rather than an ID comparison, says whether this was a new turn.
-    let started: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-           AND json_extract(body_json, '$.type') = 'lifecycle' \
-           AND json_extract(body_json, '$.state') = 'turn_started')",
-    )
-    .bind(intent.interaction_session_id.as_str())
-    .bind(intent.client_message_id.as_str())
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_drained_steer", error))?;
+    let started = crate::agent_timeline::has_turn_started_on(connection, binding, intent).await?;
     Ok((!started).then_some(queued))
 }
 
@@ -1551,7 +1647,17 @@ pub(crate) async fn requeue_refused_item_on(
     batch_member: Option<RefusedBatchMember<'_>>,
 ) -> Result<(), DomainStoreErrorV1> {
     let intent = &effect.intent;
-    let requested_at_ms = match drained_on(connection, intent).await? {
+    let queued = if background {
+        receipt_on(
+            connection,
+            &intent.interaction_session_id,
+            &intent.client_message_id,
+        )
+        .await?
+    } else {
+        drained_on(connection, binding, intent).await?
+    };
+    let requested_at_ms = match queued {
         Some(queued) => queued.intent.requested_at_ms,
         None if background => batch_member
             .as_ref()
