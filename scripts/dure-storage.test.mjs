@@ -161,8 +161,42 @@ describe("dure storage", () => {
         body: { schemaVersion: 1, projectId: "app", timeLimitMs: 150_000 },
         requiredCapabilities: ["storage.v1", "storage.time_limit.v1"],
       },
-      { ...fake.transportOptions, deadlineMs: 180_000, maxResponseBytes: 2 * 1024 * 1024 },
+      { ...fake.transportOptions, deadlineMs: 185_000, maxResponseBytes: 2 * 1024 * 1024 },
     );
+  });
+
+  it("negotiates reclaim-only inspection and keeps both sized and unsized offers when time runs out", async () => {
+    const result = cutOff();
+    result.repositories[0].storage.checkouts.push({
+      ...linked("unsized", 0, { reason: "merged" }),
+      buildOutputIncomplete: true,
+    });
+    const previous = ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1"];
+    const capabilities = [...previous, "storage.reclaim_only.v1"];
+    const fake = backend(result, { capabilities: [...capabilities, "projects.list"] });
+    const { status, text } = await run(["reclaim", "--project", "App"], fake);
+    expect(status).toBe(0);
+    const body = { schemaVersion: 1, projectId: "app", timeLimitMs: 150_000, partialBuildOutput: true };
+    expect(fake.requestBackend).toHaveBeenLastCalledWith(
+      fake.profile,
+      {
+        operation: "storage.inspect",
+        body: { ...body, reclaimOnly: true },
+        requiredCapabilities: capabilities,
+      },
+      { ...fake.transportOptions, deadlineMs: 185_000, maxResponseBytes: 2 * 1024 * 1024 },
+    );
+    expect(text).toMatch(/31\.0 GiB +\.worktrees\/shipped/u);
+    expect(text).toMatch(/— +\.worktrees\/unsized/u);
+    expect(text).toContain("Not checked, because time ran out:");
+    const legacy = backend(result, { capabilities: [...previous, "projects.list"] });
+    await run(["reclaim", "--project", "App"], legacy);
+    await run(["--project", "App"], fake);
+    for (const client of [legacy, fake]) {
+      expect(client.requests.at(-1)).toEqual({
+        operation: "storage.inspect", body, requiredCapabilities: previous,
+      });
+    }
   });
 
   it("asks an older backend for everything and leaves a short profile time to answer", async () => {

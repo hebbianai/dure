@@ -154,6 +154,108 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn reclaim_only_skips_agent_names_and_kept_build_output() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let repository = register_child_project(&state).await;
+    let root = dunce::canonicalize(repository.path()).unwrap();
+    let run = spawn_registered_child(
+        &state,
+        json!({ "worktree": { "kind": "dedicated", "branch": "busy" } }),
+    )
+    .await;
+    let retained = finished_worktree(&root, "retained");
+    dure_git_checkout::retain_working_directory(&retained, &run.operation_id).unwrap();
+    finished_worktree(&root, "done");
+    for path in [&root, &retained] {
+        fs::create_dir(path.join("target")).unwrap();
+        fs::write(path.join("target/artifact"), [1; 4096]).unwrap();
+    }
+    let state = Arc::new(state);
+    let full = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let preview = storage_request(
+        &state,
+        "storage.inspect",
+        json!({
+            "schemaVersion": 1, "reclaimOnly": true, "timeLimitMs": 30_000
+        }),
+    )
+    .await;
+    dure_git_checkout::release_working_directory(&run.operation_id).unwrap();
+    let by_branch = |response: &Value, branch: &str| {
+        response["result"]["repositories"][0]["storage"]["checkouts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{response}"))
+            .iter()
+            .find(|entry| entry["branch"] == branch)
+            .unwrap()
+            .clone()
+    };
+    for branch in ["retained", "busy"] {
+        assert_eq!(
+            by_branch(&full, branch)["reclaim"]["heldBy"]["agents"][0]["agentId"],
+            run.plan.agent_id.as_str()
+        );
+        let entry = by_branch(&preview, branch);
+        assert_eq!(entry["reclaim"]["hold"], "in_use");
+        assert!(entry["reclaim"].get("heldBy").is_none());
+        assert_eq!(entry["buildOutputBytes"], 0);
+    }
+    assert!(
+        by_branch(&full, "retained")["buildOutputBytes"]
+            .as_u64()
+            .unwrap()
+            >= 4096
+    );
+    let done = by_branch(&preview, "done");
+    assert_eq!(done["reclaim"]["hold"], Value::Null);
+    assert!(done["reclaim"]["sizeBytes"].is_u64());
+}
+
+#[tokio::test]
+async fn naming_uses_the_scanned_claims_and_stops_at_the_deadline() {
+    use dure_git_checkout::GitCheckoutScan;
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let repo = register_child_project(&state).await;
+    let run = spawn_registered_child(
+        &state,
+        json!({ "worktree": { "kind": "dedicated", "branch": "busy" } }),
+    )
+    .await;
+    let root = dunce::canonicalize(repo.path()).unwrap();
+    let retained = finished_worktree(&root, "retained");
+    dure_git_checkout::retain_working_directory(&retained, &run.operation_id).unwrap();
+    let scan = GitCheckoutScan::new(None, &|| false);
+    let (storage, claims) = scan
+        .list_checkouts(&root, &[])
+        .unwrap()
+        .measure_for_inspection(scan, false);
+    dure_git_checkout::release_working_directory(&run.operation_id).unwrap();
+    // The retained claim no longer exists. Only the snapshot can name this Agent.
+    let mut repositories = [json!({ "storage": storage })];
+    let expired = GitCheckoutScan::new(Some(std::time::Instant::now()), &|| false);
+    crate::storage_api::name_holders(&state, &mut repositories, &claims, expired).await;
+    let entries = &repositories[0]["storage"]["checkouts"];
+    assert!(
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["reclaim"].get("heldBy").is_none())
+    );
+    crate::storage_api::name_holders(&state, &mut repositories, &claims, scan).await;
+    let entries = repositories[0]["storage"]["checkouts"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    for entry in &entries[1..] {
+        assert_eq!(
+            entry["reclaim"]["heldBy"]["agents"][0]["agentId"],
+            run.plan.agent_id.as_str()
+        );
+    }
+}
+
 /// An Agent that rests goes on in its worktree once it wakes, so it holds it
 /// as one that runs does (#3928): `dure storage reclaim` never offers it.
 #[tokio::test]

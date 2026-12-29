@@ -54,6 +54,9 @@ describe("backend capability limits", () => {
         readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"),
       ),
     );
+    for (const platform of ["linux", "darwin", "win32"]) {
+      expect(capabilitiesForPlatform(identity, platform)).toContain("storage.reclaim_only.v1");
+    }
     const used = Math.max(
       ...["linux", "darwin", "win32"].map(
         (platform) => capabilitiesForPlatform(identity, platform).length,

@@ -1,6 +1,6 @@
 import { missingOptionValue } from "./option-value.mjs";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { projectWords, wholeProjectId } from "./project-selector.mjs";
@@ -15,6 +15,7 @@ const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
 /** The backend accepts `partialBuildOutput: true` and keeps checked worktrees
  * whose size walk did not finish in `checkouts` with `buildOutputIncomplete`. */
 const PARTIAL_BUILD_OUTPUT_CAPABILITY = "storage.partial_build_output.v1";
+const RECLAIM_ONLY_CAPABILITY = "storage.reclaim_only.v1";
 /** The backend measures provider conversation sizes and dates (#4898). */
 const CONVERSATIONS_CAPABILITY = "storage.conversations.v1";
 /** Minimum remaining budget before `dure storage` walks conversations instead
@@ -731,7 +732,7 @@ export async function runStorageCommand(
           { operation, body, requiredCapabilities: capabilities },
           {
             ...backend.transportOptions,
-            deadlineMs: STORAGE_DEADLINE_MS,
+            deadlineMs: BACKEND_WORKFLOW_DEADLINE_MS,
             maxResponseBytes: MAX_RESPONSE_BYTES,
           },
         )
@@ -748,6 +749,8 @@ export async function runStorageCommand(
     const partialBuildOutput = backend.profile.expected.capabilities.includes(
       PARTIAL_BUILD_OUTPUT_CAPABILITY,
     );
+    const reclaimOnly = parsed.action === "reclaim" &&
+      backend.profile.expected.capabilities.includes(RECLAIM_ONLY_CAPABILITY);
     const measuring = request(
       "storage.inspect",
       {
@@ -755,11 +758,13 @@ export async function runStorageCommand(
         ...(project.projectId ? { projectId: project.projectId } : {}),
         ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
         ...(partialBuildOutput ? { partialBuildOutput: true } : {}),
+        ...(reclaimOnly ? { reclaimOnly: true } : {}),
       },
       [
         STORAGE_CAPABILITY,
         ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY]),
         ...(partialBuildOutput ? [PARTIAL_BUILD_OUTPUT_CAPABILITY] : []),
+        ...(reclaimOnly ? [RECLAIM_ONLY_CAPABILITY] : []),
       ],
     );
     const inspected = await (parsed.json ? measuring : whenSlow(measuring, () => errorOutput(

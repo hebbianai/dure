@@ -219,6 +219,7 @@
       "storage.v1",
       "storage.time_limit.v1",
       "storage.partial_build_output.v1",
+      "storage.reclaim_only.v1",
       "storage.conversations.v1",
       "storage.conversations.remove.v1",
       "workspace_environment.v1",

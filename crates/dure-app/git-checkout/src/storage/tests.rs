@@ -10,8 +10,100 @@ fn build_output(checkout: &Path, bytes: usize) {
     fs::write(checkout.join("target/debug/artifact"), vec![1_u8; bytes]).unwrap();
 }
 
+#[test]
+fn a_flat_build_directory_can_be_stopped_between_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    fs::create_dir(&target).unwrap();
+    for index in 0..600 {
+        fs::write(target.join(index.to_string()), [1; 4096]).unwrap();
+    }
+    let calls = AtomicUsize::new(0);
+    // The root and target each start. The next check must be inside target.
+    let Err(partial) = measure(root.path(), Measure::Everything, || {
+        calls.fetch_add(1, Ordering::Relaxed) >= 2
+    }) else {
+        panic!("walk finished without checking for cancellation inside target");
+    };
+    assert!(partial.build_output_bytes > 0);
+    assert!(partial.build_output_bytes < 600 * 4096);
+}
+
 fn inspect(repository: &Repository) -> GitCheckoutStorage {
     inspect_checkout_storage(&repository.root, &[]).unwrap()
+}
+
+#[test]
+fn expired_scan_budgets_do_not_start_git_or_classify_worktrees() {
+    use std::time::{Duration, Instant};
+    let repository = Repository::new();
+    repository.finished_checkout("finished");
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    let start = Instant::now();
+    let scan = GitCheckoutScan::new(Some(start), &|| false);
+    let error = scan.list_checkouts(&repository.root, &[]).err().unwrap();
+    assert_eq!(error.code, "worktree_scan_stopped");
+    let (storage, claims) = listing.measure_for_inspection(scan, true);
+    assert!(storage.checkouts.is_empty());
+    assert!(claims.is_empty());
+    assert_eq!(storage.unmeasured.len(), 2);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn cancellation_during_git_status_leaves_the_interrupted_worktree_unchecked() {
+    let repository = Repository::new();
+    repository.finished_checkout("fast");
+    repository.finished_checkout("slow");
+    let hook = repository.root.join("fsmonitor.sh");
+    crate::fixture_executable::write_fixture_executable(
+        &hook,
+        "#!/bin/sh\nif [ \"${PWD##*/}\" = slow ]; then sleep 1; touch ../stop; fi\nprintf 'token\\0/\\0'\n",
+    );
+    git(
+        &repository.root,
+        &["config", "core.fsmonitor", hook.to_str().unwrap()],
+    );
+    git(
+        &repository.root,
+        &["config", "core.fsmonitorHookVersion", "2"],
+    );
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    let storage = listing.measure_reclaim(|| repository.root.join(".worktrees/stop").exists());
+    assert_eq!(storage.unmeasured.len(), 1, "{storage:?}");
+    assert_eq!(storage.unmeasured[0].branch.as_deref(), Some("slow"));
+    let fast = named(&storage, "fast");
+    assert_eq!(fast.reclaim.as_ref().unwrap().hold, None);
+    assert_eq!(fast.reclaim.as_ref().unwrap().size_bytes, None);
+    assert_eq!(fast.reclaim_reason, None);
+    assert!(fast.build_output_incomplete);
+}
+
+#[test]
+fn cancellation_during_a_merge_check_keeps_the_offer_without_a_label() {
+    let repository = Repository::new();
+    let branch = repository.finished_checkout("diverged");
+    for (path, content) in [(&repository.root, "main"), (&branch, "branch")] {
+        fs::write(path.join("tracked.txt"), content).unwrap();
+        git(path, &["commit", "-am", content]);
+    }
+    fs::write(
+        repository.root.join(".git/info/attributes"),
+        "tracked.txt merge=stop\n",
+    )
+    .unwrap();
+    git(
+        &repository.root,
+        &["config", "merge.stop.driver", "touch .git/stop && exit 1"],
+    );
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    let storage = listing.measure_reclaim(|| repository.root.join(".git/stop").exists());
+    assert!(repository.root.join(".git/stop").exists());
+    let entry = named(&storage, "diverged");
+    assert_eq!(entry.reclaim.as_ref().unwrap().hold, None);
+    assert_eq!(entry.reclaim_reason, None);
+    assert_eq!(entry.reclaim.as_ref().unwrap().size_bytes, None);
+    assert!(entry.build_output_incomplete);
 }
 
 fn named<'a>(storage: &'a GitCheckoutStorage, name: &str) -> &'a GitCheckoutStorageEntry {
@@ -242,6 +334,24 @@ fn a_stopped_walk_names_the_checkouts_it_did_not_measure() {
     );
 }
 
+// Count completed worker passes when the listing thread regains control.
+// Checks within a Git command or between commands can vary with the Git version.
+fn stop_after_passes(passes: usize, extra_checks: usize) -> impl Fn() -> bool + Sync {
+    let coordinator = std::thread::current().id();
+    let worked = std::sync::atomic::AtomicBool::new(false);
+    let completed = AtomicUsize::new(0);
+    let checks = AtomicUsize::new(0);
+    move || {
+        if std::thread::current().id() != coordinator {
+            worked.store(true, Ordering::Relaxed);
+        } else if worked.swap(false, Ordering::Relaxed) {
+            completed.fetch_add(1, Ordering::Relaxed);
+        }
+        completed.load(Ordering::Relaxed) >= passes
+            && checks.fetch_add(1, Ordering::Relaxed) >= extra_checks
+    }
+}
+
 /// Every checkout is either checked or named under `unmeasured`, whenever the
 /// stop comes: stopping during Phase 1 leaves unchecked worktrees in
 /// `unmeasured`, while stopping during Phase 2 leaves all checked worktrees in
@@ -254,6 +364,10 @@ fn a_walk_stopped_midway_loses_no_checkout() {
     git(&repository.root, &["commit", "-m", "ignore build output"]);
     for name in ["one", "two", "three", "four", "five", "six"] {
         build_output(&repository.finished_checkout(name), 16 * 1024);
+    }
+    // One walk alone needs more checks than all five small walks together.
+    for index in 0..128 {
+        fs::create_dir(repository.path("six").join(format!("target/debug/{index}"))).unwrap();
     }
     let listing = list_checkouts(&repository.root, &[]).unwrap();
     for asked in [1, 5] {
@@ -269,10 +383,7 @@ fn a_walk_stopped_midway_loses_no_checkout() {
     // Phase 2 size walks are underway: every checkout stays in `checkouts` and
     // any removable worktree whose size walk did not finish is still offered
     // without a size.
-    // 1 initial + 7 Phase 1a + 6 Phase 1b + 1 Phase 1c guard + 6 Phase 1c = 21
-    // calls finish Phase 1 + labels; stopping at 25 stops mid-Phase 2a.
-    let count = AtomicUsize::new(0);
-    let storage = listing.measure(|| count.fetch_add(1, Ordering::Relaxed) >= 25);
+    let storage = listing.measure(stop_after_passes(2, 48));
     assert_eq!(storage.checkouts.len(), 7);
     assert!(storage.unmeasured.is_empty());
     let removable: Vec<_> = storage
@@ -281,6 +392,16 @@ fn a_walk_stopped_midway_loses_no_checkout() {
         .filter(|entry| entry.reclaim.as_ref().is_some_and(|r| r.hold.is_none()))
         .collect();
     assert_eq!(removable.len(), 6);
+    assert!(
+        removable
+            .iter()
+            .any(|entry| entry.reclaim.as_ref().unwrap().size_bytes.is_some())
+    );
+    assert!(named(&storage, "six").build_output_incomplete);
+    assert_eq!(
+        named(&storage, "six").reclaim.as_ref().unwrap().size_bytes,
+        None
+    );
     assert!(
         removable
             .iter()
@@ -306,11 +427,7 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
     build_output(&ignored, 32 * 1024);
 
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    // 1 initial check + 4 Phase 1a checks + 2 Phase 1b status checks = 7 calls
-    // finish the status pass; call #8 turns true at the Phase 1c label guard,
-    // so every worktree is listed and offered with no label and no size.
-    let calls = AtomicUsize::new(0);
-    let storage = listing.measure(|| calls.fetch_add(1, Ordering::Relaxed) >= 7);
+    let storage = listing.measure(stop_after_passes(1, 0));
     assert!(storage.unmeasured.is_empty(), "{:?}", storage.unmeasured);
     assert_eq!(storage.checkouts.len(), 4);
 
@@ -342,10 +459,8 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
     );
     assert_eq!(running_entry.build_output_bytes, 0);
 
-    // Stopping after the label pass (7 + 1 guard + 1 clean label = 9 calls)
-    // keeps the label while skipping size walks.
-    let calls = AtomicUsize::new(0);
-    let labeled = listing.measure(|| calls.fetch_add(1, Ordering::Relaxed) >= 9);
+    // Stopping after the label pass keeps the label while skipping size walks.
+    let labeled = listing.measure(stop_after_passes(2, 0));
     assert!(labeled.unmeasured.is_empty());
     let labeled_clean = named(&labeled, "clean");
     assert_eq!(labeled_clean.reclaim.as_ref().unwrap().hold, None);

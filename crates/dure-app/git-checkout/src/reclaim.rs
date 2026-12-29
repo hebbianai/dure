@@ -21,14 +21,16 @@ use super::authority::{ReclaimMembership, ReclaimSnapshot, reclaim_membership};
 use super::background::{in_background, lower_current_thread};
 use super::disk_usage::{Measure, Usage, measure};
 use super::disposable::DefaultBranchContext;
+#[cfg(all(test, unix))]
+use super::git_process::checkout_cleanliness;
 use super::git_process::{
-    CheckoutCleanliness, GIT_TIMEOUT, capture_git_output, checkout_cleanliness,
+    CheckoutCleanliness, checkout_cleanliness_in_scan, git_output_with_timeout,
 };
 use super::ignored_files::GitCheckoutIgnoredFiles;
 use super::{
-    GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
+    GitCheckoutHolders, GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
     GitCheckoutRemovalOperation, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
-    git_output, observe_repository, path_string, reobserve_checkout_in_scan,
+    GitCheckoutScan, observe_repository, path_string, reobserve_checkout_in_scan,
     reobserve_git_checkout_instance_at,
 };
 
@@ -143,14 +145,18 @@ impl RepositoryWorktrees {
         }
     }
 
-    pub(super) fn listed_counts(&self) -> HashMap<PathBuf, usize> {
+    fn listed_counts(
+        &self,
+        scan: GitCheckoutScan<'_>,
+    ) -> Result<HashMap<PathBuf, usize>, GitCheckoutInstanceError> {
         let mut counts = HashMap::with_capacity(self.listed_paths.len());
         for path in &self.listed_paths {
+            scan.check()?;
             if let Ok(canonical) = dunce::canonicalize(path) {
                 *counts.entry(canonical).or_insert(0) += 1;
             }
         }
-        counts
+        Ok(counts)
     }
 }
 
@@ -164,7 +170,8 @@ pub(super) struct RepositoryScanContext<'a> {
     pub(super) worktrees_dir: Option<PathBuf>,
     pub(super) listed_counts: HashMap<PathBuf, usize>,
     pub(super) occupants: &'a Occupants,
-    pub(super) snapshot: Option<ReclaimSnapshot>,
+    pub(super) snapshot: ReclaimSnapshot,
+    pub(super) scan: GitCheckoutScan<'a>,
     pub(super) default_branch: DefaultBranchContext,
 }
 
@@ -174,12 +181,16 @@ impl<'a> RepositoryScanContext<'a> {
         git_common_dir: &Path,
         worktrees: &RepositoryWorktrees,
         occupants: &'a Occupants,
-    ) -> Self {
+        scan: GitCheckoutScan<'a>,
+    ) -> Result<Self, GitCheckoutInstanceError> {
+        scan.check()?;
         let worktrees_dir = dunce::canonicalize(git_common_dir.join("worktrees")).ok();
-        let listed_counts = worktrees.listed_counts();
-        let snapshot = ReclaimSnapshot::load(root, git_common_dir).ok();
-        let default_branch = DefaultBranchContext::load(root);
-        Self {
+        let listed_counts = worktrees.listed_counts(scan)?;
+        let snapshot = ReclaimSnapshot::load(root, git_common_dir, scan)?;
+        let default_branch = DefaultBranchContext::load(root, scan);
+        scan.check()?;
+        Ok(Self {
+            scan,
             root: root.to_path_buf(),
             git_common_dir: git_common_dir.to_path_buf(),
             worktrees_dir,
@@ -187,7 +198,7 @@ impl<'a> RepositoryScanContext<'a> {
             occupants,
             snapshot,
             default_branch,
-        }
+        })
     }
 }
 
@@ -206,8 +217,15 @@ pub(super) enum CheapClassification {
 pub(super) fn repository_worktrees(
     root: &Path,
 ) -> Result<RepositoryWorktrees, GitCheckoutInstanceError> {
+    repository_worktrees_in(root, GitCheckoutScan::UNLIMITED)
+}
+
+pub(super) fn repository_worktrees_in(
+    root: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<RepositoryWorktrees, GitCheckoutInstanceError> {
     let checked_out = |worktree: &ListedWorktree| !worktree.prunable && !worktree.bare;
-    let listed = listed_worktrees(root)?;
+    let listed = listed_worktrees(root, scan)?;
     let listed_paths = listed
         .iter()
         .map(|worktree| worktree.path.clone())
@@ -253,6 +271,9 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
 ) -> Vec<Option<R>> {
     let next = AtomicUsize::new(0);
     let mut results: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    if items.is_empty() || stopped() {
+        return results;
+    }
     let found: Vec<(usize, R)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..SCAN_WORKERS.min(items.len()))
             .map(|_| {
@@ -283,8 +304,15 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
     results
 }
 
-fn listed_worktrees(repository: &Path) -> Result<Vec<ListedWorktree>, GitCheckoutInstanceError> {
-    let output = git_output(repository, &["worktree", "list", "--porcelain", "-z"])?;
+fn listed_worktrees(
+    repository: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<Vec<ListedWorktree>, GitCheckoutInstanceError> {
+    let output = git_output_with_timeout(
+        repository,
+        &["worktree", "list", "--porcelain", "-z"],
+        scan.timeout()?,
+    )?;
     let mut worktrees = Vec::new();
     let mut current: Option<ListedWorktree> = None;
     for field in output.split(|byte| *byte == 0) {
@@ -378,6 +406,7 @@ pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usag
 pub(super) fn classify_cheap(
     ctx: &RepositoryScanContext<'_>,
     worktree: &ListedWorktree,
+    holders: Option<&mut GitCheckoutHolders>,
 ) -> CheapClassification {
     let observed = reobserve_checkout_in_scan(
         &ctx.root,
@@ -385,21 +414,13 @@ pub(super) fn classify_cheap(
         ctx.worktrees_dir.as_deref(),
         &ctx.listed_counts,
         &worktree.path,
+        ctx.scan,
     );
     let instance = match &observed {
         Ok(Some(instance)) => instance.clone(),
         _ => return CheapClassification::NotCreated(observed),
     };
-    let membership = match ctx.snapshot.as_ref() {
-        Some(snapshot) => snapshot.reclaim_membership(&instance),
-        None => path_string(&ctx.root, "repository path").and_then(|repository_path| {
-            reclaim_membership(&GitCheckoutRegistrationV1 {
-                repository_path,
-                instance: instance.clone(),
-            })
-        }),
-    };
-    let Ok(membership) = membership else {
+    let Ok(membership) = ctx.snapshot.reclaim_membership(&instance, holders) else {
         return CheapClassification::NotCreated(observed);
     };
     if membership == ReclaimMembership::NotCreated {
@@ -424,23 +445,28 @@ pub(super) fn finish_classify(
     ctx: &RepositoryScanContext<'_>,
     worktree: &ListedWorktree,
     instance: GitCheckoutInstanceV1,
-) -> GitCheckoutReclaimCandidate {
+) -> Option<GitCheckoutReclaimCandidate> {
     let checkout = Path::new(&instance.canonical_path);
-    let (hold, ignored_files) = git_hold(
+    let result = git_hold(
         &ctx.root,
         checkout,
         &instance.instance_token,
         worktree,
         Some(&ctx.default_branch),
-    )
-    .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
-    GitCheckoutReclaimCandidate {
+        ctx.scan,
+    );
+    // A subprocess stopped by the scan deadline did not answer the check.
+    if ctx.scan.stopped() {
+        return None;
+    }
+    let (hold, ignored_files) = result.unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
+    Some(GitCheckoutReclaimCandidate {
         size_bytes: None,
         branch: worktree.branch_name(),
         hold,
         ignored_files,
         instance,
-    }
+    })
 }
 
 /// Live per-checkout classification used by `reclaim_checkout` right before
@@ -470,6 +496,7 @@ pub(super) fn classify(
                 &registration.instance.instance_token,
                 worktree,
                 None,
+                GitCheckoutScan::UNLIMITED,
             )
             .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None))
         });
@@ -505,6 +532,7 @@ fn git_hold(
     instance_token: &str,
     worktree: &ListedWorktree,
     default_branch: Option<&DefaultBranchContext>,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<
     (
         Option<GitCheckoutReclaimHold>,
@@ -512,14 +540,14 @@ fn git_hold(
     ),
     GitCheckoutInstanceError,
 > {
-    let ignored_files = match checkout_cleanliness(checkout, instance_token)? {
+    let ignored_files = match checkout_cleanliness_in_scan(checkout, instance_token, scan)? {
         CheckoutCleanliness::Clean => None,
         CheckoutCleanliness::Dirty => return Ok((Some(GitCheckoutReclaimHold::Dirty), None)),
         CheckoutCleanliness::IgnoredFiles(ignored) => Some(ignored),
     };
     if worktree.branch.is_none()
         && !default_branch.is_some_and(|ctx| ctx.head_is_known_merged(worktree.head.as_deref()))
-        && !head_is_reachable(repository, worktree.head.as_deref())?
+        && !head_is_reachable(repository, worktree.head.as_deref(), scan)?
     {
         return Ok((Some(GitCheckoutReclaimHold::DetachedUnreachable), None));
     }
@@ -533,11 +561,12 @@ fn git_hold(
 pub(super) fn head_is_reachable(
     repository: &Path,
     head: Option<&str>,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<bool, GitCheckoutInstanceError> {
     let Some(head) = head.filter(|head| head.bytes().all(|byte| byte.is_ascii_hexdigit())) else {
         return Ok(false);
     };
-    let output = capture_git_output(
+    let output = scan.capture(
         repository,
         &[
             "for-each-ref",
@@ -550,7 +579,6 @@ pub(super) fn head_is_reachable(
             "refs/remotes",
         ],
         None,
-        GIT_TIMEOUT,
     )?;
     if !output.status.success() {
         return Err(GitCheckoutInstanceError::new(

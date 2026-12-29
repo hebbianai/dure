@@ -17,12 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
+use dure_app::OperationIdV1;
 use dure_git_checkout::{
-    GitCheckoutBuildOutputCandidate, GitCheckoutInstanceError, GitCheckoutInstanceV1,
-    GitCheckoutStorage, GitCheckoutUnmeasured, git_repository_identity, list_checkouts,
-    read_git_checkout_claims, read_working_directory_claims, reclaim_build_output,
-    reclaim_checkout,
+    GitCheckoutBuildOutputCandidate, GitCheckoutHolders, GitCheckoutInstanceV1, GitCheckoutScan,
+    GitCheckoutStorage, GitCheckoutUnmeasured, reclaim_build_output, reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -209,6 +207,9 @@ struct Inspect {
     /// zero or partial totals.
     #[serde(default)]
     partial_build_output: bool,
+    /// A reclaim preview needs neither holder names nor kept checkout sizes.
+    #[serde(default)]
+    reclaim_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -344,19 +345,26 @@ pub(crate) fn adapt_storage_for_caller(
 fn inspect_repositories(
     projects: Vec<(ProjectProjection, PathBuf)>,
     protected_roots: &[PathBuf],
-    partial_build_output: bool,
-    stopped: impl Fn() -> bool + Sync,
-) -> Vec<Value> {
-    let listed: Vec<_> = by_repository(projects, |root| git_repository_identity(root).ok())
-        .into_iter()
-        .map(|(members, root)| (members, list_checkouts(&root, protected_roots)))
-        .collect();
-    listed
+    request: &Inspect,
+    listing_scan: GitCheckoutScan<'_>,
+    scan: GitCheckoutScan<'_>,
+) -> (Vec<Value>, GitCheckoutHolders) {
+    let mut holders = GitCheckoutHolders::new();
+    let listed: Vec<_> =
+        by_repository(projects, |root| listing_scan.repository_identity(root).ok())
+            .into_iter()
+            .map(|(members, root)| (members, listing_scan.list_checkouts(&root, protected_roots)))
+            .collect();
+    let repositories = listed
         .into_iter()
         .map(|(members, listing)| match listing {
             Ok(listing) => {
-                let storage =
-                    adapt_storage_for_caller(listing.measure(&stopped), partial_build_output);
+                let (storage, claims) = listing.measure_for_inspection(scan, request.reclaim_only);
+                holders.extend(claims);
+                let storage = adapt_storage_for_caller(
+                    storage,
+                    request.partial_build_output || request.reclaim_only,
+                );
                 json!({ "projects": members, "storage": storage })
             }
             Err(error) => json!({
@@ -364,7 +372,8 @@ fn inspect_repositories(
                 "error": { "code": error.code, "message": error.message },
             }),
         })
-        .collect()
+        .collect();
+    (repositories, holders)
 }
 
 /// Every registered project folder: no removal may take one with it.
@@ -385,11 +394,20 @@ fn registered(
 }
 
 async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+    let started = Instant::now();
     let request: Inspect = parse(body)?;
     supported(request.schema_version)?;
+    let maximum = crate::WORKFLOW_REQUEST_DEADLINE.saturating_sub(Duration::from_secs(10));
     let ends = request
         .time_limit_ms
-        .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
+        .map(|ms| started + Duration::from_millis(ms).min(maximum));
+    // A zero limit explicitly asks for the unmeasured inventory (#2372).
+    // Bound that listing too, without allowing any measurement or naming.
+    let list_ends = if request.time_limit_ms == Some(0) {
+        Some(started + Duration::from_secs(2))
+    } else {
+        ends
+    };
     let catalog = projects_catalog(state).await?;
     let projects = match request.project_id.as_deref() {
         None => catalog.projects().collect(),
@@ -406,22 +424,40 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .await
         .ok_or("storage_busy: another storage scan is running")?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    let cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let database_path = state.store.database_path().to_path_buf();
-    let partial_build_output = request.partial_build_output;
+    let reclaim_only = request.reclaim_only;
     // The turn goes with the walk, so a walk still stopping after its request
     // was dropped keeps the next one waiting.
-    let (mut repositories, store_backups) = tokio::task::spawn_blocking(move || {
+    let (mut repositories, holders, store_backups) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        let repositories = inspect_repositories(located, &protected, partial_build_output, || {
-            cancel.load(Ordering::Relaxed) || ends.is_some_and(|ends| Instant::now() >= ends)
-        });
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        let (repositories, holders) = inspect_repositories(
+            located,
+            &protected,
+            &request,
+            GitCheckoutScan::new(list_ends, &cancelled),
+            GitCheckoutScan::new(ends, &cancelled),
+        );
         let store_backups = dure_app_sqlite::migration_backups_summary(&database_path);
-        (repositories, store_backups)
+        (repositories, holders, store_backups)
     })
     .await
     .map_err(|_| "storage_inspection_failed")?;
-    name_holders(state, &mut repositories).await;
+    if !reclaim_only && !holders.is_empty() {
+        let cancelled = || cancel_on_drop.0.load(Ordering::Relaxed);
+        let naming = name_holders(
+            state,
+            &mut repositories,
+            &holders,
+            GitCheckoutScan::new(ends, &cancelled),
+        );
+        if let Some(end) = ends {
+            let _ = tokio::time::timeout_at(end.into(), naming).await;
+        } else {
+            naming.await;
+        }
+    }
     Ok(json!({
         "schemaVersion": SCHEMA_VERSION,
         "repositories": repositories,
@@ -432,31 +468,35 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
 /// Adds `heldBy` to each worktree in use that Agents hold: their IDs and names,
 /// and how many holders more there are. One whose holders can't be read, or that no
 /// Agent holds, stays without it.
-async fn name_holders(state: &ServiceState, repositories: &mut [Value]) {
+pub(crate) async fn name_holders(
+    state: &ServiceState,
+    repositories: &mut [Value],
+    claims: &GitCheckoutHolders,
+    scan: GitCheckoutScan<'_>,
+) {
     for repository in repositories {
-        let Some(repository_path) = repository["storage"]["repositoryPath"]
-            .as_str()
-            .map(str::to_owned)
+        let Some(checkouts) = repository
+            .pointer_mut("/storage/checkouts")
+            .and_then(Value::as_array_mut)
         else {
             continue;
         };
-        let Some(checkouts) = repository["storage"]["checkouts"].as_array_mut() else {
-            continue;
-        };
         for checkout in checkouts {
+            if scan.stopped() {
+                return;
+            }
             if checkout["reclaim"]["hold"] != "in_use" {
                 continue;
             }
-            let Ok(instance) = serde_json::from_value(checkout["reclaim"]["instance"].clone())
+            let Some(ids) = checkout["reclaim"]["instance"]["canonicalPath"]
+                .as_str()
+                .and_then(|path| claims.get(path))
             else {
                 continue;
             };
-            let registration = GitCheckoutRegistrationV1 {
-                repository_path: repository_path.clone(),
-                instance,
-            };
-            if let Ok((agents, more)) = holders(state, registration).await
+            if let Ok((agents, more)) = holders(state, ids, scan).await
                 && !agents.is_empty()
+                && !scan.stopped()
             {
                 checkout["reclaim"]["heldBy"] = json!({ "agents": agents, "more": more });
             }
@@ -469,24 +509,15 @@ async fn name_holders(state: &ServiceState, repositories: &mut [Value]) {
 /// Agents, a shell, or an Agent whose removal has not let go of it yet.
 async fn holders(
     state: &ServiceState,
-    registration: GitCheckoutRegistrationV1,
+    claims: &BTreeSet<OperationIdV1>,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<(Vec<Value>, usize), String> {
-    let claims = tokio::task::spawn_blocking(move || {
-        let mut claims: BTreeSet<OperationIdV1> = read_git_checkout_claims(&registration)?
-            .into_iter()
-            .map(|claim| claim.claim_id)
-            .collect();
-        claims.extend(read_working_directory_claims(Path::new(
-            &registration.instance.canonical_path,
-        ))?);
-        Ok::<_, GitCheckoutInstanceError>(claims)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.message)?;
     let mut agents = BTreeMap::new();
     let mut more = 0;
-    for claim in &claims {
+    for claim in claims {
+        if scan.stopped() {
+            return Ok((Vec::new(), 0));
+        }
         match state
             .store
             .agent_of_checkout_claim(claim)
@@ -501,6 +532,9 @@ async fn holders(
     }
     let mut named = Vec::new();
     for (agent_id, name) in agents {
+        if scan.stopped() {
+            return Ok((Vec::new(), 0));
+        }
         let stopped = match read_from(&state.store, &agent_id).await? {
             AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => None,
             AgentRuntimeObservedV1::Closed { close, .. } => {
