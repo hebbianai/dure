@@ -133,8 +133,7 @@ interface ProviderMovePress {
 	/** Refused for that login's own folder: another login may take the
 	 * agent. */
 	readonly folderTaken?: boolean;
-	/** The login is still at its limit, so it isn't chosen by its room any more:
-	 * the offer stays, since each press reads it again. */
+	/** The login is still at its limit. */
 	readonly atLimit?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
@@ -146,7 +145,7 @@ interface ProviderMovePress {
 export function useProviderMovePress({
 	agentId,
 	failure,
-	move,
+	move: chosen,
 	moveTo,
 	locked,
 	handled,
@@ -176,6 +175,11 @@ export function useProviderMovePress({
 	moveToRef.current = moveTo;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
+	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
+	// A login that a press found still at its limit has no room to be chosen by
+	// any more, yet the next press reads it again.
+	const kept = pressed?.atLimit && pressed.offer.provider === moveTo?.provider ? pressed.offer : undefined;
+	const move = chosen ?? kept;
 	const request = useCallback(async () => {
 		const other = moveToRef.current;
 		const latest = failureRef.current;
@@ -207,7 +211,6 @@ export function useProviderMovePress({
 			throw error;
 		}
 	}, [agentId, clear, locked, move]);
-	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
 	return {
 		// The pressed offer stays on screen while it moves, under its own words.
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,
@@ -217,7 +220,7 @@ export function useProviderMovePress({
 		offer:
 			pressed?.final && !(pressed.folderTaken && move?.targetCredentialId !== pressed.offer.targetCredentialId)
 				? undefined
-				: (move ?? (pressed?.atLimit ? pressed.offer : undefined)),
+				: move,
 		// Its line goes once the failure is answered.
 		failed:
 			pressed?.error === undefined || handled
