@@ -847,14 +847,14 @@ describe("createHubSessionAccountAnswerer", () => {
 		const { answer, replies } = harness({
 			projects: () => [
 				{
-					id: "proj-1",
+					id: "project-1",
 					name: "Client Portal",
 					path: "/work/client",
 				} as Project,
 			],
 			projectAccounts: async () => ({
 				schemaVersion: 1,
-				projectId: "proj-1",
+				projectId: "project-1",
 				restricted: true,
 				accounts: [{ providerId: "claude", accountId: "acct-work" }],
 				outsideAgents: [],
@@ -890,7 +890,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		const unreadable = harness({
 			projects: () => [
 				{
-					id: "proj-1",
+					id: "project-1",
 					name: "Client Portal",
 					path: "/work/client",
 				} as Project,
