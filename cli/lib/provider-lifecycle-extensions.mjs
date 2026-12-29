@@ -34,6 +34,12 @@ export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
   ".qwen/extensions/dure-lifecycle-v1",
 ]);
 
+/** Only the Windows uninstaller removes Qwen Code's Windows extension. */
+export const WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
+  ...LIFECYCLE_EXTENSION_LOCATIONS,
+  ".qwen/extensions/dure-lifecycle-windows-v1",
+]);
+
 /** Launch-local plugins live in Dure's control directory, either beside the
  * app's hooks or inside the backend's own set. They never enter a provider's
  * configuration or an account's provider home. */

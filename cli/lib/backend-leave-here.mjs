@@ -19,7 +19,7 @@ import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { selectedProviders } from "./orchestration-integration-target.mjs";
 import { spawnSync } from "./program-launch.mjs";
-import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 
 /** How long the backend has to take the request, and to end after it. What
@@ -78,7 +78,7 @@ export function whatGoes({ home, dureHome, localAppData }) {
         .filter((path) => !isFolder(path) || basename(path).startsWith(".command-bridges-")),
       join(dureHome, "managed-backend-hooks"),
       ...CONTROL_EXTENSION_LOCATIONS.map((location) => join(dureHome, location)),
-      ...LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(home, location)),
+      ...WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(home, location)),
       ...(localAppData ? [join(localAppData, "hebbian-ide-cli")] : []),
     ],
   };
