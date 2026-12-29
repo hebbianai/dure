@@ -463,6 +463,7 @@ test("forget takes one provider and one account ID", () => {
 
 const usageCapability = "account_usage.by_agent.v1";
 const compareCapability = "account_usage.by_agent.compare.v1";
+const modelCapabilities = [usageCapability, compareCapability, "account_usage.by_agent.models.v1"];
 const sample = { providerId: "claude", accountId: "work", agentId: "worker", agentName: "Worker",
   calls: 2, input: 12345, cached: 1000000, cacheWrite: 88, output: 12, firstAtMs: NOW - 1000,
   lastAtMs: NOW, uncertain: false };
@@ -905,10 +906,10 @@ test("unreadable answers and a backend that never finishes the optional reads st
 
 test("the local backend advertises the capability usage requests", async () => {
   const { CONTROL_PLANE_CAPABILITIES } = await import("../cli/lib/control-plane-contract.mjs");
-  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], complete: true } }),
+  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], agents: [], complete: true } }),
     "local", CONTROL_PLANE_CAPABILITIES);
   assert.equal(await runAccountsCommand(["usage", "codex"], f.options), true);
-  assert.deepEqual(f.requests[0].request.requiredCapabilities, [usageCapability, compareCapability]);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities);
 });
 
 test("usage rejects figures for a different login without repeating the offending data", async () => {
@@ -1191,3 +1192,96 @@ for (const older of [false, true]) {
     assert.equal((older ? result.previous : result).unknownAccountCalls, 5);
   });
 }
+
+
+function modelWindow() {
+  const bucket = (model, modelTokens, own, helper) => ({
+    providerId: "claude", model, modelTokens, ...part(own + helper),
+    breakdown: { itself: part(own), forks: part(helper), unknown: part(0) },
+  });
+  const group = (agentId, loginCount, model) => ({
+    agentId, agentName: "Same", loginCount, uncertain: false, models: [model],
+  });
+  const agents = [group("lead", 4, bucket("first", 160, 2, 4)), group("other", 1, bucket("first", 160, 4, 0)),
+    group("worker", 1, bucket("second", 96, 6, 0))];
+  const rows = agents.flatMap((a) => {
+    const make = (accountId, counts) => ({
+      ...sample, accountId, agentId: a.agentId, agentName: a.agentName, ...part(counts.calls), breakdown: counts.breakdown,
+    });
+    return a.agentId === "lead" ? [0, 1, 2, 3].map((i) =>
+      make("login-" + i, i < 2 ? bucket("first", 160, 0, 2) : bucket("first", 160, 1, 0))) : [make("work", a.models[0])];
+  });
+  rows.sort((a, b) => a.accountId.localeCompare(b.accountId) || b.calls - a.calls);
+  return { ...span, rows, agents };
+}
+
+test("usage shows one combined list, with different denominators for model and fork shares", async () => {
+  const current = modelWindow();
+  current.agents[0].models[0].file = "/private";
+  const yesterday = { ...prior, agents: [], rows: [] };
+  const f = fixture(() => ({ result: { ...current, previous: yesterday } }), "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities);
+  const text = f.output[0];
+  assert.match(text, /Same · lead · 4 known logins[\s\S]*first\s+6\s+60\s+12\s+6\s+18\s+60%\s+66\.7%/u);
+  assert.match(text, /Same · worker[\s\S]*second\s+6\s+60\s+12\s+6\s+18\s+100%\s+0%/u);
+  assert.match(text, /previous\s+—\s+—/u);
+  assert.match(text, /previous 24h could not be read completely/u);
+  assert.equal(text.match(/Same · lead/gu).length, 1);
+  assert.ok(text.split("\n").every((line) => line.length <= 80));
+  assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+  const result = JSON.parse(f.output[1]);
+  assert.deepEqual(result.rows, current.rows);
+  assert.deepEqual(result.previous.agents, []);
+  assert.equal(result.agents.length, 3);
+  assert.doesNotMatch(f.output.join(""), /private/u);
+});
+
+test("no model share for missing metadata or partial periods, no fork share for unknown origins", async () => {
+  const data = modelWindow();
+  const worker = data.agents[2].models[0];
+  worker.model = null;
+  worker.modelTokens = null;
+  worker.breakdown.itself = part(0);
+  worker.breakdown.unknown = part(6);
+  const f = fixture(() => ({ result: data }), "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  assert.match(f.output[0], /Unknown model\s+6\s+60\s+12\s+6\s+18\s+—\s+—/u);
+  data.complete = false;
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  assert.doesNotMatch(f.output[1], /%/u);
+});
+
+test("rejects conflicting token denominators, duplicate identities and unsafe model names", async () => {
+  for (const change of [(a) => { a.models[0].modelTokens++; }, (a) => { a.agentId = "worker"; },
+    (a) => { a.models[0].model = "/private/path"; }]) {
+    const data = modelWindow();
+    change(data.agents[0]);
+    const f = fixture(() => ({ result: data }), "vm", modelCapabilities);
+    assert.equal(await runAccountsCommand(["usage", "--json"], f.options), false);
+    assert.doesNotMatch(f.output.join(""), /private/u);
+  }
+});
+
+test("a single login and a host without model attribution keep the per-login table", async () => {
+  for (const account of [true, false]) {
+    const f = fixture(() => ({ result: span }), "vm", account ? modelCapabilities : modelCapabilities.slice(0, 2));
+    assert.equal(await runAccountsCommand(["usage", ...(account ? ["claude", "--account", "work"] : [])], f.options), true);
+    assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities.slice(0, 2));
+    assert.match(f.output[0], /claude · work/u);
+    assert.equal(f.output[0].includes("Grouping by agent and model needs a newer backend."), !account);
+  }
+});
+
+test("a stale model capability keeps the preceding period and usage split on an older host", async () => {
+  const f = fixture(({ requiredCapabilities }) => {
+    if (requiredCapabilities.length === 3) throw new BackendTransportError("backend_transport_capability_missing");
+    return { result: { ...span, previous: prior } };
+  }, "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.deepEqual(f.requests.map(({ request }) => request.requiredCapabilities), [
+    modelCapabilities, modelCapabilities.slice(0, 2),
+  ]);
+  assert.match(f.output[0], /its forks[\s\S]*previous 24h[\s\S]*Grouping by agent and model needs a newer backend/u);
+});

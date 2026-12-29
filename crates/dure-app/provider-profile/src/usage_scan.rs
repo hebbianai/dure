@@ -205,7 +205,12 @@ where
 
 // Only a possible marker prefix can cross a chunk or request boundary.
 // Never keep conversation bytes in the cache.
-const MARKERS: [&[u8]; 3] = [b"\"usage\"", b"token_count", b"session_meta"];
+const MARKERS: [&[u8]; 4] = [
+    b"\"usage\"",
+    b"token_count",
+    b"session_meta",
+    b"turn_context",
+];
 
 #[derive(Clone, Copy, Default)]
 struct Oversized {
