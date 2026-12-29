@@ -891,10 +891,14 @@ async fn observe_go_on_accounts(
         set_aside.unusable.extend(pool.set_aside.other_organization);
         rooms.extend(pool.rooms);
         for account in others.accounts {
-            let login = account.execution_profile();
-            if !used_up.iter().any(|used| used.is_login(&login)) {
+            // One that was signed in again under its name is a new login.
+            if !used_up
+                .iter()
+                .any(|used| used.credential_generation == account.profile.credential_generation)
+            {
                 continue;
             }
+            let login = account.execution_profile();
             if !set_aside.unusable.contains(&account.profile)
                 && let Some(reset_ms) = state
                     .credential_profiles

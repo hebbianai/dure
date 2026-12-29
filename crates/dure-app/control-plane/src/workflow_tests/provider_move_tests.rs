@@ -1176,7 +1176,13 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
-    for last_read in [None, Some(40.0), Some(100.0)] {
+    // The last is the reading of an earlier login under the same name.
+    for (last_read, earlier) in [
+        (None, false),
+        (Some(40.0), false),
+        (Some(100.0), false),
+        (Some(100.0), true),
+    ] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         make_fixture_mutation_authority(&mut fixture.state);
         let state = &fixture.state;
@@ -1188,10 +1194,14 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
             .unwrap();
         let claude = profile_of("claude", &claude_login);
         if last_read.is_some() {
+            let mut read = claude.clone();
+            if earlier {
+                read.credential_generation = "generation-earlier".into();
+            }
             state
                 .store
                 .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
-                    profile: claude.clone(),
+                    profile: read,
                     used_percent: last_read,
                     observed_at_ms: now_ms().unwrap() - 6 * 3_600_000,
                 })
@@ -1204,7 +1214,7 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
         let held = crate::agent_recovery::advance(&state, &agent()).await;
         let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
         let opens = fixture.claude.opens.lock().unwrap().clone();
-        if last_read == Some(100.0) {
+        if last_read == Some(100.0) && !earlier {
             assert!(
                 matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= resets_at_ms),
                 "{held:?} {attempts:?}"
