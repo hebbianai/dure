@@ -20,7 +20,7 @@ import {
 } from "@/lib/work/conversationList";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { waitingStarts, workNeedsPerson } from "@/lib/work/workNeedsPerson";
+import { unlistedChatWaits, waitingStarts, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -49,6 +49,7 @@ export function readWorkConversationList(
 		startedRowKey(useWorkNewStore.getState()),
 		waitingStarts(failed, directs, state.agents),
 		failed.starts,
+		unlistedChatWaits(state.structuredAgentRuntimeTiers, directs, state.agents),
 	);
 }
 

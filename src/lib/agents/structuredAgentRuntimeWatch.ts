@@ -13,10 +13,13 @@ import {
 	type DureAgentActivityEventV1,
 	subscribeDureAgentActivity,
 } from "@/lib/ipc/dureAgentActivity";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { useStore } from "@/store";
 
 export function installStructuredAgentRuntimeWatch(
 	subscribe: SubscribeBackendFeed<DureAgentActivityEventV1> = subscribeDureAgentActivity,
+	work: Pick<DirectConversations, "getState" | "subscribe"> = directConversations(),
 ): () => void {
 	const apply = (
 		...update: Parameters<
@@ -24,7 +27,8 @@ export function installStructuredAgentRuntimeWatch(
 		>
 	) => useStore.getState().applyStructuredAgentRuntime(...update);
 	return installBackendProfileFeedWatch({
-		profiles: (state) => structuredAgentBackendProfiles(state.agents),
+		profiles: (state) => structuredAgentBackendProfiles(state.agents, work.getState().rows),
+		onProfilesChanged: (reconcile) => work.subscribe(reconcile),
 		subscribe,
 		apply,
 		withdraw: (profileId) => apply(profileId, null),

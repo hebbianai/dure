@@ -299,4 +299,73 @@ describe("installStructuredAgentRuntimeWatch", () => {
 		expect(backends.subscriptions.every((entry) => entry.closed)).toBe(true);
 		expect(useStore.getState().structuredAgentRuntimeTiers).toEqual({});
 	});
+
+	it("subscribes to a backend with an unlisted Work conversation even when no Chat agent is in the app store (#5195)", async () => {
+		const backends = fakeBackends();
+		backends.snapshots.set("local", [
+			reading("headless", {
+				activity: "waiting",
+				attention: "approval_required",
+				attentionId: "req-1",
+			}),
+		]);
+		let workRows: Array<{
+			kind: "dm";
+			source: { profile: string };
+			with: Array<{ kind: "agent"; agentId: string; here?: boolean }>;
+		}> = [];
+		const listeners = new Set<() => void>();
+		const work = {
+			getState: () => ({ rows: workRows }) as never,
+			subscribe: (listener: () => void) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+		};
+		const emitWork = (rows: typeof workRows) => {
+			workRows = rows;
+			for (const listener of listeners) listener();
+		};
+		const stopWatch = install(installStructuredAgentRuntimeWatch(backends.subscribe, work));
+		await flush();
+		expect(backends.subscriptions).toHaveLength(0);
+
+		emitWork([
+			{
+				kind: "dm",
+				source: { profile: "local" },
+				with: [{ kind: "agent", agentId: "headless" }],
+			},
+		]);
+		await flush();
+		expect(backends.subscriptions.map((entry) => entry.profileId)).toEqual(["local"]);
+		expect(useStore.getState().structuredAgentRuntimeTiers.local?.headless?.attention).toBe(
+			"approval_required",
+		);
+
+		// Adopting as a terminal agent closes the subscription when no Chat agent remains.
+		useStore.setState({ agents: [agentFixture({ id: "headless", sessionId: "session-headless" })] });
+		expect(backends.subscriptions[0].closed).toBe(true);
+		expect(useStore.getState().structuredAgentRuntimeTiers).toEqual({});
+
+		// A same-id unlisted conversation on another backend still subscribes that backend.
+		backends.snapshots.set("ssh-box", [reading("headless")]);
+		emitWork([
+			{
+				kind: "dm",
+				source: { profile: "ssh-box" },
+				with: [{ kind: "agent", agentId: "headless" }],
+			},
+		]);
+		await flush();
+		expect(backends.subscriptions.map((entry) => entry.profileId)).toEqual(["local", "ssh-box"]);
+
+		// Adopting it as a Chat agent keeps the subscription open even after the DM leaves.
+		useStore.setState({ agents: [chatAgent("headless", "ssh-box")] });
+		emitWork([]);
+		expect(backends.subscriptions[1].closed).toBe(false);
+		expect(listeners.size).toBe(1);
+		stopWatch();
+		expect(listeners.size).toBe(0);
+	});
 });

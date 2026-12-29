@@ -130,6 +130,26 @@ describe("Agent runtime presentation request", () => {
 			},
 			launchIdempotencyKey: "runtime-transition-launch",
 		});
+		expect(
+			parseCliManagedRunPresentationRequest({
+				...wire,
+				projectPath: "C:\\Users\\Dev\\Dure",
+				workspaceRootPath: "c:/users/dev/dure/",
+			}),
+		).toMatchObject({ worktree: { kind: "project_root" } });
+		expect(
+			parseCliManagedRunPresentationRequest({
+				...wire,
+				projectPath: "C:\\Users\\Dev\\Dure",
+				workspaceRootPath: "C:\\Users\\Dev\\Dure\\.worktrees\\win",
+			}),
+		).toMatchObject({
+			worktree: {
+				kind: "existing_checkout",
+				branch: "",
+				rootPath: "C:\\Users\\Dev\\Dure\\.worktrees\\win",
+			},
+		});
 	});
 
 	it("refuses spawn-receipt fields, a relative root or a missing backend route", () => {
@@ -137,6 +157,7 @@ describe("Agent runtime presentation request", () => {
 			{ ...wire, operationId: "spawn-operation-1" },
 			{ ...wire, worktree: { kind: "project_root" } },
 			{ ...wire, workspaceRootPath: "relative/root" },
+			{ ...wire, workspaceRootPath: "C:relative" },
 			{ ...wire, workspaceRootPath: undefined },
 			{ ...wire, backendProfileId: undefined },
 			{ ...wire, identity: "agent" },
@@ -225,6 +246,36 @@ describe("Agent runtime pane transaction", () => {
 			worktreePath: "/workspace/dure-feature",
 		});
 		expect(f.readState().agents[0].canonicalSpawn).toBeUndefined();
+	});
+
+	it("reuses a Windows runtime projection across slash and case spellings (#5195)", async () => {
+		const winProject: Project = { ...project, path: "C:\\Users\\Dev\\Dure" };
+		const existing: Agent = {
+			id: wire.agentId,
+			name: wire.agentName,
+			provider: "claude",
+			projectId: winProject.id,
+			worktreePath: "C:\\Users\\Dev\\Dure\\.worktrees\\win",
+			branch: "agent/win",
+			sessionId: wire.sessionId,
+			sessionKind: "pty",
+			runtimeBinding: liveBinding(),
+			conversationId: "conversation-7",
+			started: true,
+		};
+		const f = fixture([existing]);
+		f.dependencies.ensureProject = vi.fn(async () => winProject);
+		const result = await handleCliManagedRunPresentation(
+			{
+				...wire,
+				projectPath: "C:\\Users\\Dev\\Dure",
+				workspaceRootPath: "c:/users/dev/dure/.worktrees/win/",
+			},
+			"request-win",
+			f.dependencies,
+		);
+		expect(result).toMatchObject({ ok: true, pane: { outcome: "reused" } });
+		expect(f.readState().agents[0]).toMatchObject({ branch: "agent/win" });
 	});
 });
 
