@@ -32,6 +32,92 @@ pub fn served_alone(operation: &str) -> bool {
     SERVED_ALONE.contains(&operation)
 }
 
+/// A backend that names this serves what it keeps for the person once the app
+/// has answered on the connection its request came over
+/// ([`exchange_answering`](crate::exchange_answering)).
+pub const APP_ANSWERS_CAPABILITY: &str = "backend.app_answers.v1";
+
+/// What a backend serves to the person's own app alone, by the capability the
+/// request needs. The backend and the app both ask here, so an operation added
+/// to this list is asked about and answered like the others.
+pub fn kept_for_the_person(operation: &str) -> Option<&'static str> {
+    match operation {
+        "storage.conversations.remove" => Some("storage.conversations.remove.v1"),
+        "agent_runtime.pr_review.person_answer.v1" => {
+            Some("agent_runtime.pr_review.person_answer.v1")
+        }
+        _ => None,
+    }
+}
+
+/// The longest line either side takes for an [`AppCheckV1`].
+pub const MAX_APP_CHECK_BYTES: usize = 4096;
+
+/// The line a backend sends before it serves such a request, and the app's
+/// answer to it: the same value, for the same request.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppCheckV1 {
+    schema_version: u16,
+    kind: AppCheckKind,
+    request_id: String,
+    value: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+enum AppCheckKind {
+    #[serde(rename = "dure.backend.app_check")]
+    Asked,
+    #[serde(rename = "dure.backend.app_answer")]
+    Answered,
+}
+
+impl AppCheckV1 {
+    /// A question about `request_id` with a value of its own. None where the
+    /// system gives no random bytes.
+    pub fn ask(request_id: &str) -> Option<Self> {
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(Self {
+            schema_version: 1,
+            kind: AppCheckKind::Asked,
+            request_id: request_id.into(),
+            value: hex(&bytes),
+        })
+    }
+
+    /// The question about `request_id` in `line`, if it is one.
+    pub fn asked_about(request_id: &str, line: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(line).ok().filter(|asked| {
+            asked.schema_version == 1
+                && asked.kind == AppCheckKind::Asked
+                && asked.request_id == request_id
+        })
+    }
+
+    #[must_use]
+    pub fn answer(self) -> Self {
+        Self {
+            kind: AppCheckKind::Answered,
+            ..self
+        }
+    }
+
+    pub fn line(&self) -> Option<Vec<u8>> {
+        let mut line = serde_json::to_vec(self).ok()?;
+        line.push(b'\n');
+        (line.len() <= MAX_APP_CHECK_BYTES).then_some(line)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut output, byte| {
+        let _ = write!(output, "{byte:02x}");
+        output
+    })
+}
+
 pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -240,11 +326,7 @@ pub fn request_id() -> Result<String, DureBackendTransportError> {
             "a backend request id could not be generated",
         )
     })?;
-    Ok(bytes.iter().fold(String::from("app-"), |mut output, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(output, "{byte:02x}");
-        output
-    }))
+    Ok(format!("app-{}", hex(&bytes)))
 }
 
 pub fn now_ms() -> Result<i64, DureBackendTransportError> {
