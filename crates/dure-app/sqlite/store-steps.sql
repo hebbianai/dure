@@ -2645,3 +2645,6 @@ CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
     max_working INTEGER CHECK (max_working IS NULL OR (max_working >= 1 AND max_working <= 32)),
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
 );
+
+-- step 122 -> 123 (oldest reader 53, oldest writer 53)
+ALTER TABLE work_claims ADD COLUMN other_issues_json TEXT;

@@ -367,10 +367,13 @@ impl PullRequestObserver {
             // A refresh extends the window without moving the start. When
             // restarting, an observation on this branch is evidence it was
             // already watched before a later refresh of the same row.
+            // Several issues can share the same Run. Prefer this branch's
+            // watch. A different branch alone still means a fresh start.
             if let Some(previous) = self
                 .claims
                 .iter()
-                .find(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+                .filter(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+                .max_by_key(|old| old.branch == claim.branch)
             {
                 if previous.branch == claim.branch && first <= previous.started_at_ms {
                     claim.started_at_ms = previous.started_at_ms;

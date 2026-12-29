@@ -361,6 +361,28 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
+async fn claim_issues_migrate_a_single_proven_claim_from_v122() {
+    let directory = tempfile::tempdir().unwrap();
+    let steps = steps::record().await;
+    let end = steps.iter().position(|step| step.from == 122).unwrap();
+    let builder = newest(directory.path(), &Rows::read(), &steps[..end])
+        .await
+        .unwrap();
+    builder.connection.close().await.unwrap();
+    let store = SqliteDomainStore::open(directory.path().join("built.sqlite"))
+        .await
+        .unwrap();
+    let (claims, complete) = store.work_claims(None).await.unwrap();
+    assert!(complete);
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].claim.issue.as_deref(), Some("2"));
+    assert_eq!(
+        claims[0].agent_id.as_ref().unwrap().as_str(),
+        "agents.agent_id"
+    );
+}
+
+#[tokio::test]
 async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_undecided() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
