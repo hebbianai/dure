@@ -157,7 +157,7 @@ export function ChatComposerQueue({
 					variant="ghost"
 					size="xs"
 					wrap
-					className="min-w-0 justify-start px-1"
+					className="min-w-0 justify-start px-1 font-normal"
 					aria-expanded={open}
 					onClick={() => setOpen(!open)}
 				>
