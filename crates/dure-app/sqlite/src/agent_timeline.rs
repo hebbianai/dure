@@ -750,25 +750,8 @@ async fn replace_runtime_on(
         && current.provider_conversation_ref.is_some()
         && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
             .await?;
-    // Back on the provider an unsettled move began on (#2857): this timeline
-    // holds that conversation, and the other provider added nothing to it.
-    let returns_to = match &replacement.target_provider_id {
-        Some(provider) if *provider != current.provider_id => {
-            crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
-                .await?
-                .map(|moving| moving.intent.source.provider_id)
-                .filter(|source| source == provider)
-        }
-        _ => None,
-    };
-    if let Some(source) = &returns_to {
-        let at_ms = replacement.replaced_at_ms;
-        crate::agent_queue::withdraw_handover_on(connection, &current, source, at_ms).await?;
-    }
     let target_timeline_epoch = if handover {
         current.new_timeline_epoch(&replacement.target, "")?
-    } else if returns_to.is_some() {
-        current.timeline_epoch.clone()
     } else {
         current.replacement_timeline_epoch(
             replacement.provider_conversation_ref.as_deref(),

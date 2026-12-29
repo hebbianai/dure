@@ -38,7 +38,7 @@ pub(crate) struct ChatRuntime {
     /// Fails its next start once the conversation is its own.
     pub(crate) fail_once_published: AtomicBool,
     /// This host has no program of the provider.
-    pub(crate) missing: AtomicBool,
+    missing: AtomicBool,
 }
 
 impl ChatRuntime {
