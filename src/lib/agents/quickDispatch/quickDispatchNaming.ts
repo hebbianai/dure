@@ -3,6 +3,7 @@ import {
 	uniqueAgentName,
 } from "@/lib/agents/agentName";
 import type { RepoBranchState } from "@/lib/agents/repoBranchLoad";
+import { pathBasename, pathKey } from "@/lib/files/paths";
 import { agentNameSuggestion } from "@/lib/ipc/agentNaming";
 import {
 	defaultBranchName,
@@ -53,10 +54,10 @@ export function repoClaimedAgentNames(
 		}
 	}
 	for (const worktree of repo.worktrees) {
-		const directory = worktree.path.slice(worktree.path.lastIndexOf("/") + 1);
+		const directory = pathBasename(worktree.path);
 		if (
 			directory &&
-			defaultWorktreePath(projectPath, directory) === worktree.path
+			pathKey(defaultWorktreePath(projectPath, directory)) === pathKey(worktree.path)
 		) {
 			claimed.add(directory);
 		}

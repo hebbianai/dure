@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   agentSettingActions,
   agentSettingMenuItem,
+  agentSettingMenuItems,
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
 import { type HubSessions, routesForRow } from "./allSessions";
+import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import type { HubProbeSession } from "./ipc";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
@@ -46,6 +48,48 @@ function actionsFor(hubs: HubSessions[], key: string) {
 }
 
 const offered = { agentId: "agent-1", agentSettings: ["notifications_muted"] } as const;
+
+describe("the agent's pull request in its menu", () => {
+  const pr = { number: 42, url: "https://example.org/pull/42", state: "open", checksFailed: false };
+  function menu(pullRequest?: SessionPresentation["pullRequest"], follow = true) {
+    const agentSettings = ["recovery_pinned", ...(follow ? ["follow_pull_request"] : []), "notifications_muted"];
+    const session = row("s", { ...offered, agentSettings, pullRequest });
+    const routes = routesForRow({ census: [], hubs: [hub("computer", [session])] }, "s");
+    return agentSettingMenuItems(routes, { close() {}, change() {}, open() {} });
+  }
+
+  it.each([
+    ["open", false, "PR #42", "PR #42"],
+    ["open", true, "PR #42 checks failed", "PR #42 검사 실패"],
+    ["merged", true, "PR #42 merged", "PR #42 병합됨"],
+    ["closed", true, "PR #42 closed", "PR #42 닫힘"],
+    ["future", true, "PR #42", "PR #42"],
+  ] as const)("names %s with checksFailed=%s in both languages", (state, checksFailed, en, ko) => {
+    for (const language of ["en", "ko"] as const) {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      const item = menu({ ...pr, state, checksFailed })[1];
+      expect(item.label).toBe(language === "en" ? en : ko);
+      expect(item.icon).toBe(iconArrowUpRight);
+      expect(item.checked).toBeUndefined();
+      expect(item.destructive).toBeUndefined();
+    }
+  });
+
+  it("keeps the link in the same place with or without the follow switch", () => {
+    for (const follow of [true, false]) {
+      const settings = ["Keep on this account", ...(follow ? ["Follow its pull request"] : []), "Mute notifications"];
+      expect(menu(undefined, follow).map((item) => item.label)).toEqual(settings);
+      settings.splice(1, 0, "PR #42");
+      expect(menu(pr, follow).map((item) => item.label)).toEqual(settings);
+    }
+  });
+
+  it("omits invalid links and numbers without disturbing the settings", () => {
+    const ids = (value?: typeof pr) => menu(value).map((item) => item.id);
+    for (const number of [0, -1, 1.5, Number.NaN]) expect(ids({ ...pr, number })).toEqual(ids());
+    for (const url of ["http://example.org", "https://", "javascript:alert(1)"]) expect(ids({ ...pr, url })).toEqual(ids());
+  });
+});
 
 describe("agentSettingActions", () => {
   it("offers a mute for an agent the computer lets this phone mute", () => {

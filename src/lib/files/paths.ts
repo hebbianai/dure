@@ -5,10 +5,10 @@
 // scm/worktreePlan.ts의 normalizePath(`..`/`.` 세그먼트 해석)는 다른 의미론
 // — 여기로 통합 금지.
 
-/** A Windows path has a drive or a share as its root. In any other path a
- *  backslash is part of a name. */
+/** A Windows path has a drive or a share as its root; Git writes a share as
+ *  `//server/share`. In any other path a backslash is part of a name. */
 function isWindowsPath(path: string): boolean {
-	return /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\)/.test(path);
+	return /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\|\/\/[^\\/]+\/[^\\/])/.test(path);
 }
 
 /** An absolute POSIX, Windows drive, or UNC path. */

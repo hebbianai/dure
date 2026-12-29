@@ -2329,6 +2329,36 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       .toEqual(["sessions.list", "sessions.list"]);
   });
 
+  it("shows a finished turn beside a continuing Chat wait only when the host observed it", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const queued = { count: 2, sinceMs: Date.now() - 20 * 60_000 };
+    const marked = { ...queued, turnCompletedWhileWaiting: true };
+    const chat = (index, queuedInputs, overrides = {}) => hmuxSession(index, {
+      provider_id: "claude",
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, queuedInputs, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, marked),
+      chat(2, queued), // A long turn or an older backend.
+      chat(3, { ...queued, turnCompletedWhileWaiting: "true" }),
+      chat(4, marked, { lifecycle: "starting" }),
+      chat(5, marked, { turnCompletedSequence: "0" }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+    expect(table.status, table.stderr).toBe(0);
+    expect(json.status, json.stderr).toBe(0);
+    const held = table.stdout.split("\n")[0].split("\t").indexOf("HELD");
+    expect(rowOf(table.stdout, "session-1")[held]).toMatch(/^2 for 20m \d+s \(still queued after turn\)$/);
+    for (const index of [2, 3, 4, 5]) {
+      expect(rowOf(table.stdout, `session-${index}`)[held]).toMatch(/^2 for 20m \d+s$/);
+    }
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime }) => chatRuntime.queuedInputs))
+      .toEqual([marked, queued, queued, queued, queued]);
+  });
+
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });

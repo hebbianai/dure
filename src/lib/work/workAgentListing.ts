@@ -1,5 +1,6 @@
 import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
+import { pathKey } from "@/lib/files/paths";
 import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
@@ -88,7 +89,10 @@ export function installWorkAgentListing(
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
 				!useStore.getState().agents.some((agent) => agent.id === agentId && !(placeAgain && keptByPlace(agent)));
-			const startedHere = (path: string) => startedByNew()?.place === path;
+			const startedHere = (path: string) => {
+				const place = startedByNew()?.place;
+				return typeof place === "string" && pathKey(place) === pathKey(path);
+			};
 			const readLater = () => {
 				const timer = setTimeout(() => {
 					timers.delete(timer);
