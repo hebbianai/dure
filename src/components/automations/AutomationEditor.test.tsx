@@ -725,8 +725,10 @@ describe("AutomationEditor", () => {
 			expect(mode.textContent).toContain(t("automations.defaultPermissions"));
 			expect(mode.textContent).toContain(t("agents.chat.permissionSkip"));
 			chooseSelectValue(mode, "default");
-			expect(mode.textContent).toContain(commandApproval !== false ? t("automations.requireApprovals") : t("agents.chat.permissionDefault"));
-			expect(screen.getByText(t(commandApproval !== false ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" }))).toBeTruthy();
+			expect(mode.textContent).toContain(commandApproval ? t("automations.requireApprovals") : t("agents.chat.permissionDefault"));
+			const hints = (["agents.permission.asks", "agents.permission.withoutAsking"] as const)
+				.map((key) => Boolean(screen.queryByText(t(key, { agent: "Cline" }))));
+			expect(hints).toEqual([commandApproval === true, commandApproval === false]);
 		} finally {
 			useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId, providerLaunchDefaultsBackend });
 		}

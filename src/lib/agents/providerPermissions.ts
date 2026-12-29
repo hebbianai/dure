@@ -34,17 +34,19 @@ export function providerSkipArgument(provider: string): string | undefined {
 	return policy && "skipArgument" in policy ? policy.skipArgument : undefined;
 }
 
-function approval(provider: string, supported: boolean) {
+/** `supported` is null while the computer that starts the agent hasn't answered. */
+function approval(provider: string, supported: boolean | null) {
 	const policy = launchPolicies.get(provider);
-	if (policy && "approvalCapability" in policy && !supported) return "does_not_ask";
-	return policy?.commandApproval;
+	if (!policy || !("approvalCapability" in policy) || supported) return policy?.commandApproval;
+	return supported === null ? "unknown" : "does_not_ask";
 }
 
-export function commandApprovalHint(provider: string, supported = true): string | undefined {
+export function commandApprovalHint(provider: string, supported: boolean | null = true): string | undefined {
 	const policy = launchPolicies.get(provider);
-	if (!policy) return;
+	const asks = approval(provider, supported);
+	if (!policy || asks === "unknown") return;
 	const agent = PROVIDERS[provider as Provider].label;
-	if (approval(provider, supported) === "does_not_ask")
+	if (asks === "does_not_ask")
 		return t("agents.permission.withoutAsking", { agent });
 	if ("terminalApprovalOption" in policy)
 		return t("agents.permission.terminalOnly", { agent });
@@ -52,7 +54,7 @@ export function commandApprovalHint(provider: string, supported = true): string 
 		return t("agents.permission.asks", { agent });
 }
 
-export function providerAsksBeforeCommands(provider: string, supported = true): boolean {
+export function providerAsksBeforeCommands(provider: string, supported: boolean | null = true): boolean {
 	return approval(provider, supported) === "asks";
 }
 
@@ -117,7 +119,7 @@ export function launchPermissionLabel(
 export function launchPermissionDescription(
 	permission: LaunchPermissionSelection,
 	provider: Provider,
-	supported = true,
+	supported: boolean | null = true,
 ): string {
 	switch (permission) {
 		case "inherit":

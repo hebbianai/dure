@@ -189,9 +189,9 @@ describe("dure schedule", () => {
     const session = { sessionId: "running", workspaceId: "here", providerId: "oh-my-pi" };
     const occurrence = { idempotencyKey: "run", launchState: "started", runtime: { session } };
     expect(formatScheduleCommand({ kind: "dure.schedules.run_once", occurrence }))
-      .toContain("Oh My Pi asks before it runs a command and shows its questions only in its terminal.");
+      .toContain("Oh My Pi shows its questions only in its terminal.");
     expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule }))
-      .toContain("Oh My Pi asks before it runs a command and shows its questions only in its terminal.");
+      .toContain("Oh My Pi shows its questions only in its terminal.");
     schedule.runTemplate.permissionMode = "skip_permissions";
     occurrence.runtime.permissionMode = "skip_permissions";
     expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule })).not.toContain("only in its terminal");

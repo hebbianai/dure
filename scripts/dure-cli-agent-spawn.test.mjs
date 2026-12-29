@@ -470,7 +470,7 @@ describe("agent spawn query contract", () => {
 
     it("points to terminal approvals for a run without a pane", () => {
       const value = succeededNativeReceipt();
-      const message = "Oh My Pi asks before it runs a command and shows its questions only in its terminal.";
+      const message = "Oh My Pi shows its questions only in its terminal.";
       value.plan.request.providerId = "oh-my-pi";
       for (const state of ["background", "headless"]) {
         const output = formatAgentRun(applied(value), { presentation: { state } });

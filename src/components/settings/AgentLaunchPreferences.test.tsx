@@ -294,12 +294,15 @@ it.each([true, false, null])("reflects this computer’s approval support (%s) u
 		backend: { id: "local", generation: "generation-1", commandApproval: commandApproval ?? false },
 		readerVersion: 1,
 	}, "local");
-	if (commandApproval === null) useStore.setState({ providerLaunchDefaultsError: "provider_launch_defaults_unavailable" });
+	if (commandApproval === null) useStore.setState({ providerLaunchDefaultsBackend: null });
+	else useStore.setState({ providerLaunchDefaultsError: "provider_launch_defaults_unavailable" });
 	render(<AgentLaunchPreferences />);
-	const cline = t(commandApproval !== false ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
-	const omp = t(commandApproval !== false ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
-	expect(screen.getByText(cline)).toBeTruthy();
-	expect(screen.getByText(omp)).toBeTruthy();
+	const cline = t(commandApproval ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
+	const omp = t(commandApproval ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
+	// A failed re-read keeps the last answer. Without one, nothing is claimed.
+	expect(Boolean(screen.queryByText(cline))).toBe(commandApproval !== null);
+	expect(Boolean(screen.queryByText(omp))).toBe(commandApproval !== null);
+	expect(Boolean(screen.queryByText(t("agents.permission.asks", { agent: "Cline" })))).toBe(commandApproval === true);
 	act(() => { useStore.setState({ skipPermissions: { cline: true, "oh-my-pi": true } }); });
 	expect(screen.queryByText(cline)).toBeNull();
 	expect(screen.queryByText(omp)).toBeNull();

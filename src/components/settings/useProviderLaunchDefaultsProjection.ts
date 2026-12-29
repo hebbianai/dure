@@ -14,13 +14,12 @@ export function useLaunchPermissions(profileId = "local", provider?: string) {
 	const savedProfile = useStore((state) => state.providerLaunchDefaultsProfileId);
 	const local = savedProfile === profileId || (savedProfile === null && profileId === "local");
 	const backend = useStore((state) => state.providerLaunchDefaultsBackend);
-	const failed = useStore((state) => state.providerLaunchDefaultsError);
 	const bypass = useStore((state) => provider && state.skipPermissions[provider as Provider]);
 	const defaults = remote?.projection;
-	const answer = local ? (failed ? undefined : backend)
-		: remote?.reading || remote?.failed ? undefined : defaults?.backend;
+	const answer = local ? backend : defaults?.backend;
 	return {
-		supported: answer ? answer.commandApproval === true : undefined,
+		/** Null until this computer has answered: then nothing is claimed. */
+		supported: answer ? answer.commandApproval === true : null,
 		inheritsBypass: Boolean(local ? bypass :
 			provider && defaults?.document.defaults[provider]?.permissionMode === "bypass_approvals"),
 	};

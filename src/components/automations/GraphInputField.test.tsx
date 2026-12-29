@@ -14,7 +14,7 @@ function permissions() {
 	);
 	const node = definition.nodes[1];
 	const onChange = vi.fn();
-	const field = (commandApproval = true) => (
+	const field = (commandApproval: boolean | null = true) => (
 		<GraphInputField commandApproval={commandApproval} field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
 			node={node} definition={definition} catalog={[]} projects={[]} onChange={onChange} onSelect={vi.fn()} />
 	);
@@ -29,6 +29,8 @@ it("shows only the selected computer's active approval hint", () => {
 	expect(screen.getByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeTruthy();
 	rerender(field(false));
 	expect(screen.getByText(t("agents.permission.withoutAsking", { agent: "Oh My Pi" }))).toBeTruthy();
+	rerender(field(null));
+	expect(screen.queryByText(/Oh My Pi/)).toBeNull();
 	node.inputs.permissionMode = { kind: "literal", value: "skip_permissions" };
 	rerender(field());
 	expect(screen.queryByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeNull();

@@ -54,9 +54,11 @@ export function approvalRefusal(profile, provider, override) {
   };
 }
 
+/** Where questions appear. Whether this start asks also depends on a saved
+ * default and the backend's age, so the line doesn't claim it. */
 export function terminalApprovalLines(provider, permissionMode) {
   if (permissionMode === "skip_permissions" || permissionMode === "bypass_approvals" || !policyFor(provider)?.terminalApprovalOption) return [];
-  return [nameFor(provider) + " asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."];
+  return [nameFor(provider) + " shows its questions only in its terminal. Versions before 15.5 run commands without asking."];
 }
 
 export function permissionNotice(provider, override) {
