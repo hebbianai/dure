@@ -111,6 +111,40 @@ fn process_macos_pri_and_nice(pid: u32) -> (i32, i32) {
     (pri, nice)
 }
 
+/// The priority macOS shows for a process the test starts itself, asleep as
+/// the sessions' processes are when they are read. `ps` shows the scheduler's
+/// current priority, which differs between a running and a sleeping process
+/// and between machines: a sleeping process at default QoS shows 31 on a Mac,
+/// while every process on GitHub's hosted Mac shows 20. So a session's process
+/// is compared with this, never with the running test process.
+#[cfg(target_os = "macos")]
+fn sleeping_control_pri() -> i32 {
+    let mut control = Command::new("/bin/sleep")
+        .arg("120")
+        .spawn()
+        .expect("the control sleep must start");
+    let pid = control.id();
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let state = Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps -o state= must run");
+        if String::from_utf8_lossy(&state.stdout)
+            .trim_start()
+            .starts_with('S')
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the control sleep never slept");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (pri, _) = process_macos_pri_and_nice(pid);
+    let _ = control.kill();
+    let _ = control.wait();
+    pri
+}
+
 fn read_two_pids(path: &Path) -> (u32, u32) {
     let text = fs::read_to_string(path).unwrap();
     let mut lines = text.lines();
@@ -127,8 +161,6 @@ fn managed_sessions_lower_priority_for_provider_and_children_while_standalone_st
     let baseline_nice = process_nice(0);
     #[cfg(target_os = "linux")]
     let baseline_ioprio = process_ioprio(0);
-    #[cfg(target_os = "macos")]
-    let (baseline_pri, _) = process_macos_pri_and_nice(std::process::id());
 
     let managed_creator =
         ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime")).with_discovery_root(&root);
@@ -208,6 +240,8 @@ fn managed_sessions_lower_priority_for_provider_and_children_while_standalone_st
     let (standalone_provider_pid, standalone_child_pid) =
         read_two_pids(&cwd.join("standalone.pids"));
 
+    #[cfg(target_os = "macos")]
+    let baseline_pri = sleeping_control_pri();
     for pid in [standalone_provider_pid, standalone_child_pid] {
         assert_eq!(
             process_nice(pid),

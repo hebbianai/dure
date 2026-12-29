@@ -26,6 +26,7 @@
  */
 
 import "./chatView.css";
+import { rememberRowPosition } from "@/lib/ui/rememberRowPosition";
 import iconArrowUp from "./assets/icon-arrow-up.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
@@ -267,19 +268,9 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
         change();
         return;
       }
-      // From the first row in view down: whichever of them stays is the anchor.
-      const top = scroll.getBoundingClientRect().top;
-      const shown = [...list.children].flatMap((row) => {
-        const box = row.getBoundingClientRect();
-        return box.bottom > top ? [{ row, top: box.top }] : [];
-      });
+      const restore = rememberRowPosition(scroll, list);
       change();
-      const anchor = shown.find(({ row }) => row.isConnected);
-      if (!anchor) return;
-      const moved = anchor.row.getBoundingClientRect().top - anchor.top;
-      if (moved === 0) return;
-      scroll.scrollTop += moved;
-      savedScrollTop = scroll.scrollTop;
+      if (restore()) savedScrollTop = scroll.scrollTop;
     },
     pin() {
       pinned = true;

@@ -7,10 +7,11 @@
 
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder } from "lucide-react";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { currentLang, listOf, t } from "@/lib/i18n";
 import type {
@@ -28,13 +29,16 @@ import {
 } from "@/lib/settings/conversationStorage";
 import {
 	getConversationStorageState,
+	type LastConversationRemoval,
 	openConversationStorage,
 	refreshConversationStorage,
+	removeConversationStorageProject,
 	subscribeConversationStorage,
 } from "@/lib/settings/conversationStorageStore";
 import { showToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { formatSize } from "@/lib/usage/systemResources";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 function elapsedLabel(seconds: number): string {
 	return seconds === 1
@@ -115,30 +119,195 @@ function MeasuredAge({
 	);
 }
 
-function ConversationRow({ row }: { row: ConversationRowModel }) {
+function RemovalResultNotice({
+	result,
+}: {
+	result: LastConversationRemoval;
+}) {
+	const countFmt = new Intl.NumberFormat(currentLang());
+	const size = formatSize(result.freedBytes);
+	const nothingElseHappened =
+		result.removedConversations === 0 &&
+		result.keptConversations === 0 &&
+		result.failedConversations === 0 &&
+		result.remainingConversations === 0 &&
+		result.errors.length === 0;
+	const removedLine =
+		result.removedConversations > 0
+			? result.removedConversations === 1
+				? t("settings.storage.conversations.removedOne", {
+						project: result.projectName,
+						size,
+					})
+				: t("settings.storage.conversations.removedMany", {
+						count: countFmt.format(result.removedConversations),
+						project: result.projectName,
+						size,
+					})
+			: nothingElseHappened && !result.unverifiedTerminals
+				? t("settings.storage.conversations.removedNone", {
+						project: result.projectName,
+					})
+				: null;
+	const unverifiedLine = result.unverifiedTerminals
+		? nothingElseHappened
+			? t("settings.storage.conversations.unverifiedTerminalsNone")
+			: t("settings.storage.conversations.unverifiedTerminalsPartial")
+		: null;
+	const remainingLine =
+		result.remainingConversations > 0
+			? result.remainingConversations === 1
+				? t("settings.storage.conversations.remainingOne")
+				: t("settings.storage.conversations.remainingMany", {
+						count: countFmt.format(result.remainingConversations),
+					})
+			: null;
+	const keptLine =
+		result.keptConversations > 0
+			? result.keptConversations === 1
+				? t("settings.storage.conversations.keptOne")
+				: t("settings.storage.conversations.keptMany", {
+						count: countFmt.format(result.keptConversations),
+					})
+			: null;
+	const failedMessage =
+		result.errors.join("; ") || t("ipc.dureRun.requestFailed");
+	const failedLine =
+		result.failedConversations > 0
+			? result.failedConversations === 1
+				? t("settings.storage.conversations.removeFailedOne", {
+						message: failedMessage,
+					})
+				: t("settings.storage.conversations.removeFailedMany", {
+						count: countFmt.format(result.failedConversations),
+						message: failedMessage,
+					})
+			: result.errors.length > 0
+				? t("settings.storage.conversations.removeFailed", {
+						message: failedMessage,
+					})
+				: null;
+	if (
+		!removedLine &&
+		!unverifiedLine &&
+		!remainingLine &&
+		!keptLine &&
+		!failedLine
+	) {
+		return null;
+	}
 	return (
-		<li className="flex min-w-0 flex-col gap-0.5 py-1.5 text-xs">
-			<p className="min-w-0 tabular-nums text-foreground">
-				<span className="font-medium">{row.name}</span>
-				<span className="text-muted-foreground">{" · "}</span>
-				<span>{row.size}</span>
-				{row.oldSize ? (
-					<span className="text-muted-foreground">
-						{" · "}
-						{t("settings.storage.conversations.oldShort", {
+		<div
+			role="status"
+			className="flex flex-col gap-1 text-xs text-muted-foreground"
+		>
+			{removedLine ? <p>{removedLine}</p> : null}
+			{unverifiedLine ? <p>{unverifiedLine}</p> : null}
+			{remainingLine ? <p>{remainingLine}</p> : null}
+			{keptLine ? <p>{keptLine}</p> : null}
+			{failedLine ? (
+				<ErrorText className="text-xs">{failedLine}</ErrorText>
+			) : null}
+		</div>
+	);
+}
+
+function ConversationRow({
+	row,
+	allowRemoval,
+	busy,
+	confirming,
+	anyConfirming,
+	onRequestRemove,
+	onCancelRemove,
+	onConfirmRemove,
+}: {
+	row: ConversationRowModel;
+	allowRemoval: boolean;
+	busy: boolean;
+	confirming: boolean;
+	anyConfirming: boolean;
+	onRequestRemove: (projectId: string) => void;
+	onCancelRemove: () => void;
+	onConfirmRemove: (projectId: string, projectName: string) => void;
+}) {
+	const canRemove =
+		allowRemoval &&
+		row.projectId !== null &&
+		row.oldSize !== null &&
+		row.oldConversationCount > 0 &&
+		row.oldProviderIds.length > 0;
+	const confirmQuestion =
+		canRemove && confirming
+			? row.oldConversationCount === 1
+				? t("settings.storage.conversations.confirmOne", {
+						project: row.name,
+						size: row.oldSize,
+						providers: listOf(row.oldProviderLabels),
+					})
+				: t("settings.storage.conversations.confirmMany", {
+						count: new Intl.NumberFormat(currentLang()).format(
+							row.oldConversationCount,
+						),
+						project: row.name,
+						size: row.oldSize,
+						providers: listOf(row.oldProviderLabels),
+					})
+			: null;
+
+	return (
+		<li className="flex min-w-0 flex-col gap-2 py-2 text-xs">
+			<div className="flex min-w-0 items-center justify-between gap-3">
+				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<p className="min-w-0 tabular-nums text-foreground">
+						<span className="font-medium">{row.name}</span>
+						<span className="text-muted-foreground">{" · "}</span>
+						<span>{row.size}</span>
+						{row.oldSize ? (
+							<span className="text-muted-foreground">
+								{" · "}
+								{t("settings.storage.conversations.oldShort", {
+									size: row.oldSize,
+								})}
+							</span>
+						) : null}
+						{row.providersBreakdown ? (
+							<span className="text-muted-foreground">
+								{" · "}
+								{row.providersBreakdown}
+							</span>
+						) : null}
+					</p>
+					{row.subtitle ? (
+						<p className="text-[11px] text-muted-foreground">{row.subtitle}</p>
+					) : null}
+				</div>
+				{canRemove && !confirming ? (
+					<Button
+						variant="outline"
+						className="h-7 shrink-0 rounded-md px-2.5 text-xs tabular-nums"
+						disabled={busy || anyConfirming}
+						onClick={() => {
+							if (row.projectId) onRequestRemove(row.projectId);
+						}}
+					>
+						{t("settings.storage.conversations.removeOld", {
 							size: row.oldSize,
 						})}
-					</span>
+					</Button>
 				) : null}
-				{row.providersBreakdown ? (
-					<span className="text-muted-foreground">
-						{" · "}
-						{row.providersBreakdown}
-					</span>
-				) : null}
-			</p>
-			{row.subtitle ? (
-				<p className="text-[11px] text-muted-foreground">{row.subtitle}</p>
+			</div>
+			{confirmQuestion && row.projectId ? (
+				<InlineConfirmRow
+					wholeQuestion
+					question={confirmQuestion}
+					confirmLabel={t("settings.storage.conversations.remove")}
+					busy={busy}
+					onCancel={onCancelRemove}
+					onConfirm={() => {
+						if (row.projectId) onConfirmRemove(row.projectId, row.name);
+					}}
+				/>
 			) : null}
 		</li>
 	);
@@ -212,9 +381,23 @@ function ProviderRetentionNotes({
 function SnapshotBody({
 	report,
 	measuring,
+	removingProjectName,
+	lastRemoval,
+	busy,
+	confirmingProjectId,
+	onRequestRemove,
+	onCancelRemove,
+	onConfirmRemove,
 }: {
 	report: ConversationStorageReport;
 	measuring: boolean;
+	removingProjectName: string | null;
+	lastRemoval: LastConversationRemoval | undefined;
+	busy: boolean;
+	confirmingProjectId: string | null;
+	onRequestRemove: (projectId: string) => void;
+	onCancelRemove: () => void;
+	onConfirmRemove: (projectId: string, projectName: string) => void;
 }) {
 	const { snapshot } = report;
 	const rows = snapshot
@@ -225,6 +408,22 @@ function SnapshotBody({
 		: [];
 	const empty =
 		snapshot !== null && snapshot.totalBytes === 0 && snapshot.fileCount === 0;
+	const allowRemoval =
+		snapshot !== null &&
+		!snapshot.stoppedEarly &&
+		detectDesktopPlatform() !== "windows";
+	const activeConfirmProjectId =
+		allowRemoval &&
+		rows.some(
+			(row) =>
+				row.projectId !== null &&
+				row.projectId === confirmingProjectId &&
+				row.oldSize !== null &&
+				row.oldConversationCount > 0 &&
+				row.oldProviderIds.length > 0,
+		)
+			? confirmingProjectId
+			: null;
 
 	return (
 		<div className="flex flex-col gap-3">
@@ -239,7 +438,13 @@ function SnapshotBody({
 							{summaryText(snapshot, report.oldCutoffDays)}
 						</p>
 					)}
-					{measuring ? (
+					{removingProjectName ? (
+						<p className="text-xs text-muted-foreground">
+							{t("settings.storage.conversations.removing", {
+								project: removingProjectName,
+							})}
+						</p>
+					) : measuring ? (
 						<p className="text-xs text-muted-foreground">
 							{t("settings.storage.conversations.measuring")}
 						</p>
@@ -260,10 +465,25 @@ function SnapshotBody({
 				</p>
 			) : null}
 
+			{lastRemoval ? <RemovalResultNotice result={lastRemoval} /> : null}
+
 			{rows.length > 0 ? (
 				<ul className="flex flex-col divide-y divide-border/50">
 					{rows.map((row) => (
-						<ConversationRow key={row.key} row={row} />
+						<ConversationRow
+							key={row.key}
+							row={row}
+							allowRemoval={allowRemoval}
+							busy={busy}
+							confirming={
+								row.projectId !== null &&
+								row.projectId === activeConfirmProjectId
+							}
+							anyConfirming={activeConfirmProjectId !== null}
+							onRequestRemove={onRequestRemove}
+							onCancelRemove={onCancelRemove}
+							onConfirmRemove={onConfirmRemove}
+						/>
 					))}
 				</ul>
 			) : null}
@@ -281,12 +501,21 @@ export function ConversationStorageSection() {
 		subscribeConversationStorage,
 		getConversationStorageState,
 	);
+	const [confirmingProjectId, setConfirmingProjectId] = useState<string | null>(
+		null,
+	);
 	useEffect(() => {
 		void openConversationStorage();
 	}, []);
 
-	const busy = state.status === "loading" || state.status === "measuring";
+	const busy =
+		state.status === "loading" ||
+		state.status === "measuring" ||
+		state.status === "removing";
 	const report = state.report;
+	const lastRemoval = "lastRemoval" in state ? state.lastRemoval : undefined;
+	const removingProjectName =
+		state.status === "removing" ? state.removingProjectName : null;
 
 	return (
 		<section
@@ -303,17 +532,24 @@ export function ConversationStorageSection() {
 					</p>
 				</div>
 				<RefreshButton
-					busy={busy}
-					disabled={busy}
-					onClick={() => void refreshConversationStorage()}
+					busy={state.status === "loading" || state.status === "measuring"}
+					disabled={busy || confirmingProjectId !== null}
+					onClick={() => {
+						setConfirmingProjectId(null);
+						void refreshConversationStorage();
+					}}
 				/>
 			</div>
 
 			{state.status === "error" ? (
 				<ErrorText className="text-xs">
-					{t("settings.storage.conversations.measureFailed", {
-						message: state.message,
-					})}
+					{state.errorKind === "remove"
+						? t("settings.storage.conversations.removeFailed", {
+								message: state.message,
+							})
+						: t("settings.storage.conversations.measureFailed", {
+								message: state.message,
+							})}
 				</ErrorText>
 			) : null}
 
@@ -321,6 +557,16 @@ export function ConversationStorageSection() {
 				<SnapshotBody
 					report={report}
 					measuring={state.status === "measuring"}
+					removingProjectName={removingProjectName}
+					lastRemoval={lastRemoval}
+					busy={busy}
+					confirmingProjectId={confirmingProjectId}
+					onRequestRemove={(projectId) => setConfirmingProjectId(projectId)}
+					onCancelRemove={() => setConfirmingProjectId(null)}
+					onConfirmRemove={(projectId, projectName) => {
+						setConfirmingProjectId(null);
+						void removeConversationStorageProject(projectId, projectName);
+					}}
 				/>
 			) : state.status === "loading" || state.status === "measuring" ? (
 				<p className="text-xs text-muted-foreground">
