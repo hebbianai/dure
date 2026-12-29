@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentPermissionModeDialog } from "@/components/agents/AgentPermissionModeDialog";
+import { t } from "@/lib/i18n";
 
 const mocks = vi.hoisted(() => ({
 	execute: vi.fn(),
@@ -51,9 +52,38 @@ describe("Agent permission-mode dialog", () => {
 				execute={mocks.execute}
 			/>,
 		);
-		await screen.findByText("기본 권한 확인");
+		await screen.findByText(t("agents.chat.permissionDefault"));
 		expect(screen.queryByLabelText("대상 모드")).toBeNull();
 		expect(mocks.execute).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ provider: "hermes" as const, agent: "Hermes Agent" },
+		{ provider: "codex" as const, agent: undefined },
+	])("says before a switch back whether $provider asks", async ({ provider, agent }) => {
+		mocks.inspect.mockResolvedValue({
+			agentId: "agent-1", agentName: "worker", providerId: provider,
+			permissionMode: "bypass_approvals", conversationId: "conversation-1",
+			sourceBinding: { sessionId: "session-old", workspaceId: "workspace-1" },
+		});
+		render(
+			<AgentPermissionModeDialog
+				agent={{
+					id: "agent-1", name: "worker", provider, projectId: "project-1",
+					worktreePath: "/repo/worktree", branch: "agent/worker",
+					sessionId: "session-old", sessionKind: "pty", skipPermissions: true,
+				}}
+				panelId="agent:agent-1"
+				open
+				onOpenChange={vi.fn()}
+				busy={false}
+				execute={mocks.execute}
+			/>,
+		);
+		const target = await screen.findByLabelText("대상 모드");
+		await waitFor(() => expect(target.textContent).toBe(t("agents.chat.permissionDefault")));
+		const hint = screen.queryByText(t("agents.permission.withoutAsking", { agent: agent ?? "Codex" }));
+		expect(Boolean(hint)).toBe(agent !== undefined);
 	});
 
 	it("previews current mode, target mode, and restart impact before confirmation", async () => {
@@ -94,15 +124,15 @@ describe("Agent permission-mode dialog", () => {
 			/>,
 		);
 
-		expect(await screen.findByText("기본 권한 확인")).toBeTruthy();
+		expect(await screen.findByText(t("agents.chat.permissionDefault"))).toBeTruthy();
 		expect(
 			screen.getByLabelText("대상 모드").textContent,
-		).toBe("권한 확인 건너뛰기");
+		).toBe(t("agents.chat.permissionSkip"));
 		openSelect(screen.getByLabelText("대상 모드"));
 		expect(
 			(
 				screen.getByRole("option", {
-					name: "기본 권한 확인",
+					name: t("agents.chat.permissionDefault"),
 				}) as HTMLElement
 			).getAttribute("aria-disabled"),
 		).toBe("true");
@@ -167,12 +197,12 @@ describe("Agent permission-mode dialog", () => {
 		const select = (await screen.findByLabelText(
 			"대상 모드",
 		)) as HTMLButtonElement;
-		await waitFor(() => expect(select.textContent).toBe("기본 권한 확인"));
+		await waitFor(() => expect(select.textContent).toBe(t("agents.chat.permissionDefault")));
 		openSelect(screen.getByLabelText("대상 모드"));
 		expect(
 			(
 				screen.getByRole("option", {
-					name: "권한 확인 건너뛰기",
+					name: t("agents.chat.permissionSkip"),
 				}) as HTMLElement
 			).getAttribute("aria-disabled"),
 		).toBe("true");
