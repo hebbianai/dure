@@ -2,17 +2,21 @@
 //! order as the starter does, for the process that started it.
 #![cfg(target_os = "macos")]
 
+use std::ffi::{CString, c_char, c_void};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use hmux_session_starter::caller::no_other_process_counted;
 use hmux_session_starter::desk::{Desk, Report};
 use hmux_session_starter::order::{LABEL_PREFIX, Order};
 
 const SERVICE: &str = "HMUX_SESSION_STARTER_TEST_SERVICE";
 const DURE: &str = "HMUX_SESSION_STARTER_TEST_DURE";
+const MODE: &str = "HMUX_SESSION_STARTER_TEST_MODE";
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(20)
@@ -21,13 +25,137 @@ fn soon() -> Instant {
 /// Not a test of its own: the starter of the tests below.
 #[test]
 fn starter() {
+    match std::env::var(MODE).ok().as_deref() {
+        Some("clean") => {
+            let service = std::env::var(SERVICE).unwrap();
+            let dure: u32 = std::env::var(DURE).unwrap().parse().unwrap();
+            assert!(no_other_process_counted());
+            let _ = hmux_session_starter::serve(
+                &service,
+                |token| token[5] == dure,
+                no_other_process_counted,
+            );
+            return;
+        }
+        Some("child") => {
+            let mut child = Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let clean = no_other_process_counted();
+            let refused = hmux_session_starter::serve(
+                "io.hebbian.ade.session-starter.never",
+                |_| true,
+                no_other_process_counted,
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(!clean);
+            assert_eq!(
+                refused.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            return;
+        }
+        Some("orphan") => {
+            let output = Command::new("/bin/sh")
+                .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let orphan: libc::pid_t = String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let clean = no_other_process_counted();
+            let refused = hmux_session_starter::serve(
+                "io.hebbian.ade.session-starter.never",
+                |_| true,
+                no_other_process_counted,
+            );
+            // SAFETY: `orphan` is the pid started by this test above.
+            unsafe { libc::kill(orphan, libc::SIGKILL) };
+            assert!(!clean);
+            assert_eq!(
+                refused.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            return;
+        }
+        Some("plain") => {
+            assert!(!no_other_process_counted());
+            return;
+        }
+        Some(other) => panic!("unknown test mode: {other}"),
+        None => {}
+    }
     let Ok(service) = std::env::var(SERVICE) else {
         return;
     };
     let dure: u32 = std::env::var(DURE).unwrap().parse().unwrap();
-    // A plain child here, not a launchd job, so the self-check is left to the
-    // unit tests and the hosted-Mac run; this serves the order itself.
+    // A plain child here, not a launchd job, so the clean-start check is tested
+    // below on disclaimed processes; this serves the order itself.
     let _ = hmux_session_starter::serve(&service, |token| token[5] == dure, || true);
+}
+
+fn spawn_disclaimed(env: &[(&str, String)]) -> libc::pid_t {
+    type SetDisclaim =
+        unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+    let exe = std::env::current_exe().unwrap();
+    let path = CString::new(exe.as_os_str().as_bytes()).unwrap();
+    let args = [
+        path.clone(),
+        CString::new("--exact").unwrap(),
+        CString::new("starter").unwrap(),
+        CString::new("--nocapture").unwrap(),
+    ];
+    let mut argv: Vec<*mut c_char> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
+    argv.push(std::ptr::null_mut());
+    let envs: Vec<CString> = env
+        .iter()
+        .map(|(name, value)| CString::new(format!("{name}={value}")).unwrap())
+        .collect();
+    let mut envp: Vec<*mut c_char> = envs.iter().map(|entry| entry.as_ptr().cast_mut()).collect();
+    envp.push(std::ptr::null_mut());
+
+    // SAFETY: `attr` is initialized and destroyed once; all C strings live across `posix_spawn`.
+    unsafe {
+        let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
+        assert_eq!(libc::posix_spawnattr_init(&mut attr), 0);
+        let found = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_spawnattrs_setdisclaim".as_ptr(),
+        );
+        assert!(
+            !found.is_null(),
+            "responsibility_spawnattrs_setdisclaim missing"
+        );
+        let set_disclaim: SetDisclaim = std::mem::transmute::<*mut c_void, SetDisclaim>(found);
+        assert_eq!(set_disclaim(&mut attr, 1), 0);
+        let mut pid: libc::pid_t = 0;
+        let code = libc::posix_spawn(
+            &mut pid,
+            path.as_ptr(),
+            std::ptr::null(),
+            &attr,
+            argv.as_ptr(),
+            envp.as_ptr(),
+        );
+        libc::posix_spawnattr_destroy(&mut attr);
+        assert_eq!(code, 0, "posix_spawn failed with {code}");
+        pid
+    }
+}
+
+fn wait_pid(pid: libc::pid_t) -> libc::c_int {
+    let mut status: libc::c_int = 0;
+    // SAFETY: `pid` is a child started by this test.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    status
 }
 
 fn started_starter(desk: &Desk, dure: u32) -> Child {
@@ -132,4 +260,55 @@ fn it_starts_nothing_for_another_program() {
     let mut said = String::new();
     from_output.read_to_string(&mut said).unwrap();
     assert_eq!(said, "");
+}
+
+#[test]
+fn a_disclaimed_starter_begins_clean_and_serves_an_order() {
+    let desk = Desk::open().unwrap();
+    let pid = spawn_disclaimed(&[
+        (MODE, "clean".into()),
+        (SERVICE, desk.name().into()),
+        (DURE, std::process::id().to_string()),
+    ]);
+    let (mut from_output, output) = UnixStream::pair().unwrap();
+    let null = std::fs::File::open("/dev/null").unwrap();
+    let files = [null.as_fd(), output.as_fd(), null.as_fd()];
+    let token = desk
+        .give(
+            &shell("echo clean"),
+            files,
+            |token| token[5] == pid as u32,
+            soon(),
+        )
+        .unwrap();
+    drop(output);
+    let Report::Started(_) = desk.hear(&token, soon()).unwrap() else {
+        panic!("nothing was started");
+    };
+    let mut said = String::new();
+    from_output.read_to_string(&mut said).unwrap();
+    assert_eq!(said.trim_end(), "clean");
+    let Report::Ended(status) = desk.hear(&token, soon()).unwrap() else {
+        panic!("the end was not reported");
+    };
+    assert_eq!(status.code(), Some(0));
+    wait_pid(pid);
+}
+
+#[test]
+fn a_starter_with_another_process_counted_to_it_refuses() {
+    for mode in ["child", "orphan"] {
+        let pid = spawn_disclaimed(&[(MODE, mode.into())]);
+        let status = wait_pid(pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "{mode}: child exited with status {status}"
+        );
+    }
+    let plain = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "starter", "--nocapture"])
+        .env(MODE, "plain")
+        .status()
+        .unwrap();
+    assert!(plain.success());
 }

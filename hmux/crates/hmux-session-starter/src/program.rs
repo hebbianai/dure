@@ -11,8 +11,7 @@ use dure_code_signature::AuditToken;
 use crate::desk::{self, Report};
 use crate::order::Order;
 
-/// Dure waits at the service when launchd starts this program. Dure gives up
-/// after about two seconds today; slice 2 sets this from a start under load.
+/// How long the starter waits for Dure's order before ending on its own.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asks the Mach service `service` for an order, and starts it when `trusts`
@@ -34,8 +33,7 @@ pub fn serve(
     let Some(given) = desk::ask(service, trusts, Instant::now() + ORDER_TIMEOUT)? else {
         return Ok(());
     };
-    // A process counted to the starter stays counted to the session, so the
-    // starter checks again before it takes the order.
+    // A starter begins with no other process counted to it.
     if !begins_clean() {
         let _ = given.desk.tell(Report::NotStarted(libc::EPERM));
         return Err(io::Error::new(
