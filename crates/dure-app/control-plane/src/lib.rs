@@ -84,7 +84,6 @@ mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
 pub mod claude_process_relay;
-pub mod macos_starter_cleanup;
 #[cfg(windows)]
 pub mod cli_command;
 mod conversation_folder;
@@ -107,6 +106,7 @@ mod hub_run_record;
 mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
+pub mod macos_starter_cleanup;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
