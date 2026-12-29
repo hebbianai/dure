@@ -384,8 +384,10 @@ async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
         .await
         .unwrap();
     let take = async || {
-        let taken = store.take_resting_handover(&session(), &runtime(1), 111);
-        taken.await.unwrap()
+        store
+            .take_resting_handover(&session(), &runtime(1), 111)
+            .await
+            .unwrap()
     };
     assert!(take().await);
     assert!(!take().await);
