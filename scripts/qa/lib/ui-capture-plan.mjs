@@ -585,8 +585,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-unfinished": {
     page: "scripts/qa/work-unfinished.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko"],
-    about: "Work list and conversation bar for agents that ended, stopped, or rested without finishing: empty, few, stopped, many, narrow column, and Korean",
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+    about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
@@ -628,7 +628,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "team-progress", "team-progress-narrow", "team-progress-ko", "team-solo", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
   "chat-dictation": {

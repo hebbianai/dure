@@ -4,6 +4,7 @@ import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	agentNowAllowsUnfinished,
+	claimNotice,
 	branchWrapParts,
 	displayStateAllowsUnfinished,
 	rowNowAllowsUnfinished,
@@ -26,6 +27,47 @@ describe("unfinishedNotice", () => {
 	beforeAll(async () => {
 		await ensureLangLoaded("en");
 		setLang("en");
+	});
+
+	it("keeps list punctuation with its issue when a line wraps after a link", () => {
+		const claims = ["8", "9", "10"].map((issue) => ({
+			repository: "/repo/.git", issue, lead: "lead", owner: null, state: "no_worker",
+			claimedAtMs: 1, evidence: [],
+		} as const));
+		const notice = claimNotice(claims);
+		expect(notice?.parts[0]).toMatchObject({ label: "#8", punctuation: "," });
+		expect(notice?.parts[1].before).toBe(" ");
+	});
+
+	it("names only the highest priority reason, even when one claim has both kinds of evidence", () => {
+		const claim = {
+			repository: "/repo/.git", issue: "9", lead: "lead", owner: null, state: "no_worker",
+			claimedAtMs: 1, evidence: [{ kind: "queued_start", interrupted: true }],
+		} as const;
+		expect(claimNotice([claim, { ...claim, issue: "12" }])?.text)
+			.toBe("The starts for #9 and #12 were interrupted");
+		expect(claimNotice([claim, { ...claim, issue: "12", evidence: [] }])?.text)
+			.toBe("The start for #9 was interrupted");
+		const ended = { kind: "run", agentId: "worker", status: "ended" } as const;
+		expect(claimNotice([claim, { ...claim, issue: "12", evidence: [...claim.evidence, ended] }])?.text)
+			.toBe("The agent on #12 ended before it delivered");
+		expect(claimNotice([{ ...claim, state: "unknown" }])).toBeUndefined();
+	});
+
+	it.each([
+		[[], "Nobody is working on #5212 or #5230 yet", "Nobody is working on #5212, #5230 and 2 more yet"],
+		[[{ kind: "queued_start", interrupted: true }], "The starts for #5212 and #5230 were interrupted", "The starts for #5212, #5230 and 2 more were interrupted"],
+		[[{ kind: "run", agentId: "worker", status: "ended" }], "The agents on #5212 and #5230 ended before they delivered", "The agents on #5212, #5230 and 2 more ended before they delivered"],
+	] as const)("names at most two issues for %j and counts the rest without linking them", (evidence, two, four) => {
+		const claims = ["5212", "5230", "5213", "5214"].map((issue, claimedAtMs) => ({
+			repository: "/repo/.git", issue, lead: "lead", owner: null, state: "no_worker",
+			claimedAtMs, evidence,
+		} as const));
+		expect(claimNotice(claims.slice(0, 2))?.text).toBe(two);
+		expect(claimNotice(claims.slice(0, 3))?.text).toBe(four.replace("2 more", "1 more"));
+		const notice = claimNotice(claims);
+		expect(notice?.text).toBe(four);
+		expect(notice?.parts.map(({ label }) => label)).toEqual(["#5212", "#5230"]);
 	});
 
 	it("formats stopped and ended rows with singular and plural worktree facts", () => {

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { type ConversationKey, dmPartner, type TeamChannelsSnapshot, type TeamConversation, type TeamNotice } from "@/lib/team/teamModel";
+import { type ConversationKey, dmPartner, suggestedReplyMessage, type TeamChannelsSnapshot, type TeamConversation, type TeamNotice } from "@/lib/team/teamModel";
 
 export interface PressedReply {
 	/** The message it answers. */
@@ -26,13 +26,9 @@ export function suggestedReplySeq(
 	conversation: TeamConversation,
 	inThread: boolean,
 ): number | undefined {
-	const messages = snapshot.messages.get(key);
-	const last = messages?.[messages.length - 1];
-	if (!last?.choices || last.ask || last.deletedAtMs !== undefined || last.shownAs === "removed") return undefined;
-	if (inThread || last.threadRoot !== undefined || last.seq !== conversation.lastSeq) return undefined;
-	if (!conversation.parties?.includes(snapshot.viewer)) return undefined;
+	if (inThread || !conversation.parties?.includes(snapshot.viewer)) return undefined;
 	const partner = dmPartner(snapshot, conversation);
-	if (partner?.kind !== "agent" || partner.id !== last.author) return undefined;
+	if (partner?.kind !== "agent") return undefined;
 	if (snapshot.unsent?.get(key)?.some((change) => change.change === "post")) return undefined;
-	return last.seq;
+	return suggestedReplyMessage(snapshot.messages.get(key), partner.id, conversation.lastSeq)?.seq;
 }

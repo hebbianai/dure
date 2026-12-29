@@ -1,5 +1,4 @@
-// Advisory work claims declared on a Dure backend (`work_claim.v1`, read-only
-// from desktop screens, #2651).
+// Advisory work claims and per-issue progress, read-only on desktop.
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
@@ -7,6 +6,7 @@ import {
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 
 const CAPABILITY = "work_claim.v1";
@@ -160,4 +160,82 @@ export async function readWorkClaims(
 		claims.push(record);
 	}
 	return { claims, complete: result.complete };
+}
+
+const progressStates = [
+	"no_worker", "waiting_for_room", "running", "in_review", "merged", "released", "unknown",
+] as const;
+
+/** Only the public evidence used by Work. The backend alone decides state. */
+type ClaimEvidence =
+	| { kind: "claim"; agentId: string }
+	| { kind: "queued_start"; interrupted: boolean }
+	| { kind: "run"; agentId: string; status: string }
+	| { kind: "pull_request"; agentId: string; url: string }
+	| { kind: "release"; tag: string };
+
+export interface WorkClaimProgressV1 {
+	readonly repository: string;
+	readonly issue: string;
+	readonly lead: string;
+	readonly claimedAtMs: number;
+	readonly state: (typeof progressStates)[number];
+	readonly owner: string | null;
+	readonly evidence: readonly ClaimEvidence[];
+}
+
+function parseEvidence(value: unknown): ClaimEvidence[] {
+	const raw = asRecord(value);
+	if (!raw) return [];
+	const { kind, agentId, status, interrupted, url, tag } = raw;
+	switch (kind) {
+		case "claim":
+			if (isDureDomainIdV1(agentId)) return [{ kind, agentId }];
+			break;
+		case "queued_start":
+			if (typeof interrupted === "boolean") return [{ kind, interrupted }];
+			break;
+		case "run":
+			if (isDureDomainIdV1(agentId) && typeof status === "string") return [{ kind, agentId, status }];
+			break;
+		case "pull_request":
+			if (isDureDomainIdV1(agentId) && typeof url === "string") return [{ kind, agentId, url }];
+			break;
+		case "release":
+			if (typeof tag === "string" && tag.trim()) return [{ kind, tag }];
+			break;
+	}
+	return [];
+}
+
+function parseProgress(value: unknown): WorkClaimProgressV1 {
+	const raw = asRecord(value);
+	if (!raw) throw invalidResponse();
+	const { repository, issue, lead, claimedAtMs, state, owner, evidence } = raw;
+	if (
+		typeof repository !== "string" || !repository.trim() ||
+		typeof issue !== "string" || !issue.trim() ||
+		!isDureDomainIdV1(lead) || (owner !== null && !isDureDomainIdV1(owner)) ||
+		typeof claimedAtMs !== "number" || !Number.isFinite(claimedAtMs) ||
+		typeof state !== "string" || !Array.isArray(evidence)
+	) throw invalidResponse();
+	return {
+		repository, issue, lead, claimedAtMs, owner,
+		state: progressStates.find((known) => known === state) ?? "unknown",
+		evidence: evidence.flatMap(parseEvidence),
+	};
+}
+
+export function workClaimProgressUnsupported(error: unknown): boolean {
+	return dureBackendCapabilityMissing(error, "work_claim.progress.v1");
+}
+
+/** One snapshot for every lead on this backend, including other repositories. */
+export async function readWorkClaimProgress(profileId: string, invokeCommand?: DureBackendInvoke) {
+	const { result, routeAuthority } = await requester(profileId, invokeCommand)(
+		"work_claim.progress", { schemaVersion: 1 }, { kind: "complete_selected_snapshot" },
+	);
+	if (routeAuthority.profileId !== profileId || !Array.isArray(result.items) ||
+		typeof result.complete !== "boolean") throw invalidResponse();
+	return { complete: result.complete, items: result.items.map(parseProgress) };
 }

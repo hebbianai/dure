@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect } from "react";
+import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
@@ -10,9 +11,20 @@ import { type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
-export function ChoiceGroup({ label, children }: { label: string; children: ReactNode }) {
+/** One press can send an answer for good, so choices that are new or have
+ * changed take none yet, as on the request cards. `offered` names them. */
+export function ChoiceGroup({ label, offered, children }: { label: string; offered: unknown; children: ReactNode }) {
+	const { answers, pressHandlers } = useHeldAnswers(undefined, offered);
 	return (
-		<div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+		<div
+			role="group"
+			aria-label={label}
+			className="flex flex-wrap gap-1.5"
+			{...pressHandlers}
+			onClickCapture={(click) => {
+				if (!answers(click)) click.stopPropagation();
+			}}
+		>
 			{children}
 		</div>
 	);
@@ -86,7 +98,7 @@ export function SuggestedReplies({ conversation, seq, choices }: {
 	};
 	return (
 		<>
-			<ChoiceGroup label={t("team.message.suggestedReplies")}>
+			<ChoiceGroup label={t("team.message.suggestedReplies")} offered={[seq, choices]}>
 				{choices.map((choice) => (
 					<ChoiceButton key={choice} disabled={pressed?.state === "sending"} onClick={() => void send(choice)}>
 						{choice}

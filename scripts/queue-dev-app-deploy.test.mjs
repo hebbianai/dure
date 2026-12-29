@@ -17,7 +17,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 import {
   DEV_DEPLOY_QUEUE_SCHEMA_VERSION,
@@ -82,10 +92,17 @@ const controlPlaneInstallerFixture = fileURLToPath(
     import.meta.url,
   ),
 );
-const fixtureEnvironment = scriptTestEnvironment({
-  CARGO_HOME: process.env.CARGO_HOME,
-  RUSTUP_HOME: process.env.RUSTUP_HOME,
+// The fixtures run rustc, here and in the deploy script, under disposable
+// homes. They keep the person's pinned Rust, or rustup looks for a toolchain
+// in the empty home and installs one until the deadline passes.
+const rustToolchain = rustToolchainTestEnvironment();
+const fixtureEnvironment = scriptTestEnvironment(rustToolchain);
+beforeAll(() => {
+  for (const [key, value] of Object.entries(rustToolchain)) {
+    vi.stubEnv(key, value);
+  }
 });
+afterAll(() => vi.unstubAllEnvs());
 const TEST_TARGET = "a".repeat(40);
 const NEXT_TEST_TARGET = "b".repeat(40);
 const TEST_EXECUTOR_GENERATION = "c".repeat(64);

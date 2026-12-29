@@ -43,6 +43,7 @@ mod account_folder;
 #[cfg(windows)]
 mod close;
 mod entry;
+mod folder_link;
 mod left_folders;
 pub mod names;
 mod open_under;
@@ -66,6 +67,7 @@ pub use account_folder::is_this_accounts_folder;
 #[cfg(windows)]
 pub use close::{Closed, close_entries};
 pub use entry::{Entry, FileId, open_without_following, replace_file, sync_folder};
+pub use folder_link::{folder_link_leads_to, link_folder, unlink_folder};
 pub use left_folders::LeftFolders;
 pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
