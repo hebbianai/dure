@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { goesOnElsewhereText } from "@/components/team/AgentContinuesLine";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { stopWords } from "@/components/team/useAgentNow";
@@ -255,6 +256,10 @@ describe("TeamAgentNow", () => {
 		act(() => reportsError());
 		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang(), now) }));
 		expect(document.querySelector("[data-slot=team-agent-now] button")).toBeNull();
+		// The other provider's limit resets first (#2857).
+		act(() => useAgentAttention.setState({ recoveryResumesOn: { "agent-helper": "codex" } }));
+		expect(line()).toBe(goesOnElsewhereText({ from: "claude", to: "codex" }, at));
+		act(() => useAgentAttention.setState({ recoveryResumesOn: {} }));
 		cleanup();
 		runsHere("error");
 		reportsError(now);

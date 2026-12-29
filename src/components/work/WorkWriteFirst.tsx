@@ -116,7 +116,7 @@ export function WorkWriteFirst({
 				? <PaneEmptyState title={t("work.conversation.inTerminal")} />
 				: <WorkConversationEmpty profile={profile} />)}
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
-			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} agent={agent && agentBackendProfileId(agent) === profile ? agent : undefined} />}
 			{placement !== "conversation" && !writeInTerminal && <WorkConversationAway profile={profile} />}
 			{reviewAction}
 			<MessageComposer
