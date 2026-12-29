@@ -19,8 +19,8 @@
 // press is on its way and `arrived` once it was.
 //
 // And a Chat at rest that Codex can go on with, from Work's menus: `menu-title`
-// and `menu-row` with the logins open, `menu-plan` where Plan keeps it from going, and `menu-stop` with the question before
-// a move stops its work. Each takes `-narrow` and `-ko`.
+// and `menu-row` with the logins open, `menu-plan` where Plan keeps it from going, `menu-stop` with the question before
+// a move stops its work, and `menu-project` before it leaves the project's accounts. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
@@ -248,9 +248,11 @@ if (menu) {
 			},
 		},
 	});
-	if (menu === "stop") {
-		const move = { agentId: agent.id, backendProfileId: "local", provider: target, credentialId: "codex-work" };
-		useAgentProviderMoveQuestion.setState({ question: { move, revision: 1 } });
+	if (menu === "stop" || menu === "project") {
+		const move = { agentId: agent.id, backendProfileId: "local", provider: target, credentialId: "codex-work", accountName: "Work" };
+		useAgentProviderMoveQuestion.setState({
+			question: { move, asks: menu === "stop" ? "stop" : "outsideProject", agrees: {} },
+		});
 	} else if (menu !== "row")
 		openLogins(
 			() => document.querySelector("h1 button"),

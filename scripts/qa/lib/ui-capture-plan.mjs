@@ -548,8 +548,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-go-on-menu": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 760 },
-    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop"].flatMap((state) => [state, `${state}-ko`]),
-    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the question before a move stops its work",
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work or leaves the project's accounts",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",

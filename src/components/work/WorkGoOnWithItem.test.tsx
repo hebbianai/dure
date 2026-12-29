@@ -31,6 +31,16 @@ const calls = vi.hoisted(() => ({
 	launch: vi.fn<() => unknown>(),
 	toast: vi.fn(),
 	error: vi.fn(),
+	authorize: vi.fn(async (_command: string, _args: unknown): Promise<unknown> => "permit-1"),
+	mainWindow: vi.fn(() => true),
+}));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+	...(await original<typeof import("@tauri-apps/api/core")>()),
+	invoke: calls.authorize,
+}));
+vi.mock("@/lib/workspace/window/windows", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/windows")>()),
+	isMainWindow: calls.mainWindow,
 }));
 vi.mock("@/lib/agents/agentCredentialPort", () => ({ agentCredentialPort: () => ({ switch: calls.move }) }));
 vi.mock("@/lib/agents/providerMove", async (original) => ({
@@ -206,6 +216,71 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
 		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 7 });
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	const notAllowed = () =>
+		new DureBackendRequestError("project_accounts_not_allowed", "not one of them", { kind: "operation", disposition: "terminal" });
+	const goOnThere = t("agents.projectAccounts.goOnWithButton", { provider: "Codex", account: "Codex work" });
+
+	it("asks before it leaves the project's accounts, and again before it stops work", async () => {
+		useStore.setState({ projects: [{ id: chat.projectId, name: "Docs site", path: "/docs" }] as never });
+		calls.move.mockRejectedValueOnce(notAllowed()).mockRejectedValueOnce(busyAt(7));
+		titleMenu();
+		await choose("Codex work");
+		const question = await screen.findByRole("dialog");
+		expect(within(question).getByText(/Codex work isn't one of Docs site's accounts/)).toBeTruthy();
+		expect(calls.move).toHaveBeenCalledOnce();
+		expect(calls.authorize).not.toHaveBeenCalled();
+		fireEvent.click(within(question).getByRole("button", { name: goOnThere }));
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) });
+		expect(calls.authorize).toHaveBeenLastCalledWith("project_accounts_allow_manual_move", {
+			agentId: "chatty",
+			target: { kind: "account", providerId: "codex", accountId: "codex-work" },
+		});
+		calls.authorize.mockResolvedValueOnce("permit-2");
+		fireEvent.click(stop);
+		// Each try takes a permission of its own: one is good for one move.
+		await waitFor(() =>
+			expect(calls.move).toHaveBeenLastCalledWith("codex-work", {
+				targetProviderId: "codex",
+				stopAtRevision: 7,
+				projectAccountsOverride: { kind: "local_permit", token: "permit-2" },
+			}),
+		);
+		expect(calls.move).toHaveBeenCalledTimes(3);
+		expect(calls.error).not.toHaveBeenCalled();
+	});
+
+	it("leaves the agent as it is when its person keeps to the project's accounts", async () => {
+		calls.move.mockRejectedValueOnce(notAllowed());
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("common.cancel") }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(calls.move).toHaveBeenCalledOnce();
+		expect(calls.authorize).not.toHaveBeenCalled();
+		expect(calls.error).not.toHaveBeenCalled();
+	});
+
+	it("says where such a move can be made from another window", async () => {
+		calls.mainWindow.mockReturnValueOnce(false);
+		calls.move.mockRejectedValueOnce(notAllowed());
+		titleMenu();
+		await choose("Codex work");
+		await waitFor(() => expect(calls.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(t("agents.projectAccounts.mainWindowOnly"))));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("asks before this computer takes the place of another on the agent's server", async () => {
+		calls.move
+			.mockRejectedValueOnce(notAllowed())
+			.mockRejectedValueOnce(new DureBackendRequestError("project_accounts_other_app", "another app", { kind: "operation", disposition: "terminal" }));
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(await screen.findByRole("button", { name: goOnThere }));
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.projectAccounts.replaceAndGoOn") }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(3));
+		expect(calls.error).not.toHaveBeenCalled();
 	});
 
 	it("says that the folder's question is waiting, not that the move failed", async () => {
