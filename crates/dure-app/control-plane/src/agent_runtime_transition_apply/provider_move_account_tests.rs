@@ -13,7 +13,7 @@ use crate::BackendFailureDispositionV1;
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
-    agent, company, fixture, go_on_with_codex, personal, selected_provider,
+    agent, company, fixture, go_on_with_codex, personal, selected_provider, sql,
 };
 
 /// The backend can't tell the person's own command from an agent's: the
@@ -199,6 +199,76 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
     );
     assert_eq!(waiting.client_message_id.as_str(), "person-1");
     assert_eq!(waiting.preview, "Then add the totals.");
+}
+
+/// The handover waits in the Chat before the move commits, so a backend that
+/// ends right after the commit has not lost it. Until then the new provider
+/// takes nothing, neither what waits nor what is sent now.
+#[tokio::test]
+async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    sql(
+        state,
+        "CREATE TRIGGER cut BEFORE UPDATE ON agent_runtime_transitions \
+         WHEN NEW.state = 'committed' BEGIN SELECT RAISE(ABORT, 'cut'); END",
+    )
+    .await;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(selected_provider(state).await, "claude");
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    assert_eq!(binding.provider_id.as_str(), "codex");
+    let session = &binding.interaction_session_id;
+    let handover = dure_app::AgentNoticeV1::provider_move(
+        ProviderIdV1::new("claude").unwrap(),
+        ProviderIdV1::new("codex").unwrap(),
+        None,
+    );
+    let notices = async || {
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        let inputs = queued.unwrap().inputs.into_iter();
+        inputs.map(|input| input.notice).collect::<Vec<_>>()
+    };
+    assert_eq!(notices().await, [Some(handover.clone())]);
+    let now = crate::now_ms().unwrap();
+    let claim = async || {
+        let claimed = state
+            .store
+            .prepare_queued_agent_turn(session, &binding.runtime, now);
+        claimed.await.unwrap()
+    };
+    assert!(claim().await.is_none());
+
+    // Without the handover, a message sent now would start a turn.
+    sql(state, "DELETE FROM agent_queued_turns").await;
+    let person: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": session,
+        "runtime": binding.runtime,
+        "turnId": "turn-person",
+        "clientMessageId": "person-1",
+        "input": "Then add the totals.",
+        "requestedAtMs": now,
+    }))
+    .unwrap();
+    let sent = state.store.record_agent_turn_intent(&person, None).await;
+    assert!(sent.is_err(), "{sent:?}");
+    state.store.enqueue_agent_turn(&person, None).await.unwrap();
+
+    sql(state, "DROP TRIGGER cut").await;
+    for _ in 0..2 {
+        agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(selected_provider(state).await, "codex");
+    assert_eq!(notices().await, [Some(handover), None]);
+    let first = claim().await.expect("the queue runs after the commit");
+    assert_ne!(first.intent.client_message_id, person.client_message_id);
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either
