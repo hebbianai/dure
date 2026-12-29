@@ -154,11 +154,15 @@ async fn another_program_on_the_same_connection_cannot_answer() {
     let mut sent = removal.send(&removal.request, "").await;
     let answer = sent.asked().await.to_string();
     let end = sent.app.as_fd().try_clone_to_owned().unwrap();
-    let mut other = tokio::process::Command::new("/usr/bin/printf")
-        .args(["%s\\n", &answer])
-        .stdout(end)
-        .spawn()
-        .unwrap();
+    let other = || {
+        let mut other = tokio::process::Command::new("/usr/bin/printf");
+        other.args(["%s\\n", &answer]);
+        other
+    };
+    // It writes the right answer: only who sends it is wrong.
+    let written = other().output().await.unwrap().stdout;
+    assert_eq!(written, format!("{answer}\n").into_bytes());
+    let mut other = other().stdout(end).spawn().unwrap();
     // This process reads only once the backend is done: a read is a use too.
     (&mut sent.backend).await.unwrap().unwrap();
     assert!(other.wait().await.unwrap().success());
