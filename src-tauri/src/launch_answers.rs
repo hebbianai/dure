@@ -14,7 +14,7 @@ use tauri::Manager as _;
 
 use crate::dure_backend_transport::DureBackendTransportState;
 
-const LOCAL_PROFILE: &str = "local";
+pub(crate) const LOCAL_PROFILE: &str = "local";
 /// A launch never waits longer for an answer; it starts without one.
 const WITHIN: Duration = Duration::from_secs(2);
 
@@ -35,17 +35,27 @@ pub(crate) async fn ask_local_within<R: tauri::Runtime>(
     body: Value,
     within: Duration,
 ) -> Option<Value> {
+    ask_within(app, LOCAL_PROFILE.to_owned(), operation, body, within)
+        .await?
+        .ok()
+}
+
+/// What the backend of `profile_id` answered or refused within `within`.
+pub(crate) async fn ask_within<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    profile_id: String,
+    operation: &'static str,
+    body: Value,
+    within: Duration,
+) -> Option<Result<Value, DureBackendTransportError>> {
     // A dropped request would leave its answer unread on the connection the
     // app's other requests share, so it finishes by itself past the limit.
     let answer = tauri::async_runtime::spawn(async move {
         app.state::<DureBackendTransportState>()
-            .request_result(LOCAL_PROFILE, operation, body, None)
+            .request_result(&profile_id, operation, body, None)
             .await
     });
-    match tokio::time::timeout(within, answer).await {
-        Ok(Ok(Ok(answer))) => Some(answer),
-        _ => None,
-    }
+    tokio::time::timeout(within, answer).await.ok()?.ok()
 }
 
 /// The identity a managed create's answers are kept under. A Refresh or

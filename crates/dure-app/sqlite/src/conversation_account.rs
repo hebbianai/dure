@@ -22,6 +22,13 @@ const LAST_PROVIDER_MOVE: &str = "SELECT operation_id FROM agent_runtime_transit
     WHERE agent_id = ?1 AND (state = 'committed' OR operation_id = ?2) \
     AND json_extract(record_json, '$.intent.targetProviderId') IS NOT NULL \
     ORDER BY json_extract(record_json, '$.intent.source.revision') DESC LIMIT 1";
+/// The Agents whose terminal is on a conversation in the Default mode.
+const IN_DEFAULT_MODE_ON: &str = "SELECT selections.agent_id \
+    FROM agent_runtime_selections AS selections \
+    JOIN session_bindings AS bindings USING (agent_id) \
+    WHERE selections.provider_id = ?1 AND selections.interaction_profile = 'native_cli' \
+    AND bindings.provider_conversation_id = ?2 \
+    AND json_extract(selections.selection_json, '$.permissionMode') = 'default'";
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
 
@@ -103,17 +110,24 @@ impl SqliteDomainStore {
             .any(|attempt| attempt.owns_runtime_operation(&moved_by)))
     }
 
-    /// The same of the Agent whose terminal runs `conversation`, for a start
-    /// that knows the conversation alone.
-    pub async fn conversation_changed_provider_by_itself(
+    /// The same of the Agent whose terminal runs `conversation` now, while it
+    /// is in the Default permission mode: one its person picked since names
+    /// itself. For a start that knows the conversation alone.
+    pub async fn conversation_names_default_mode(
         &self,
         provider_id: &ProviderIdV1,
         conversation: &str,
     ) -> Result<bool, DomainStoreErrorV1> {
-        for agent in self
-            .agents_recorded_on_conversation(provider_id, conversation)
-            .await?
-        {
+        let agents = sqlx::query_scalar::<_, String>(IN_DEFAULT_MODE_ON)
+            .bind(provider_id.as_str())
+            .bind(conversation)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_conversation_mode", error))?;
+        for agent in agents {
+            let agent = AgentIdV1::new(agent).map_err(|error| {
+                crate::error::corrupt_identifier("conversation agent_id", error)
+            })?;
             if self.agent_changed_provider_by_itself(&agent, None).await? {
                 return Ok(true);
             }

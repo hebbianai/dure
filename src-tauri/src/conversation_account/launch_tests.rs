@@ -31,7 +31,13 @@ fn refresh_command_process() {
     let refresh = |launch: &str, moved: bool, features: &[&str]| {
         // The screen sends the key of the create a Refresh replaces.
         let launch_id = crate::launch_answers::managed_create_launch_id(launch, true);
-        super::remember(&launch_id, super::Moved { account: moved, ..Default::default() });
+        super::remember(
+            &launch_id,
+            super::Moved {
+                account: moved,
+                ..Default::default()
+            },
+        );
         crate::launch_features::remember(
             &launch_id,
             features
@@ -70,7 +76,9 @@ fn refresh_command_process() {
         )
         .expect_err("the disposable home has no Hmux runtime");
         assert!(
-            refused.to_string().contains(disposable_launch_home::NO_RUNTIME),
+            refused
+                .to_string()
+                .contains(disposable_launch_home::NO_RUNTIME),
             "{refused}"
         );
         let mut environments = disposable_launch_home::composed_claude_environments(&home);

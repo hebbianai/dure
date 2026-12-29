@@ -3366,7 +3366,12 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let to_codex = codex_to_go_on_with(&mut fixture).await;
     let accounts = fixture.account.parent().unwrap().to_owned();
     use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
-    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    // One for each move; a third would be a word no start may say.
+    let prompts = FakePromptDeliverer::new([
+        DeliveryOutcome::Succeed,
+        DeliveryOutcome::Succeed,
+        DeliveryOutcome::Succeed,
+    ]);
     fixture.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     fixture.prepare_account().await;
     fs::write(
@@ -3443,13 +3448,21 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests[2].provider_id.as_str(), "claude");
     assert_eq!(named_modes(&requests[2]), ["default"]);
-    let typed = prompts.requests();
-    assert_eq!(typed.len(), 2);
-    assert!(
-        typed[1].handoff.contains("The header row is in."),
-        "{}",
-        typed[1].handoff
-    );
+    let said = || {
+        let typed = prompts.requests().into_iter();
+        typed.map(|typed| typed.handoff).collect::<Vec<_>>()
+    };
+    let typed = said();
+    assert_eq!(typed.len(), 2, "{typed:#?}");
+    assert!(typed[1].contains("The header row is in."), "{}", typed[1]);
+    // What the app asks before a start of its own, such as a Refresh.
+    let app_names_default = async || {
+        let mut ask = orchestration_backend_request(state, "a-refresh", "", Value::Null);
+        ask.operation = "agent_runtime.conversation_account.inspect".into();
+        ask.expected.required_capabilities.clear();
+        ask.body = json!({ "schemaVersion": 1, "providerId": "claude", "conversationId": NEW });
+        dispatch(state, &ask).await.unwrap()["namesDefaultMode"] == true
+    };
 
     // An update restarts it, and then its person picks another mode.
     let rests = async || {
@@ -3478,6 +3491,8 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests.len(), 4);
     assert_eq!(named_modes(&requests[3]), ["default"]);
+    assert_eq!(said().len(), 2, "{:#?}", said());
+    assert!(app_names_default().await);
 
     let revision = rests().await;
     let picks = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -3497,6 +3512,7 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(named_modes(&requests[4]), ["acceptEdits"]);
+    assert!(!app_names_default().await, "its person picked another mode");
     fixture.close("provider-back-by-itself").await;
 }
 

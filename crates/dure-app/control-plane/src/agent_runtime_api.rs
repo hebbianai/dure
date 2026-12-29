@@ -175,7 +175,7 @@ async fn answer(
                 .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
             let names_default_mode = state
                 .store
-                .conversation_changed_provider_by_itself(&body.provider_id, &body.conversation_id)
+                .conversation_names_default_mode(&body.provider_id, &body.conversation_id)
                 .await
                 .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
             Ok(
