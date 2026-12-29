@@ -511,3 +511,7 @@ UPDATE work_claims SET other_issues_json = json_object(
     'primary', record_json, 'agent', proven_agent_id,
     'claims', json_array(json_set(record_json, '$.claim.issue', '3', '$.agentId', proven_agent_id)))
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 125 -> 126
+INSERT INTO agent_wake_policies (agent_id, batch_ms)
+VALUES ('agent-1', 600000);

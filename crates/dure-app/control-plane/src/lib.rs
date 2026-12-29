@@ -136,6 +136,7 @@ mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;
+mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
@@ -177,6 +178,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+mod person_request;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -772,6 +774,7 @@ struct OrchestrationContextBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OrchestrationContextGetBody {
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
 }
@@ -788,6 +791,8 @@ struct OrchestrationDispatchSessionReconcileBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExactSessionMessageOpenBody {
+    wake_urgency: Option<inbox_wake_policy::Urgency>,
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
     expected_endpoint_ref: String,
@@ -2784,7 +2789,13 @@ async fn apply_agent_spawn_once(
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
                 .await
-                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+                .map_err(|failure| {
+                    agent_spawn_preview::occupied_spawn_refusal_with_alternative(
+                        &request.execution_profile,
+                        failure,
+                        None,
+                    )
+                })?;
         }
     }
     let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;
@@ -3973,6 +3984,13 @@ async fn exact_orchestration_context(
     session: &WorkflowSessionGenerationV1,
 ) -> Result<DispatchContextReceipt, BackendDispatchError> {
     verify_exact_orchestration_session(state, session).await?;
+    stored_orchestration_context(state, session).await
+}
+
+async fn stored_orchestration_context(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<DispatchContextReceipt, BackendDispatchError> {
     let target = dispatch_context_target(state, session).await?;
     let task_id = TaskIdV1::new(target.task_id.as_str())
         .map_err(|_| BackendDispatchError::from("orchestration_context_invalid"))?;
@@ -4047,7 +4065,7 @@ async fn open_session_message(
     }
     let expected_endpoint_ref = WorkerEndpointRef::new(&body.expected_endpoint_ref)
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
-    let context = exact_orchestration_context(state, &body.session)
+    let context = inbox_wake_policy::context(state, &body.session, body.resting_agent_id.as_ref())
         .await
         .map_err(BackendDispatchError::stale_as_terminal)?;
     if expected_endpoint_ref != context.endpoint_fence.endpoint_ref {
@@ -4064,9 +4082,26 @@ async fn open_session_message(
         Some(sender) => Some(sender),
         None => message_sender::resolve(state, body.sender).await?,
     };
+    let agent = match body.resting_agent_id.as_ref() {
+        Some(agent) => Some(agent.clone()),
+        None => {
+            agent_runtime_session_lookup::session_agent(
+                state,
+                &session.session_id,
+                &session.workspace_id,
+            )
+            .await
+        }
+    };
+    let inbox_wake_policy::MessageWake { hold, immediate } =
+        inbox_wake_policy::message_wake(state, agent.as_ref(), sender.as_ref(), body.wake_urgency)
+            .await?;
+    if body.resting_agent_id.is_some() && hold.is_none() {
+        return Err(agent_inbox::RECIPIENT_UNAVAILABLE.into());
+    }
     let mut receipt = state
         .store
-        .interaction_service()
+        .inbox_service(hold)
         .open(OpenInteractionRequest {
             schema_version: body.schema_version,
             idempotency_key: body.idempotency_key,
@@ -4090,12 +4125,26 @@ async fn open_session_message(
         })
         .await
         .map_err(exact_message_error)?;
+    if receipt
+        .deliveries
+        .iter()
+        .any(|d| d.wake.as_ref().is_some_and(|w| w.intentional_hold()))
+    {
+        if let Some(agent) = agent {
+            state.agent_runtime_changes.announce(&agent);
+        }
+        return Ok(OpenedSessionMessage {
+            receipt,
+            wake: Ok(()),
+        });
+    }
     let wake = interaction_wake::wake_exact_session_delivery(
         state,
         &session,
         &context,
         &mut receipt.deliveries,
         body.opened_at_ms,
+        immediate,
     )
     .await;
     Ok(OpenedSessionMessage { receipt, wake })
@@ -4145,6 +4194,7 @@ async fn answer_exact_session_decision(
         &context,
         &mut receipt.deliveries,
         body.answered_at_ms,
+        true,
     )
     .await?;
     Ok(receipt)
@@ -4563,6 +4613,9 @@ pub(crate) async fn dispatch_authorized(
     request: &BackendRequest,
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
+    if request.operation == inbox_wake_policy::PUT && peer.is_none() {
+        return Err(BackendDispatchError::terminal("not_the_agent"));
+    }
     if matches!(
         request.operation.as_str(),
         pull_requests::review::REVIEW
@@ -4688,6 +4741,12 @@ pub(crate) async fn dispatch_authorized(
         | storage_api::RECLAIM_OPERATION
         | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
+        }
+        inbox_wake_policy::GET | inbox_wake_policy::PUT => {
+            boxed_operation(|| {
+                inbox_wake_policy::invoke(state, &request.operation, &request.body, peer)
+            })
+            .await
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
@@ -5482,6 +5541,24 @@ fn backend_request_response(
     response
 }
 
+/// What `person_request` has confirmed.
+async fn serve_the_person(
+    state: &ServiceState,
+    request: &BackendRequest,
+) -> Result<Value, BackendDispatchError> {
+    match request.operation.as_str() {
+        pull_requests::review::PERSON_ANSWER => {
+            pull_requests::review::dispatch(state, request, None).await
+        }
+        storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+            storage_api::remove_conversations(state, &request.body).await
+        }
+        _ => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
+    }
+}
+
 /// Answers one client. This is the only place where an accepted client becomes
 /// a stream, so nobody else's request is ever acted on.
 async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) -> io::Result<()> {
@@ -5602,9 +5679,29 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let result = validate_request(&request, &state);
         let response = match result {
             Ok(authority) => {
-                let dispatched = match state
-                    .admit_request(&request_operation, state.slots_for(&request_operation))
-                {
+                let kept = dure_backend_client::kept_for_the_person(&request_operation);
+                let caller = person_request::Caller {
+                    opened: opened.as_ref(),
+                    peer: peer.as_ref(),
+                };
+                // Before it takes a slot: the app answers first.
+                let confirmed = match kept {
+                    Some(capability) => {
+                        person_request::confirm(
+                            &state,
+                            &mut reader,
+                            &caller,
+                            &request,
+                            capability,
+                            alone,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                };
+                let dispatched = match confirmed.and_then(|()| {
+                    state.admit_request(&request_operation, state.slots_for(&request_operation))
+                }) {
                     Err(refused) => Err(refused),
                     Ok(permit) => {
                         let policy = request_execution::policy_for(
@@ -5617,78 +5714,25 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
-                        let desktop_capability = match request.operation.as_str() {
-                            storage_api::CONVERSATIONS_REMOVE_OPERATION => {
-                                Some("storage.conversations.remove.v1")
-                            }
-                            pull_requests::review::PERSON_ANSWER => {
-                                Some(pull_requests::review::PERSON_ANSWER)
-                            }
-                            _ => None,
-                        };
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
-                                || desktop_capability.is_some()
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        // Only operations reserved for the person inspect the desktop binary.
-                        let desktop_check = desktop_capability.map(|capability| {
-                            (
-                                capability,
-                                agent_process::check_local_desktop_peer(
-                                    &dispatch_state,
-                                    reader.get_ref(),
-                                    opened.as_ref(),
-                                    peer.as_ref(),
-                                ),
-                            )
+                        // Once more, right before it acts.
+                        let still = kept.map(|capability| {
+                            person_request::still_the_app(&state, &reader, &caller, capability)
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
-                                if let Some((capability, verified)) = desktop_check {
-                                    let already_verified =
-                                        verified.map_err(BackendDispatchError::terminal)?;
-                                    let required = &request.expected.required_capabilities;
-                                    if !dispatch_state.is_mutation_authority()
-                                        || !required.iter().any(|c| c == capability)
-                                        // Only a signature proves that Dure's own
-                                        // app speaks for the person (#4940).
-                                        || (capability == pull_requests::review::PERSON_ANSWER
-                                            && !already_verified)
-                                        || required
-                                            .iter()
-                                            .any(|c| c == "backend.transport.ssh_gateway")
-                                        || agent_process::verify_desktop_caller(
-                                            &dispatch_state,
-                                            already_verified,
-                                            peer.as_ref(),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
-                                        return Err(BackendDispatchError::terminal(
-                                            "backend_operation_unavailable",
-                                        ));
-                                    }
-                                    if capability == pull_requests::review::PERSON_ANSWER {
-                                        return boxed_operation(|| {
-                                            pull_requests::review::dispatch(
-                                                &dispatch_state,
-                                                &request,
-                                                None,
-                                            )
-                                        })
-                                        .await;
-                                    }
+                                if let Some(still) = still {
+                                    still?;
                                     return boxed_operation(|| {
-                                        storage_api::remove_conversations(
-                                            &dispatch_state,
-                                            &request.body,
-                                        )
+                                        serve_the_person(&dispatch_state, &request)
                                     })
                                     .await;
                                 }

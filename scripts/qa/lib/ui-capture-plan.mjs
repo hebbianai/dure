@@ -99,6 +99,13 @@ const projectReaders = {
   about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
+const projectAccounts = {
+  page: "scripts/qa/project-accounts.fixture.html",
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
+  about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -312,6 +319,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
   "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
   "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
+  "work-digest": {
+    ...agentKeptMessages,
+    viewport: { width: 760, height: 300 },
+    scenes: ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"],
+    about: "Work inbox digest count and deadline above the composer, wide and narrow in English and Korean",
+  },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },
@@ -397,6 +410,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "project-readers-narrow": {
     ...projectReaders,
     viewport: { width: 380, height: 1000 },
+  },
+  "project-accounts": {
+    ...projectAccounts,
+    viewport: { width: 760, height: 860 },
+  },
+  "project-accounts-narrow": {
+    ...projectAccounts,
+    viewport: { width: 380, height: 980 },
   },
   "settings-storage": {
     ...settingsStorage,
@@ -535,6 +556,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 920, height: 560 },
     scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
     about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
+  },
+  "work-unfinished": {
+    page: "scripts/qa/work-unfinished.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko"],
+    about: "Work list and conversation bar for agents that ended, stopped, or rested without finishing: empty, few, stopped, many, narrow column, and Korean",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

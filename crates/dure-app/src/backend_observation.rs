@@ -23,6 +23,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.changes.subscribe"
             | "agent_runtime.inspect"
             | "agent_runtime.follow_checks.get"
+            | "agent_runtime.inbox_wake_policy.get"
             | "agent_runtime.keep_awake.get"
             | "agent_runtime.projection.inspect"
             | "agent_runtime.resting.list"
@@ -69,6 +70,7 @@ mod tests {
             "agent_runtime.changes.subscribe",
             "agent_runtime.inspect",
             "agent_runtime.follow_checks.get",
+            "agent_runtime.inbox_wake_policy.get",
             "agent_runtime.keep_awake.get",
             "agent_runtime.projection.inspect",
             "agent_runtime.resting.list",
@@ -104,6 +106,7 @@ mod tests {
             "agent_runtime.follow_checks.set",
             "agent_runtime.transition",
             "provider_credential_profile.register",
+            "agent_runtime.inbox_wake_policy.put",
             "agent_spawn.child_result_policy.put",
             "agent_spawn.queue.enqueue",
             "agent_spawn.queue.limit.set",

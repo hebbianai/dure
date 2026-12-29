@@ -94,6 +94,7 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
 import { agentRuntimePaneActionOwnerKey, runAgentRuntimePaneAction } from "@/lib/agents/agentRuntimePaneAction";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 
 export function NativeAgentPanel({
   agent,
@@ -116,7 +117,11 @@ export function NativeAgentPanel({
   switchCredential: (
     agentId: string,
     targetCredentialId: string | null,
-    options?: { shareConversations?: true; keepCurrentLogin?: true },
+    options?: {
+      shareConversations?: true;
+      projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
+      keepCurrentLogin?: true;
+    },
   ) => Promise<AgentCredentialTransitionResult>;
   switchToStructuredChat: (
     agentId: string,
@@ -474,7 +479,11 @@ export function NativeAgentPanel({
    * legacy PTY/SSH migration 경로는 2026-08-16 은퇴했다. */
   const switchAccount = async (
     accountId: string | null,
-    options?: { shareConversations?: true; keepCurrentLogin?: true },
+    options?: {
+      shareConversations?: true;
+      projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
+      keepCurrentLogin?: true;
+    },
   ) => {
     const result = await switchCredential(agent.id, accountId, options);
     setActiveConvId(result.conversationId);

@@ -192,6 +192,27 @@ included. Changing the app's identifier or team means changing the rule in
 person's permission belongs to the helper's identifier and team, so an update
 keeps it.
 
+### Session starter
+
+macOS ties local network permission to the build UUID of the responsible
+program, so rebuilding the session starter on every release would prompt people
+again after every update (#4060). Instead, the pre-signed starter archive
+(`session-starter.tar`) and its receipt (`session-starter.json`) are committed
+under `src-tauri/resources/session-starter/` and copied unchanged into
+`Contents/Resources/resources/session-starter` by
+[`src-tauri/tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json). No
+release builds or re-signs it.
+
+When the starter itself must change, a maintainer reads its code on `main`,
+dispatches [`.github/workflows/session-starter.yml`](../../.github/workflows/session-starter.yml)
+for that exact `main` commit (which builds, Developer ID signs with the hardened
+runtime and no entitlements, notarizes, and staples it via
+`scripts/sign-session-starter.mjs`), and commits the resulting archive and
+receipt in a pull request. `validate-release-assets.mjs` refuses a release when
+the bundled archive or receipt is missing, differs from the committed bytes,
+fails Developer ID / hardened-runtime / notarization checks, claims any
+entitlement, or has a build UUID that differs from `session-starter.json`.
+
 ## Reconcile versions after each release
 
 A release never changes `main`. The version job commits the seven version

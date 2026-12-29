@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use dure_session_runtime::workflow_launch::started_hosts::Carried;
 use serde_json::{Value, json};
 
 pub(crate) mod handover;
@@ -398,10 +399,7 @@ pub(crate) async fn ask_to_stop(
     root: &Path,
     generation: &str,
     proven: Option<&handover::Proven>,
-) -> (
-    Option<String>,
-    Vec<crate::workflow_launch::started_hosts::Carried>,
-) {
+) -> (Option<String>, Vec<Carried>) {
     let kept = kept_descriptor(root, generation);
     let (schema_version, socket_path) = match kept.as_ref() {
         Some(kept) => (kept.schema_version, kept.socket_path.clone()),

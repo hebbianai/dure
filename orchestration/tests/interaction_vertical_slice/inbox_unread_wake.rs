@@ -179,3 +179,53 @@ async fn a_held_wake_of_a_message_already_read_never_waits_for_a_later_wake() {
     );
     assert_eq!(claim.backlog.unwrap().unread_wake_at_ms, None);
 }
+
+#[tokio::test]
+async fn intentional_wake_holds_are_neither_stalls_nor_unsent_prompts_and_end_on_read() {
+    let inbox = Inbox::new();
+    for (id, reason) in [
+        ("first", "batched_until_digest"),
+        ("second", "quiet_until_next_wake"),
+    ] {
+        let delivery = inbox.send(id, lead(), id, 1000).await;
+        for transition in [
+            DeliveryWakeTransition::Request,
+            DeliveryWakeTransition::Claim,
+            DeliveryWakeTransition::QueuedUntilNextTurn {
+                reason_code: reference(reason, WakeReasonCode::new),
+            },
+        ] {
+            let outcome = inbox.wake(&delivery, transition, 1100).await;
+            assert!(outcome.applied);
+            if let Some(backlog) = outcome.backlog {
+                assert_eq!(
+                    backlog
+                        .held
+                        .iter()
+                        .map(|sender| sender.messages)
+                        .sum::<usize>(),
+                    1
+                );
+            }
+        }
+        assert_eq!(
+            inbox.progress(id).await.deliveries[0].guidance,
+            DeliveryProgressGuidance::AwaitInboxRead
+        );
+    }
+    let read = inbox
+        .service
+        .read_events(inbox.worker_read(None))
+        .await
+        .unwrap();
+    assert_eq!(read.events.len(), 2);
+    for id in ["first", "second"] {
+        let delivery = &inbox.progress(id).await.deliveries[0].delivery;
+        assert!(
+            !inbox
+                .wake(delivery, DeliveryWakeTransition::Claim, 1200)
+                .await
+                .applied
+        );
+    }
+}

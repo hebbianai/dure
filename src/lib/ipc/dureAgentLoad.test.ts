@@ -239,3 +239,19 @@ it("reads the messages behind a handover from any backend and drops what it can'
 	])
 		expect(await read(nothing)).toEqual(load);
 });
+
+it("reads the backend digest without a compaction and ignores an empty count", async () => {
+	const envelope = agentRuntimeBackendEnvelope();
+	const dueAtMs = 1800000000000;
+	for (const count of [2, 0]) {
+		const digest = { count, dueAtMs };
+		const invoke = vi.fn().mockResolvedValue({
+			...envelope,
+			result: { schemaVersion: 1, load: {
+				heldUpSeconds: 0, todayHeldUpSeconds: 0, todayCompactionCount: 0, untilMs: 0, digest,
+			} },
+		});
+		const load = await readAgentLoad(envelope.routeAuthority.profileId, "lead", undefined, invoke);
+		expect(load?.digest).toEqual(count ? digest : undefined);
+	}
+});

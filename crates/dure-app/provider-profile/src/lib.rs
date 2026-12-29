@@ -76,9 +76,11 @@ pub use cloud_use::{
 };
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use project_accounts::{
+    MANUAL_MOVE_PERMIT_TTL_MS, ManualMovePermitTargetV1, ProjectAccountsManualMovePermitV1,
     ProjectAccountsStorageErrorV1, ProjectAccountsUnreadableFileV1, clear_project_accounts,
     has_any_project_accounts, list_project_accounts, project_accounts_dir, project_accounts_path,
-    read_project_accounts, write_project_accounts,
+    read_project_accounts, verify_manual_move_permit, write_manual_move_permit,
+    write_project_accounts,
 };
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
@@ -439,6 +441,21 @@ mod own_settings_tests;
 mod refresh_tests;
 mod unrefreshed;
 pub use dure_provider_transcript as transcript;
+
+/// The provider's own state directory for a resolved launch: the selected
+/// account's profile, or the provider default under `HOME`. Antigravity keeps
+/// its CLI state under `.gemini` in both cases.
+pub fn provider_state_directory(
+    provider_id: &dure_app::ProviderIdV1,
+    resolved: Option<&Path>,
+) -> Option<PathBuf> {
+    let home = || std::env::var_os(transcript::person_home::VARIABLE).map(PathBuf::from);
+    let account = resolved.map(Path::to_path_buf);
+    if provider_id.as_str() == "antigravity" {
+        return account.or_else(home).map(|root| root.join(".gemini"));
+    }
+    account.or_else(|| home().map(|root| root.join(format!(".{}", provider_id.as_str()))))
+}
 
 pub mod background_work;
 

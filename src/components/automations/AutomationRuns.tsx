@@ -24,6 +24,7 @@ export function AutomationRuns({
 	authority,
 	scheduleId,
 	providerId,
+	projectId,
 	initialSelection,
 	agentGoneStep,
 	note,
@@ -32,6 +33,7 @@ export function AutomationRuns({
 	authority: DureBackendRouteAuthorityV1;
 	scheduleId: string;
 	providerId?: string;
+	projectId?: string;
 	initialSelection?: string;
 	/** What the person does next, while the schedule is off because its
 	 * agent was ended or removed: said under the run that turned it off. */
@@ -148,6 +150,7 @@ export function AutomationRuns({
 										reason={report.occurrence.blockedReason}
 										profileId={authority.profileId}
 										providerId={report.occurrence.runtime?.session?.providerId ?? providerId}
+										projectId={projectId}
 									/>
 								)}
 							<p className="text-xs text-muted-foreground">
