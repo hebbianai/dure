@@ -1841,15 +1841,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (!opts.idempotencyKey && !opts.handOff) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
-  const {
-    agentRunExitCode,
-    collectAgentRun,
-    runDestination,
-    formatAgentRun, worksInCallerCheckout,
-    interactionFallbackNotice,
-    resolveAgentRunInterface,
-    resolveAgentRunAccount,
-  } = await import("./lib/agent-run.mjs");
+  const { agentRunExitCode, collectAgentRun, runDestination, formatAgentRun, worksInCallerCheckout,
+    interactionFallbackNotice, resolveAgentRunInterface, resolveAgentRunAccount } = await import("./lib/agent-run.mjs");
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error", caller);
   if (!runParent) return;
   const projectPath = opts.projectSpecified
