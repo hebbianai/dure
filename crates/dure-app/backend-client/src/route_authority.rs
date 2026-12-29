@@ -124,10 +124,9 @@ fn endpoint_identity(endpoint: &ProfileEndpoint) -> Value {
             "kind": "unix_socket",
             "pathIdentity": path_identity(path),
         }),
-        ProfileEndpoint::WindowsNamedPipe { name } => json!({
-            "kind": "windows_named_pipe",
-            "name": name,
-        }),
+        // A backend that starts again has another name and is the same one: its
+        // generation, which the route holds, says so.
+        ProfileEndpoint::WindowsNamedPipe { .. } => json!({ "kind": "windows_named_pipe" }),
         ProfileEndpoint::Tcp { host, port } => json!({
             "kind": "tcp",
             "host": host,

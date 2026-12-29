@@ -1200,6 +1200,41 @@ async fn probe<'a>(
     Ok(probed)
 }
 
+/// Read exact generations without running any pass readers or reconciling
+/// the store. None means proven gone. A missing answer proves neither state.
+pub(crate) async fn read_terminal_hosts(
+    state: &ServiceState,
+    authorities: &[&AgentCheckpointBindingAuthorityV1],
+) -> HashMap<AgentIdV1, Option<HostReading>> {
+    let mut readings = HashMap::new();
+    for batch in authorities.chunks(BATCH as usize) {
+        let Ok(results) = query_batch(state, selectors(batch.iter().copied())).await else {
+            continue;
+        };
+        for &authority in batch {
+            let agent_id = authority.binding.agent_id.clone();
+            if let Some(receipt) = results.iter().find(|r| r.observes(authority)) {
+                if let Some((runtime, reported)) = receipt.runtime()
+                    && runtime.is_well_formed(&authority.terminal_epoch)
+                {
+                    readings.insert(
+                        agent_id.clone(),
+                        Some(HostReading {
+                            agent_id,
+                            authority: authority.clone(),
+                            runtime,
+                            reported,
+                        }),
+                    );
+                }
+            } else if results.iter().any(|r| r.gone(authority)) {
+                readings.insert(agent_id, None);
+            }
+        }
+    }
+    readings
+}
+
 async fn query_batch(
     state: &ServiceState,
     selectors: Vec<serde_json::Value>,

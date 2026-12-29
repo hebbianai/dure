@@ -27,7 +27,7 @@ export function settledAnswer(
 ): TeamAnswerValue | "words" | undefined {
 	if (ask.state !== "answered") return undefined;
 	if (ask.settledBy === undefined) {
-		// The phone gets only the question's state. An explicit reply still names it.
+		// The phone gets no settling sequence. An explicit reply still names the question.
 		if (ask.response?.kind !== "secretElsewhere") return undefined;
 		return messages?.find(({ answers, deletedAtMs }) =>
 			deletedAtMs === undefined && answers?.seq === seq && answers.value?.kind === "secret",
@@ -36,6 +36,27 @@ export function settledAnswer(
 	const settling = messages?.find((message) => message.seq === ask.settledBy);
 	if (!settling || settling.deletedAtMs !== undefined) return undefined;
 	return (settling.answers?.seq === seq && settling.answers.value) || "words";
+}
+
+const SECRET_GIVEN_ENDING = ": given, once";
+const SECRET_DECLINED_ENDING = ": not given";
+
+/** Localize a secret reply from its structured answer and known ending.
+ * `answers.value.given` decides what is said; if the reply was edited or
+ * deleted, or doesn't end with the matching ending, keep its words as they are. */
+export function messageDisplayBody(
+	message: Pick<TeamMessage, "body" | "answers" | "deletedAtMs" | "editedAtMs">,
+	t: (key: string) => string,
+): string {
+	const { answers, body } = message;
+	if (message.deletedAtMs !== undefined || message.editedAtMs !== undefined) return body;
+	if (answers?.value?.kind !== "secret") return body;
+	const { given } = answers.value;
+	const ending = given ? SECRET_GIVEN_ENDING : SECRET_DECLINED_ENDING;
+	if (!body.endsWith(ending)) return body;
+	const label = body.slice(0, -ending.length);
+	if (!label.trim()) return body;
+	return `${label}: ${t(given ? "team.secret.given" : "team.secret.declined")}`;
 }
 
 /** `value` cut to the bytes one field's answer may be, never inside a

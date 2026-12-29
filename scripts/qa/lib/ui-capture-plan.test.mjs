@@ -99,6 +99,13 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures given and declined secret replies in English and Korean", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-secret"]);
+    for (const scene of ["held", "declined", "held-ko", "declined-ko"]) {
+      expect(views).toContainEqual({ scene, theme: "dark" });
+    }
+  });
+
   it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
     for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
       const fixture = UI_CAPTURE_FIXTURES[name];

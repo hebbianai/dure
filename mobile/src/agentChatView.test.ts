@@ -2410,6 +2410,21 @@ describe("the chat of a chat-owned agent", () => {
       .toEqual([t("work.cloud.signIn", { name: "Codex Cloud", provider: "Codex" }), "Out of credits"]);
   });
 
+  it.each([
+    ["en", "Turn canceled"],
+    ["ko", "응답 취소됨"],
+  ] as const)("shows a canceled turn in %s", async (language, expected) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    try {
+      const page = timeline({ items: [{ kind: "status", sequence: 3, state: "turn_canceled" }] });
+      const { container } = open({ fetch: async () => answer(page) });
+      await flush();
+      expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(expected);
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
   it("says a failure in the phone's language", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     try {
