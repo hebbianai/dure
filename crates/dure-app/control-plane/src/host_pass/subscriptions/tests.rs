@@ -139,6 +139,8 @@ async fn losing_mutation_authority_drops_slots_until_the_backend_takes_it_again(
     assert!(!pass.subscriptions.slots[0].signal.state().closed);
 }
 
+// The Host it publishes has a socket file as its address, as only Unix does.
+#[cfg(unix)]
 #[test]
 fn only_an_exact_advertised_host_is_asked_and_a_refusal_nudges_the_pass() {
     use crate::managed_create_recovery_test_support::publish_completed_successor_with_capabilities;

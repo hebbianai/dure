@@ -64,6 +64,7 @@ mod agent_spawn;
 mod agent_spawn_lookup;
 mod agent_stake;
 mod agent_start_names;
+mod agent_start_queue;
 mod agent_timeline;
 mod agent_turn_stop;
 mod agent_unfinished;

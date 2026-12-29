@@ -143,14 +143,14 @@ mod tests {
 
     #[test]
     fn an_account_process_runs_on_the_account_s_folder() {
-        let environment =
-            account_environment(&antigravity(), Path::new("/a b/antigravity-work")).unwrap();
+        let folder = crate::fixture_programs::absolute("/a b/antigravity-work");
+        let environment = account_environment(&antigravity(), Path::new(&folder)).unwrap();
         assert_eq!(
             environment
                 .values()
                 .get("DURE_ANTIGRAVITY_CONFIG_DIR")
                 .map(String::as_str),
-            Some("/a b/antigravity-work")
+            Some(folder.as_str())
         );
         assert!(environment.removals().contains("GEMINI_API_KEY"));
         let mut command = tokio::process::Command::new("agy");
@@ -158,7 +158,11 @@ mod tests {
         command.arg("models");
         assert_eq!(
             arguments_of(&command),
-            ["--gemini_dir", "/a b/antigravity-work/.gemini", "models"]
+            [
+                "--gemini_dir",
+                Path::new(&folder).join(".gemini").to_str().unwrap(),
+                "models"
+            ]
         );
         assert_eq!(
             variable(&command, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(),

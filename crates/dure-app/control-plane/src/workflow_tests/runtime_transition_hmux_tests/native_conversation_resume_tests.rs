@@ -625,7 +625,7 @@ async fn someone_who_means_another_agent_gets_one_beside_a_lost_lead() {
 }
 
 /// Ends one process this fixture's own Host recorded.
-fn kill(process: &hmux_client::ProcessDescriptor) {
+pub(super) fn kill(process: &hmux_client::ProcessDescriptor) {
     assert!(!is_gone(process));
     assert!(sends_kill(process));
 }

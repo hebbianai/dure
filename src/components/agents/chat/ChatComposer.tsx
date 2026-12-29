@@ -32,6 +32,7 @@ import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSen
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
+import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
@@ -181,6 +182,11 @@ export function ChatComposer({
 		onOpenModelPicker: modelCommandAvailable ? modelPicker.open : undefined,
 		onNewConversation,
 	});
+	const composerAttachments = useMemo(
+		() => [...workFiles, ...attachments],
+		[workFiles, attachments],
+	);
+	const pictureOf = useDraftAttachmentPictures(composerAttachments);
 	const beginInputLatencySample = useChatInputLatency(draft);
 	const queuedWithoutTurn = useHeldFor(
 		!session.activeTurn && session.queuedMessages.length > 0,
@@ -454,7 +460,8 @@ export function ChatComposer({
 						</div>
 					)}
 					<ChatComposerAttachments
-						attachments={[...workFiles, ...attachments]}
+						attachments={composerAttachments}
+						pictureOf={pictureOf}
 						// A send keeps its files in the draft until they are saved
 						// where the Agent runs; then the message takes them.
 						status={

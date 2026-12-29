@@ -36,6 +36,9 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.turn_model.list"
             | "agent_runtime.final_response.read"
             | "agent_spawn.child_result_policy.get"
+            | "agent_spawn.queue.get"
+            | "agent_spawn.queue.limit.get"
+            | "agent_spawn.queue.list"
             | "agent_unfinished.changes.subscribe"
             | "agent_unfinished.list"
             | "work_claim.list"
@@ -79,6 +82,9 @@ mod tests {
             "agent_runtime.turn_model.list",
             "agent_runtime.final_response.read",
             "agent_spawn.child_result_policy.get",
+            "agent_spawn.queue.get",
+            "agent_spawn.queue.limit.get",
+            "agent_spawn.queue.list",
             "agent_unfinished.changes.subscribe",
             "agent_unfinished.list",
             "work_claim.list",
@@ -99,6 +105,11 @@ mod tests {
             "agent_runtime.transition",
             "provider_credential_profile.register",
             "agent_spawn.child_result_policy.put",
+            "agent_spawn.queue.enqueue",
+            "agent_spawn.queue.limit.set",
+            "agent_spawn.queue.remove",
+            "agent_spawn.queue.reorder",
+            "agent_spawn.queue.start_now",
             "agent_unfinished.dismiss",
             "work_claim.put",
             "work_claim.release",

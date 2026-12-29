@@ -2312,7 +2312,7 @@ mod tests {
         ClaudeConversationAttachmentV1,
     ) {
         let identity = route.bridge.identity();
-        let executable = std::env::current_exe().unwrap();
+        let executable = crate::fixture_programs::never_started(root);
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
             &executable,
             &executable,

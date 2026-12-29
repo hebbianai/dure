@@ -7,13 +7,10 @@ use sha2::{Digest, Sha256};
 use crate::{DictationError, Engine, Stop};
 
 /// Supported local Whisper models from one pinned revision of whisper.cpp.
-/// `LargeV3TurboQ5` stays the default so existing setups keep working without
-/// opening Settings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhisperModel {
     BaseQ5,
     SmallQ5,
-    #[default]
     LargeV3TurboQ5,
     LargeV3Q5,
 }
@@ -46,7 +43,39 @@ const WHISPER_LARGE_V3_Q5: ModelDescriptor = ModelDescriptor {
     bytes: 1_081_140_203,
 };
 
+impl Default for WhisperModel {
+    fn default() -> Self {
+        Self::default_for(
+            Self::ON_GRAPHICS_CHIP,
+            std::thread::available_parallelism().map_or(4, usize::from),
+        )
+    }
+}
+
 impl WhisperModel {
+    // The Whisper build enables Metal only on macOS.
+    pub(crate) const ON_GRAPHICS_CHIP: bool = cfg!(target_os = "macos");
+
+    /// The first download to offer on a computer with no models yet.
+    pub const fn default_for(on_graphics_chip: bool, cpu_cores: usize) -> Self {
+        if on_graphics_chip {
+            Self::LargeV3TurboQ5
+        } else if cpu_cores >= 8 {
+            Self::SmallQ5
+        } else {
+            Self::BaseQ5
+        }
+    }
+
+    pub const fn next_faster(self) -> Option<Self> {
+        match self {
+            Self::LargeV3Q5 => Some(Self::LargeV3TurboQ5),
+            Self::LargeV3TurboQ5 => Some(Self::SmallQ5),
+            Self::SmallQ5 => Some(Self::BaseQ5),
+            Self::BaseQ5 => None,
+        }
+    }
+
     /// Every supported local Whisper model, ordered from smallest to largest.
     pub const ALL: &'static [Self] = &[
         Self::BaseQ5,
@@ -78,8 +107,8 @@ impl WhisperModel {
         }
     }
 
-    pub const fn is_default(self) -> bool {
-        matches!(self, Self::LargeV3TurboQ5)
+    pub fn is_default(self) -> bool {
+        self == Self::default()
     }
 }
 
@@ -487,6 +516,27 @@ mod tests {
         assert!(store.installed(&Fake));
         assert_eq!(store.read(&Fake).unwrap(), BODY);
         assert_eq!(files_in(&root.path().join("fake")), vec!["test.bin"]);
+    }
+
+    #[test]
+    fn first_use_fits_the_computers_graphics_and_available_cores() {
+        use WhisperModel::*;
+        assert_eq!(WhisperModel::default_for(true, 4), LargeV3TurboQ5);
+        assert_eq!(WhisperModel::default_for(true, 16), LargeV3TurboQ5);
+        assert_eq!(WhisperModel::default_for(false, 16), SmallQ5);
+        assert_eq!(WhisperModel::default_for(false, 8), SmallQ5);
+        assert_eq!(WhisperModel::default_for(false, 7), BaseQ5);
+        assert_eq!(WhisperModel::default_for(false, 4), BaseQ5);
+        assert_eq!(WhisperModel::default_for(false, 1), BaseQ5);
+    }
+
+    #[test]
+    fn a_faster_model_is_one_step_smaller_and_stops_at_base() {
+        use WhisperModel::*;
+        assert_eq!(LargeV3Q5.next_faster(), Some(LargeV3TurboQ5));
+        assert_eq!(LargeV3TurboQ5.next_faster(), Some(SmallQ5));
+        assert_eq!(SmallQ5.next_faster(), Some(BaseQ5));
+        assert_eq!(BaseQ5.next_faster(), None);
     }
 
     #[test]

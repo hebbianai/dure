@@ -25,21 +25,28 @@ const LIFECYCLE_EXTENSIONS = Object.freeze([
   })));
 
 /** Where each lies, relative to the person's home, or to the folder of the
- * account an agy session runs with: the extensions above, then those Gemini's
- * and Qwen's launches add (managed-gemini-extension.mjs and
- * managed-qwen-extension.mjs), which the doctor doesn't report. */
+ * account an agy session runs with. The doctor doesn't report Gemini's
+ * legacy copy or registered extensions, or Qwen's extension. */
 export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
   ...LIFECYCLE_EXTENSIONS.map(({ location }) => location.join("/")),
   ".gemini/extensions/dure-lifecycle-v1",
+  ".gemini/extensions/dure-lifecycle-v2",
   ".qwen/extensions/dure-lifecycle-v1",
 ]);
 
-/** Launch-local plugins live in Dure's control directory, either beside the
- * app's hooks or inside the backend's own set. They never enter a provider's
- * configuration or an account's provider home. */
+/** Only the Windows uninstaller removes Qwen Code's Windows extension. */
+export const WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
+  ...LIFECYCLE_EXTENSION_LOCATIONS,
+  ".qwen/extensions/dure-lifecycle-windows-v1",
+]);
+
+/** Launch-local plugins and Gemini's installable source live beside the
+ * app's hooks or inside the backend's own set. */
 export const CONTROL_EXTENSION_LOCATIONS = Object.freeze([
   "cursor-plugins",
   "managed-backend-hooks/cursor-plugins",
+  "gemini-extensions",
+  "managed-backend-hooks/gemini-extensions",
 ]);
 
 /** Whether `location` is `kind`; one Dure cannot read counts as absent, so a

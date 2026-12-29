@@ -388,8 +388,14 @@ fn native_tui_failure_is_not_reported_as_a_successful_exit() {
 }
 
 fn options(arguments: &[&str]) -> Options {
+    // An absolute path names its drive on Windows.
+    let [runtime, codex] = if cfg!(windows) {
+        ["C:/fixture/runtime", "C:/fixture/codex"]
+    } else {
+        ["/fixture/runtime", "/fixture/codex"]
+    };
     Options::parse(
-        ["--runtime", "/fixture/runtime", "--", "/fixture/codex"]
+        ["--runtime", runtime, "--", codex]
             .into_iter()
             .chain(arguments.iter().copied())
             .map(OsString::from),

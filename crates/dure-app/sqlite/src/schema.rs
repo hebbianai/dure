@@ -2131,6 +2131,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
     crate::agent_hand_offs::CREATE,
+    crate::agent_start_queue::CREATE_QUEUE,
+    crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
+    crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4481,16 +4484,32 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             121 => {
-                // Durable dismissals ("It's fine as it is") of unfinished-agent
-                // episodes (#4859).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     121,
                     122,
-                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    &[
+                        crate::agent_start_queue::CREATE_QUEUE,
+                        crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
+                        crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
+                    ],
                     "migrate_v121_to_v122",
+                )
+                .await?;
+            }
+            122 => {
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    122,
+                    123,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    "migrate_v122_to_v123",
                 )
                 .await?;
             }

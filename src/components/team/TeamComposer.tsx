@@ -1,5 +1,6 @@
 import { AtSign, FileText, Paperclip, Reply, X } from "lucide-react";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
+import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { useWorkFileMentions } from "@/components/work/useWorkFileMentions";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
@@ -228,6 +229,7 @@ export function MessageComposer({
 		onReadyToSubmit: () => void submit(),
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
 	});
+	const pictureOf = useDraftAttachmentPictures(files);
 	// The person goes on in the field, as after a drop on it.
 	useAreaFileDrops(
 		controls.write && place !== "closed"
@@ -435,7 +437,11 @@ export function MessageComposer({
 							</IconButton>
 						</div>
 					)}
-					<ChatComposerAttachments attachments={files} onRemove={attachments.remove} />
+					<ChatComposerAttachments
+						attachments={files}
+						onRemove={attachments.remove}
+						pictureOf={pictureOf}
+					/>
 				</>
 			}
 			input={{
