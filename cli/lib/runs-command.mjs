@@ -45,7 +45,7 @@ import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openH
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
-import { permissionNotice, permissionRefusal } from "./permission-override.mjs";
+import { approvalRefusal, permissionNotice, permissionRefusal } from "./permission-override.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
@@ -305,7 +305,8 @@ export async function collectRunsCommand({
     }
     if (action === "resume") {
       const { permissionOverride } = opts;
-      const problem = permissionRefusal(selected.providerId, permissionOverride, action);
+      const problem = permissionRefusal(selected.providerId, permissionOverride, action) ??
+        approvalRefusal(backend.profile, selected.providerId, permissionOverride);
       if (problem) return failure(problem, owner());
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
         { changesPermission: permissionOverride !== undefined });

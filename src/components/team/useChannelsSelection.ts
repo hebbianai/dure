@@ -3,7 +3,7 @@ import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey, TeamPlaceNotice } from "@/lib/team/teamModel";
 
 /** What the Channels view shows now, shared by its sidebar column and its
- * main area: the organization (the person's own first), its conversations,
+ * main area: the team workspace, its conversations,
  * and the one selected (the last one shown there, else its first channel). */
 export function useChannelsSelection() {
 	const { snapshot } = useTeamChannels();

@@ -664,6 +664,7 @@ export function StructuredAgentPanel({
 						goOnWith: providerMove
 							? {
 									provider: providerMove.provider,
+									...(providerMove.named && { account: providerMove.targetName }),
 									moving: providerMove.moving === true,
 									accountId: providerMove.targetCredentialId,
 									accountName:

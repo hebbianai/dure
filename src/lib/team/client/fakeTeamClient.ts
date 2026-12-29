@@ -368,11 +368,6 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				}
 				return { reply: "done" };
 			}
-			// Only a personal workspace's host brings this backend's agents in
-			// (#2651): a team host has no such feature.
-			case "register_agent":
-			case "seat_agent":
-				return refused("feature_missing");
 		}
 	};
 

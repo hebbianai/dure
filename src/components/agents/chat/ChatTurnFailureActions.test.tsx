@@ -753,6 +753,16 @@ describe("a failed turn's actions", () => {
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
 		);
 
+		// Another login than the refused one is named before the press.
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", account: "Spare", moving: false, run },
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		expect(button(t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Spare" }))).toBeTruthy();
+
 		// Where the offer no longer holds, the reason stays on the line.
 		view.rerender(
 			surface({

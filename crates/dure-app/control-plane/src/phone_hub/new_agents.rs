@@ -153,6 +153,30 @@ impl AgentSpawnBackend for NewAgents {
     }
 }
 
+fn offer_permissions(
+    result: &mut Value,
+    provider: &ProviderIdV1,
+    saved: ProviderLaunchPermissionOverrideV1,
+) {
+    let permissions = dure_provider_adapter::native_provider_launch_overrides(provider);
+    let mode = if permissions.contains(&saved) {
+        saved
+    } else {
+        ProviderLaunchPermissionOverrideV1::RequireApprovals
+    };
+    if permissions.contains(&mode) {
+        result["defaults"]["permissionOverride"] = json!(mode);
+    }
+    result["permissions"] = json!(permissions);
+    result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
+        provider
+    ));
+    // Present only while the questions stay in the provider's own terminal.
+    if dure_provider_adapter::terminal_approval_option(provider.as_str()).is_some() {
+        result["commandApprovalInTerminal"] = json!(true);
+    }
+}
+
 async fn offer(
     state: &ServiceState,
     body: Value,
@@ -206,22 +230,10 @@ async fn offer(
             .provider_launch_defaults()
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-        let permissions = dure_provider_adapter::native_provider_launch_overrides(&provider);
         let saved = ProviderLaunchPermissionOverrideV1::from_concrete(
             &defaults.resolve_permission_mode(&provider, None),
         );
-        let mode = if permissions.contains(&saved) {
-            saved
-        } else {
-            ProviderLaunchPermissionOverrideV1::RequireApprovals
-        };
-        if permissions.contains(&mode) {
-            result["defaults"]["permissionOverride"] = json!(mode);
-        }
-        result["permissions"] = json!(permissions);
-        result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
-            &provider
-        ));
+        offer_permissions(&mut result, &provider, saved);
         let registered = state
             .store
             .provider_credential_profiles(&provider)
@@ -559,6 +571,34 @@ mod tests {
     use hmux_client::ProviderStateEnvironment;
     use std::path::Path;
     use std::pin::Pin;
+
+    #[test]
+    fn approval_switch_capability_is_published() {
+        assert!(
+            crate::control_plane_capabilities()
+                .contains(&"agent_spawn.command_approval.v1".to_owned())
+        );
+    }
+
+    #[test]
+    fn approval_offer_preserves_saved_choices_and_says_where_questions_appear() {
+        use ProviderLaunchPermissionOverrideV1::*;
+        for (id, saved, in_terminal) in [
+            ("oh-my-pi", RequireApprovals, json!(true)),
+            ("oh-my-pi", BypassApprovals, json!(true)),
+            ("cline", RequireApprovals, Value::Null),
+        ] {
+            let mut offer = json!({});
+            offer_permissions(&mut offer, &ProviderIdV1::new(id).unwrap(), saved);
+            assert_eq!(offer["defaults"]["permissionOverride"], json!(saved));
+            assert_eq!(offer["commandApproval"], "asks");
+            assert_eq!(
+                offer["permissions"],
+                json!([RequireApprovals, BypassApprovals])
+            );
+            assert_eq!(offer["commandApprovalInTerminal"], in_terminal, "{id}");
+        }
+    }
 
     struct HangingSignInCheck {
         native: NativeProviderCredentialProfileLaunchPreparer,

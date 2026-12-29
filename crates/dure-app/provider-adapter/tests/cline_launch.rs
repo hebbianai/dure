@@ -107,11 +107,14 @@ fn cline_checks_saved_messages_only_when_resuming() {
     );
     let saved = cline_launch(true, false, Exact("1798498227582_saved"), None);
     assert!(saved.status.success());
-    assert_eq!(saved.stdout, b"--tui\n--id\n1798498227582_saved\n");
+    assert_eq!(
+        saved.stdout,
+        b"--tui\n--auto-approve=false\n--id\n1798498227582_saved\n"
+    );
     let fresh = cline_launch(true, false, Fresh, Some("--id"));
     assert!(fresh.status.success());
     assert!(fresh.stderr.is_empty());
-    assert_eq!(fresh.stdout, b"--tui\n--\n\n--id\n");
+    assert_eq!(fresh.stdout, b"--tui\n--auto-approve=false\n--\n\n--id\n");
 }
 
 #[test]

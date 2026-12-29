@@ -444,6 +444,13 @@ pub(crate) fn inject_provider_settings(
             "provider_account_launcher_required: a {provider_id} account starts only as the provider's own command through Dure's launcher"
         ));
     }
+    #[cfg(unix)]
+    {
+        let prefix = dure_provider_adapter::managed_environment::unix_approval_prefix(provider_id);
+        if !prefix.is_empty() {
+            return Ok(format!("{} {command}", shell_words::join(prefix)));
+        }
+    }
     if provider_id != "claude" && provider_id != "codex" {
         return Ok(command.to_string());
     }

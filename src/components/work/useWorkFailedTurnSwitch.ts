@@ -258,6 +258,7 @@ export function useWorkFailedTurnSwitch(
 			...(goOnWith && {
 				goOnWith: {
 					provider: goOnWith.provider,
+					...(goOnWith.named && { account: goOnWith.targetName }),
 					moving: goOnWith.moving === true,
 					run: () =>
 						void press.request().catch((error: unknown) => {

@@ -81,6 +81,7 @@ fn install<'a>(
 pub(crate) async fn register(
     state: &ServiceState,
     mut desktop: BufReader<LocalStream>,
+    opened: Option<&peer::Program>,
     request: BackendRequest,
 ) -> Option<()> {
     if !request
@@ -93,7 +94,9 @@ pub(crate) async fn register(
     {
         return None;
     }
-    let signed = peer::desktop(desktop.get_ref())?;
+    // The app opened this connection itself.
+    let signed = peer::desktop(desktop.get_ref())
+        .filter(|signed| opened.is_some_and(|opened| opened.runs_as(signed)))?;
     let snapshot: Snapshot = serde_json::from_value(request.body).ok()?;
     if snapshot.grants.iter().any(|g| g.service == Service::Issues)
         && !request

@@ -1,3 +1,5 @@
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { commandApprovalHint, permissionModeLabel, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { AlertTriangle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
@@ -95,10 +97,9 @@ export function AgentPermissionModeDialog({
 		: undefined;
 	const unsupportedTarget =
 		targetMode === "skip_permissions" && !bypassSupported;
-	const withoutAsking =
-		preview && (targetMode === "default" || unsupportedTarget)
-			? commandApprovalHint(agent.provider)
-			: undefined;
+	const { supported } = useLaunchPermissions(agentBackendProfileId(agent));
+	const approvalHint = preview && (targetMode === "default" || unsupportedTarget)
+		? commandApprovalHint(agent.provider, supported) : undefined;
 
 	const submit = async () => {
 		if (!inspection || !preview || unsupportedTarget || busy) return;
@@ -165,8 +166,8 @@ export function AgentPermissionModeDialog({
 							</>
 						)}
 					</InsetPanel>
-					{withoutAsking && (
-						<p className="text-sm text-muted-foreground">{withoutAsking}</p>
+					{approvalHint && (
+						<p className="text-sm text-muted-foreground">{approvalHint}</p>
 					)}
 					<Alert icon={false} tone="warn" className="flex gap-2">
 						<AlertTriangle className="mt-0.5 size-3.5 shrink-0" />

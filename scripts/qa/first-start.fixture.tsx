@@ -57,7 +57,6 @@ bridge.invoke = async (command, args = {}) => {
   const body = args.body as Record<string, any>;
   if (args.operation === "status") return { schemaVersion: 1, personal: { on: true, organizationId: "org-qa", person: "prn-person", features: ["kept_notices.v1", "conversations.recent.v1", "conversations.ask.v1"] } };
   if (args.operation === "watch") return body.cursor ? new Promise(() => {}) : { schemaVersion: 1, answer: { answer: "watched", with: { gap: true, events: [], cursor: "qa-1" } } };
-  if (args.operation === "agents") return { schemaVersion: 1, agents: ids.map(id => ({ agentId: id, principal: `prn-${id}` })) };
   if (args.operation === "command") {
    if (body.command.do === "post") throw new Error("Capture never sends a message");
    return { schemaVersion: 1, reply: { reply: "done" } };
