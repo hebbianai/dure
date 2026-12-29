@@ -278,6 +278,7 @@ const ALLOWED_QUEUED_START_FIELDS: &[&str] = &[
     "parentClaim",
     "startedByAgent",
     "sendDelivery",
+    "notifyBatchMs",
     "includePresentationProject",
 ];
 

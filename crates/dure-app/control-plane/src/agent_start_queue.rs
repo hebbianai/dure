@@ -319,6 +319,12 @@ impl QueuedStartHost for QueueHost<'_> {
                 .any(|id| id == &core.provider_id),
         })
         .map_err(|m| bad(m.map(str::to_owned)))?;
+        if let Some(batch) = incoming.start.get("notifyBatchMs")
+            && (!batch.as_i64().is_some_and(crate::inbox_wake_policy::valid)
+                || incoming.start["interactionPreference"] != "native_cli")
+        {
+            return Err(bad(None));
+        }
         agent_start::validate_prompt(&core.note, &core.attachments)?;
         if let Some(c) = &ex.parent_claim {
             c.validate()?;

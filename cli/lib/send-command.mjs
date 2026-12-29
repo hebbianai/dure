@@ -9,7 +9,8 @@ import {
   commandRunsInEveryTerminal, inboxCommandRefusal, promptProvider, providerCommandName, terminalCommandRefusal, terminalCommandTextRefusal,
 } from "./provider-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
-import { deferredWake } from "./deferred-wake.mjs";
+import { QUIET_NEEDS_INBOX, requestWakePolicy, supportsBatch } from "./inbox-wake-policy.mjs";
+import { deferredWake, intentionalWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable, unknownSendFlag } from "./send-failure.mjs";
 import { followingSuccessor } from "./send-successor.mjs";
@@ -34,7 +35,7 @@ import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const MESSAGE_OPTIONS = {
   "--file": 1, "--stdin": 0, "--workspace": 1, "--no-enter": 0, "--draft-wait": 1,
-  "--ignore-draft": 0, "--track": 0, "--from": 1, "--replaces": 1, "--backend": 1,
+  "--ignore-draft": 0, "--track": 0, "--urgent": 0, "--quiet": 0, "--from": 1, "--replaces": 1, "--backend": 1,
   "--json": 0, "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
 };
 export const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1, "--wait-for-room": 1 };
@@ -158,7 +159,7 @@ const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id
  * `opts.trackable` says so. */
 export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message"
-    ? deferredWake(input.receipt.deliveries, { limitResetsAtMs: input.limitResetsAtMs })
+    ? deferredWake(input.receipt.deliveries, { limitResetsAtMs: input.limitResetsAtMs, name: agent.name ?? receiptName(agent), batchMs: input.batchMs })
     : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
@@ -170,7 +171,8 @@ export function formatDelivery(agent, input, opts) {
     })}\n`;
   }
   if (input?.receipt?.kind === "durable_message") {
-    return `Message accepted.\n${diagnostic ? `${diagnostic.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
+    const separator = intentionalWake(diagnostic?.wakeReasonCode) ? " " : "\n";
+    return `Message accepted.${separator}${diagnostic ? `${diagnostic.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
@@ -230,7 +232,7 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
       { cause: error.cause }) };
   }
   if (delivery !== "inbox") return { inbox: false };
-  const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
+  const reason = `${name} takes dure send only through its durable inbox` + (chat ? ", as chosen when its Run started" : "");
   if (chat) return { refusal: inboxOnly(`${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.`) };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (command) {
@@ -374,8 +376,15 @@ async function sendCommand(args, {
   const guard = await fromInput(() => extractDraftGuard(unsourced));
   const remaining = guard.remaining;
   const terminator = remaining.indexOf("--");
-  const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
-  const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
+  const flags = remaining.slice(0, terminator < 0 ? remaining.length : terminator);
+  if (flags.includes("--urgent") && flags.includes("--quiet")) {
+    throw invalidSendArguments("--urgent and --quiet are mutually exclusive.");
+  }
+  const urgency = flags.includes("--urgent") ? "urgent" : flags.includes("--quiet") ? "quiet" : undefined;
+  const track = flags.includes("--track") || urgency !== undefined;
+  const opts = parseOptions(remaining.filter((arg, index) =>
+    index >= flags.length || !["--track", "--urgent", "--quiet"].includes(arg)));
+  if (urgency) opts.wakeUrgency = urgency;
   if (asksForUsage(opts, source, 1, remaining)) return printSendHelp();
   // Removing --from or --draft-wait can put a message word next to a key with no value.
   checkedIdempotencyKey(parseOptions(args).idempotencyKey, (message) => { throw misusedOption(message); });
@@ -439,6 +448,8 @@ async function sendCommand(args, {
     }) });
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
+  opts.recipientName = typeof agent === "string" ? agent : agent.name ?? receiptName(agent);
+  if (urgency && agent.chat) throw invalidSendArguments(`--${urgency} needs a durable inbox and this agent uses Chat.`);
   if (terminalOnly.includes("--deadline-ms") && typeof agent !== "string") {
     throw misusedOption("--deadline-ms applies only to exact Session lookup. To send it as text, put it after --.");
   }
@@ -528,7 +539,19 @@ async function sendCommand(args, {
   const resting = async (asleep, asleepOn) => {
     if (!wakes) return null;
     requireInputSize(inbox ? message : `${header} ${message}`);
-    const input = await sendToRestingAgent(asleep, { title: header, text: message, followPrompt: track && !replaceKey,
+    if (inbox && urgency !== "urgent" && supportsBatch(asleepOn)) {
+      const { wakePolicy } = await requestWakePolicy({ backend: asleepOn, requestBackend, agentId: asleep.id });
+      if (urgency === "quiet" || wakePolicy?.batchMs) {
+        if (!wakePolicy?.restingSession) throw sendTargetUnavailable(urgency === "quiet"
+          ? QUIET_NEEDS_INBOX
+          : "The agent’s resting inbox is unavailable. Nothing was sent.");
+        const { sessionId, workspaceId } = wakePolicy.restingSession;
+        return sendTracked(sessionId, message, { ...opts, workspace: workspaceId, restingAgentId: asleep.id,
+          restingSession: wakePolicy.restingSession }, asleepOn);
+      }
+    }
+    if (urgency && !supportsBatch(asleepOn)) throw sendTargetUnavailable("Update the backend to choose how a message wakes this agent.");
+    const input = await sendToRestingAgent(asleep, { title: header, text: message, followPrompt: track && !replaceKey && !urgency,
       ...(inbox ? { track: ({ sessionId, workspaceId }) =>
         sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend: asleepOn, requestBackend });
     if (input && inbox) process.stderr.write(`${agentDisplayName(asleep)} was resting; Dure woke it for this message.\n`);
@@ -629,7 +652,7 @@ function elsewhere(backend) {
 
 /** Flags a message to a computer has no use for: it is always durable, its
  * sender is the agent this runs in, and no terminal is involved. */
-const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
+const NOT_FOR_CLIENT = ["--track", "--urgent", "--quiet", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key", "--deadline-ms"];
 
 /** `dure send --to-client --status ENTRY_ID [--json]`: reads, and sends nothing. */

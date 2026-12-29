@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import {
-  CHILD_RESULT_POLICY_CAPABILITY, FINAL_RESPONSE_CAPABILITY, formatFinalResponse, runNotifyPolicy,
+  CHILD_RESULT_POLICY_CAPABILITY, FINAL_RESPONSE_CAPABILITY, formatFinalResponse, runNotifyPolicy, runNotifications,
 } from "../cli/lib/run-child-results.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
@@ -22,7 +23,10 @@ function spawnBackend({ policyFailure } = {}) {
       return { result: { schemaVersion: 1, operationId: envelope.body.operationId, agentId: preview.plan.agentId,
         notify: envelope.body.notify, updatedAtMs: 5 } };
     }
-    if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
+    if (envelope.operation === "agent_spawn.preview") {
+      const { notifyBatchMs, ...body } = envelope.body;
+      preview = canonicalNativeReceipt(body);
+    }
     const completed = succeededNativeReceipt();
     completed.plan = preview.plan;
     return {
@@ -133,6 +137,9 @@ function runsFixture(capabilities) {
     truncated: false };
   const requestBackend = vi.fn(async (_profile, envelope) => {
     switch (envelope.operation) {
+      case "agent_runtime.inbox_wake_policy.get":
+      case "agent_runtime.inbox_wake_policy.put":
+        return { result: { schemaVersion: 1, agentId: entry.agentId, batchMs: envelope.body.batchMs ?? null } };
       case "agent_spawn.list":
         return { result: { schemaVersion: 1, runs: [entry], nextCursor: null } };
       case "agent_spawn.child_result_policy.put":
@@ -148,7 +155,7 @@ function runsFixture(capabilities) {
     }
   });
   const backend = capable(capabilities);
-  const run = (args) => collectRunsCommand({ opts: parseRunsOptions(args), resolveBackend: async () => backend,
+  const run = (args, environment = {}) => collectRunsCommand({ environment, opts: parseRunsOptions(args), resolveBackend: async () => backend,
     requestBackend });
   return { entry, requestBackend, run, setAnswer: (value) => { answer = { ...answer, ...value }; } };
 }
@@ -216,5 +223,69 @@ describe("dure runs response", () => {
   it("marks an answer the backend cut", () => {
     expect(formatFinalResponse({ agentId: "agent-1", interface: "chat", response: "Start", truncated: true }))
       .toBe("Start\n\n(The response is longer; this is its first 192 KiB.)");
+  });
+});
+
+describe("recipient wake policy", () => {
+  const capability = "agent_runtime.inbox_wake_policy.v1";
+  it("records the batch window with a parentless preview before apply", async () => {
+    const requestBackend = spawnBackend();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, notifyBatchMs: 600000,
+      backend: capable([capability]), requestBackend });
+    expect(report.receipt.state).toBe("succeeded");
+    const calls = requestBackend.mock.calls.map(([, envelope]) => envelope);
+    expect(calls.map((call) => call.operation)).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+    expect(calls[0].requiredCapabilities).toContain(capability);
+    expect(calls[0].body.notifyBatchMs).toBe(600000);
+  });
+
+  it.each([["30s", 30000], ["10m", 600000], ["2h", 7200000], ["off", null]])("sets %s on a parentless lead", async (value, batchMs) => {
+    const test = runsFixture([capability]);
+    const changed = await test.run(["notify", test.entry.name, "--batch", value]);
+    expect(changed).toMatchObject({ ok: true, wakePolicy: { agentId: test.entry.agentId, batchMs } });
+    expect(test.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "agent_runtime.inbox_wake_policy.put", body: { batchMs }, requiredCapabilities: [capability],
+    });
+    expect(formatRunsCommand(await test.run(["notify", test.entry.name]))).toContain("batch off");
+  });
+
+  it.each(["29s", "121m", "01h", "0s", "1.5h"])("refuses %s", (value) => {
+    expect(() => parseRunsOptions(["notify", "lead", "--batch", value])).toThrow(/30s.*2h/);
+  });
+});
+
+describe("inbox wake policy admission", () => {
+  const capability = "agent_runtime.inbox_wake_policy.v1";
+  it("pins the timer to the starter with --lead and --no-parent", () => {
+    const opts = parseOpts(["--lead", "--no-parent", "--notify-batch", "30s", "read logs"], { run: true });
+    expect(opts.lead && opts.noParent).toBe(true);
+    expect(runNotifications(opts, undefined)).toEqual({ notify: undefined, notifyBatchMs: 30000 });
+    expect(() => runNotifications({ notifyBatch: "off" })).toThrow("--notify-batch");
+  });
+
+  it("reports the independent child mode on a child and sends the caller Session on changes", async () => {
+    const f = runsFixture([capability, CHILD_RESULT_POLICY_CAPABILITY]);
+    f.entry.parent = { sessionId: "parent-session", workspaceId: "desk" };
+    expect(formatRunsCommand(await f.run(["notify", f.entry.name]))).toBe(`${f.entry.name}: notify all, batch off`);
+    await f.run(["notify", f.entry.name, "--batch", "30s"], { HMUX_SESSION_ID: "self", HMUX_WORKSPACE_ID: "desk" });
+    expect(f.requestBackend.mock.calls.at(-1)[1].body.caller).toEqual({ session: { sessionId: "self", workspaceId: "desk" } });
+  });
+
+  it.each([{ DURE_AGENT_ID: "worker" }, { HMUX_SESSION_ID: "no-workspace" }])("never writes a policy as a different or unresolved caller", async (environment) => {
+    const f = runsFixture([capability]);
+    expect(await f.run(["notify", f.entry.name, "--batch", "2h"], environment)).toMatchObject({ ok: false, error: { code: "not_the_agent" } });
+    expect(f.requestBackend.mock.calls.map(([, r]) => r.operation)).toEqual(["agent_spawn.list"]);
+  });
+
+  it("translates a terminal-only refusal into one sentence", async () => {
+    const f = runsFixture([capability]);
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, envelope) => {
+      if (envelope.operation.endsWith("wake_policy.put")) throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "agent_runtime_wake_without_inbox", disposition: "terminal" } });
+      return request(profile, envelope);
+    });
+    const result = await f.run(["notify", f.entry.name, "--batch", "2h"]);
+    expect(result.error.message).toBe("--batch needs a durable inbox because Dure can only type into this terminal.");
   });
 });

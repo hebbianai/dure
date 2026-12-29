@@ -2,6 +2,8 @@ import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
+import { parseBatch, batchDuration, requestWakePolicy, supportsBatch } from "./inbox-wake-policy.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { switchAdmissionRequest } from "./backend-admission.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
@@ -55,7 +57,7 @@ import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 export const RUNS_HELP = formatGroupHelp(RUNS_COMMANDS);
 
 export const RUNS_OPTIONS = Object.freeze({
-  reader: { type: "string" }, backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
+  batch: { type: "string" }, reader: { type: "string" }, backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
   project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
   conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
   agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
@@ -71,6 +73,10 @@ export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: RUNS_OPTIONS });
   const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, SWITCH_VALUES)), { code: "runs_request_invalid" });
   if (invalidReviewOptions(positionals[0], values) || values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) throw unreadable();
+  if (values.batch !== undefined) {
+    if (positionals[0] !== "notify" || positionals.length !== 2) throw unreadable();
+    values.batchMs = parseBatch(values.batch);
+  }
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
     const operationId = values["expected-operation-id"];
@@ -247,6 +253,15 @@ export async function collectRunsCommand({
         message: noRuntimeReason({ run: resolved.run, backendId: backend.profile.id }) }, owner());
     }
     if (action === "notify") {
+      if (opts.batchMs !== undefined || (opts.rest[2] === undefined && supportsBatch(backend))) {
+        const { wakePolicy, error } = await requestWakePolicy({ backend, requestBackend, agentId: selected.agentId,
+          batchMs: opts.batchMs, environment });
+        if (error) return failure(error, owner());
+        const report = { ...base, ok: true, ...owner(), wakePolicy };
+        if (opts.batchMs !== undefined || !resolved.run || !(selected.parent || selected.parentAgent || selected.parentClient)) return report;
+        const child = await requestChildResultPolicy({ backend, requestBackend, operationId: selected.operationId });
+        return child.error ? failure(child.error, owner()) : { ...report, policy: child.policy };
+      }
       // Only a Run started by another agent reports to anyone.
       if (!resolved.run) return failure({ code: "run_record_required", message: `${selector} has no Run record. ` +
         "Only a Run started with dure run reports to the agent that started it." }, owner());
@@ -376,6 +391,15 @@ export async function collectRunsCommand({
       descriptor: app });
     return { ...base, ok: true, ...owner(), presentation };
   } catch (error) {
+    if (opts.batchMs !== undefined) {
+      const code = backendRefusalCode(error);
+      if (code === "agent_runtime_wake_without_inbox") {
+        return failure({ code, message: "--batch needs a durable inbox because Dure can only type into this terminal." });
+      }
+      if (code === "not_the_agent") {
+        return failure({ code, message: "Only the recipient or the person can change its digest setting." });
+      }
+    }
     // The CLI's refusal from loadRegistry or resolveTarget ends the command.
     if (error instanceof CommandExit) throw error;
     return failure(isBackendRequestError(error) || !error?.code
@@ -566,7 +590,10 @@ function runsReportText(report, nowMs) {
     if (report.permissionNotice) lines.push(report.permissionNotice);
     return lines.join("\n");
   }
-  if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
+  if (report.action === "notify") {
+    const mode = report.policy ? formatChildResultPolicy(report.policy, reference.name) : "";
+    return report.wakePolicy ? `${mode ? mode + ", " : reference.name + ": "}batch ${batchDuration(report.wakePolicy.batchMs)}` : mode;
+  }
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "follow-pr" || report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "handover" && report.state === "uncertain")
