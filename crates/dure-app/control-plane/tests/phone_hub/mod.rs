@@ -7,6 +7,18 @@ mod alerts {
     mod tests;
 }
 
+pub(crate) use home::HostLock;
+
+#[allow(
+    dead_code,
+    reason = "the hub service also opens and retires identities"
+)]
+pub(crate) mod home {
+    include!("../../src/phone_hub/home.rs");
+
+    mod tests;
+}
+
 #[path = "../../src/phone_hub/kept_boxes.rs"]
 #[allow(dead_code, reason = "only the file format is needed here")]
 mod kept_boxes;

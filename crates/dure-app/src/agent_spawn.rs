@@ -596,9 +596,29 @@ impl AgentSpawnPlanV1 {
     }
 
     pub fn with_launch(
-        self,
+        mut self,
         launch: AgentSpawnLaunchPlanV1,
     ) -> Result<Self, AgentSpawnContractErrorV1> {
+        self.launch = launch;
+        self.rebuild()
+    }
+
+    /// An obsolete saved bypass can fall back to provider rules. Keep the
+    /// defaults receipt and bind the actual mode into the plan before admission.
+    pub fn without_inherited_bypass(mut self) -> Result<Self, AgentSpawnContractErrorV1> {
+        if self.request.permission_mode == ProviderPermissionModeV1::SkipPermissions
+            && self
+                .provider_launch_defaults
+                .as_ref()
+                .is_some_and(|defaults| defaults.permission_override.is_none())
+        {
+            self.request.permission_mode = ProviderPermissionModeV1::Default;
+            return self.rebuild();
+        }
+        Ok(self)
+    }
+
+    fn rebuild(self) -> Result<Self, AgentSpawnContractErrorV1> {
         create_agent_spawn_plan_v1(AgentSpawnPlanDraftV1 {
             schema_version: self.schema_version,
             operation_id: self.operation_id,
@@ -606,7 +626,7 @@ impl AgentSpawnPlanV1 {
             request: self.request,
             agent_id: self.agent_id,
             workspace_id: self.workspace_id,
-            launch,
+            launch: self.launch,
             provider_launch_defaults: self.provider_launch_defaults,
         })
     }

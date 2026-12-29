@@ -1,6 +1,3 @@
-//! The organizations this backend hosts, each open in its store, and the one
-//! way a request reaches one.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -22,11 +19,12 @@ use super::attested::SignedCommand;
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
-use super::trouble::record_team_failed;
 use super::watch::{Closer, Wake};
 use crate::ControlPlaneError;
-use crate::backend_log::event::{FileStep, OwnFile, TeamStep};
-use crate::backend_log::record_file_failed;
+use crate::backend_log::event::{
+    FileStep, OwnFile, Reason, SystemCode, SystemRefusal, TeamStep, team_store_failed,
+};
+use crate::backend_log::{record, record_file_failed};
 use crate::phone_hub::HostLock;
 
 /// The organizations kept in a home, open while this backend holds the
@@ -197,6 +195,48 @@ impl fmt::Display for TeamHostError {
 
 impl std::error::Error for TeamHostError {}
 
+/// Records that a team's store failed at `step`.
+pub(super) fn record_team_failed(step: TeamStep, error: &impl SystemRefusal) {
+    record(team_store_failed(step, error.reason(), error.system_code()));
+}
+
+impl SystemRefusal for StoreError {
+    fn system_code(&self) -> Option<SystemCode> {
+        match self {
+            Self::Io(error) => error.system_code(),
+            _ => None,
+        }
+    }
+
+    fn reason(&self) -> Option<Reason> {
+        Reason::of(self.code())
+    }
+}
+
+impl SystemRefusal for TeamHostError {
+    fn system_code(&self) -> Option<SystemCode> {
+        match self {
+            Self::Unopened(error) | Self::Store(error) => error.system_code(),
+            Self::Storage(error) => error.system_code(),
+            _ => None,
+        }
+    }
+
+    fn reason(&self) -> Option<Reason> {
+        match self {
+            Self::Unknown => Reason::of("unknown"),
+            Self::Unavailable(_) => Reason::of("unavailable"),
+            Self::Unfounded => Reason::of("unfounded"),
+            Self::NotThe(_) => Reason::of("other_command"),
+            Self::Closed => Reason::of("not_hosted"),
+            Self::NoRoute => Reason::of("no_route"),
+            Self::TooMany => Reason::of("too_many"),
+            Self::Unopened(error) | Self::Store(error) => error.reason(),
+            Self::Storage(_) => Reason::of("storage"),
+        }
+    }
+}
+
 impl TeamHost {
     /// Hosts the organizations kept in `home` for as long as `lock` is held,
     /// once it has a route.
@@ -226,21 +266,6 @@ impl TeamHost {
         }
     }
 
-    /// The same host, offering its teams only `features`.
-    #[cfg(test)]
-    pub(crate) fn offering(mut self, features: &'static [&'static str]) -> Self {
-        self.features = features;
-        self
-    }
-
-    /// The same host, taking test keys or not whatever this process was
-    /// started with.
-    #[cfg(test)]
-    pub(crate) fn with_test_keys(mut self, test_keys: bool) -> Self {
-        self.test_keys = test_keys;
-        self
-    }
-
     /// What wakes the watchers of `organization`.
     pub(crate) fn wake(&self, organization: &OrgId) -> Arc<Wake> {
         let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -257,23 +282,6 @@ impl TeamHost {
     /// when the team link stops.
     pub(crate) fn set_closer(&self, closer: Option<Closer>) {
         *self.closer.lock().unwrap_or_else(PoisonError::into_inner) = closer;
-    }
-
-    /// What seals this hosting's watch cursors.
-    #[cfg(test)]
-    pub(crate) fn cursors(&self) -> &CursorKey {
-        &self.cursors
-    }
-
-    /// The newest entry of `organization`'s membership log, as a member's
-    /// app holds it when it signs.
-    #[cfg(test)]
-    pub(crate) async fn head(
-        &self,
-        organization: &OrgId,
-    ) -> Result<dure_team::identity::LogHead, TeamHostError> {
-        let store = self.store(organization).await?;
-        look(&store, |facts| facts.head()).await
     }
 
     /// What each store of `organization` is given: the keys members sign
@@ -806,21 +814,6 @@ impl TeamHost {
         if let Err(error) = self.home.audit(&row) {
             record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
         }
-    }
-
-    /// Carries out one command in `organization` as `who`, unsigned: how
-    /// the tests reach the host's command path without a device's key.
-    #[cfg(test)]
-    pub(crate) async fn run(
-        &self,
-        organization: &OrgId,
-        who: Proven,
-        command: Command,
-    ) -> Result<Result<Reply, Refusal>, TeamHostError> {
-        self.serve(organization, who, move |host, ids, caller| {
-            dure_team::host::serve_command(host, ids, caller, &command)
-        })
-        .await
     }
 
     /// How the core greets `who` now: `Ok` while it may go on, or why not

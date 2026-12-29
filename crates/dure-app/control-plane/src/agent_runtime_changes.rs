@@ -30,6 +30,7 @@ pub(crate) fn topic() -> AgentChangeTopic {
 /// conversation. Call it after the commit; the commit is the authority.
 pub(crate) async fn announce(state: &ServiceState, agent_id: &AgentIdV1) {
     state.compactions.runtime_changed(agent_id);
+    state.agent_unfinished.runtime_changed(agent_id);
     state.agent_runtime_changes.announce(agent_id);
     state.pull_requests.observations().failures.resume(agent_id);
     let _ = state
