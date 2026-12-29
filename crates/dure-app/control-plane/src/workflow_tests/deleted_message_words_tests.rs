@@ -390,8 +390,11 @@ async fn terminal_inbox(deleted: bool) -> Seen {
 }
 
 /// Every table and column of every database under `root` that holds the
-/// word now, as "database: table.column".
+/// word now, as "database: table.column". Each database is read from a copy
+/// of its file and of what it has written ahead: the backend keeps some of
+/// its databases to itself, and the copy takes no lock of theirs.
 async fn places(root: &Path) -> BTreeSet<String> {
+    let copies = TempDir::new().unwrap();
     let mut found = BTreeSet::new();
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -407,7 +410,18 @@ async fn places(root: &Path) -> BTreeSet<String> {
                 continue;
             }
             let database = path.strip_prefix(root).unwrap().display().to_string();
-            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+            let copy = copies.path().join("copy.sqlite");
+            let beside = |file: &Path, end: &str| {
+                std::path::PathBuf::from(format!("{}{end}", file.display()))
+            };
+            for end in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(beside(&copy, end));
+            }
+            std::fs::copy(&path, &copy).unwrap();
+            if beside(&path, "-wal").exists() {
+                std::fs::copy(beside(&path, "-wal"), beside(&copy, "-wal")).unwrap();
+            }
+            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&copy);
             let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
             let tables: Vec<String> =
                 sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
