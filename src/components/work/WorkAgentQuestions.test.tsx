@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { personIsWriting } from "@/lib/workspace/window/personIsWriting";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -285,6 +286,148 @@ describe("a terminal agent's questions on one card", () => {
 		hostSays(undefined);
 		expect(personIsWriting()).toBe(false);
 		vi.mocked(performance.now).mockRestore();
+	});
+});
+
+describe("questions on an SSH server", () => {
+	const remote = (backendProfileId?: string) =>
+		managedAgentFixture({
+			...helper,
+			provider: "claude",
+			sessionKind: "ssh",
+			runtimeBinding: {
+				...remoteHmuxManagedBinding("s-helper", "workspace-1", "host", "bridge"),
+				backendProfileId,
+			},
+		});
+
+	it("checks and sends through the server's profile even when the local backend is older", async () => {
+		useBackendCompatibilityStore.setState({
+			profiles: [
+				testDureBackendProfile("local", "local", {
+					missingCapabilities: [ANSWER_QUESTIONS_CAPABILITY],
+				}),
+				testDureBackendProfile("server", "ssh"),
+			],
+		});
+		hostSays(all);
+		render(conversation(remote("server")));
+		fireEvent.click(option("SQLite"));
+		fireEvent.click(option("Tests"));
+		write(ownWords()[2], "Dure");
+		await press(send());
+		expect(mocks.answers).toHaveBeenCalledExactlyOnceWith(
+			{ ...target, backendProfileId: "server" },
+			"attention-8",
+			[
+				{ question: database.question, labels: ["SQLite"] },
+				{ question: checks.question, labels: ["Tests"] },
+				{ question: name.question, labels: [], ownWords: "Dure" },
+			],
+		);
+	});
+
+	it("sends an older Host's single choice to the same server", async () => {
+		hostSays({ ...one, takesAnswers: undefined });
+		render(conversation(remote("server")));
+		fireEvent.click(option("SQLite"));
+		await press(send());
+		expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(
+			{ ...target, backendProfileId: "server" },
+			"attention-8",
+			database.question,
+			"SQLite",
+		);
+	});
+
+	it.each([
+		["one choice", one],
+		["several questions", all],
+		["an older Host's choice", { ...one, takesAnswers: undefined }],
+	] as const)("shows %s and opens the terminal without a backend", (_, ask) => {
+		hostSays(ask);
+		render(conversation(remote()));
+		for (const { question } of ask.questions) {
+			expect(screen.getByText(question)).toBeTruthy();
+		}
+		expect(send()).toBeNull();
+		expect(screen.queryByRole("radio")).toBeNull();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(
+			screen.getByText(t("agents.nativeChat.question.inTerminal")),
+		).toBeTruthy();
+		fireEvent.click(openTerminal() as HTMLElement);
+		expect(mocks.open).toHaveBeenCalledExactlyOnceWith("helper", "helper");
+		expect(mocks.pick).not.toHaveBeenCalled();
+		expect(mocks.answers).not.toHaveBeenCalled();
+	});
+
+	it("keeps own words readable when only the terminal can answer, and editable on return", () => {
+		hostSays(one);
+		const { rerender } = render(conversation(remote("server")));
+		write(ownWords()[0], " Redis ");
+		rerender(conversation(remote()));
+		expect(send()).toBeNull();
+		expect(openTerminal()).toBeTruthy();
+		expect(ownWords()[0]?.readOnly).toBe(true);
+		expect(ownWords()[0]?.value).toBe(" Redis ");
+		rerender(conversation(remote("server")));
+		expect(ownWords()[0]?.readOnly).toBe(false);
+		expect(ownWords()[0]?.value).toBe(" Redis ");
+	});
+
+	it("does not offer a second key when the server's receipt is lost", async () => {
+		mocks.pick.mockRejectedValueOnce({
+			code: "agent_runtime_native_answer_unconfirmed",
+		});
+		hostSays({ ...one, takesAnswers: undefined });
+		render(conversation(remote("server")));
+		fireEvent.click(option("SQLite"));
+		await press(send());
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("agents.nativeChat.answer.error.unconfirmed"),
+		);
+		expect(send()).toBeNull();
+		expect(openTerminal()).toBeTruthy();
+		expect(mocks.pick).toHaveBeenCalledOnce();
+	});
+
+	it("reports a lost receipt even when the Host has already moved on", async () => {
+		const sending = pendingSend();
+		hostSays(one);
+		render(conversation(remote("server")));
+		write(ownWords()[0], "Redis");
+		await press(send());
+		hostSays(undefined);
+		await sending.refuse("agent_runtime_native_answer_unconfirmed");
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("agents.nativeChat.answer.error.unconfirmed"),
+		);
+		expect(ownWords()[0]?.value).toBe("Redis");
+		expect(send()).toBeNull();
+		await pass(5_000);
+		expect(card()).toBeNull();
+		expect(mocks.answers).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		"agent_runtime_native_answer_unconfirmed",
+		"backend_request_deadline_exceeded",
+	])("keeps an unconfirmed answer after %s without offering to send again", async (code) => {
+		const sending = pendingSend();
+		hostSays(one);
+		render(conversation(remote("server")));
+		write(ownWords()[0], "Redis");
+		await press(send());
+		await sending.refuse(code);
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("agents.nativeChat.answer.error.unconfirmed"),
+		);
+		expect(ownWords()[0]?.value).toBe("Redis");
+		expect(send()).toBeNull();
+		expect(openTerminal()).toBeTruthy();
+		await pass(5_000);
+		expect(mocks.answers).toHaveBeenCalledOnce();
 	});
 });
 

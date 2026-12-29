@@ -7,8 +7,12 @@
 // Chat once it ran that message, `told` a Chat whose provider Dure only
 // lost, once it ran Dure's notice of the cut, which holds the message,
 // `both` a Chat that ran two messages its provider ended on in one turn,
-// `toldBoth` a Chat that ran Dure's notice of the cut of such a turn, and
+// `toldBoth` a Chat that ran Dure's notice of the cut of such a turn,
+// `withdrawn` a Chat whose notice of such a cut Dure withdrew, as it could
+// not go on without a message its sender deleted (#5068), and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
+// `deleted` is a message its sender deleted while a turn held it (#5097), and
+// `deletedNotice` one of a cut turn whose notice went on without it.
 // `unconfirmed` a message that joined a running turn and whose delivery Dure
 // could not confirm (#4301), `unconfirmedNext` the same once its person sent
 // a newer message, and `unconfirmedAlone` a page that does not hold it.
@@ -249,6 +253,90 @@ const toldBoth = [
 	),
 	...both.slice(-2),
 ];
+// The sender of the second of three messages deleted it while Dure's notice
+// of the cut waited, and the store could not put the notice together again
+// (#5068): the notice left the queue unsent, and under each message that is
+// left the store says that its delivery could not be confirmed.
+const saysUnconfirmed = (sequence: number, message: string) =>
+	row(
+		sequence,
+		{
+			type: "error",
+			code: "agent_conversation_turn_unconfirmed",
+			message: DELIVERY_UNCONFIRMED_WORDS,
+		},
+		message,
+		"qa-turn",
+	);
+// What the backend gives of a message its sender deleted (#5097): the
+// message's own row as that fact, `inPlace`, and the row that tells of the
+// delete, where it happened.
+const saysDeleted = (sequence: number, message: string, inPlace = false) =>
+	row(
+		sequence,
+		{
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "deleted",
+			value: inPlace ? { clientMessageId: message, message: true } : { clientMessageId: message },
+		},
+		message,
+		inPlace ? "qa-turn" : null,
+	);
+const LATER = "And send me the numbers.";
+const three = [
+	...both.slice(0, 2),
+	saysDeleted(6, "qa-also", true),
+	row(7, { type: "message", role: "user", markdown: LATER }, "qa-later", "qa-turn"),
+];
+const withdrawn = [
+	...three,
+	both[4],
+	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
+	row(10, { type: "queued_input", state: "queued" }, "qa-message-queued"),
+	row(11, { type: "queued_input", state: "canceled" }, "qa-message-queued"),
+	saysUnconfirmed(12, "qa-message"),
+	saysUnconfirmed(13, "qa-later"),
+	saysDeleted(14, "qa-also"),
+];
+// The sender of the second message deleted it while the turn that held it
+// ran: the agent answers what is left.
+const deleted = [
+	...three,
+	row(8, {
+		type: "message",
+		role: "assistant",
+		markdown: "They pass on Windows: 212 tests. The numbers are in `test-report.md`.",
+	}, null, "qa-turn"),
+	row(9, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message", "qa-turn"),
+	saysDeleted(10, "qa-also"),
+];
+// The same delete while Dure's notice of the cut waited: the notice went on
+// without that message (#5005), and the turn that ran it holds the other two.
+const deletedNotice = [
+	...three,
+	both[4],
+	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
+	row(10, { type: "queued_input", state: "queued" }, "qa-message-queued"),
+	saysDeleted(11, "qa-also"),
+	row(12, { type: "queued_input", state: "dispatched" }, "qa-message-queued"),
+	row(13, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message-queued"),
+	row(
+		14,
+		{
+			type: "message",
+			role: "user",
+			markdown: `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\n${UNREAD}\n\nThe message sent after it:\n\n${LATER}\n\nIf you had begun on them, check what already happened before you repeat a step that changes something.`,
+		},
+		"qa-message-queued",
+	),
+	row(15, {
+		type: "message",
+		role: "assistant",
+		markdown: "They pass on Windows: 212 tests. The numbers are in `test-report.md`.",
+	}),
+	row(16, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message-queued"),
+];
 // The person pressed Stop in the turn, and the provider, frozen, never acted
 // on it. Dure kept the Stop, which draws nothing: the turn ends as stopped
 // when its runtime is replaced, and the message is not given again.
@@ -314,6 +402,9 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	told,
 	both,
 	toldBoth,
+	withdrawn,
+	deleted,
+	deletedNotice,
 	stopped,
 	unconfirmed,
 	unconfirmedNext,

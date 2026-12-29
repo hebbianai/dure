@@ -84,6 +84,8 @@ export async function collectConversationAgentResume({
     native, shareConversations, signal: wait.signal, ...options });
 
   const planned = await restart(collectManagedRehostPreview);
+  if (planned.supersededBy) return { ...refuse(planned.error), supersededBy: planned.supersededBy,
+    continuation: { status: base.continuation.status } };
   const { observation, continuation } = planned;
   if (!observation) return { ...base, ok: false, state: "unavailable", error: planned.error };
   if (asksForAnother(asked, observation)) {
@@ -186,7 +188,7 @@ export function formatConversationAgentResume(report) {
     report.claimed
       ? `Agent: ${reference.name}. Nothing recorded which conversation it ran: this goes by your word that it was this one.`
       // Hmux refused its restart: another session wrote or holds the conversation now.
-      : recovery?.writer || (recovery?.state === "refused" &&
+      : report.supersededBy || recovery?.writer || (recovery?.state === "refused" &&
           CONVERSATION_WRITER_REASONS.includes(/\((\w+)\)$/.exec(recovery.error?.targetFailure ?? "")?.[1]))
         ? `Agent: ${reference.name}`
         : `Agent: ${reference.name} has this conversation and keeps it`,

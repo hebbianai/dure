@@ -4,6 +4,8 @@
 use super::*;
 use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_deleted_message_tests.rs"]
+mod deleted;
 #[path = "agent_unread_notice_tests.rs"]
 mod notices;
 
@@ -483,7 +485,8 @@ fn words(input: &AgentStartTurnIntentV1) -> (String, String) {
 /// ID in that place once the first is gone, which leaves the ID it had
 /// withdrawn. A message's edit leaves with it. Where none is left the notice
 /// is withdrawn. Asked again, nothing changes. Where input is kept under the
-/// ID the notice would take, the notice stays as it is.
+/// ID the notice would take, the notice cannot go on and is withdrawn
+/// (#5068).
 #[tokio::test]
 async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since() {
     let first = start_turn().input;
@@ -548,11 +551,18 @@ async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since(
     store.enqueue_agent_turn(&kept, None).await.unwrap();
     let message = id("client-message-1");
     let changed = store.withdraw_held_agent_input(&session, &message, 170);
-    assert!(!changed.await.unwrap());
-    assert_eq!(
-        waiting_words(&store).await,
-        [words(&whole), words(&behind), words(&kept)]
+    assert!(changed.await.unwrap());
+    assert_eq!(waiting_words(&store).await, [words(&behind), words(&kept)]);
+    let old = store.inspect_agent_input(&session, &whole.client_message_id);
+    let old = old.await.unwrap();
+    assert!(
+        matches!(&old, Some(dure_app::AgentInputReceiptV1::Queued { receipt })
+            if receipt.state == AgentQueuedTurnStateV1::Canceled),
+        "{old:?}"
     );
+    // What waits under the steered message's second ID says what became of
+    // that message.
+    assert!(not_confirmed(&store).await.is_empty());
 }
 
 /// A notice its provider is being given is past changing, as input a turn
@@ -686,6 +696,423 @@ async fn a_notice_whose_cut_lies_far_back_still_goes_on_without_a_message_delete
         dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]),
     );
     assert_eq!(waiting_words(&store).await, [notice, words(&behind)]);
+}
+
+/// What keeps the store from reading the turn that a waiting notice tells
+/// of, or from putting the notice together again.
+#[derive(Clone, Copy, Debug)]
+enum Unreadable {
+    /// A row of the turn cannot be parsed.
+    Row,
+    /// The notice holds words that are no message of the turn.
+    Words,
+    /// The write that would leave the message out of the notice fails.
+    Write,
+}
+
+const STEERED_ROW: &str = "interaction_session_id = 'interaction-1' \
+     AND client_message_id = 'client-message-steered' AND body_type = 'message'";
+
+/// Leaves the notice of [`notice_of_a_cut_waits`] as `how` names. It
+/// returns the row it made unreadable, which [`readable`] puts back.
+async fn unreadable(store: &SqliteDomainStore, how: Unreadable) -> Option<String> {
+    match how {
+        Unreadable::Row => {
+            let read = format!("SELECT body_json FROM agent_timeline_rows WHERE {STEERED_ROW}");
+            let body: String = sqlx::query_scalar(sqlx::AssertSqlSafe(read))
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+            let write = format!(
+                "UPDATE agent_timeline_rows SET body_json = '{{\"type\":\"message\"}}' \
+                 WHERE {STEERED_ROW}"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(write))
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            Some(body)
+        }
+        Unreadable::Words => {
+            let first = start_turn().input;
+            let words = [first.as_str(), "and run clippy, please", EDITED];
+            sqlx::query(
+                "UPDATE agent_queued_turns SET record_json = json_set(record_json, '$.intent.input', ?1) \
+                 WHERE client_message_id = 'client-message-1-queued'",
+            )
+            .bind(dure_app::cut_notice_with_messages(&words))
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            None
+        }
+        Unreadable::Write => {
+            sqlx::query(
+                "CREATE TRIGGER fail_notice_rewrite BEFORE UPDATE OF record_json ON agent_queued_turns \
+                 WHEN json_extract(NEW.record_json, '$.state') = 'queued' \
+                 BEGIN SELECT RAISE(ABORT, 'fixture: the notice cannot be written'); END",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            None
+        }
+    }
+}
+
+/// Puts back the row that [`unreadable`] returned.
+async fn readable(store: &SqliteDomainStore, row: Option<String>) {
+    let Some(body) = row else { return };
+    let write = format!("UPDATE agent_timeline_rows SET body_json = ?1 WHERE {STEERED_ROW}");
+    sqlx::query(sqlx::AssertSqlSafe(write))
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+
+/// The messages whose record says that nobody knows whether the agent has
+/// them, among those of [`notice_of_a_cut_waits`].
+async fn not_confirmed(store: &SqliteDomainStore) -> Vec<&'static str> {
+    let session = session();
+    let mut unconfirmed = Vec::new();
+    for message in [
+        "client-message-1",
+        "client-message-steered",
+        "client-message-1-edited-1",
+    ] {
+        let message_id = id(message);
+        let effect = store.agent_input_effect(&session, &message_id);
+        let effect = effect.await.unwrap().unwrap();
+        let says = dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref());
+        assert_eq!(
+            says,
+            effect.state == AgentTurnEffectStateV1::Uncertain,
+            "{message}: {effect:?}"
+        );
+        if says {
+            unconfirmed.push(message);
+        }
+    }
+    unconfirmed
+}
+
+/// The messages under which the conversation says that their delivery could
+/// not be confirmed, in the order of those rows.
+async fn said_not_confirmed(store: &SqliteDomainStore) -> Vec<String> {
+    let rows = tail(store).await.rows.into_iter();
+    rows.filter_map(|row| match row.item.body {
+        AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+        {
+            row.item.client_message_id.map(|id| id.to_string())
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+/// Where the turn of a waiting notice cannot be read again, or the notice
+/// cannot be put together again, a message deleted then cannot be taken out
+/// of it (#5068). The notice is withdrawn, so the agent is not given the
+/// deleted words, and each message that is left reads as one of which nobody
+/// knows whether the agent has it: its sender decides whether to send it
+/// again. The first message reads so too, for nobody took it back. Asked
+/// again, nothing changes.
+#[tokio::test]
+async fn a_notice_whose_turn_cannot_be_read_is_withdrawn_once_a_message_of_it_is_deleted() {
+    let session = session();
+    let agent = interaction_binding().agent_id;
+    for how in [Unreadable::Row, Unreadable::Words, Unreadable::Write] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unreadable-notice.sqlite")).await;
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+        let row = unreadable(&store, how).await;
+
+        let message = id("client-message-steered");
+        let changed = store.withdraw_held_agent_input(&session, &message, 170);
+        assert!(changed.await.unwrap(), "{how:?}");
+        let again = store.withdraw_held_agent_input(&session, &message, 180);
+        assert!(!again.await.unwrap(), "{how:?}, asked again");
+        readable(&store, row).await;
+
+        assert_eq!(waiting_words(&store).await, [words(&behind)], "{how:?}");
+        let old = store.inspect_agent_input(&session, &whole.client_message_id);
+        let old = old.await.unwrap();
+        assert!(old.is_none(), "{how:?}: {old:?}");
+        let left = ["client-message-1", "client-message-1-edited-1"];
+        assert_eq!(not_confirmed(&store).await, left, "{how:?}");
+        assert_eq!(said_not_confirmed(&store).await, left, "{how:?}");
+        // Work reads the first message by these: not taken, and not taken
+        // back. The deleted one is taken back.
+        let first = id("client-message-1");
+        let taken = store.agent_input_taken(&agent, &first);
+        assert_eq!(taken.await.unwrap(), Some(false), "{how:?}");
+        let withdrawn = store.agent_input_withdrawn(&agent, &first);
+        assert!(!withdrawn.await.unwrap(), "{how:?}");
+        let withdrawn = store.agent_input_withdrawn(&agent, &message);
+        assert!(withdrawn.await.unwrap(), "{how:?}");
+    }
+}
+
+/// The same where the deleted message is the notice's first, whose edit
+/// leaves with it: the record under its second ID stays withdrawn, which is
+/// true of it, and the message that is left reads as not confirmed.
+#[tokio::test]
+async fn a_notice_that_cannot_be_read_is_withdrawn_with_its_first_message_too() {
+    let session = session();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unreadable-first.sqlite")).await;
+    let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+    let row = unreadable(&store, Unreadable::Row).await;
+
+    let message = id("client-message-1");
+    let changed = store.withdraw_held_agent_input(&session, &message, 170);
+    assert!(changed.await.unwrap());
+    readable(&store, row).await;
+
+    assert_eq!(waiting_words(&store).await, [words(&behind)]);
+    let old = store.inspect_agent_input(&session, &whole.client_message_id);
+    let old = old.await.unwrap();
+    assert!(
+        matches!(&old, Some(dure_app::AgentInputReceiptV1::Queued { receipt })
+            if receipt.state == AgentQueuedTurnStateV1::Canceled),
+        "{old:?}"
+    );
+    assert_eq!(not_confirmed(&store).await, ["client-message-steered"]);
+    assert_eq!(said_not_confirmed(&store).await, ["client-message-steered"]);
+}
+
+/// The same once the notice comes to wait again after a provider was being
+/// given it: its first message was deleted meanwhile, and its turn cannot be
+/// read when the cloud thread gives the start back, or the running turn's
+/// provider refuses the notice as a steer.
+#[tokio::test]
+async fn a_notice_given_back_that_cannot_be_read_is_withdrawn() {
+    let session = session();
+    for busy in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("given-unreadable.sqlite")).await;
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, !busy, false).await;
+        let given = if busy {
+            store
+                .prepare_queued_agent_turn_with_admission(&session, &runtime(2), 190, true, None)
+                .await
+        } else {
+            store
+                .prepare_queued_agent_steer(&session, &runtime(2), 190)
+                .await
+        };
+        given.unwrap().expect("the provider is given the notice");
+        let message = id("client-message-1");
+        let changed = store.withdraw_held_agent_input(&session, &message, 191);
+        assert!(!changed.await.unwrap(), "busy {busy}");
+        let row = unreadable(&store, Unreadable::Row).await;
+
+        let refused = dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(2),
+            client_message_id: whole.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": if busy { "cloud_thread_busy" } else { "turn_not_running" }
+            })),
+            updated_at_ms: 195,
+        };
+        let admission = busy.then(|| dure_app::AgentTurnAdmission {
+            retry: true,
+            rows: Vec::new(),
+        });
+        store
+            .complete_agent_turn_effect_with_admission(&refused, admission)
+            .await
+            .unwrap();
+        readable(&store, row).await;
+
+        assert_eq!(waiting_words(&store).await, [words(&behind)], "busy {busy}");
+        let left = ["client-message-steered"];
+        assert_eq!(not_confirmed(&store).await, left, "busy {busy}");
+        assert_eq!(said_not_confirmed(&store).await, left, "busy {busy}");
+    }
+}
+
+/// The record of a follow-up in the turn of [`notice_of_a_cut_waits`] which
+/// no row shows, in `state`: the steered message's, under another ID.
+async fn a_record_no_row_shows(store: &SqliteDomainStore, state: &str) {
+    sqlx::query(
+        "INSERT INTO agent_turn_effects (interaction_session_id, client_message_id, \
+         runtime_generation, provider_epoch, turn_id, intent_json, state, \
+         provider_receipt_json, timeline_sequence, updated_at_ms) \
+         SELECT interaction_session_id, 'client-message-other', runtime_generation, \
+         provider_epoch, turn_id, \
+         json_set(intent_json, '$.clientMessageId', 'client-message-other'), ?1, NULL, \
+         timeline_sequence, updated_at_ms \
+         FROM agent_turn_effects WHERE client_message_id = 'client-message-steered'",
+    )
+    .bind(state)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+}
+
+/// What the store put together stays: a notice that went on without the
+/// deleted message is not withdrawn. A follow-up its provider refused is no
+/// message of the turn by its record either, so that notice also stays when
+/// it is asked again once the turn's rows cannot be read.
+#[tokio::test]
+async fn a_notice_that_went_on_without_a_deleted_message_is_not_withdrawn() {
+    let session = session();
+    let first = start_turn().input;
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("settled-notice.sqlite")).await;
+    let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+    a_record_no_row_shows(&store, "failed").await;
+
+    let message = id("client-message-steered");
+    let changed = store.withdraw_held_agent_input(&session, &message, 170);
+    assert!(changed.await.unwrap());
+    let notice = (
+        whole.client_message_id.to_string(),
+        dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]),
+    );
+    let waits = [notice, words(&behind)];
+    assert_eq!(waiting_words(&store).await, waits);
+    assert!(not_confirmed(&store).await.is_empty());
+
+    let row = unreadable(&store, Unreadable::Row).await;
+    let again = store.withdraw_held_agent_input(&session, &message, 180);
+    assert!(!again.await.unwrap(), "its rows unreadable");
+    readable(&store, row).await;
+    assert_eq!(waiting_words(&store).await, waits, "its rows unreadable");
+    assert!(not_confirmed(&store).await.is_empty());
+}
+
+/// Records that name a message which the notice never held do not agree
+/// with it once the rows of its turn cannot be read, and it is withdrawn.
+/// That holds for a notice that went on without a deleted message before and
+/// is asked again: it holds fewer messages than those records leave. It also
+/// holds where the message is deleted only then: the notice holds as many
+/// messages as the records leave, and among them the words that the record
+/// of the deleted message has.
+#[tokio::test]
+async fn a_notice_its_records_do_not_agree_with_is_withdrawn_once_its_turn_cannot_be_read() {
+    let session = session();
+    let message = id("client-message-steered");
+    for went_on in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("disagreeing-notice.sqlite")).await;
+        let (_, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+        a_record_no_row_shows(&store, "accepted").await;
+        if went_on {
+            let changed = store.withdraw_held_agent_input(&session, &message, 170);
+            assert!(changed.await.unwrap());
+            assert_eq!(waiting_words(&store).await.len(), 2);
+        }
+
+        let row = unreadable(&store, Unreadable::Row).await;
+        let changed = store.withdraw_held_agent_input(&session, &message, 180);
+        assert!(changed.await.unwrap(), "went on {went_on}");
+        readable(&store, row).await;
+
+        let waits = waiting_words(&store).await;
+        assert_eq!(waits, [words(&behind)], "went on {went_on}");
+        let left = ["client-message-1", "client-message-1-edited-1"];
+        assert_eq!(not_confirmed(&store).await, left, "went on {went_on}");
+    }
+}
+
+/// The person sends one of those messages again (#5068): a new message with
+/// that message's words. It waits alone behind what waited: queueing it
+/// leaves no notice and no copy of a message of that turn in the queue, and
+/// the messages that read as not confirmed stay so. That it reaches the
+/// agent alone is the control plane's test of the same.
+#[tokio::test]
+async fn a_message_sent_again_once_its_notice_was_withdrawn_waits_alone() {
+    let session = session();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("sent-again.sqlite")).await;
+    let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+    let row = unreadable(&store, Unreadable::Row).await;
+    let message = id("client-message-steered");
+    let changed = store.withdraw_held_agent_input(&session, &message, 170);
+    assert!(changed.await.unwrap());
+    readable(&store, row).await;
+
+    let again = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("turn-sent-again").unwrap(),
+        client_message_id: id("client-message-sent-again"),
+        input: EDITED.into(),
+        runtime: runtime(2),
+        requested_at_ms: 200,
+        ..start_turn()
+    };
+    let person = Some(dure_app::AgentInputOriginV1::Person);
+    store.enqueue_agent_turn(&again, person).await.unwrap();
+
+    assert_eq!(waiting_words(&store).await, [words(&behind), words(&again)]);
+    for copy in [
+        whole.client_message_id.as_str(),
+        "client-message-1-edited-1-queued",
+    ] {
+        let copy = id(copy);
+        let kept = store.inspect_agent_input(&session, &copy);
+        let kept = kept.await.unwrap();
+        assert!(kept.is_none(), "{copy}: {kept:?}");
+    }
+    assert_eq!(
+        not_confirmed(&store).await,
+        ["client-message-1", "client-message-1-edited-1"]
+    );
+}
+
+/// The provider on runtime 2 names `message` as its event `sequence`: its
+/// own record holds that message.
+async fn provider_names(store: &SqliteDomainStore, sequence: i64, message: &str) {
+    let mut event = provider_event(
+        sequence,
+        vec![AgentTimelineMutationV1::AcceptInput {
+            client_message_id: id(message),
+            accepted_at_ms: 200 + sequence,
+        }],
+    );
+    event.event.runtime = runtime(2);
+    event.source_fingerprint = format!("names-{sequence}");
+    store.apply_agent_provider_event(&event).await.unwrap();
+}
+
+/// A provider that reads the conversation again may name a message that was
+/// left so: its own record holds the message, which reads as delivered again
+/// and no longer says otherwise. Such a message is not left so a second
+/// time, and its provider goes on naming it: the row that says it was
+/// confirmed is written once.
+#[tokio::test]
+async fn a_message_left_unconfirmed_that_its_provider_names_reads_as_delivered_and_stays_so() {
+    let session = session();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("named-again.sqlite")).await;
+    notice_of_a_cut_waits(&store, None, false, false).await;
+    let row = unreadable(&store, Unreadable::Row).await;
+    let message = id("client-message-steered");
+    let changed = store.withdraw_held_agent_input(&session, &message, 170);
+    assert!(changed.await.unwrap());
+    readable(&store, row).await;
+    let left = ["client-message-1", "client-message-1-edited-1"];
+    assert_eq!(not_confirmed(&store).await, left);
+
+    provider_names(&store, 2, "client-message-1").await;
+    assert_eq!(not_confirmed(&store).await, left[1..]);
+    assert_eq!(said_not_confirmed(&store).await, left[1..]);
+
+    let binding = interaction_binding();
+    let first = id("client-message-1");
+    let mut connection = store.pool.acquire().await.unwrap();
+    let again = crate::agent_timeline::leave_unconfirmed_on(&mut connection, &binding, &first, 210);
+    assert!(!again.await.unwrap());
+    drop(connection);
+    provider_names(&store, 3, "client-message-1").await;
+    assert_eq!(not_confirmed(&store).await, left[1..]);
+    assert_eq!(said_not_confirmed(&store).await, left[1..]);
 }
 
 /// A notice that went on under the next message's second ID holds the

@@ -41,11 +41,13 @@ mod events;
 mod history;
 mod pending;
 mod projection;
+mod turn_failure;
 mod turn_settings;
 
+use turn_failure::codex_error_reason;
 /// Why a Codex turn failed, by the app-server's own error enum, and whether
 /// that passes; the native terminal driver reads both too.
-pub(crate) use projection::{passing_failure_cause, turn_failure_reason};
+pub(crate) use turn_failure::{passing_failure_cause, turn_failure_reason};
 
 use edited_files::*;
 use pending::*;

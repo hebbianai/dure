@@ -1518,32 +1518,25 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
-  if (
-    (action === "list" && opts.rest.length !== 1) ||
-    (["register", "show"].includes(action) &&
-      (opts.rest.length !== 2 || !projectId)) ||
-    (registering &&
-      ((opts.pathSpecified && !opts.path) ||
-        (opts.nameSpecified && !opts.name))) ||
-    (!registering && (opts.pathSpecified || opts.nameSpecified))
-  ) {
-    fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
-  }
   const {
     collectProjectCommand,
     formatProjectCommand,
     projectCommandExitCode,
     projectErrorReport,
+    validProjectArguments,
   } = await import("./lib/project-client.mjs");
+  if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   const backend = await backendProfileQueryContext(opts);
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
     projectId: shown.projectId,
+    reader: opts.rest[2],
+    loadRegistry: loadClientProjection,
     projectPath: registering
       ? backendProjectPathSelector(opts, backend, true)
       : undefined,
@@ -1852,7 +1845,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentRunExitCode,
     collectAgentRun,
     runDestination,
-    formatAgentRun,
+    formatAgentRun, worksInCallerCheckout,
     interactionFallbackNotice,
     resolveAgentRunInterface,
     resolveAgentRunAccount,
@@ -1929,7 +1922,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
+  if (report.place?.path && (opts.json || !worksInCallerCheckout(report))) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there

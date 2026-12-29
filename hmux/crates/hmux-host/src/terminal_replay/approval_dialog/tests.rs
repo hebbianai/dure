@@ -14,6 +14,7 @@ pub(super) fn screen(rows: &[String]) -> Vec<Vec<RowCell>> {
                 }
                 cells.push(RowCell::Text {
                     text: character.into(),
+                    bold: false,
                     faint: false,
                 });
                 if ('가'..='힣').contains(&character) {

@@ -117,6 +117,7 @@ kinds! {
     AgentBackgroundWorkV1 => Read,
     ConversationWatchV1 => Read,
     AgentChatTimelineV1 => Read,
+    AgentChatContextV1 => Read,
     AgentChatSendV1 => Write,
     AgentChatInterruptV1 => Write,
     AgentChatAnswerV1 => Answer,
@@ -277,11 +278,16 @@ impl crate::agent_context::AgentContexts for Sides {
 }
 
 impl AgentChatSink for Sides {
+    fn context(&self, _: &str) -> dure_hub_protocol::agent_chat::AgentChatContext {
+        unreachable!("no example reads")
+    }
+
     fn timeline(
         &self,
         _: &str,
         _: Option<u64>,
         _: Option<u32>,
+        _: bool,
         _: bool,
     ) -> HubAgentChatTimelineResult {
         unreachable!("no example reads")

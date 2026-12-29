@@ -1,3 +1,4 @@
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { describe, expect, it } from "vitest";
 import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
@@ -372,9 +373,9 @@ describe("a failed turn in the chat", () => {
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 9 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { turn: { turn_id: "turn-2" } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: undefined }))).toEqual([]);
-    // Signing in and choosing a model are the computer's to do.
+    // Signing in needs the computer, but the phone can change accounts.
     const signedOut = failedTurn("prompt-a", 1, { reason: "authentication_failed", cause: { status: 401 } });
-    expect(retry(failedTimeline(signedOut))).toEqual([]);
+    expect(retry(failedTimeline(signedOut))).toEqual([{ kind: "switch_account" }]);
     // The message comes from the computer, whole, or not at all.
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4, user_input: " " } }))).toEqual([]);
@@ -400,8 +401,12 @@ describe("a failed turn in the chat", () => {
     // A message waits: what holds it stopped the agent, not that turn.
     expect(lastTurnFailure(failedTimeline(lost, { queued: [{ preview: "And now?" }] }))).toBeUndefined();
     // Its row is on a page the phone did not read.
-    expect(lastTurnFailure(failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } }))).toEqual({
-      sequence: 9, copy: "agents.chat.turnFailure.providerError", detail: null, recoveries: [],
+    const outside = failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } });
+    expect(lastTurnFailure(outside)).toEqual({
+      sequence: 9, copy: "agentChat.status.turnFailed", detail: null, recoveries: [],
+    });
+    expect(lastTurnFailure(outside, presentTurnFailure("authentication_failed"))).toEqual({
+      sequence: 9, copy: "agents.chat.turnFailure.authenticationFailed", detail: null, recoveries: [{ kind: "switch_account" }],
     });
   });
 

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { routesForRow } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import type { CensusModel } from "./censusView";
-import { homeRowDisplayState, homeRows, sessionLimitResetMs } from "./homeProjection";
+import { homeRowDisplayState, homeRows, sessionStop } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { renderSessionScreen } from "./sessionScreen";
+import { paintSessionState, renderSessionScreen } from "./sessionScreen";
 
 const now = 1_700_000_000_000;
 function session(
@@ -130,23 +130,29 @@ it("keeps a row no Space seats, after the seated ones", () => {
 	expect(homeRows(unplaced).rows).toHaveLength(4);
 });
 
-it("reads a reached usage limit for an agent in error and shows it in the session header while in the future (#2170)", () => {
-	const future = now + 600_000;
-	const limited: HubProbeSession = {
-		...session("one", now, "claude"),
-		presentation: { displayState: "error", limitResetsAtMs: future },
-	};
-	const idle: HubProbeSession = {
-		...session("two", now, "claude"),
-		presentation: { displayState: "waiting", limitResetsAtMs: future },
-	};
-	const reset = (key: string, reachable = true) => sessionLimitResetMs(routesForRow({
-		census: [], hubs: [{ ...model.hubs[0], reachable, sessions: [limited, idle] }],
-	}, key));
-	expect(reset("one")).toBe(future);
-	expect(reset("two")).toBeUndefined();
-	expect(reset("one", false)).toBeUndefined();
+it("prefers a known failure to another reachable hub's generic stop in either order", () => {
+	const route = (hubId: string, reason?: string, reachable = true, limitResetsAtMs?: number) => ({
+		hub: { ...model.hubs[0], hubId, reachable }, unique: true,
+		session: {
+			...session("one", now, "claude"),
+			presentation: { displayState: "error" as const, turnFailure: reason ? { reason } : undefined, limitResetsAtMs },
+		},
+	});
+	const generic = route("old");
+	const known = route("current", "authentication_failed");
+	for (const routes of [
+		[generic, known], [known, generic],
+		[route("newer", "future_reason"), known], [route("plain", "provider_error"), known],
+	]) {
+		expect(sessionStop(routes).failureText).toBe("Turn failed · sign-in not valid");
+	}
+	expect(sessionStop([generic, route("away", "authentication_failed", false)]).failureText).toBe("Turn failed");
+	expect(sessionStop([route("old", undefined, true, now + 1000), route("new", "usage_limit")])).toEqual({
+		limitResetsAtMs: now + 1000, failureText: "Usage limit reached",
+	});
+});
 
+function headerFixture(limited: HubProbeSession) {
 	const actions = {
 		back: vi.fn(),
 		transcript: vi.fn(),
@@ -185,12 +191,91 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 		history: [],
 		haptics: false,
 	};
+	return { base, actions };
+}
+
+it.each([
+	{ attention: "input_required", inputReason: "terminal_dialog" },
+	{ attention: "error" },
+] as const)("keeps a catalog limit without a reset across a live $attention observation", (observation) => {
+	const limited = { ...session("one", now, "claude"), presentation: { displayState: "error" as const, atLimit: true as const } };
+	const { base, actions } = headerFixture(limited);
+	const stop = sessionStop([{ hub: model.hubs[0], session: limited, unique: true }]);
+	const page = renderSessionScreen({ ...base, ...stop, now }, actions);
+	const detail = () => page.querySelector(".session__detail")?.textContent;
+	expect(detail()).toBe("Limit reached · Work · Dure");
+	const runtime = { lifecycle: "running", activity: "waiting", revision: "1", turnCompletedCount: "1" } as const;
+	paintSessionState(page, { session: limited, runtime: { ...runtime, ...observation } });
+	expect(detail()).toBe("Limit reached · Work · Dure");
+	paintSessionState(page, { session: limited, runtime: { ...runtime, activity: "working", attention: "none" } });
+	paintSessionState(page, { session: limited, runtime: { ...runtime, attention: "error" } });
+	expect(detail()).toBe("Turn failed · Work · Dure");
+});
+
+it("keeps a known limit reset ahead of a Host provider error until the agent works again (#4724)", () => {
+	const agent = session("one", now, "claude");
+	const { base, actions } = headerFixture(agent);
+	const page = renderSessionScreen({ ...base, now, limitResetsAtMs: now + 600_000 }, actions);
+	const limitDetail = `${recoveryText({ limitResetsAtMs: now + 600_000 }, now)} · Work · Dure`;
+	expect(page.querySelector(".session__detail")?.textContent).toBe(limitDetail);
+	paintSessionState(page, { session: agent, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "2", turnCompletedCount: "1",
+		turnFailure: "provider_error",
+	} });
+	expect(page.querySelector(".session__detail")?.textContent).toBe(limitDetail);
+	paintSessionState(page, { session: agent, runtime: {
+		lifecycle: "running", activity: "working", attention: "none", revision: "3", turnCompletedCount: "1",
+	} });
+	paintSessionState(page, { session: agent, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "4", turnCompletedCount: "2",
+		turnFailure: "provider_error",
+	} });
+	expect(page.querySelector(".session__detail")?.textContent).toBe("Turn failed · Work · Dure");
+});
+
+it("reads a reached usage limit for an agent in error and shows it in the session header while in the future (#2170)", () => {
+	const future = now + 600_000;
+	const limited: HubProbeSession = {
+		...session("one", now, "claude"),
+		presentation: { displayState: "error", limitResetsAtMs: future },
+	};
+	const idle: HubProbeSession = {
+		...session("two", now, "claude"),
+		presentation: { displayState: "waiting", limitResetsAtMs: future },
+	};
+	const reset = (key: string, reachable = true) => sessionStop(routesForRow({
+		census: [], hubs: [{ ...model.hubs[0], reachable, sessions: [limited, idle] }],
+	}, key)).limitResetsAtMs;
+	expect(reset("one")).toBe(future);
+	expect(reset("two")).toBeUndefined();
+	expect(reset("one", false)).toBeUndefined();
+
+	const { base, actions } = headerFixture(limited);
 	const withFuture = renderSessionScreen({ ...base, limitResetsAtMs: future, now }, actions);
+	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
+		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
+	);
+	paintSessionState(withFuture, { session: limited, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "1", turnCompletedCount: "1",
+		turnFailure: "provider_error",
+	} });
 	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
 		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
 	);
 	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
 	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
+
+	const failed = renderSessionScreen({ ...base, failureText: "Turn failed · sign-in not valid", now }, actions);
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · sign-\u2060in not valid · Work · Dure");
+	paintSessionState(failed, { session: limited, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "1", turnCompletedCount: "1",
+		turnFailure: "rate_limit",
+	} });
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Rate limited · Work · Dure");
+	paintSessionState(failed, { session: limited, runtime: {
+		lifecycle: "running", activity: "working", attention: "none", revision: "2", turnCompletedCount: "1",
+	} });
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
 
 	const atLimitDot = renderSessionScreen(
 		{
@@ -207,6 +292,7 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 		},
 		actions,
 	);
+	expect(atLimitDot.querySelector(".session__detail")?.textContent).toBe("Usage limit reached · Work · Dure");
 	expect(atLimitDot.querySelector(".session__state")?.getAttribute("data-agent-tone")).toBe("attention");
 });
 

@@ -104,6 +104,7 @@ impl From<HelloError> for HandshakeError {
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
+    pub shows_turn_failures: bool,
     pub takes: crate::agent_chat::PhoneTakes,
     pub agent_load_v1: bool,
 }
@@ -132,8 +133,10 @@ pub fn authenticate(
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
+        shows_turn_failures: hello.shows_turn_failures,
         takes: crate::agent_chat::PhoneTakes {
             chat_diffs: hello.shows_chat_diffs,
+            chat_context: hello.shows_chat_context,
             cloud_changes: hello.shows_cloud_changes,
             chat_alerts: hello.answers_chat_alerts,
         },

@@ -156,3 +156,20 @@ fn a_new_list_replaces_what_waited() {
     waiting.add(ActivityEvent::Changes { changes, removed }, false);
     assert_eq!(taken(&mut waiting), ["b left"]);
 }
+
+#[test]
+fn chat_turn_failure_carries_only_the_activity_feeds_safe_fields() {
+    let mut failed = activity("agent", Some(("error", "failed")));
+    failed.turn_failure = Some(crate::agent_conversation_activity::TurnFailure {
+        reason: dure_app::AgentTurnFailureReasonV1::ProviderError,
+        cause: Some(dure_app::AgentTurnFailureCauseV1 {
+            error: Some("private provider text".into()),
+            status: Some(503),
+            required_runtime_version: Some("2.1.0".into()),
+        }),
+    });
+    assert_eq!(
+        serde_json::json!(chat_activity(&failed).turn_failure),
+        serde_json::json!({"reason":"provider_error", "status":503, "requiredRuntimeVersion":"2.1.0"})
+    );
+}

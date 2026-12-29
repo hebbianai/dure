@@ -484,3 +484,10 @@ VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 
 -- step 118 -> 119
 UPDATE work_claims SET proven_agent_id = 'agents.agent_id', proof_updated_at_ms = 1
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 119 -> 120
+INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example', 'agent-2', 'Finch', 'work');
+
+-- step 120 -> 121
+UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
+UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';

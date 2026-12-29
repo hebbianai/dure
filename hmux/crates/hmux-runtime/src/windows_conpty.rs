@@ -748,6 +748,34 @@ fn windows_key_sort(key: &[u16]) -> Vec<u16> {
         .collect()
 }
 
+/// What of the Host's answers to terminal queries goes to a console that
+/// runs Gemini CLI.
+///
+/// ConPTY answers the queries it knows and passes the others on. Gemini stops
+/// listening once the console answered its last query, and takes the Host's
+/// later answers for typed keys: "0u>|libghostty" stood in its editor. The
+/// console itself asks only for the device attributes and the cursor's
+/// position.
+pub(crate) fn console_replies(replies: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut rest = replies;
+    while let Some(start) = rest.windows(2).position(|pair| pair == b"\x1b[") {
+        rest = &rest[start..];
+        let Some(end) = rest[2..]
+            .iter()
+            .position(|byte| matches!(byte, 0x40..=0x7e))
+        else {
+            break;
+        };
+        let (reply, after) = rest.split_at(end + 3);
+        if matches!(reply.last(), Some(b'c' | b'R')) {
+            kept.extend_from_slice(reply);
+        }
+        rest = after;
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,6 +826,25 @@ mod tests {
 
         assert_eq!(written, 6);
         assert_eq!(outcome.unwrap_err().to_string(), "flush failed");
+    }
+
+    #[test]
+    fn only_what_the_console_asks_is_answered() {
+        for (replies, kept) in [
+            (&b"\x1b[?0u\x1bP>|libghostty 1.3\x1b\\"[..], &b""[..]),
+            (
+                b"\x1b[?0u\x1b[?62;22c\x1b[12;40R",
+                b"\x1b[?62;22c\x1b[12;40R",
+            ),
+            (
+                b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?2026;2$y\x1b[0n",
+                b"",
+            ),
+            (b"\x1b[?6", b""),
+            (b"", b""),
+        ] {
+            assert_eq!(console_replies(replies), kept);
+        }
     }
 
     #[test]

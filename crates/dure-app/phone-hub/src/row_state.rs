@@ -247,6 +247,9 @@ pub struct ChatActivity {
     /// ended (#4607), where the reader reads it.
     #[serde(default)]
     pub cloud_turn_unconfirmed: bool,
+    /// The same cause as the desktop's activity feed, without provider text.
+    #[serde(default)]
+    pub turn_failure: Option<dure_hub_protocol::catalog::SessionTurnFailure>,
     /// Beside `attention: "error"`: a usage or rate limit stopped the last
     /// turn (#4724).
     #[serde(default)]
