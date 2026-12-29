@@ -188,6 +188,9 @@ fn source(observed: &AgentRuntimeObservedV1) -> Result<Source<'_>, ResumeOutcome
 }
 
 async fn matches_row(state: &ServiceState, row: &HubCatalogEntry, agent: &AgentIdV1) -> bool {
+    if dure_provider_adapter::provider_shutdown_message(&row.provider_id).is_some() {
+        return false;
+    }
     let Ok((observed, false)) = read_unwaited(state, agent).await else {
         return false;
     };

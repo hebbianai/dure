@@ -760,3 +760,10 @@ describe("agentRestart", () => {
 		}
 	});
 });
+
+it("does not restart or update a saved agent after shutdown", () => {
+	const saved = agent("old", "Old", { provider: "codebuff", conversationId: "conv-1" });
+	expect(agentRestart(saved, project, releases)).toBeUndefined();
+	expect(olderAgents([saved], [project], reads({ old: running("0.2.136") }), releases)).toEqual([]);
+	expect(canResumeEndedAgent(saved, [project])).toBe(false);
+});

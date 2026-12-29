@@ -9,7 +9,7 @@ import { runBoundedCommand } from "./bounded-command.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { PROVIDERS, shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { shortIds } from "./short-id.mjs";
@@ -150,6 +150,8 @@ export function classifyRuntime(observation, resumeSupport = (id) => {
   const spec = PROVIDERS[id];
   return spec ? providerResumeSupport(spec) : undefined;
 }) {
+  const ended = shutdownRefusal(observation.receipt?.providerId ?? observation.projectionContext?.agent?.providerId);
+  if (ended) return skip(ended.code, ended.message);
   if (agentRuntimeWakeTarget(observation)) return skip("hibernated");
   if (observation.state === "unmanaged") return skip("not_managed");
   if (observation.state === "closed") return skip(observation.stage === "stopped" ? "closed" : "transition_in_progress");
