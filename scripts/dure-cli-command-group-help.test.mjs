@@ -8,6 +8,7 @@ import { BACKEND_COMMANDS } from "../cli/lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS } from "../cli/lib/client-commands-help.mjs";
 import { formatCommandRows } from "../cli/lib/command-help.mjs";
 import { INTEGRATION_COMMANDS } from "../cli/lib/integration-commands-help.mjs";
+import { LEAD_COMMANDS } from "../cli/lib/lead-commands-help.mjs";
 import { ORCH_COMMANDS } from "../cli/lib/orchestration-commands-help.mjs";
 import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
@@ -65,6 +66,10 @@ const GROUPS = [
   },
   { group: SPACES_COMMANDS, words: ["spaces"], topLevel: "all", refused: usageRefusal(SPACES_COMMANDS) },
   { group: SESSIONS_COMMANDS, words: ["sessions"], topLevel: "all", refused: usageRefusal(SESSIONS_COMMANDS) },
+  {
+    group: LEAD_COMMANDS, words: ["lead"], topLevel: "all",
+    refused: (name) => ({ args: [name, "--merge-policy", "unknown"], code: 1, says: "auto or review" }),
+  },
   { group: SKILLS_COMMANDS, words: ["skills"], topLevel: "all", refused: usageRefusal(SKILLS_COMMANDS, () => 2) },
   {
     group: INTEGRATION_COMMANDS,
@@ -218,6 +223,8 @@ describe("option-followed --help and dure help <group> (#2100)", () => {
       [["help", "orch", "status"], ["orchestration", "status", "--help"]],
       [["help", "profiles"], ["profiles", "--help"]],
       [["help", "skills", "install"], ["skills", "install", "--help"]],
+      [["help", "lead"], ["lead", "--help"]],
+      [["help", "lead", "brief"], ["lead", "brief", "--help"]],
       [["help", "integration"], ["integration", "--help"]],
       [["help", "workflow", "delegate"], ["workflow", "delegate", "--help"]],
       [["help", "projects", "register"], ["projects", "register", "--help"]],
@@ -289,6 +296,9 @@ describe("missing option values", () => {
     ["profiles add box --host", "--host needs an app SSH host ID."],
     ["backend check box --host", "--host needs an app SSH host ID."],
     ["backend install box --host", "--host needs an app SSH host ID."],
+    ["backend remove box --stop-agents --plan token", "--stop-agents and --plan cannot be used together. Stop the agents first, then confirm the new plan."],
+    ["backend remove box --plan token --stop-agents", "--stop-agents and --plan cannot be used together. Stop the agents first, then confirm the new plan."],
+    ["backend remove box --stop-agents --session=", "Use --stop-agents alone or with --session=ID for each session to stop."],
     ["backend remove box --plan", "--plan needs the token from the removal preview."],
     ["backend end-previous --process", "--process needs the token from dure backend previous."],
     ["profiles messages box on --scope", "--scope takes introduced or any."],

@@ -344,6 +344,7 @@ fn the_profile_id_is_one_token() {
         (BackendAction::Repin, ["backend", "repin"]),
         (BackendAction::Remove, ["profiles", "remove"]),
         (BackendAction::RemovalPlan, ["backend", "remove"]),
+        (BackendAction::StopForRemoval, ["backend", "remove"]),
         (BackendAction::RemoveBackend, ["backend", "remove"]),
     ] {
         assert_eq!(
@@ -627,6 +628,8 @@ fn a_removals_plan_comes_whole_also_when_it_says_that_the_backend_cant_be_remove
     );
     // It reads only, so it runs beside another action on the profile.
     assert!(!BackendAction::RemovalPlan.claims());
+    // Stopping the agents for a removal changes the server.
+    assert!(BackendAction::StopForRemoval.claims());
     assert!(BackendAction::RemoveBackend.claims());
 }
 

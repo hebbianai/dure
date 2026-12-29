@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::fixture_programs::absolute;
 use std::collections::BTreeSet;
 
 #[test]
@@ -9,7 +10,7 @@ fn outer_claude_session_markers_never_reach_the_conversation() {
     // foreign session identity.
     let environment = prepared_claude_environment(
         &BTreeMap::from([
-            ("HOME".into(), "/home/test".into()),
+            (crate::person_home::VARIABLE.into(), absolute("/home/test")),
             ("PATH".into(), "/bin".into()),
             ("CLAUDECODE".into(), "1".into()),
             ("CODEX_SESSION_ID".into(), "outer-codex-session".into()),
@@ -23,10 +24,10 @@ fn outer_claude_session_markers_never_reach_the_conversation() {
             ("CLAUDE_EFFORT".into(), "high".into()),
             ("DISABLE_AUTOUPDATER".into(), "0".into()),
             ("CLAUDE_CODE_OAUTH_TOKEN".into(), "ambient-token".into()),
-            ("CLAUDE_CONFIG_DIR".into(), "/credentials/default".into()),
+            ("CLAUDE_CONFIG_DIR".into(), absolute("/credentials/default")),
             (
                 "ANTHROPIC_CONFIG_DIR".into(),
-                "/credentials/anthropic".into(),
+                absolute("/credentials/anthropic"),
             ),
         ]),
         &ProviderStateEnvironment::from_mutations(

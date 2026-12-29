@@ -39,6 +39,7 @@ mod terminal_core;
 mod terminal_dialog;
 mod terminal_history_transfer;
 mod turn_origin;
+mod turn_rows;
 mod turnless_submit;
 mod unreported_end;
 mod view_projection;
@@ -57,7 +58,7 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
-    ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
+    ControllerDraftEdit, DraftGuardScope, InterruptKey, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{
     ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
@@ -1292,6 +1293,7 @@ impl TerminalReplay {
         self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
+        let started = self.follow_drawn_work(received_at)?;
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if dialog_changed
@@ -1302,7 +1304,8 @@ impl TerminalReplay {
             self.republish_presentation(received_at)?
         } else {
             None
-        };
+        }
+        .or(started);
         let terminal_records = terminal_events
             .into_iter()
             .map(|event| {
@@ -1447,6 +1450,7 @@ impl TerminalReplay {
         }
         if self.current_agent_provider() != observation.agent {
             self.drawn_dialog = None;
+            self.program_status.forget_drawn_work();
             self.line_view.startup = Default::default();
         }
         self.launch_requires_editor = observation.requires_editor;
@@ -2298,6 +2302,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
         self.expire_dialog_repaint(now);
+        self.program_status.expire_drawn_repaint(now);
         // Bound a lost end, without expiring the turn or its working lease.
         self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
@@ -2887,6 +2892,7 @@ impl TerminalReplay {
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
         self.drawn_dialog = None;
+        self.recheck_drawn_rest_after_resize(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)

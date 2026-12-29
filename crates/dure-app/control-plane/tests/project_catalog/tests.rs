@@ -2,6 +2,7 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use serde_json::json;
+#[cfg(unix)]
 use tempfile::tempdir;
 
 use crate::catalog::*;
@@ -11,6 +12,12 @@ use dure_private_files::Entry;
 use dure_provider_profile::shared_project::{SHARED_ROOT, SharedProject};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Where the temporary folder is one that others can read, a private one.
+#[cfg(windows)]
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    Ok(crate::fixture_files::private_root())
+}
 
 fn owner_file(path: &Path, source: &[u8]) {
     #[cfg(windows)]

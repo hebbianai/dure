@@ -67,6 +67,14 @@ describe("the folder card", () => {
 		expect(buttonsOf(card)).toEqual([t("home.folderAsk.dontTrust"), t("home.folderAsk.trust")]);
 	});
 
+	it("says for a move that it waits for the answer, not that an agent starts", () => {
+		const { asked_by: _, ...own } = asked;
+		const said = draw([{ ...own, provider_id: "codex", provider_name: "Codex", moves: true }]).textContent;
+		const agent = asked.agent_name;
+		expect(said).toContain(t("home.folderAsk.forMove", { agent, provider: "Codex" }));
+		expect(said).not.toContain(t("home.folderAsk.forAgent", { agent }));
+	});
+
 	it("says a Codex answer reaches the accounts only for the person's own login", () => {
 		const codex = { ...asked, provider_id: "codex", provider_name: "Codex" };
 		const said = (question: HubFolderQuestion) =>
@@ -327,6 +335,17 @@ describe("answering from home", () => {
 		await press("home.folderAsk.trust");
 		expect(root.querySelector(".folder-ask")).not.toBeNull();
 		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(problem && t(problem));
+	});
+
+	it.each([
+		["home.folderAsk.trust", "home.folderAsk.moveNotTrusted"],
+		["home.folderAsk.dontTrust", "home.folderAsk.moveNotCancelled"],
+	])("says of a move that it still waits, after %s failed", async (button, problem) => {
+		native.hubOpen.mockResolvedValue(probe([{ ...asked, moves: true }]));
+		outcome("refused");
+		await open();
+		await press(button);
+		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(t(problem));
 	});
 
 	it("asks again when an answered start comes back to wait", async () => {

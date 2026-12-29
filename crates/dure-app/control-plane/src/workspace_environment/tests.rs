@@ -119,6 +119,11 @@ impl Fixture {
         fixture
     }
 
+    /// The project as a caller of the recipes names it.
+    fn project_root(&self) -> std::path::PathBuf {
+        recipe::project_root(self.project.path().to_str().unwrap()).unwrap()
+    }
+
     fn call(&self, mut body: Value) -> Result<Value, &'static str> {
         body["schemaVersion"] = json!(1);
         dispatch(
@@ -340,7 +345,7 @@ fn invalid_connections_and_escaping_scripts_are_rejected() {
         std::os::unix::fs::symlink(external.path(), fixture.project.path().join("create.sh"))
             .unwrap();
         assert_eq!(
-            recipe::catalog(fixture.project.path()).unwrap_err(),
+            recipe::catalog(&fixture.project_root()).unwrap_err(),
             recipe::RecipeError::recipe_field(
                 "environment_script_outside_project",
                 Some("test".into()),
@@ -359,7 +364,7 @@ fn duplicate_manifest_and_script_keys_are_rejected_without_echoing_values() {
     ] {
         fs::write(fixture.project.path().join(recipe::MANIFEST), source).unwrap();
         assert_eq!(
-            recipe::catalog(fixture.project.path()).unwrap_err(),
+            recipe::catalog(&fixture.project_root()).unwrap_err(),
             recipe::RecipeError::code("environment_recipe_invalid")
         );
     }
@@ -377,7 +382,7 @@ fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values()
     )
     .unwrap();
     assert_eq!(
-        recipe::catalog(fixture.project.path()).unwrap_err(),
+        recipe::catalog(&fixture.project_root()).unwrap_err(),
         recipe::RecipeError::field("environment_recipe_invalid", "schemaVersion")
     );
 
@@ -398,7 +403,7 @@ fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values()
     )
     .unwrap();
     assert_eq!(
-        recipe::catalog(fixture.project.path()).unwrap_err(),
+        recipe::catalog(&fixture.project_root()).unwrap_err(),
         recipe::RecipeError::recipe_field(
             "environment_recipe_invalid",
             Some("gpu-box".into()),
@@ -421,7 +426,7 @@ fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values()
         .to_string(),
     )
     .unwrap();
-    let error = recipe::catalog(fixture.project.path()).unwrap_err();
+    let error = recipe::catalog(&fixture.project_root()).unwrap_err();
     assert_eq!(
         error,
         recipe::RecipeError::recipe_field(

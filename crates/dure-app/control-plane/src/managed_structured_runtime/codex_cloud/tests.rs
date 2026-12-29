@@ -172,7 +172,6 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
 async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() {
     for (script, code) in [
         ("exit 0", "cloud_turn_failed"),
-        ("kill -9 $$", "cloud_turn_failed"),
         ("echo 'Not signed in' >&2; exit 0", "cloud_sign_in"),
         (
             r#"echo '{"type":"error","message":"Environment not published"}'"#,
@@ -255,6 +254,32 @@ echo '{{"type":"turn.completed"}}'
     );
 }
 
+/// Somebody else ended the client, so Codex may have the message. On Windows an
+/// ended program has an exit code too, like one that refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_killed_client_proves_nothing_and_never_starts_again() {
+    let (temp, mut provider, binding) = client("kill -9 $$").await;
+    provider.environment_id = None;
+    let error = provider
+        .start(&binding, &intent(&binding, "first"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.never_sent),
+        ("cloud_turn_failed", false)
+    );
+    let again = provider
+        .start(&binding, &intent(&binding, "again"))
+        .await
+        .unwrap_err();
+    assert_eq!(again.code, "cloud_not_resumable");
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("args")).unwrap(),
+        "exec --cloud --json -\n"
+    );
+}
+
 /// Only what proves that Codex has nothing of the first message lets its task
 /// go on elsewhere.
 #[tokio::test]
@@ -278,7 +303,6 @@ async fn a_refusal_is_proven_only_when_codex_surely_has_nothing() {
         ),
         ("exit 1".into(), "cloud_turn_failed", true),
         ("exit 0".into(), "cloud_turn_failed", false),
-        ("kill -9 $$".into(), "cloud_turn_failed", false),
         (environment.into(), "cloud_environment_unavailable", true),
         (unknown.into(), "cloud_turn_failed", false),
         (format!("{limit}\n{failed}"), "usage_limit", true),
@@ -367,9 +391,14 @@ echo 'Not signed in' >&2; exit 1
 
 #[tokio::test]
 async fn losing_a_started_turn_reports_only_the_client_exit() {
+    let [failed, ended] = if cfg!(windows) {
+        ["exit code: 17", "exit code: 0"]
+    } else {
+        ["exit status: 17", "exit status: 0"]
+    };
     for (end, reason) in [
-        ("exit 17", "exit status: 17"),
-        ("exit 0", "exit status: 0"),
+        ("exit 17", failed),
+        ("exit 0", ended),
         (
             "echo 'Unauthorized private@example.org' >&2",
             "cloud_sign_in",
@@ -630,6 +659,10 @@ async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_o
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a started Codex Cloud turn can't be stopped on Windows yet (#1954)"
+)]
 async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
     let (temp, provider, binding) = client(&format!(
         r#"

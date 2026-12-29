@@ -26,8 +26,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
         let source_workspace = WorkspaceRecordV1 {
             workspace_id: WorkspaceIdV1::new("source-workspace").unwrap(),
             project_id: ProjectIdV1::new("source-project").unwrap(),
-            root_path: source_path
-                .canonicalize()
+            root_path: dunce::canonicalize(&source_path)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
@@ -38,8 +37,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
         let target_workspace = WorkspaceRecordV1 {
             workspace_id: WorkspaceIdV1::new("target-workspace").unwrap(),
             project_id: ProjectIdV1::new("target-project").unwrap(),
-            root_path: destination
-                .canonicalize()
+            root_path: dunce::canonicalize(&destination)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
@@ -349,7 +347,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                 .read_runtime(
                     &restored,
                     source_workspace.workspace_id.as_str(),
-                    &source_path.canonicalize().unwrap()
+                    &dunce::canonicalize(&source_path).unwrap()
                 )
                 .unwrap()
                 .unwrap()

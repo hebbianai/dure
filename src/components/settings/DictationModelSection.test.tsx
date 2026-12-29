@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DictationModelSection } from "@/components/settings/DictationModelSection";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { DictationModelsStateWire } from "@/lib/ipc/dictation";
 import { focusByKeyboard, pressKey } from "@/test/keyboardFocus";
 import { hoverHint } from "@/test/tooltip";
@@ -182,6 +182,25 @@ describe("DictationModelSection", () => {
 		expect(ipc.calls).toEqual(["models", "select:whisper-small-q5_1"]);
 		expect(smallRow.textContent).toContain(t("settings.general.dictation.state.active"));
 	});
+
+	it.each(["whisper-base-q5_1", "whisper-small-q5_1"])(
+		"badges the CPU default %s separately from the installed selection", async (id) => {
+			const previous = currentLang();
+			onTestFinished(() => setLang(previous));
+			setLang("en");
+			ipc.state = baseState({
+				onGraphicsChip: false,
+				models: baseState().models.map((model) => ({ ...model, isDefault: model.id === id })),
+			});
+			render(<DictationModelSection />);
+			await flush();
+			const badge = screen.getByText(t("settings.general.dictation.badge.default"));
+			expect(badge.closest("li")?.dataset.dictationModel).toBe(id);
+			const active = screen.getByText(t("settings.general.dictation.state.active"));
+			expect(active.closest("li")?.dataset.dictationModel).toBe("whisper-large-v3-turbo-q5_0");
+			expect(screen.getByRole("list").textContent?.match(/default/gi)).toEqual(["Default"]);
+		},
+	);
 
 	it("downloads explicitly, tracks progress until ready, and cancels cleanly", async () => {
 		render(<DictationModelSection />);

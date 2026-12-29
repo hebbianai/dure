@@ -44,10 +44,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) use crate::agent_process::Peer;
+#[cfg(all(test, unix))]
+use crate::agent_process::peer_of;
 use crate::agent_process::session_root;
 #[cfg(test)]
-use crate::agent_process::{descends, descends_exactly, peer_of};
-#[cfg(test)]
+use crate::agent_process::{descends, descends_exactly};
+#[cfg(all(test, unix))]
 use dure_backend_client::local_stream::LocalStream;
 use hmux_client::ProcessDescriptor;
 
@@ -1265,6 +1267,10 @@ mod tests {
     /// Each parent read from the OS: a child descends from this test, this
     /// test from no child, and a root that no longer holds its ID is none.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "a process's parent isn't read on Windows yet (#1954)"
+    )]
     fn a_child_descends_from_this_process_exactly() {
         let mut child = std::process::Command::new("sleep")
             .arg("5")
@@ -1296,6 +1302,10 @@ mod tests {
     /// agent's session: a process under it is the agent's, read from the
     /// OS, and nobody else's session has it.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "a process's parent isn't read on Windows yet (#1954)"
+    )]
     fn a_process_under_the_host_started_for_the_agent_is_the_agents() {
         use crate::workflow_launch::CredentialAwareWorkflowSessionLauncher as _;
         use crate::workflow_launch::HmuxWorkflowSessionLauncher;
