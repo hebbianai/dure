@@ -11,11 +11,15 @@
  * - `unread`: the computer could not answer, which offers Try again.
  */
 import "../src/styles.css";
+import "./device.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { createEndedChatView } from "../src/endedChatView";
 import type { ConversationEntry } from "../src/conversationEntryWire";
 import type { ConversationTranscriptAnswer } from "../src/ipc";
+import { createRequestPresses } from "../src/requestPress";
 import { watchTextSize } from "../src/textSize";
+import { createUnfinishedChoices } from "../src/unfinishedChoices";
+import { renderUnfinishedCard } from "../src/unfinishedNotice";
 import { applyQaLanguage } from "./language";
 
 const query = new URLSearchParams(location.search);
@@ -64,6 +68,15 @@ function answer(): ConversationTranscriptAnswer {
 
 const title = shown === "long" ? "MenuBarMeasurementAndWindowFocusRegressionInvestigation" : "menu-flicker";
 const resumeScene = ["resume", "resuming", "failed", "refused", "account_unavailable", "folder_gone"].includes(shown);
+const unfinishedScene = shown === "unfinished" || shown === "unfinished-no-go-on";
+if (unfinishedScene) document.documentElement.setAttribute("data-screen", "session");
+const unfinishedPresses = createRequestPresses();
+const unfinishedChoices = createUnfinishedChoices({
+  changed: () => chat.listed?.(),
+  readAgain: () => {},
+  dismiss: async () => ({ outcome: "dismissed" }),
+});
+const ko = document.documentElement.lang === "ko";
 const chat = createEndedChatView({
   fetch: async () => {
     if (shown === "unread") throw new Error("the computer closed without answering");
@@ -74,6 +87,54 @@ const chat = createEndedChatView({
     if (shown === "refused" || shown === "failed" || shown === "account_unavailable" || shown === "folder_gone") return shown;
     if (shown === "resuming") await new Promise<void>(() => {});
   } : undefined,
+  ...(unfinishedScene
+    ? {
+        unfinished: () => {
+          const episode = shown === "unfinished" ? "rest:term:ended-qa:1" : "rest:term:ended-qa:0";
+          if (unfinishedChoices.isDismissed("laptop", "qa", episode)) return undefined;
+          const requestKey = JSON.stringify(["laptop", "qa", episode]);
+          const withGoOn = shown === "unfinished";
+          return renderUnfinishedCard({
+            entry: withGoOn
+              ? {
+                  episode,
+                  trigger: "ended",
+                  worktree: {
+                    uncommittedFiles: 4,
+                    unpushedCommits: 1,
+                    branch: "agent/token-refresh-migration",
+                  },
+                  lastSentence: ko
+                    ? "토큰 갱신 수정 사항을 커밋하기 전에 턴이 끝났어요."
+                    : "Ran out of turns before committing the token refresh fix.",
+                  observedAtMs: Date.now() - 22 * HOUR,
+                  dismissable: true,
+                }
+              : {
+                  episode,
+                  trigger: "stopped",
+                  worktree: {
+                    uncommittedFiles: 2,
+                    unpushedCommits: 0,
+                  },
+                  lastSentence: ko
+                    ? "마이그레이션 스크립트를 수정한 채로 멈췄어요."
+                    : "Left the migration script edited before stopping.",
+                  observedAtMs: Date.now() - 22 * HOUR,
+                  dismissable: true,
+                },
+            requestKey,
+            presses: unfinishedPresses,
+            dismissState: unfinishedChoices.dismissState("laptop", "qa", episode),
+            onDismiss: () => void unfinishedChoices.dismiss("laptop", "qa", episode),
+            goOnState: withGoOn ? unfinishedChoices.goOnState(requestKey) : undefined,
+            onGoOn: withGoOn
+              ? () => void unfinishedChoices.runGoOn(requestKey, async () => undefined)
+              : undefined,
+          });
+        },
+      }
+    : {}),
   activityAt: Date.now() - 22 * HOUR,
   ...(shown === "resting" || shown === "long" ? {
     restingSinceMs: Date.now() - 50 * HOUR,

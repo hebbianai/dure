@@ -21,7 +21,7 @@ mod agent_unfinished {
             ) -> Option<AgentUnfinishedWorktreeV1> {
                 match inspect_sync_probe(root, base_commit_sha, GIT_TIMEOUT) {
                     WorktreeProbe::Observed(worktree) => worktree,
-                    WorktreeProbe::TimedOut => None,
+                    WorktreeProbe::TimedOut | WorktreeProbe::Failed => None,
                 }
             }
 
