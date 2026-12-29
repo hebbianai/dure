@@ -617,7 +617,7 @@ fn unavailable() -> BackendDispatchError {
 }
 
 fn request_invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("backend_request_invalid")
+    BackendDispatchError::terminal("agent_activity_request_invalid")
 }
 
 pub(crate) async fn list(
