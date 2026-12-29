@@ -11,10 +11,5 @@ mod json_rpc_socket_client;
     dead_code,
     reason = "the bridge also drives the projection from live events"
 )]
-mod codex_timeline_bridge {
-    mod edited_files;
-    mod pending;
-    mod projection;
-    #[path = "../../src/codex_timeline_bridge/turn_failure.rs"]
-    mod turn_failure;
-}
+#[path = "codex_timeline_bridge/mod.rs"]
+mod codex_timeline_bridge;
