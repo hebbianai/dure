@@ -126,7 +126,7 @@ export function defaultWorktreePath(
 /** 절대 경로의 `.`/`..`를 접는다 — 심링크는 따지지 않는다(표기 정규화만). */
 function normalizePath(path: string): string {
   const driveStripped = path.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/i, "");
-  const uncPrefix = /^(?:\\\\\?\\UNC\\|\\\\)/i.exec(driveStripped);
+  const uncPrefix = /^(?:\\\\\?\\UNC\\|\\\\|\/\/(?=[^\\/]+\/[^\\/]))/i.exec(driveStripped);
   const stripped = uncPrefix ? driveStripped.slice(uncPrefix[0].length) : driveStripped;
   const drive = !uncPrefix ? /^[A-Za-z]:(?=[\\/]|$)/.exec(stripped)?.[0] : undefined;
   const separator = drive || uncPrefix ? /[\\/]/ : "/";
