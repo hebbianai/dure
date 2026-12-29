@@ -187,7 +187,10 @@ impl Delivery {
         let _serial = if self.agent {
             None
         } else {
-            Some(state.agent_manager_lock.read().await)
+            let Ok(guard) = state.agent_manager_lock.try_read() else {
+                return Advice::Wait;
+            };
+            Some(guard)
         };
         let recipient = if self.agent {
             id.clone()

@@ -1,6 +1,8 @@
 // Work reports top-level placements and explains backend refusals.
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
+import { sameAgentManagerChoice } from "@/lib/agents/relations/agentManagerLink";
 import { agentTitle } from "@/lib/agents/agentTitle";
-import type { RetainedNoticeParent } from "@/lib/ipc/dureAgentManager";
+import type { MoveNotice } from "@/lib/ipc/dureAgentManager";
 import { t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { showErrorToast, showToast } from "@/lib/toast";
@@ -17,18 +19,31 @@ export type AgentManagerMoveFailure = {
 
 /** Only the confirmed move knows which parent will still hear from a worker.
  * A later choice may already have replaced the optimistic placement. */
-export function reportTopLevelMoves(
+export function reportManagerMoves(
 	moved: ReadonlySet<string>,
-	retained: ReadonlyMap<string, RetainedNoticeParent>,
+	retained: ReadonlyMap<string, MoveNotice>,
+	choice: AgentManagerChoiceV1,
 ): void {
 	const state = useStore.getState();
 	const agents = new Map(state.agents.map((agent) => [agent.id, agent]));
 	const lines: string[] = [];
 	for (const id of moved) {
 		const worker = agents.get(id);
-		if (!worker?.managerChoice || !("topLevel" in worker.managerChoice)) continue;
+		if (!worker || !sameAgentManagerChoice(worker.managerChoice, choice))
+			continue;
 		const name = agentTitle(worker, state);
 		const parent = retained.get(id);
+		if (typeof parent === "string") {
+			const key = {
+				quiet: "agents.manager.quiet",
+				unsent: "agents.manager.unsent",
+				unchanged: "agents.manager.unchanged",
+				update: "agents.manager.update",
+			} as const;
+			lines.push(t(key[parent], { worker: name }));
+			continue;
+		}
+		if (!("topLevel" in choice)) continue;
 		if (!parent) {
 			lines.push(t("agents.manager.atTopLevel", { worker: name }));
 			continue;
@@ -42,6 +57,8 @@ export function reportTopLevelMoves(
 
 /** Each refusal `agent_manager.choose` names, as the reason a person reads. */
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {
+	agent_manager_steer_pending: "agents.manager.refusal.steerPending",
+	agent_manager_start_gone: "agents.manager.refusal.startGone",
 	agent_manager_no_run_parent: "agents.manager.refusal.noRunParent",
 	agent_manager_client_link: "agents.manager.refusal.clientLink",
 	agent_manager_agent_not_found: "agents.manager.refusal.agentNotFound",

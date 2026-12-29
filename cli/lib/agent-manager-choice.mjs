@@ -24,6 +24,9 @@ const CHOOSE_OPERATION = "agent_manager.choose";
 
 /** What each of the backend's refusals means to the person who asked. */
 const REFUSALS = {
+  agent_manager_steer_pending: "The current parent is receiving a message. Try the move again shortly.",
+  agent_manager_start_gone: "The starting parent is gone. Results still go to the current parent.",
+  agent_manager_ambiguous_caller: "Several agents share this session. Move the worker in Work.",
   agent_manager_no_run_parent: "This Run started without a parent and has no notice link to move.",
   agent_manager_not_parent: "Only the worker's current parent or the person in Work can move it.",
   agent_manager_target_unrelated: "Choose an agent you started or handed work to, or the worker's starting parent.",
@@ -50,7 +53,9 @@ const keeps = (backend, capability) => backend?.profile?.expected?.capabilities?
 /** A failed request to `backend`, which the command's --backend doesn't name
  * when it is this computer's, asked about a `server`. */
 function requestFailure(error, { backend, server }) {
-  const refusal = REFUSALS[error?.details?.code];
+  const { code, parent, worker } = error?.details ?? {};
+  const refusal = code === "agent_manager_not_parent" && parent && worker
+    ? `Only ${parent} or the person in Work can move ${worker}.` : REFUSALS[code];
   if (refusal) return new AgentManagerError(error.details.code, refusal);
   const failure = backendRequestFailure(error, backend.profile);
   const message = server ? `This computer's backend: ${failure.message}` : failure.message;
@@ -143,8 +148,8 @@ function receiptAgents(result, agentIds, managerChoice) {
  * here when the app's Agent list names both sides. A server's agents also go
  * under one of this computer's, by this computer's record alone; that list
  * doesn't say which projects are copies of one repository, so there the rule
- * is the person's. Confirm the server move before releasing any old local
- * listing. The starting parent stays on the receipt.
+ * is the person's. Release a local listing first for top level and back,
+ * even when the server is away. The starting parent stays on the receipt.
  */
 export async function collectAgentManagerChoice({ selectors, parent, runParent = false, registry, backend, environment,
   resolveAppBackend, requestBackend }) {
@@ -186,31 +191,32 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
     const agentIds = [...named.keys()];
     const own = [{ backend }, managerChoice];
     const letGo = [here, { runParent: true }];
-    const both = [own, letGo];
+    const both = manager ? [own, letGo] : [letGo, own];
     const changed = new Set();
     const quiet = new Set();
     const retained = new Map();
     const caller = callerClaim(environment);
-    if (caller && backend.profile.transport?.kind !== "local") {
-      throw new AgentManagerError("agent_manager_client_link", REFUSALS.agent_manager_client_link);
-    }
-    const destination = managerHere ? here.backend : backend;
-    if (!keeps(destination, NOTICES_CAPABILITY)) {
-      throw new AgentManagerError("backend_capability_missing",
-        `Update backend ${destination.profile.id} to move workers and their notices (${NOTICES_CAPABILITY}).`);
-    }
+    const listing = new Map();
+    // A claim from this computer cannot identify a caller on the server.
+    const across = managerHere || (caller && backend.profile.transport?.kind !== "local");
     for (const [asked, choice] of managerHere ? [[here, managerChoice]] : here ? both : [own]) {
       const capability = asked.server ? AGENT_MANAGER_SERVERS_CAPABILITY : AGENT_MANAGER_CAPABILITY;
       if (!keeps(asked.backend, capability)) {
         // One that predates the record has none to let go of.
-        if (asked === here && choice !== managerChoice) continue;
+        if (here && choice.runParent) {
+          if (choice === managerChoice) for (const id of agentIds) listing.set(id, "update");
+          continue;
+        }
         throw new AgentManagerError("backend_capability_missing",
           `Backend ${asked.backend.profile.id} can't record where agents go (${capability}). ` +
             `${backendUpdateAdvice(asked.backend.profile)}.`);
       }
       const move = choice === managerChoice;
+      const route = move && !across && keeps(asked.backend, NOTICES_CAPABILITY);
+      if (move && !route) for (const id of agentIds) listing.set(id, across ? "unchanged" : "update");
       const result = await managerRequest(CHOOSE_OPERATION,
-        { agentIds, managerChoice: choice, ...(move ? { caller } : {}) }, { ...asked, requestBackend });
+        { agentIds, managerChoice: choice, ...(route ? { caller } : {}) }, { ...asked, requestBackend });
+      for (const id of result?.listingOnly ?? []) listing.set(id, "unsent");
       for (const id of result?.leadsNotTold ?? []) quiet.add(id);
       for (const entry of receiptAgents(result, agentIds, choice)) {
         if (entry.changed) changed.add(entry.agentId);
@@ -231,6 +237,7 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       parent: shown(manager),
       ...(quiet.size ? { leadsNotTold: [...quiet] } : {}),
       agents: agentIds.map((id) => ({ ...shown(named.get(id)), changed: changed.has(id), manager: shown(manager),
+        ...(listing.has(id) ? { listingOnly: listing.get(id) } : {}),
         ...(retained.has(id) ? { noticeParent: retained.get(id) } : {}) })),
     };
   } catch (error) {
@@ -252,7 +259,14 @@ function placement(agent, choice) {
 export function formatAgentManagerChoice(report) {
   return [
     ...report.agents.map((agent) => placement(agent, report.managerChoice)),
-    ...(report.managerChoice?.topLevel ? [] : ["Child results and dure wait --children follow the new parent."]),
+    ...report.agents.filter((agent) => agent.listingOnly).map((agent) => {
+      const why = agent.listingOnly === "update" ? "Update the backend for results to follow."
+        : agent.listingOnly === "unsent" ? "Its results aren't sent to the new parent."
+          : "Its results still go where they went before.";
+      return `${agent.name}: Only the listing changed. ${why}`;
+    }),
+    ...(report.managerChoice?.topLevel || report.agents.some((agent) => agent.listingOnly)
+      ? [] : ["Child results and dure wait --children follow the new parent."]),
     ...report.agents.filter((agent) => !report.managerChoice?.topLevel && report.leadsNotTold?.includes(agent.agentId))
       .map((agent) => `${agent.name}: --notify none. The new parent won't hear from this worker.`),
     // The Work view places only the agents the app lists; the choice waits

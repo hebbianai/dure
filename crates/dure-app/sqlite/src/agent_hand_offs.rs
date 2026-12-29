@@ -191,7 +191,7 @@ impl SqliteDomainStore {
         .map_err(|e| map_sqlx("hand_off_episode", e))
     }
 
-    /// The current quiet line. An unconfirmed dispatch has no line.
+    /// Workers included in this confirmed handoff, including those moved before a retry.
     pub async fn hand_off_workers(
         &self,
         agent: &AgentIdV1,
@@ -202,13 +202,15 @@ impl SqliteDomainStore {
         )
         .bind(agent.as_str())
         .bind(key)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
-        .map_err(|e| map_sqlx("hand_off_workers", e))?;
+        .map_err(|e| map_sqlx("hand_off_workers", e))?
+        .flatten();
         serde_json::from_str(json.as_deref().unwrap_or("[]"))
             .map_err(|e| crate::error::serialization("handoff workers", e))
     }
 
+    /// The current quiet line. An unconfirmed dispatch has no line.
     pub async fn recent_hand_off(
         &self,
         agent: &AgentIdV1,

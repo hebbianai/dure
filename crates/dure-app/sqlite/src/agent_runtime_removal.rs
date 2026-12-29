@@ -304,16 +304,23 @@ pub(crate) async fn forget_links_on(
 ) -> Result<(), DomainStoreErrorV1> {
     // Only the moving workers leave this parent's queue. Receipts
     // already taken by a turn remain evidence of delivery.
-    let runs: Vec<String> = sqlx::query_scalar(
-            "SELECT operation_id FROM agent_notice_parents AS moved
+    let runs: Vec<(String,Option<String>)> = sqlx::query_as(
+            "SELECT operation_id,json_extract(receipt_json,'$.plan.request.parentAgent.agentId') FROM agent_notice_parents AS moved
              JOIN agent_spawn_receipts AS runs ON moved.agent_id = runs.planned_agent_id
              WHERE moved.active = 1 AND moved.parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)"
         ).bind(operation.as_str()).fetch_all(&mut *connection).await
             .map_err(|error|map_sqlx("removed_notice_parent",error))?;
-    for run in runs {
+    for (run, start) in runs {
         let run = OperationIdV1::new(run).map_err(|error| {
             crate::error::corrupt_identifier("agent_spawn_receipts.operation_id", error)
         })?;
+        crate::orchestration::child_transfers::detach_on(
+            connection,
+            &run,
+            start.as_deref().unwrap_or("The starting session"),
+            completed_at_ms,
+        )
+        .await?;
         crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms).await?;
     }
     for statement in [

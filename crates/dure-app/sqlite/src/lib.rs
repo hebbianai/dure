@@ -141,6 +141,7 @@ pub use orchestration::{
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SESSION_REBOUND_WAKE_REASON, WORK_CHECK_AT_REST, WORK_REBOUND_WAKE_REASON,
+    child_transfers::TerminalPart,
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},

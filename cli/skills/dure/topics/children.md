@@ -93,6 +93,8 @@ level, keeping notices with the last parent. `--run-parent` restores the
 starting parent. Child waits, results and open questions follow the move.
 Only the current parent can move a worker to an agent it started or handed
 work to, or back. A person can move any worker. Earlier moves only list it.
+A move changes only the listing on an older backend, across computers, or
+when there is no Run parent. The command says when results stay put.
 
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words. Its
 handle and Agent ID still select it, and only a person changes a name a person

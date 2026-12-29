@@ -2666,6 +2666,10 @@ CREATE TABLE IF NOT EXISTS agent_wake_policies (
 );
 
 -- step 126 -> 127 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_wake_policies (
+    agent_id TEXT PRIMARY KEY,
+    batch_ms INTEGER NOT NULL CHECK(batch_ms BETWEEN 30000 AND 7200000)
+);
 CREATE TABLE IF NOT EXISTS agent_notice_parents (
     agent_id TEXT NOT NULL,
     parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),
@@ -2676,3 +2680,10 @@ CREATE TABLE IF NOT EXISTS agent_notice_parents (
 CREATE INDEX IF NOT EXISTS agent_notice_parents_by_parent ON agent_notice_parents(parent_id, agent_id);
 CREATE UNIQUE INDEX IF NOT EXISTS agent_notice_parents_current ON agent_notice_parents(agent_id) WHERE active = 1;
 ALTER TABLE agent_hand_offs ADD COLUMN workers_json TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN operation_id TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN part_json TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS child_result_terminal_runs ON child_result_terminal_deliveries(operation_id);
+CREATE INDEX IF NOT EXISTS child_result_terminal_messages ON child_result_terminal_deliveries(message_id);
+CREATE INDEX IF NOT EXISTS child_result_terminal_waiting ON child_result_terminal_deliveries(operation_id) WHERE waiting = 1;

@@ -179,6 +179,30 @@ describe("readAgentManagerLinks", () => {
 });
 
 describe("chooseAgentManager", () => {
+	it("reports disabled notices separately from listing-only moves", async () => {
+		const managerChoice = { agentId: "lead" };
+		const invoke = vi
+			.fn()
+			.mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice,
+					agents: [{ agentId: "worker", changed: true }],
+					leadsNotTold: ["worker"],
+				}),
+			);
+		expect(
+			(
+				await chooseAgentManager(
+					profileId,
+					["worker"],
+					managerChoice,
+					false,
+					invoke,
+				)
+			)?.get("worker"),
+		).toBe("quiet");
+	});
 	it("reads the retained notice recipient from a confirmed top-level move", async () => {
 		const invoke = vi.fn().mockResolvedValue(answer({
 			schemaVersion: 1,
@@ -302,14 +326,52 @@ describe("chooseAgentManager", () => {
 
 	it("tells only this computer's backend that a server's Agent goes under one here", async () => {
 		const f = backends(() => undefined);
-		await chooseAgentManager(
+		const answer = await chooseAgentManager(
 			"build-box",
 			["worker"],
 			under,
 			true,
 			f.invokeCommand,
 		);
-		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under, caller: null }]]);
+		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under }]]);
+		expect(answer?.get("worker")).toBe("unchanged");
+	});
+
+	it("retries only missing notice support as a listing move", async () => {
+		const f = backends(
+			(body) => "caller" in body && missing("agent_manager.notices.v1"),
+		);
+		const result = await chooseAgentManager(
+			"local",
+			["worker"],
+			under,
+			false,
+			f.invokeCommand,
+		);
+		expect(result?.get("worker")).toBe("update");
+		expect(f.asked).toHaveLength(2);
+		expect(f.asked[1]).toEqual([
+			"local",
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice: under },
+		]);
+	});
+
+	it("reports a listing without a Run parent", async () => {
+		const invoke = vi
+			.fn()
+			.mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice: under,
+					agents: [{ agentId: "worker", changed: true }],
+					listingOnly: ["worker"],
+				}),
+			);
+		expect(
+			(
+				await chooseAgentManager(profileId, ["worker"], under, false, invoke)
+			)?.get("worker"),
+		).toBe("unsent");
 	});
 
 	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
@@ -335,13 +397,13 @@ describe("chooseAgentManager", () => {
 		const top = { topLevel: true } as const;
 		const there = { agentId: "lead-there" };
 		const back = { runParent: true } as const;
-		// A refused notice move keeps both listings in place.
+		// Top level and back must release the local listing first.
 		const away = (body: Record<string, unknown>) =>
 			!body.profileId && missing("x");
 		for (const choice of [top, back]) {
-			const asked = [onServer(choice), here];
+			const asked = [here, onServer(choice)];
 			expect(await move(choice)).toEqual({ asked, failed: false });
-			expect(await move(choice, away)).toEqual({ asked: [onServer(choice)], failed: true });
+			expect(await move(choice, away)).toEqual({ asked, failed: true });
 		}
 		// Under another there, what the server refuses changes nothing here.
 		const asked = [onServer(there), here];
@@ -353,10 +415,10 @@ describe("chooseAgentManager", () => {
 		// An older backend has no record to let go of; a failing one may.
 		const older = (body: Record<string, unknown>) =>
 			missing(body.profileId ? "agent_manager.servers.v1" : "agent_manager.v1");
-		expect((await move(back, older)).failed).toBe(true);
+		expect((await move(back, older)).failed).toBe(false);
 		expect((await move(top, older)).failed).toBe(true);
 		expect(await move(top, (body) => body.profileId && missing("x"))).toEqual({
-			asked: [onServer(top), here],
+			asked: [here],
 			failed: true,
 		});
 	});

@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_spawn_api::{run_entry, run_page};
+use crate::agent_spawn_api::{page, run_entry};
 use crate::agent_spawn_parents::session_agent;
 use crate::first_prompt::FirstPrompt;
 use crate::{
@@ -70,18 +70,18 @@ pub(crate) async fn list(
         _ => return Err(invalid()),
     };
     let (field, parent) = &asked;
-    let (receipts, next_cursor, routes) = {
-        let _serial = state.agent_manager_lock.read().await;
-        let (receipts, cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
-        let routes = crate::run_links::NoticeParents::read(&state.store).await?;
-        (receipts, cursor, routes)
-    };
+    let (receipts, routes) = state
+        .store
+        .child_receipts(body.after.as_ref(), listing)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?;
+    let (receipts, next_cursor) = page(receipts);
     let routes = &routes;
     // The children are read together, so a page takes as long as its slowest.
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         // Do not leak the former parent beside the current one.
-        if routes.moved(&receipt.plan.agent_id).is_some()
+        if routes.contains_key(&receipt.plan.agent_id)
             && let Some(fields) = run.as_object_mut()
         {
             fields.remove("parent");

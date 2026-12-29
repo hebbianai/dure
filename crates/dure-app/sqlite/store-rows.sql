@@ -520,3 +520,5 @@ VALUES ('agent-1', 600000);
 INSERT INTO agent_notice_parents (agent_id, parent_id, active, last_question)
 VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
 UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';
+INSERT INTO child_result_terminal_deliveries (outcome_id, message_id, operation_id, part_json, generation, waiting)
+VALUES ('message.child-result.abc', 'message.child-result.abc.1', 'run-1', '{"run":"run-1","outcome_id":"message.child-result.abc","marker":"turn_completed:1","name":"Scout","outcome":"turn_completed","title":"Scout finished","markdown":"Scout finished a turn."}', 1, 1);

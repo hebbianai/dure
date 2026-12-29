@@ -2304,6 +2304,13 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
     crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES,
+    crate::orchestration::child_transfers::ADD_RUN,
+    crate::orchestration::child_transfers::ADD_PART,
+    crate::orchestration::child_transfers::ADD_GENERATION,
+    crate::orchestration::child_transfers::ADD_WAITING,
+    crate::orchestration::child_transfers::BY_RUN,
+    crate::orchestration::child_transfers::BY_MESSAGE,
+    crate::orchestration::child_transfers::WAITING,
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
@@ -4574,6 +4581,19 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 ];
                 if !table_column_exists(pool, "agent_hand_offs", "workers_json").await? {
                     statements.push(crate::agent_hand_offs::ADD_WORKERS);
+                }
+                if !table_column_exists(pool, "child_result_terminal_deliveries", "operation_id")
+                    .await?
+                {
+                    statements.extend([
+                        crate::orchestration::child_transfers::ADD_RUN,
+                        crate::orchestration::child_transfers::ADD_PART,
+                        crate::orchestration::child_transfers::ADD_GENERATION,
+                        crate::orchestration::child_transfers::ADD_WAITING,
+                        crate::orchestration::child_transfers::BY_RUN,
+                        crate::orchestration::child_transfers::BY_MESSAGE,
+                        crate::orchestration::child_transfers::WAITING,
+                    ]);
                 }
                 migrate_schema(
                     pool,

@@ -28,15 +28,70 @@ pub(crate) const ONE_NOTICE_PARENT: &str = "CREATE UNIQUE INDEX IF NOT EXISTS ag
 pub struct NoticeMove {
     pub child: AgentIdV1,
     pub previous: Option<AgentIdV1>,
+    pub expected_override: Option<AgentIdV1>,
+    pub destination: String,
     pub run: dure_app::OperationIdV1,
     pub parent: Option<AgentIdV1>,
 }
 
+async fn record_worker_on(
+    connection: &mut sqlx::SqliteConnection,
+    from: &AgentIdV1,
+    key: &str,
+    to: &AgentIdV1,
+    child: &AgentIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let saved = sqlx::query("UPDATE agent_hand_offs SET workers_json =
+                   json_insert(coalesce(workers_json, '[]'), '$[#]', ?3)
+                   WHERE agent_id=?1 AND request_key=?2 AND recipient=?4 AND completed_at_ms IS NOT NULL")
+                    .bind(from.as_str()).bind(key).bind(child.as_str())
+                    .bind(to.as_str())
+                    .execute(connection).await.map_err(|e|map_sqlx("record_handed_worker",e))?;
+    if saved.rows_affected() != 1 {
+        return Err(crate::error::identity_conflict(
+            "hand_off",
+            key,
+            "the recipient did not take the work",
+        ));
+    }
+
+    Ok(())
+}
+
 impl SqliteDomainStore {
+    /// A retry can find the worker already at the confirmed destination.
+    pub async fn record_handed_worker(
+        &self,
+        from: &AgentIdV1,
+        key: &str,
+        to: &AgentIdV1,
+        child: &AgentIdV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut tx = self
+            .begin_immediate_with_retry("record_handed_worker")
+            .await?;
+        record_worker_on(&mut tx, from, key, to, child).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sqlx("record_handed_worker", e))
+    }
+
     /// The recorded choice of each of these Agents that has one, in no
     /// particular order.
     pub async fn agent_manager_choices(
         &self,
+        agent_ids: &[AgentIdV1],
+    ) -> Result<Vec<AgentManagerChoiceRecordV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sqlx("read_choices", e))?;
+        Self::choices_on(&mut connection, agent_ids).await
+    }
+
+    async fn choices_on(
+        connection: &mut sqlx::SqliteConnection,
         agent_ids: &[AgentIdV1],
     ) -> Result<Vec<AgentManagerChoiceRecordV1>, DomainStoreErrorV1> {
         if agent_ids.is_empty() {
@@ -54,7 +109,7 @@ impl SqliteDomainStore {
         query.push(")");
         query
             .build_query_scalar::<String>()
-            .fetch_all(&self.pool)
+            .fetch_all(connection)
             .await
             .map_err(|error| map_sqlx("read_agent_manager_choices", error))?
             .iter()
@@ -80,10 +135,43 @@ impl SqliteDomainStore {
     pub async fn notice_parents(
         &self,
     ) -> Result<std::collections::BTreeMap<AgentIdV1, AgentIdV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sqlx("read_notice_parents", e))?;
+        Self::notice_parents_on(&mut connection).await
+    }
+
+    /// Choices and routes at one read snapshot, independent of pending deliveries.
+    pub async fn manager_links(
+        &self,
+        agent_ids: &[AgentIdV1],
+    ) -> Result<
+        (
+            Vec<AgentManagerChoiceRecordV1>,
+            std::collections::BTreeMap<AgentIdV1, AgentIdV1>,
+        ),
+        DomainStoreErrorV1,
+    > {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_sqlx("read_links", e))?;
+        let choices = Self::choices_on(&mut tx, agent_ids).await?;
+        let routes = Self::notice_parents_on(&mut tx).await?;
+        tx.commit().await.map_err(|e| map_sqlx("read_links", e))?;
+        Ok((choices, routes))
+    }
+
+    pub(crate) async fn notice_parents_on(
+        connection: &mut sqlx::SqliteConnection,
+    ) -> Result<std::collections::BTreeMap<AgentIdV1, AgentIdV1>, DomainStoreErrorV1> {
         sqlx::query_as::<_, (String, String)>(
             "SELECT agent_id,parent_id FROM agent_notice_parents WHERE active = 1",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(connection)
         .await
         .map_err(|e| map_sqlx("read_notice_parents", e))?
         .into_iter()
@@ -153,20 +241,32 @@ impl SqliteDomainStore {
             // Commit the handoff receipt with the move. A retry never takes back
             // a worker that was subsequently moved elsewhere.
             if let Some((from, key)) = hand_off {
-                let saved = sqlx::query("UPDATE agent_hand_offs SET workers_json =
-                   json_insert(coalesce(workers_json, '[]'), '$[#]', ?3)
-                   WHERE agent_id=?1 AND request_key=?2 AND recipient=?4 AND completed_at_ms IS NOT NULL")
-                    .bind(from.as_str()).bind(key).bind(movement.child.as_str())
-                    .bind(record.manager_choice.manager().map(AgentIdV1::as_str))
-                    .execute(&mut *transaction).await.map_err(|e|map_sqlx("record_handed_worker",e))?;
-                if saved.rows_affected() != 1 {
-                    return Err(crate::error::identity_conflict(
-                        "hand_off",
-                        key,
-                        "the recipient did not take the work",
-                    ));
-                }
+                let to = record.manager_choice.manager().ok_or_else(|| {
+                    crate::error::identity_conflict("hand_off", key, "missing target")
+                })?;
+                record_worker_on(&mut transaction, from, key, to, &movement.child).await?;
             }
+            let current: Option<String> = sqlx::query_scalar(
+                "SELECT parent_id FROM agent_notice_parents WHERE agent_id=?1 AND active=1",
+            )
+            .bind(movement.child.as_str())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|e| map_sqlx("check_moved_parent", e))?;
+            if current.as_deref() != movement.expected_override.as_ref().map(AgentIdV1::as_str) {
+                return Err(crate::error::identity_conflict(
+                    "notice_parent",
+                    movement.child.as_str(),
+                    "the parent changed",
+                ));
+            }
+            crate::orchestration::child_transfers::detach_on(
+                &mut transaction,
+                &movement.run,
+                &movement.destination,
+                record.updated_at_ms,
+            )
+            .await?;
             if let Some(session) = crate::child_result_notices::detach_on(
                 &mut transaction,
                 &movement.run,

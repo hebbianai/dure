@@ -196,6 +196,14 @@ function parseQueueWaitReason(reason) {
   };
 }
 
+function moveRefusal({ code, details }) {
+  if (code !== "agent_manager_not_parent" || !isDureDomainIdV1(details?.parentId) ||
+      !isDureDomainIdV1(details?.workerId)) return {};
+  const named = (id, name) => typeof name === "string" && name !== id && /^[^\p{C}]{1,256}$/u.test(name)
+    ? `${name} (${id})` : id;
+  return { parent: named(details.parentId, details.parentName), worker: named(details.workerId, details.workerName) };
+}
+
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
@@ -210,6 +218,7 @@ export function remoteRefusalDetails(profile, error) {
   const waitReason = parseQueueWaitReason(error.details?.waitReason);
   return {
     code: error.code,
+    ...moveRefusal(error),
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
     ...(disposition ? { disposition } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),

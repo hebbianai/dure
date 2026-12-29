@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 
@@ -234,9 +235,10 @@ describe("dure runs parent for an agent of a server", () => {
 
   it("goes under an agent of this computer by this computer's record alone", async () => {
     const { report, asked } = await move(["--parent", "lead-here"]);
-    expect(asked).toEqual([["local", [notices], "build-box", { agentId: "agent-here" }]]);
+    expect(asked).toEqual([["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { agentId: "agent-here" }]]);
     expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-w1", changed: true }] });
     expect(formatRunsCommand(report)).toContain("worker: now under lead-here");
+    expect(formatRunsCommand(report)).toContain("Its results still go where they went before.");
     // The server isn't asked, so it may be too old to record a move itself.
     const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
     expect((await move(["--parent", "lead-here"], { on: old })).report.ok).toBe(true);
@@ -247,16 +249,16 @@ describe("dure runs parent for an agent of a server", () => {
     const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
     for (const [args, choice, ok] of [
       [["--no-parent"], { topLevel: true }, false],
-      [["--run-parent"], { runParent: true }, false],
+      [["--run-parent"], { runParent: true }, true],
     ]) {
       const { report, asked } = await move(args, { unchanged: "build-box" });
-      expect(asked).toEqual([onServer(choice), letGo]);
+      expect(asked).toEqual([letGo, onServer(choice)]);
       // The server already had it there, but it was shown under one here.
       expect(report.agents[0].changed).toBe(true);
-      // A refused notice move must not release a listing on this computer.
+      // Release the local listing even if we cannot reach the server.
       const away = await move(args, { away: "build-box" });
-      expect(away).toMatchObject({ asked: [onServer(choice)], report: { ok: false } });
-      expect(await move(args, { on: old })).toMatchObject({ asked: [], report: { ok } });
+      expect(away).toMatchObject({ asked: [letGo, onServer(choice)], report: { ok: false } });
+      expect(await move(args, { on: old })).toMatchObject({ asked: [letGo], report: { ok } });
     }
     // Under another there, a server that doesn't record it changes nothing here.
     const there = onServer({ agentId: "agent-there" });
@@ -308,18 +310,38 @@ describe("dure runs parent for an agent of a server", () => {
     const { report, asked } = await move(["--parent", "lead-here"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
     expect(asked).toEqual([]);
     expect(report).toMatchObject({ ok: false, error: { code: "backend_capability_missing",
-      message: expect.stringContaining("Update backend local to move workers") } });
+      message: expect.stringContaining("Backend local can't record where agents go") } });
   });
 });
 
-it("requires notice routing and identifies the caller even when no agent is calling", async () => {
+it("keeps listing moves on an older backend and identifies the caller on a newer one", async () => {
   const older = fixtureBackend({ capabilities: [AGENT_MANAGER_CAPABILITY] });
-  expect((await runsParent(["worker-1", "--parent", "batch-lead"], older)).report.ok).toBe(false);
-  expect(older.requestBackend).not.toHaveBeenCalled();
+  const legacy = await runsParent(["worker-1", "--parent", "batch-lead"], older);
+  expect(legacy.report.ok).toBe(true);
+  expect(legacy.requests[0].body).not.toHaveProperty("caller");
+  expect(formatRunsCommand(legacy.report)).toContain("Update the backend for results to follow.");
+  expect(formatRunsCommand(legacy.report)).not.toContain("follow the new parent");
   const f = fixtureBackend({ capabilities: [AGENT_MANAGER_CAPABILITY, "agent_manager.notices.v1"],
     answer: { schemaVersion: 1, managerChoice: { agentId: "agent-lead" },
       agents: [{ agentId: "agent-w1", changed: true }], leadsNotTold: ["agent-w1"] } });
   const { requests, report } = await runsParent(["worker-1", "--parent", "batch-lead"], f);
   expect(requests[0].body.caller).toBeNull();
   expect(formatRunsCommand(report)).toMatch(/worker-1.*notify none/);
+});
+
+it("does not promise results for a worker without a Run parent", async () => {
+  const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { agentId: "agent-lead" },
+    agents: [{ agentId: "agent-w1", changed: true }], listingOnly: ["agent-w1"] } });
+  const { report } = await runsParent(["worker-1", "--parent", "batch-lead"], fixture);
+  expect(formatRunsCommand(report)).toContain("Its results aren't sent to the new parent.");
+  expect(formatRunsCommand(report)).not.toContain("follow the new parent");
+});
+
+it("names the current parent and worker by name and ID in a refusal", async () => {
+  const fixture = fixtureBackend();
+  const details = remoteRefusalDetails(fixture.backend.profile, {code:"agent_manager_not_parent",
+    details:{parentId:"agent-lead",parentName:"batch-lead",workerId:"agent-w1",workerName:"worker-1"}});
+  fixture.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error",{details}));
+  const { report } = await runsParent(["worker-1","--no-parent"],fixture);
+  expect(report.error.message).toBe("Only batch-lead (agent-lead) or the person in Work can move worker-1 (agent-w1).");
 });

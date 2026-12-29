@@ -255,27 +255,31 @@ function parseLinks(
 /** Back where an Agent was before a person moved it. */
 const LET_GO: AgentManagerChoiceV1 = { runParent: true };
 
-export interface RetainedNoticeParent {
-	readonly agentId: string;
-	readonly name?: string;
-}
+export type MoveNotice =
+	| "quiet"
+	| "unchanged"
+	| "update"
+	| "unsent"
+	| {
+			readonly agentId: string;
+			readonly name?: string;
+	  };
 
-/** Only release an older local listing after the agent's backend has
- * accepted the move. A refusal leaves both links in place. */
+/** Release a local listing first for top level and back, even if the server is away. */
 export async function chooseAgentManager(
 	profileId: string,
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
 	managerHere = false,
 	invokeCommand?: DureBackendInvoke,
-): Promise<ReadonlyMap<string, RetainedNoticeParent> | undefined> {
-	let retained: ReadonlyMap<string, RetainedNoticeParent> | undefined;
+): Promise<ReadonlyMap<string, MoveNotice> | undefined> {
+	let retained: ReadonlyMap<string, MoveNotice> | undefined;
 	const own = { source: { profileId }, choice: managerChoice };
 	const here = {
 		source: agentManagerSourceHere(profileId),
 		choice: managerHere ? managerChoice : LET_GO,
 	};
-	const both = [own, here];
+	const both = "agentId" in managerChoice ? [own, here] : [here, own];
 	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
 	for (const { source, choice } of steps) {
 		try {
@@ -283,7 +287,7 @@ export async function chooseAgentManager(
 			if (recipients) retained = recipients;
 		} catch (error) {
 			// A backend that predates the record has none to let go of.
-			if (!(choice === LET_GO && agentManagerUnsupported(error))) {
+			if (!("runParent" in choice && agentManagerUnsupported(error))) {
 				throw error;
 			}
 		}
@@ -296,11 +300,24 @@ async function recordChoice(
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
 	invokeCommand?: DureBackendInvoke,
-): Promise<ReadonlyMap<string, RetainedNoticeParent> | undefined> {
-	const { result } = await requester(source.profileId, invokeCommand)(
+): Promise<ReadonlyMap<string, MoveNotice> | undefined> {
+	const request = requester(source.profileId, invokeCommand);
+	const body = { ...requestBody(source, agentIds), managerChoice };
+	let listing: MoveNotice | undefined = source.serverProfileId
+		? "unchanged"
+		: undefined;
+	const { result } = await request(
 		"agent_manager.choose",
-		{ ...requestBody(source, agentIds), managerChoice, ...(managerChoice === LET_GO ? {} : { caller: null }) },
-	);
+		listing ? body : { ...body, caller: null },
+	).catch((error: unknown) => {
+		if (
+			listing ||
+			!dureBackendCapabilityMissing(error, "agent_manager.notices.v1")
+		)
+			throw error;
+		listing = "update";
+		return request("agent_manager.choose", body);
+	});
 	const receipt = asRecord(result);
 	const agents = receipt?.agents;
 	if (
@@ -317,10 +334,31 @@ async function recordChoice(
 	) {
 		throw invalidResponse();
 	}
-	if (!("topLevel" in managerChoice) || !receipt.noticeParents) return;
+	if (managerChoice === LET_GO) return;
+	if (listing) {
+		const notice = listing;
+		return new Map(agentIds.map((id) => [id, notice] as const));
+	}
+	if (!("topLevel" in managerChoice)) {
+		const notes = new Map<string, MoveNotice>();
+		for (const id of agentIds) {
+			if (
+				Array.isArray(receipt.listingOnly) &&
+				receipt.listingOnly.includes(id)
+			)
+				notes.set(id, "unsent");
+			if (
+				Array.isArray(receipt.leadsNotTold) &&
+				receipt.leadsNotTold.includes(id)
+			)
+				notes.set(id, "quiet");
+		}
+		return notes.size ? notes : undefined;
+	}
+	if (!receipt.noticeParents) return;
 	const parents = readNoticeParents(receipt.noticeParents);
 	const names = asRecord(receipt.names);
-	const retained = new Map<string, RetainedNoticeParent>();
+	const retained = new Map<string, MoveNotice>();
 	for (const id of agentIds) {
 		const agentId = parents?.get(id);
 		if (!agentId) continue;

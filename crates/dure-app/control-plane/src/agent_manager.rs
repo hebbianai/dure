@@ -39,6 +39,7 @@ use dure_app_sqlite::{NoticeMove, SqliteDomainStore};
 
 mod notices;
 use dure_backend_client::local_stream::LocalStream;
+pub(crate) use notices::{caller, entrusted};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
@@ -153,9 +154,9 @@ pub(crate) async fn links(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    let _snapshot = state.agent_manager_lock.read().await;
     let body: LinksBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     let agent_ids = requested(body.schema_version, body.agent_ids)?;
+    let mut routes = BTreeMap::new();
     let (
         choices,
         RunParents {
@@ -168,7 +169,18 @@ pub(crate) async fn links(
     ) = match &body.profile_id {
         Some(profile_id) => client_link::servers::managers(state, profile_id, &agent_ids).await?,
         None => (
-            own_choices(state, &agent_ids).await?,
+            {
+                let (choices, parents) = state
+                    .store
+                    .manager_links(&agent_ids)
+                    .await
+                    .map_err(|_| unavailable())?;
+                routes = parents;
+                choices
+                    .into_iter()
+                    .map(|r| (r.agent_id, r.manager_choice))
+                    .collect()
+            },
             agent_spawn_parents::run_parents(&state.store, agent_ids.iter().cloned())
                 .await
                 .map_err(|_| unavailable())?,
@@ -192,11 +204,10 @@ pub(crate) async fn links(
     if body.profile_id.is_none() {
         // Keep the override outside the strict per-link records. Older
         // clients still get their original Run parent and listing.
-        let routes = crate::run_links::NoticeParents::read(&state.store).await?;
         let overrides: BTreeMap<_, _> = agent_ids
             .iter()
             .filter(|id| !unread.contains(id))
-            .filter_map(|id| routes.moved(id).map(|to| (id, to)))
+            .filter_map(|id| routes.get(id).map(|to| (id, to)))
             .collect();
         if !overrides.is_empty() {
             result["noticeParents"] = json!(overrides);
@@ -428,7 +439,13 @@ async fn choose_own(
             .store
             .put_agent_manager_move(&records, moves, hand_off)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|error| match error {
+                dure_app::DomainStoreErrorV1::IdentityConflict {
+                    entity: "child_steer",
+                    ..
+                } => BackendDispatchError::from("agent_manager_steer_pending"),
+                _ => unavailable(),
+            })?;
         for session in changed {
             state
                 .agent_conversations
@@ -445,6 +462,18 @@ pub(crate) async fn choose(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    for _ in 0..80 {
+        match choose_once(state, body).await {
+            Err(e) if e.code == "agent_manager_steer_pending" => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
+            result => return result,
+        }
+    }
+    choose_once(state, body).await
+}
+
+async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     // Missing means an older listing-only client. Explicit null is a person.
     let route = body.get("caller").is_some();
     let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
@@ -495,6 +524,9 @@ pub(crate) async fn choose(
             .map(|(agent_id, changed)| json!({ "agentId": agent_id, "changed": changed }))
             .collect::<Vec<_>>(),
     });
+    if !plan.listing_only.is_empty() {
+        answer["listingOnly"] = json!(plan.listing_only);
+    }
     if !plan.quiet.is_empty() {
         answer["leadsNotTold"] = json!(plan.quiet);
     }
@@ -533,6 +565,14 @@ pub(crate) async fn hand_off_workers(
         }
         let ids = std::slice::from_ref(worker);
         let attempt = async {
+            if notices::receiving(&state.store, worker).await?.as_ref() == Some(to) {
+                state
+                    .store
+                    .record_handed_worker(from, key, to, worker)
+                    .await
+                    .map_err(|_| unavailable())?;
+                return Ok(());
+            }
             check_choice(&state.store, ids, &choice).await?;
             let plan = notices::plan(state, ids, &choice, Some(from)).await?;
             if plan.moves.is_empty() {

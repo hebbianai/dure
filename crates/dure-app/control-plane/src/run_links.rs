@@ -61,9 +61,20 @@ impl LinkedParent {
 
 /// A delivery pass takes one snapshot, including overrides made before
 /// this backend started. Never consult listing choices to route a notice.
+#[derive(PartialEq, Eq)]
 pub(crate) struct NoticeParents(BTreeMap<AgentIdV1, AgentIdV1>);
 
 impl NoticeParents {
+    /// A periodic warning never queues behind a move. If its snapshot
+    /// changed while inspecting hosts, the next pass rebuilds the recipients.
+    pub(crate) async fn try_delivery<'a>(
+        &self,
+        state: &'a ServiceState,
+    ) -> Option<tokio::sync::RwLockReadGuard<'a, ()>> {
+        let guard = state.agent_manager_lock.try_read().ok()?;
+        (Self::read(&state.store).await.ok()?.eq(self)).then_some(guard)
+    }
+
     pub(crate) async fn read(
         store: &dure_app_sqlite::SqliteDomainStore,
     ) -> Result<Self, BackendDispatchError> {

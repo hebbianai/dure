@@ -101,7 +101,9 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
         for (read, written) in changes {
-            if part_on(&mut tx, &written.operation_id).await? != *read {
+            if part_on(&mut tx, &written.operation_id).await? != *read
+                || !current_on(&mut tx, written).await?
+            {
                 return Err(DomainStoreErrorV1::IdentityConflict {
                     entity: "child_result_notice",
                     id: written.operation_id.to_string(),
@@ -139,14 +141,42 @@ impl SqliteDomainStore {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
-        let mut parts = conversation_on(&mut tx, conversation).await?;
-        parts.retain_mut(|part| part.unhear(dropped));
+        let mut parts = Vec::new();
+        for mut part in conversation_on(&mut tx, conversation).await? {
+            if part.unhear(dropped) && current_on(&mut tx, &part).await? {
+                parts.push(part);
+            }
+        }
         put_on(&mut tx, &parts).await?;
         tx.commit()
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
         Ok(parts)
     }
+}
+
+/// The queue and its recipient must agree in the transaction writing the
+/// part. A stale writer may have read no earlier part to compare against.
+async fn current_on(
+    connection: &mut SqliteConnection,
+    part: &ChildResultNoticeV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(child) = part
+        .pending
+        .as_ref()
+        .or(part.heard_part.as_ref())
+        .and_then(|p| p.agent_id.as_ref())
+    else {
+        return Ok(true);
+    };
+    sqlx::query_scalar("SELECT NOT EXISTS(
+        SELECT 1 FROM agent_interaction_sessions AS s
+        WHERE s.interaction_session_id=?1 AND s.agent_id<>coalesce(
+        (SELECT parent_id FROM agent_notice_parents WHERE agent_id=?2 AND active=1),
+        (SELECT json_extract(receipt_json,'$.plan.request.parentAgent.agentId') FROM agent_spawn_receipts WHERE operation_id=?3),
+        s.agent_id))")
+        .bind(part.interaction_session_id.as_str()).bind(child.as_str()).bind(part.operation_id.as_str())
+        .fetch_one(&mut *connection).await.map_err(|e|map_sqlx("check_child_recipient",e))
 }
 
 /// Detach just this Run from the old queue. A turn taking the same input
@@ -161,6 +191,52 @@ pub(crate) async fn detach_on(
         return Ok(None);
     };
     let session = part.interaction_session_id.clone();
+    // A queued input taken for steering is marked heard before the
+    // provider replies. Prepared is not evidence of delivery. On refusal
+    // the copy in the fallback queue belongs to this same part.
+    let input = part
+        .pending
+        .as_ref()
+        .or(part.heard_part.as_ref())
+        .map(|p| p.input_id.clone());
+    if let Some(mut input) = input {
+        if let Some(effect) =
+            crate::agent_timeline::turn_effect_on(connection, &session, &input).await?
+        {
+            use dure_app::AgentTurnEffectStateV1 as Effect;
+            match effect.state {
+                Effect::Prepared => {
+                    return Err(crate::error::identity_conflict(
+                        "child_steer",
+                        run.as_str(),
+                        "waiting for the provider",
+                    ));
+                }
+                Effect::Failed
+                    if !dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()) =>
+                {
+                    input = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+                        input.as_str(),
+                    ))
+                    .map_err(|e| crate::error::corrupt_identifier("child_steer", e))?;
+                    if let Some(pending) = &mut part.pending {
+                        pending.input_id = input.clone();
+                    }
+                }
+                _ => part.hear_pending(),
+            }
+        }
+        if part.pending.is_none()
+            && crate::agent_queue::receipt_on(connection, &session, &input)
+                .await?
+                .is_some_and(|r| r.state == dure_app::AgentQueuedTurnStateV1::Queued)
+        {
+            part.unhear(std::slice::from_ref(&input));
+            if let Some(pending) = &mut part.pending {
+                pending.input_id = input;
+            }
+        }
+    }
     let pending = part.pending.take();
     // A dropped steer cannot requeue an earlier recipient's part.
     part.heard_part = None;

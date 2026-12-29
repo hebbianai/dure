@@ -32,6 +32,35 @@ const choiceOf = (id: string) =>
 
 describe("chooseAgentManagers", () => {
 	it.each([
+		["unchanged", "Its results still go where they went before."],
+		["unsent", "Its results aren't sent to the new parent."],
+		["update", "Update the backend for results to follow."],
+		[
+			"quiet",
+			"Its notices are off. The new parent won't hear from this worker.",
+		],
+	] as const)("explains a move with results %s", async (notice, reason) => {
+		const lang = currentLang();
+		setLang("en");
+		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		try {
+			const worker = managedAgentFixture({ id: "worker", name: "Scout", nameSupplied: true });
+			useStore.setState({ agents: [worker] });
+			await chooseAgentManagers(
+				["worker"],
+				{ agentId: "lead" },
+				async () => new Map([["worker", notice]]),
+			);
+			expect(show.mock.calls.map(([text]) => text)).toEqual([
+				expect.stringContaining(reason),
+			]);
+		} finally {
+			show.mockRestore();
+			setLang(lang);
+		}
+	});
+
+	it.each([
 		["a transferred parent", "new-lead", false, " Its results still go to Sam."],
 		["no parent", undefined, false, ""],
 		["notices disabled", "new-lead", true, ""],

@@ -91,17 +91,39 @@ async fn current(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum Recipient {
+    Reporter,
+    Reuse { with_workers: bool },
+}
+
+impl Recipient {
+    async fn allowed(
+        self,
+        state: &ServiceState,
+        agent: &AgentIdV1,
+        to: &AgentIdV1,
+    ) -> Result<bool, BackendDispatchError> {
+        match self {
+            Self::Reuse { with_workers: true } => {
+                crate::agent_manager::entrusted(&state.store, agent, to).await
+            }
+            _ => Ok(manager_of(&state.store, to).await?.as_ref() == Some(agent)),
+        }
+    }
+}
+
 async fn tell(
     state: &ServiceState,
     agent: &AgentIdV1,
     to: &AgentIdV1,
     key: &str,
     text: &str,
-    own_turn: bool,
+    recipient: Recipient,
 ) -> Result<bool, BackendDispatchError> {
     // Recheck each relationship at dispatch. A reporter may have moved
     // while the new Run started. Never redirect unrelated work.
-    if manager_of(&state.store, to).await?.as_ref() != Some(agent) {
+    if !recipient.allowed(state, agent, to).await? {
         return Ok(false);
     }
     let target = ChildParent::Agent {
@@ -120,10 +142,9 @@ async fn tell(
         title: format!("Work from {agent}"),
         markdown: format!("[From agent {agent}. No approvals transfer.]\n{text}"),
         from: None,
-        hearing: if own_turn {
-            Hearing::NextTurn
-        } else {
-            Hearing::OwnTurn
+        hearing: match recipient {
+            Recipient::Reuse { .. } => Hearing::NextTurn,
+            Recipient::Reporter => Hearing::OwnTurn,
         },
         chat_notice: None,
     };
@@ -177,7 +198,12 @@ pub(crate) async fn apply(
     {
         return Err(invalid());
     }
-    let agent = r.caller.agent(state).await.ok_or_else(invalid)?;
+    let agent = if r.workers.is_empty() {
+        r.caller.agent(state).await
+    } else {
+        crate::agent_manager::caller(state, Some(&r.caller)).await?
+    }
+    .ok_or_else(invalid)?;
     let AgentRuntimeObservedV1::Stable { selection, .. } = read_from(&state.store, &agent).await?
     else {
         return Ok(json!({"state":"unavailable"}));
@@ -202,16 +228,25 @@ pub(crate) async fn apply(
     let key = format!("split-{}", hash(format!("{agent}:{scope}").as_bytes()));
     let key = r.finish.as_deref().unwrap_or(&key);
     for report in &r.reporters {
-        if !r.workers.contains(report)
-            && manager_of(&state.store, report).await?.as_ref() != Some(&agent)
+        if manager_of(&state.store, report).await?.as_ref() != Some(&agent)
+            && !(r.workers.contains(report)
+                && state
+                    .store
+                    .hand_off_workers(&agent, key)
+                    .await
+                    .map_err(store_error)?
+                    .contains(report))
         {
             return Ok(json!({"state":"unrelated","agentId":report}));
         }
     }
+    let reuse = Recipient::Reuse {
+        with_workers: !r.workers.is_empty(),
+    };
     if let Some(to) = &r.reuse {
         if r.workers.contains(to)
             || r.reporters.contains(to)
-            || manager_of(&state.store, to).await?.as_ref() != Some(&agent)
+            || !reuse.allowed(state, &agent, to).await?
         {
             return Ok(json!({"state":"unrelated","agentId":to}));
         }
@@ -275,7 +310,7 @@ pub(crate) async fn apply(
         if !row.fresh
             || r.finish.is_some()
             || !matches!(
-                tell(state, &agent, &id, key, &r.brief, true).await,
+                tell(state, &agent, &id, key, &r.brief, reuse).await,
                 Ok(true)
             )
         {
@@ -290,7 +325,6 @@ pub(crate) async fn apply(
         );
     };
     let mut pending = r.reporters;
-    pending.retain(|id| !r.workers.contains(id));
     let won = state
         .store
         .complete_hand_off(
@@ -311,7 +345,7 @@ pub(crate) async fn apply(
                 "Send future reports on this work to {to} with `dure send {to}`. Other work stays with {agent}.\n{summary}"
             );
             if matches!(
-                tell(state, &agent, &reporter, key, &note, false).await,
+                tell(state, &agent, &reporter, key, &note, Recipient::Reporter).await,
                 Ok(true)
             ) {
                 pending.remove(&reporter);

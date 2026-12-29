@@ -105,6 +105,7 @@ use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
 mod endings;
 mod host_reads;
 mod requests;
+mod transfers;
 #[cfg(test)]
 pub(crate) use endings::{FAIL_BATCH_DELIVERY, STOP_AFTER_BATCH_OPEN};
 #[cfg(test)]
@@ -452,6 +453,20 @@ struct LinkedChild {
 }
 
 impl LinkedChild {
+    fn still_reports_to(&self, routes: &crate::run_links::NoticeParents) -> bool {
+        routes.current(&self.agent_id, &self.recorded) == self.parent
+    }
+    /// Observation and host inspection are unlocked. Fence only the
+    /// actual write, against the destination observed for this child.
+    async fn committing<'a>(
+        &self,
+        state: &'a ServiceState,
+    ) -> Result<Option<tokio::sync::RwLockReadGuard<'a, ()>>, BackendDispatchError> {
+        let guard = state.agent_manager_lock.read().await;
+        let routes = crate::run_links::NoticeParents::read(&state.store).await?;
+        Ok(self.still_reports_to(&routes).then_some(guard))
+    }
+
     /// Leaves the child alone until its lead can receive again, or `until`.
     /// What it reports by then is read anew.
     fn pause(&mut self, until: i64) {
@@ -611,10 +626,8 @@ pub(crate) async fn tick(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
-    // Hold destinations through the last batch commit. Another delivery
-    // pass can still settle a request answered during an in-flight write.
-    let _delivery = state.agent_manager_lock.read().await;
     refresh_children(state, deliveries).await?;
+    transfers::resume(state, deliveries).await?;
     deliveries.resume_for_changed_leads();
     deliveries.forget_changed_conversations();
     deliveries.forget_changed_terminals(state);
@@ -725,6 +738,17 @@ async fn deliver_outcomes(
             updates,
             members,
         } = notices;
+        let _delivery = state.agent_manager_lock.read().await;
+        let routes = crate::run_links::NoticeParents::read(&state.store).await?;
+        let updates = updates
+            .into_iter()
+            .filter(|update| {
+                deliveries
+                    .children
+                    .get(&update.operation_id)
+                    .is_some_and(|child| child.still_reports_to(&routes))
+            })
+            .collect();
         let delivered = deliver_notices(state, &conversation, binding, updates).await;
         let Ok(parts) = delivered else {
             for operation_id in &members {
@@ -891,7 +915,8 @@ async fn refresh_children(
             child.settled = false;
             child.held_stop = None;
             child.waiting_in = None;
-            child.delivered.clone_from(&child.heard_turn);
+            child.heard_turn = None;
+            child.delivered = None;
             if let Some(part) = part {
                 child.take_in(&part);
             }
@@ -1068,6 +1093,9 @@ async fn deliver_outcome(
     if !matches!(observation, Observation::Unknown) {
         child.settled = matches!(observation, Observation::Gone | Observation::Settled);
         for request in unread {
+            let Some(_delivery) = child.committing(state).await? else {
+                return Ok(None);
+            };
             if requests::settle(state, operation_id, child, &request, &observation).await? {
                 pending = Some(request);
             }
@@ -1205,14 +1233,10 @@ async fn deliver_outcome(
         _ => parent,
     };
     if pending.is_none()
-        && child.parent != child.recorded
+        && !question
         && state
             .store
-            .terminal_child_outcome_delivered(&interaction_id(
-                operation_id,
-                &parent,
-                &observed.marker,
-            ))
+            .terminal_child_outcome_read(&interaction_id(operation_id, &parent, &observed.marker))
             .await
             .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?
     {
@@ -1327,8 +1351,8 @@ async fn deliver_outcome(
             return Ok(None);
         }
         inbox => {
-            if pending.is_none() && endings::is_ending(observed.outcome) {
-                if endings::already_delivered(
+            if !question
+                && endings::already_delivered(
                     state,
                     &inbox,
                     operation_id,
@@ -1336,10 +1360,11 @@ async fn deliver_outcome(
                     &observed.marker,
                 )
                 .await?
-                {
-                    child.sent(&observed);
-                    return Ok(None);
-                }
+            {
+                child.sent(&observed);
+                return Ok(None);
+            }
+            if pending.is_none() && endings::is_ending(observed.outcome) {
                 return Ok(Some(ChildDelivery::TerminalEnding(Box::new(
                     TerminalEnding {
                         key: TerminalParentKey::of(&recipient),
@@ -1353,6 +1378,9 @@ async fn deliver_outcome(
                     },
                 ))));
             }
+            let Some(_delivery) = child.committing(state).await? else {
+                return Ok(None);
+            };
             if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
                 if record.is_settled_message()
                     && !state
@@ -1585,6 +1613,9 @@ async fn maybe_deliver_unfinished(
         child.agent_id.as_str(),
         operation_id.as_str()
     ));
+    let Some(_delivery) = child.committing(state).await? else {
+        return Ok(());
+    };
     inbox
         .deliver(
             state,
@@ -1667,6 +1698,22 @@ async fn send_message(
     let waiting = from.is_some() && observed.outcome != ChildOutcomeV1::Error;
     child.check_requests |= waiting;
     let mut id = interaction_id(operation_id, parent, &observed.marker);
+    if !waiting && matches!(inbox, AgentInbox::Session(_) | AgentInbox::Resting(_)) {
+        let part = dure_app_sqlite::TerminalPart {
+            run: operation_id.clone(),
+            outcome_id: id.clone(),
+            marker: observed.marker.clone(),
+            outcome: observed.outcome,
+            name: child.name.clone(),
+            title: title.clone(),
+            markdown: markdown.clone(),
+        };
+        state
+            .store
+            .link_child_message(&[part], &id)
+            .await
+            .map_err(crate::orchestration_store_error)?;
+    }
     if waiting {
         let revision = state
             .store

@@ -191,6 +191,7 @@ async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
         return;
     }
     let requeued = async {
+        let _delivery = state.agent_manager_lock.read().await;
         let waiting = state
             .store
             .unhear_child_result_notices(&conversation, &dropped)

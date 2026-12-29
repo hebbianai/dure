@@ -1,13 +1,13 @@
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { holdAgentManagerChoices } from "@/lib/agents/agentManagerLinkSync";
-import { type AgentManagerMoveFailure, reportTopLevelMoves } from "@/lib/agents/agentManagerMoveReport";
+import { type AgentManagerMoveFailure, reportManagerMoves } from "@/lib/agents/agentManagerMoveReport";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	sameAgentManagerChoice,
 	withManagerChoice,
 } from "@/lib/agents/relations/agentManagerLink";
 import {
-	type RetainedNoticeParent,
+	type MoveNotice,
 	agentManagerUnsupported,
 	chooseAgentManager,
 } from "@/lib/ipc/dureAgentManager";
@@ -63,7 +63,7 @@ export async function chooseAgentManagers(
 		),
 	}));
 	const failures: AgentManagerMoveFailure[] = [];
-	const retained = new Map<string, RetainedNoticeParent>();
+	const retained = new Map<string, MoveNotice>();
 	await Promise.all(
 		[...byBackend].map(async ([profileId, ids]) => {
 			try {
@@ -102,11 +102,9 @@ export async function chooseAgentManagers(
 			}
 		}),
 	);
-	if ("topLevel" in managerChoice) {
-		for (const failure of failures) {
-			for (const id of failure.agentIds) moved.delete(id);
-		}
-		reportTopLevelMoves(moved, retained);
+	for (const failure of failures) {
+		for (const id of failure.agentIds) moved.delete(id);
 	}
+	reportManagerMoves(moved, retained, managerChoice);
 	return failures;
 }

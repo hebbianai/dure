@@ -335,3 +335,47 @@ async fn a_failed_child_notice_without_a_fallback_stays_visible() {
             )
     );
 }
+
+#[tokio::test]
+async fn child_move_waits_for_the_queued_steer_receipt() {
+    let root = TempDir::new().unwrap();
+    let (store, prepared, _) = drained(&root).await;
+    let run = OperationIdV1::new("work-5").unwrap();
+    let mut tx = store.pool.begin().await.unwrap();
+    let result = crate::child_result_notices::detach_on(&mut tx, &run, None, 201).await;
+    assert!(
+        result.is_err(),
+        "a pending provider receipt must fence the move"
+    );
+    tx.rollback().await.unwrap();
+    refuse(&store, &prepared).await;
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::child_result_notices::detach_on(&mut tx, &run, None, 205)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    let part = store.child_result_notice(&run).await.unwrap().unwrap();
+    assert!(part.heard.is_none() && part.heard_turn.is_none());
+}
+
+#[tokio::test]
+async fn child_move_fences_old_writes_even_if_the_part_did_not_change() {
+    let root = TempDir::new().unwrap();
+    let (store, prepared, _) = drained(&root).await;
+    let session = &prepared.intent.interaction_session_id;
+    refuse(&store, &prepared).await;
+    sqlx::query("INSERT INTO agent_notice_parents (agent_id,parent_id) VALUES ('agent-work-5','other'),('agent-work-6','other')").execute(&store.pool).await.unwrap();
+    let returned = store
+        .unhear_child_result_notices(session, &[fallback()])
+        .await
+        .unwrap();
+    assert!(returned.is_empty());
+    let stale = notice("work-6", Some("child-results-2"));
+    assert!(
+        store
+            .replace_child_result_notices(&[(None, stale)])
+            .await
+            .is_err()
+    );
+}
