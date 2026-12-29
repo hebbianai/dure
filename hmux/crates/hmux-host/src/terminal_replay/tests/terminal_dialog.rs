@@ -1006,7 +1006,8 @@ fn omp_requires_a_live_selector_and_defers_to_the_program() {
         ("alternate screen", format!("\x1b[?1049h{paint}")),
         (
             "own report",
-            format!("\x1b]7501;state=working:app=omp\x07{paint}"),
+            // After the frame's own prompt mark (OSC 133;A), which clears a report.
+            format!("{paint}\x1b]7501;state=working:app=omp\x07"),
         ),
     ] {
         let mut replay = omp_replay(frame);
