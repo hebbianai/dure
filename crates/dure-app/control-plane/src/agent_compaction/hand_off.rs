@@ -152,6 +152,93 @@ async fn confirmed(
     Ok((receipt.state == AgentSpawnJournalStateV1::Succeeded).then_some(receipt.plan.agent_id))
 }
 
+/// Validates a queued `--hand-off` request against the caller's pending
+/// reservation and direct-report list before storing it in `agent_start_queue`.
+pub(crate) async fn prepare_queued(
+    state: &ServiceState,
+    caller: &AgentIdV1,
+    key: &str,
+    brief: &str,
+    reporters: &[AgentIdV1],
+) -> Result<Option<dure_app::QueuedHandOffV1>, BackendDispatchError> {
+    if reporters.len() > 32 {
+        return Err(invalid());
+    }
+    let pending = state
+        .store
+        .pending_hand_off(caller, key)
+        .await
+        .map_err(store_error)?;
+    if !pending {
+        if !reporters.is_empty() {
+            return Err(invalid());
+        }
+        return Ok(None);
+    }
+    let Some(summary) = brief.lines().find(|line| !line.trim().is_empty()) else {
+        return Err(invalid());
+    };
+    let mut unique = BTreeSet::new();
+    for report in reporters {
+        if manager_of(&state.store, report).await?.as_ref() != Some(caller) {
+            return Err(invalid());
+        }
+        unique.insert(report.clone());
+    }
+    Ok(Some(dure_app::QueuedHandOffV1 {
+        caller_agent_id: caller.clone(),
+        summary: summary.to_owned(),
+        reporters: unique.into_iter().collect(),
+    }))
+}
+
+/// Atomically marks a hand-off completed for `to` and notifies direct reports
+/// once (only the winner of the SQLite `WHERE recipient IS NULL` update sends).
+pub(crate) async fn complete_for_recipient(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    key: &str,
+    to: &AgentIdV1,
+    summary: &str,
+    mut pending: BTreeSet<AgentIdV1>,
+) -> Result<(bool, BTreeSet<AgentIdV1>), BackendDispatchError> {
+    let won = state
+        .store
+        .complete_hand_off(
+            agent,
+            key,
+            to,
+            summary,
+            &ids(&pending),
+            now_ms().map_err(|_| "backend_clock_invalid")?,
+        )
+        .await
+        .map_err(store_error)?;
+    if won {
+        state.agent_runtime_changes.announce(agent);
+        let had_reporters = !pending.is_empty();
+        for reporter in pending.clone() {
+            let note = format!(
+                "Send future reports on this work to {to} with `dure send {to}`. Other work stays with {agent}.\n{summary}"
+            );
+            if matches!(
+                tell(state, agent, &reporter, key, &note, false).await,
+                Ok(true)
+            ) {
+                pending.remove(&reporter);
+            }
+        }
+        if had_reporters {
+            state
+                .store
+                .hand_off_reporters_left(agent, key, &ids(&pending))
+                .await
+                .map_err(store_error)?;
+        }
+    }
+    Ok((won, pending))
+}
+
 pub(crate) async fn apply(
     state: &ServiceState,
     body: &Value,
@@ -263,41 +350,8 @@ pub(crate) async fn apply(
             json!({"state":if r.finish.is_none() && !r.claimed && r.reuse.is_none() {"start"}else{"pending"},"key":key}),
         );
     };
-    let mut pending = r.reporters;
-    let won = state
-        .store
-        .complete_hand_off(
-            &agent,
-            key,
-            &to,
-            summary,
-            &ids(&pending),
-            now_ms().map_err(|_| "backend_clock_invalid")?,
-        )
-        .await
-        .map_err(store_error)?;
-    if won {
-        state.agent_runtime_changes.announce(&agent);
-        let had_reporters = !pending.is_empty();
-        for reporter in pending.clone() {
-            let note = format!(
-                "Send future reports on this work to {to} with `dure send {to}`. Other work stays with {agent}.\n{summary}"
-            );
-            if matches!(
-                tell(state, &agent, &reporter, key, &note, false).await,
-                Ok(true)
-            ) {
-                pending.remove(&reporter);
-            }
-        }
-        if had_reporters {
-            state
-                .store
-                .hand_off_reporters_left(&agent, key, &ids(&pending))
-                .await
-                .map_err(store_error)?;
-        }
-    }
+    let (won, pending) =
+        complete_for_recipient(state, &agent, key, &to, summary, r.reporters).await?;
     Ok(
         json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won}),
     )
