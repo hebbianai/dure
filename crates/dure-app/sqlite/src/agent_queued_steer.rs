@@ -14,8 +14,9 @@ use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
     AgentQueuedSteerV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineRowV1,
-    AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStoreErrorV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineRowV1, AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    DomainStoreErrorV1,
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -1313,21 +1314,33 @@ pub(crate) async fn ended_unread_on(
     started_sequence: i64,
     message: &AgentClientMessageIdV1,
 ) -> Result<bool, DomainStoreErrorV1> {
+    // Most turns ended well or still run: their rows are not read.
+    let mut failure = None;
+    for state in ["turn_failed", "turn_canceled"] {
+        let ended: Option<String> = sqlx::query_scalar(
+            "SELECT item_id FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle \
+             WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+               AND body_type = 'lifecycle' AND lifecycle_state = ?3 AND sequence > ?4 \
+               AND client_message_id = ?5 \
+             ORDER BY sequence LIMIT 1",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(state)
+        .bind(started_sequence)
+        .bind(message.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unread_message", error))?;
+        failure = failure.or(ended);
+    }
+    let Some(failure) = failure else {
+        return Ok(false);
+    };
+    let failure = AgentTimelineItemIdV1::new(failure)
+        .map_err(|error| corrupt_identifier("item_id", error))?;
     let rows = turn_rows_on(connection, binding, started_sequence).await?;
-    let failure = rows.iter().find(|row| {
-        row.item.client_message_id.as_ref() == Some(message)
-            && matches!(
-                &row.item.body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::TurnFailed
-                        | AgentTimelineLifecycleStateV1::TurnCanceled,
-                    ..
-                }
-            )
-    });
-    Ok(failure.is_some_and(|failure| {
-        dure_app::cut_turn_unread_messages(&rows, &failure.item.item_id).contains(&message)
-    }))
+    Ok(dure_app::cut_turn_unread_messages(&rows, &failure).contains(&message))
 }
 
 /// `message`, which a cut turn left unread, as the input that waits again

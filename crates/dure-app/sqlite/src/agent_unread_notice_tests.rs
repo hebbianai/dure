@@ -483,3 +483,40 @@ async fn a_resting_handover_outlives_the_message_it_went_with() {
         ["What was said before."]
     );
 }
+
+/// Every turn's start asks for the handovers, so a long conversation is not
+/// read whole for them: its last turn comes from an index, and only what
+/// stands after that turn's start is read.
+#[tokio::test]
+async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("resting-handover-plan.sqlite")).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    for (query, expected) in [
+        (
+            crate::agent_queue::ACCEPTED_START,
+            "agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? \
+             AND lifecycle_state=? AND sequence>? AND sequence<?)",
+        ),
+        (
+            crate::agent_queue::RESTING_HANDOVERS,
+            "(interaction_session_id=? AND timeline_epoch=? AND sequence>?)",
+        ),
+    ] {
+        let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+        let steps: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+        assert!(
+            steps.iter().any(|step| step.contains(expected)),
+            "{steps:?}"
+        );
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")),
+            "{steps:?}"
+        );
+    }
+}
