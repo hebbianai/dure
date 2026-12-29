@@ -196,10 +196,14 @@ pub(super) async fn dispatch(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    // Its own refusal, not the transport's: `backend_request_invalid` would
+    // read as if the backend never asked this operation. It shares the reason
+    // of `provider_catalog.read`, its neighbour, as no new reason is added
+    // for a request no desktop sends (#2877).
     let request: Request =
-        serde_json::from_value(body.clone()).map_err(|_| "backend_request_invalid")?;
+        serde_json::from_value(body.clone()).map_err(|_| "provider_catalog_request_invalid")?;
     if request.schema_version != 1 {
-        return Err("backend_request_invalid".into());
+        return Err("provider_catalog_request_invalid".into());
     }
     let Some(observed) = observe(state).await else {
         return Ok(json!({ "schemaVersion": 1, "homes": [] }));
