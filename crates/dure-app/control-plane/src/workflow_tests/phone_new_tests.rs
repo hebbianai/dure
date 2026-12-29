@@ -87,6 +87,21 @@ async fn new_is_offered_by_the_running_backend_that_declares_its_capability() {
 }
 
 #[tokio::test]
+async fn original_phone_offer_request_gets_only_the_selected_providers_modes() {
+    let (_root, state, _) = backend().await;
+    let answer = ask(
+        &state,
+        Ask::Offer,
+        json!({"schemaVersion":1,"providerId":"goose"}),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["permissions"], json!(["require_approvals"]));
+    assert_eq!(answer["commandApproval"], "does_not_ask");
+}
+
+#[tokio::test]
 async fn revocation_between_offer_and_start_prevents_all_effects() {
     let (_root, state, launcher) = backend().await;
     let paired = Arc::new(AtomicBool::new(true));

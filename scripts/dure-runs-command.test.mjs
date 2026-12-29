@@ -5449,6 +5449,15 @@ describe("Closed Agents", () => {
       return f;
     }
 
+    it("refuses an explicit promise of approvals before restarting Goose", async () => {
+      const f = runningFixture({ providerId: "goose" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "goose";
+      const report = await resume(f, "require_approvals", { confirmRestart: true });
+      expect(report.error).toMatchObject({ code: "permission_mode_unsupported",
+        message: "Goose runs commands without asking. Leave out --permission-override to start by Goose’s own rules." });
+      expect(transitions(f)).toEqual([]);
+    });
+
     it("previews, then restarts a running Agent once in that mode with its model and effort", async () => {
       const f = runningFixture();
       const preview = await resume(f, "bypass_approvals");

@@ -1,3 +1,4 @@
+import { providerSkipArgument } from "@/lib/agents/providerPermissions";
 import { describe, expect, it } from "vitest";
 import {
 	providerCapabilities,
@@ -24,10 +25,9 @@ describe("providerCapabilitiesFor", () => {
 			resumeCmd: "t --continue",
 			resumeId: (id) => `t --resume ${id}`,
 			forkFlag: "--fork-session",
-			skipPermFlag: "--yolo",
 			configEnv: "T_CONFIG_DIR",
 			accountUrl: "https://example.com/account",
-		});
+		}, "kimi");
 		expect(find(rows, "resume")).toMatchObject({ supported: true, detail: "t --continue" });
 		expect(find(rows, "resumeById")?.detail).toContain("<id>");
 		expect(find(rows, "fork")).toMatchObject({ supported: true, detail: "--fork-session" });
@@ -38,7 +38,7 @@ describe("providerCapabilitiesFor", () => {
 
 	// 매니페스트에 ""가 들어가면 화면이 근거 없는 지원을 주장하게 된다.
 	it("빈 문자열은 지원으로 세지 않는다", () => {
-		const rows = providerCapabilitiesFor({ ...base, resumeCmd: "", skipPermFlag: "   " });
+		const rows = providerCapabilitiesFor({ ...base, resumeCmd: "" });
 		expect(find(rows, "resume")?.supported).toBe(false);
 		expect(find(rows, "skipPermissions")?.supported).toBe(false);
 	});
@@ -77,8 +77,7 @@ describe("매니페스트 위생", () => {
 	it("플래그 자리에는 플래그만 들어간다", () => {
 		for (const provider of PROVIDER_IDS) {
 			const spec = PROVIDERS[provider];
-			for (const field of ["forkFlag", "skipPermFlag"] as const) {
-				const value = spec[field];
+			for (const [field, value] of [["forkFlag", spec.forkFlag], ["skipArgument", providerSkipArgument(provider)]] as const) {
 				if (typeof value !== "string") continue;
 				expect(value, `${provider}.${field}`).toMatch(/^-/);
 			}

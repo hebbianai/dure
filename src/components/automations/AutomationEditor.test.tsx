@@ -19,7 +19,7 @@ import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
-import { chooseSelectValue } from "@/test/select";
+import { chooseSelectValue, openSelect } from "@/test/select";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const authority: DureBackendRouteAuthorityV1 = {
@@ -707,6 +707,16 @@ describe("AutomationEditor", () => {
 		expect(put?.body).toHaveProperty("runTemplate.worktree", {
 			kind: "project_root",
 		});
+	});
+
+	it("offers only provider rules and inheritance for a saved Goose schedule", async () => {
+		const { client } = fixture();
+		const schedule = { ...providerDefault, runTemplate: { ...providerDefault.runTemplate, providerId: "goose" } };
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+		openSelect(await screen.findByLabelText(t("automations.permissions")));
+		expect(screen.getByRole("option", { name: "Provider rules" })).toBeTruthy();
+		expect(screen.queryByRole("option", { name: "Skip permission prompts" })).toBeNull();
 	});
 
 	it("runs only the saved configuration and shows the retained report", async () => {

@@ -1,3 +1,4 @@
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { useCallback, useRef, useState } from "react";
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
@@ -11,7 +12,7 @@ import {
 	type ManagedAgentRehostInspection,
 } from "@/lib/sessions/managed/managedAgentRehost";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { PROVIDERS, type Agent } from "@/types";
+import type { Agent } from "@/types";
 
 /** Registers the pane menu's permission relaunch as target-qualified actions.
  * The dialog and external transports share this exact execution lock and
@@ -77,7 +78,7 @@ export function usePanePermissionModeActions({
 		paneId,
 		"permission_mode:skip_permissions",
 		permissionModeAvailable &&
-			Boolean(agent && PROVIDERS[agent.provider].skipPermFlag),
+			Boolean(agent && supportsSkipPermissions(agent.provider)),
 		() => executePermissionMode(undefined, "skip_permissions"),
 		ownerKey,
 	);

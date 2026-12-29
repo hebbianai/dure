@@ -1,3 +1,4 @@
+import { providerSkipArgument } from "@/lib/agents/providerPermissions";
 import {
 	ProviderCredentialUnsupportedError,
 	providerCredentialCapability,
@@ -222,7 +223,7 @@ function applyPermissionFlag(
 	enabled: boolean,
 ): string {
   const flag = enabled
-    ? spec(provider).skipPermFlag
+    ? providerSkipArgument(provider)
     : (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
   if (!flag) return base;
   const [bin, ...rest] = base.split(" ");

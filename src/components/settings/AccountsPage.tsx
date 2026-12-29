@@ -1,3 +1,4 @@
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
@@ -202,7 +203,8 @@ export function AccountsPage({
 	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
 	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
 	const remaining = providers.filter((p) => !listed(p));
-	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
+	const skippable = available.filter(supportsSkipPermissions);
+	const mixed = skippable.some((p) => skip[p]) && skippable.some((p) => !skip[p]);
 	const initial =
 		target?.provider ??
 		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??

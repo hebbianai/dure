@@ -239,6 +239,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveUnfinished": "移动尚未完成。如果面板尚未移动，请在原窗口保留草稿。",
 	"agents.chat.draftMoveRecoveryFailed": "无法确认移动。请保持两个窗口打开后重试。",
 	"agents.permission.inheritHint": "使用此提供商已保存的启动权限设置。",
+	"agents.permission.withoutAsking": "{agent} 执行命令前不会询问，除非你在 {agent} 中更改了这项设置。",
 	"agents.permission.standardHint": "使用提供商的常规权限设置。",
 	"agents.permission.autoEditHint": "自动批准编辑；其他操作遵循提供商的权限规则。",
 	"agents.permission.bypassHint": "智能体可直接编辑文件、运行命令，也可能在沙盒外运行。",

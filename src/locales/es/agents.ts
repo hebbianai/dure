@@ -238,6 +238,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveUnfinished": "El traslado no ha terminado. Conserva el borrador en la ventana original si el panel no se ha movido.",
 	"agents.chat.draftMoveRecoveryFailed": "No se pudo confirmar el traslado. Mantén ambas ventanas abiertas e inténtalo de nuevo.",
 	"agents.permission.inheritHint": "Usa los permisos de inicio guardados para este proveedor.",
+	"agents.permission.withoutAsking": "{agent} ejecuta comandos sin pedir permiso, salvo que hayas cambiado esa opción en {agent}.",
 	"agents.permission.standardHint": "Usa el comportamiento normal de permisos del proveedor.",
 	"agents.permission.autoEditHint": "Aprueba ediciones automáticamente; las demás acciones siguen las reglas del proveedor.",
 	"agents.permission.bypassHint": "Los agentes podrán editar archivos y ejecutar comandos sin preguntar, incluso fuera del entorno aislado.",

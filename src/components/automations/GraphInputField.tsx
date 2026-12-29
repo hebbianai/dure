@@ -13,7 +13,7 @@ import type {
 	WorkflowDefinition,
 	WorkflowNode,
 } from "@/lib/automations/graphContract";
-import { availableOutputFields } from "@/lib/automations/graphEditing";
+import { availableOutputFields, canSkipPermissions } from "@/lib/automations/graphEditing";
 import { graphFieldLabel } from "@/lib/automations/graphMessages";
 import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
@@ -179,9 +179,11 @@ export function GraphInputField({
 					<SelectOption value="default">
 						{t("automations.defaultPermissions")}
 					</SelectOption>
-					<SelectOption value="skip_permissions">
-						{t("automations.skipPermissions")}
-					</SelectOption>
+					{canSkipPermissions(node.inputs.providerId) && (
+						<SelectOption value="skip_permissions">
+							{t("automations.skipPermissions")}
+						</SelectOption>
+					)}
 				</SelectField>
 			) : spec.valueType === "number" ? (
 				<Input

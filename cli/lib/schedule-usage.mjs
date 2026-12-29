@@ -1,6 +1,8 @@
 // What is wrong with the words of a `dure schedule` command, said in one line
 // that names the option and what it takes. The command prints its usage after it.
 
+import { permissionRefusal } from "./permission-override.mjs";
+
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
 /** The problem of the first check that is wrong; each is said only when asked for. */
 const first = (checks) => checks.find(([wrong]) => wrong)?.[1]() ?? null;
@@ -49,6 +51,7 @@ export function scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRe
   const newAgent = NEW_AGENT_OPTIONS.filter(([given]) => given(opts)).map(([, flag]) => flag);
   const credentials = [[opts.credentialReference, "--credential-reference"], [opts.credentialGeneration, "--credential-generation"]]
     .filter(([given]) => Boolean(given)).map(([, flag]) => flag);
+  const refusal = creating && opts.skipPermissions && permissionRefusal(opts.provider || "claude", "bypass_approvals");
   const noValue = creating ? swallowed(opts, options) : null;
   return first([
     [noValue !== null, () => noValue],
@@ -61,6 +64,7 @@ export function scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRe
     [creating && opts.projectSpecified && !opts.project, () => `--project needs a project's name or ID; dure projects list${backendOf(opts)} shows them.`],
     [creating && opts.pathSpecified && !opts.path, () => "--path needs a directory."],
     [creating && credentials.length === 1, () => "--credential-reference and --credential-generation go together: give both or neither."],
+    [refusal, () => refusal.message],
     [creating && !opts.cron, () => '--cron "M H D M W" is needed: it says when the schedule runs.'],
     [creating && !prompt, () => "Give the prompt: as text, or with --prompt."],
     [action === "list" && opts.rest.length !== 1, () => "dure schedule list takes only options."],

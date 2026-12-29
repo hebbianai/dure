@@ -43,7 +43,7 @@ import { formatAgentRename, MAX_AGENT_NAME_CHARS, requestAgentRename } from "./a
 import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
-import { isPermissionOverride } from "./permission-override.mjs";
+import { isPermissionOverride, permissionRefusal } from "./permission-override.mjs";
 import { PARENT_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 
@@ -547,6 +547,8 @@ export async function collectRunsCommand({
     }
     if (action === "resume") {
       const { permissionOverride } = opts;
+      const problem = permissionRefusal(selected.providerId, permissionOverride);
+      if (problem) return failure(problem, owner());
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
         { changesPermission: permissionOverride !== undefined });
       if (refused) return failure(refused, owner());

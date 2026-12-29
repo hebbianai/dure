@@ -2,6 +2,7 @@ import {
   backendCapabilityUnsupported,
   backendRequestFailure,
 } from "./backend-request-failure.mjs";
+import { permissionRefusal } from "./permission-override.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
@@ -162,6 +163,8 @@ export async function collectProviderLaunchDefaults({
       profile,
     );
   }
+  const refusal = action === "set" && permissionRefusal(providerId, permissionMode);
+  if (refusal) return errorReport(action, refusal, profile);
   if (backend?.error || !profile) {
     return backendErrorReport(action, backend?.error, profile);
   }

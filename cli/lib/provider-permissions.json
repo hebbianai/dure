@@ -1,0 +1,185 @@
+{
+  "amp": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "antigravity": {
+    "commandApproval": "asks",
+    "overrides": [
+      "require_approvals",
+      "auto_edit",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--dangerously-skip-permissions"
+  },
+  "auggie": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "charm": {
+    "commandApproval": "asks",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--yolo"
+  },
+  "claude": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "auto_edit",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--dangerously-skip-permissions"
+  },
+  "cline": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "codebuff": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "codex": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "auto_edit",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--dangerously-bypass-approvals-and-sandbox"
+  },
+  "command-code": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "continue": {
+    "commandApproval": "asks",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--auto"
+  },
+  "copilot": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--allow-all"
+  },
+  "cursor": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--force"
+  },
+  "droid": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "gemini": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "auto_edit",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--approval-mode=yolo"
+  },
+  "goose": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "grok": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--always-approve"
+  },
+  "hermes": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--yolo"
+  },
+  "kilocode": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--dangerously-skip-permissions"
+  },
+  "kimi": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--yolo"
+  },
+  "mistral-vibe": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "oh-my-pi": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "openclaude": {
+    "commandApproval": "unknown",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "opencode": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--auto"
+  },
+  "pi": {
+    "commandApproval": "does_not_ask",
+    "overrides": [
+      "require_approvals"
+    ]
+  },
+  "qwen-code": {
+    "commandApproval": "asks",
+    "overrides": [
+      "require_approvals",
+      "auto_edit",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--approval-mode=yolo"
+  }
+}

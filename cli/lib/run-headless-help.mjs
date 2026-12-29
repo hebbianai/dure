@@ -13,7 +13,8 @@ command answers it, dure send included, and dure transcript AGENT_ID shows it. W
 asks is answered in its terminal, or with dure send-keys --ignore-draft when the user asks you to,
 but never a question whether to trust a folder: only the person answers that.
 When nobody can answer, the user chooses at launch what the Run does without asking, with
---permission-override: require_approvals skips none of the provider's usual approvals, auto_edit
+--permission-override: require_approvals is refused for providers known to run commands
+without asking. Otherwise it keeps the provider's usual approvals. auto_edit
 approves edits in its work folder, and bypass_approvals skips approval prompts, which may turn the
 provider's sandbox off too (Codex's, it does). A provider without the mode refuses the Run. A Run
 without the option uses the backend's default for the provider (dure provider-defaults get). A person

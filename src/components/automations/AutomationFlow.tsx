@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
+import { providerAsksBeforeCommands, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type {
 	AgentPromptDraft,
@@ -249,6 +250,11 @@ export function AutomationFlow({
 											runTemplate: {
 												...draft.runTemplate,
 												providerId: nextValue,
+												permissionMode:
+													draft.runTemplate.permissionMode === "skip_permissions" &&
+													!supportsSkipPermissions(nextValue)
+														? "default"
+														: draft.runTemplate.permissionMode,
 												model: undefined,
 												effort: undefined,
 											},
@@ -328,11 +334,15 @@ export function AutomationFlow({
 										{t("automations.defaultPermissions")}
 									</SelectOption>
 									<SelectOption value="default">
-										{t("automations.requireApprovals")}
+										{providerAsksBeforeCommands(draft.runTemplate.providerId)
+											? t("automations.requireApprovals")
+											: t("agents.chat.permissionDefault")}
 									</SelectOption>
-									<SelectOption value="skip_permissions">
-										{t("automations.skipPermissions")}
-									</SelectOption>
+									{supportsSkipPermissions(draft.runTemplate.providerId) && (
+										<SelectOption value="skip_permissions">
+											{t("automations.skipPermissions")}
+										</SelectOption>
+									)}
 								</SelectField>
 							</FormField>
 							<FormField label={t("automations.workspace")}>

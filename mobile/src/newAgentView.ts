@@ -229,7 +229,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			model: modelLabel,
 			effort: () => defaulted("effort") ?? inherit(),
 			permissionOverride: () =>
-				permissionLabel(defaulted("permissionOverride")),
+				permissionLabel(defaulted("permissionOverride"), offer),
 		};
 		const parent = reportsTo();
 		const first = cloudFirst();
@@ -456,6 +456,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					? {
 							...cached.value,
 							accounts: [],
+							permissions: [],
+							commandApproval: undefined,
 							cloudProjects: undefined,
 							models: [],
 							efforts: [],
@@ -485,6 +487,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					...kept,
 					offer: { hubId: kept.draft.hubId, selection, value: offer },
 				};
+				// Keep an explicit limit across provider changes. Falling back to
+				// Inherit could pick up a saved bypass instead.
+				const picked = kept.draft.permissionOverride;
+				if (!frozen() && picked && offer.permissions.includes("require_approvals") && !offer.permissions.includes(picked))
+					kept = { ...kept, draft: { ...kept.draft, permissionOverride: "require_approvals" } };
 				preselected = preselectOnce(offer);
 				save();
 			} else failure = answer.error;
@@ -693,8 +700,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		);
 		panel.setAttribute("role", "dialog");
 		panel.setAttribute("aria-label", t(`new.${active}`));
-		const choose = (label: string, action: () => void) => {
+		const choose = (label: string, action: () => void, description?: string) => {
 			const row = button(label, action);
+			if (description) {
+				row.classList.add("new-agent__choice--two");
+				row.append(element("span", "new-agent__value", description));
+			}
 			row.disabled = frozen() || busy || unreadable;
 			panel.append(row);
 		};
@@ -736,7 +747,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				["provider", providerLabel()],
 				["model", modelLabel()],
 				["effort", defaulted("effort") ?? inherit()],
-				["permissions", permissionLabel(defaulted("permissionOverride"))],
+				["permissions", permissionLabel(defaulted("permissionOverride"), offer)],
 				["reports", reportsTo() ?? t("new.nobody")],
 			];
 			for (const [key, value] of rows) {
@@ -783,8 +794,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				});
 			}
 		} else {
-			for (const { label, change, reload } of runChoices(active, offer, defaulted("providerId")))
-				choose(label, () => selected(change, reload));
+			for (const { label, change, reload, description } of runChoices(active, offer, defaulted("providerId")))
+				choose(label, () => selected(change, reload), description);
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));

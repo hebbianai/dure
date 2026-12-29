@@ -284,3 +284,25 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 	expect(bypass.tabIndex).toBe(-1);
 	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
 });
+
+it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ onTestFinished }) => {
+	const lang = currentLang();
+	const { installedAgents, uiPrefs } = useStore.getState();
+	onTestFinished(() => {
+		setLang(lang);
+		useStore.setState({ installedAgents, uiPrefs });
+	});
+	setLang("en");
+	useStore.setState({
+		installedAgents: ["opencode", "droid"],
+		uiPrefs: { ...uiPrefs, interfaceMode: "pro" },
+		providerLaunchDefaults: document,
+	});
+	render(<AgentLaunchPreferences />);
+	const switchFor = (label: string) => screen.queryByRole("switch", {
+		name: t("settings.general.providerSkipPermissions", { label }),
+	});
+	expect(switchFor("Droid")).toBeNull();
+	expect(switchFor("OpenCode")).toBeTruthy();
+	expect(screen.getByText("OpenCode runs commands without asking, unless you changed that in OpenCode.")).toBeTruthy();
+});

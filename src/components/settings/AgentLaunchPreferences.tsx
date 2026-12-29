@@ -1,3 +1,4 @@
+import { commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -62,9 +63,9 @@ export function LaunchPermissions() {
 		retryPermissions,
 		updatePermissions,
 	} = useAgentLaunchPreferences();
-	const providers = availableProviders.filter((p) => PROVIDERS[p].skipPermFlag);
+	const providers = availableProviders.filter(supportsSkipPermissions);
 	const [confirm, setConfirm] = useState<Provider | readonly Provider[]>();
-	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => skipPermissions[p]);
+	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => supportsSkipPermissions(p) && skipPermissions[p]);
 	const disabled = updating || !permissionsReady || (!providers.length && !bypassed.length);
 	const label = t("settings.agents.permissions");
 	const allBypassed = providers.length > 0 && providers.every((p) => skipPermissions[p]);
@@ -86,7 +87,7 @@ export function LaunchPermissions() {
 		<div className="flex flex-col gap-2" data-part="permissions" data-setting={label}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<span className="text-sm font-medium">{label}</span>
-				<Segmented<"rules" | "skip">
+				{(providers.length > 0 || bypassed.length > 0) && <Segmented<"rules" | "skip">
 					variant="pills"
 					disabled={disabled}
 					aria-label={label}
@@ -99,13 +100,16 @@ export function LaunchPermissions() {
 						setConfirm(mode === "skip" ? providers : undefined);
 						if (mode === "rules") updatePermissions([...new Set([...providers, ...bypassed])], false);
 					}}
-				/>
+				/>}
 			</div>
 			{Array.isArray(confirm) && question}
-			<Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
+			{providers.length > 0 && <Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
 				{providers.map((p) => (
 					<div key={p}>
-						<SettingRow title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}>
+						<SettingRow
+							title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}
+							desc={commandApprovalHint(p)}
+						>
 							<Switch
 								checked={!!skipPermissions[p]}
 								disabled={disabled}
@@ -116,7 +120,7 @@ export function LaunchPermissions() {
 						{confirm === p && question}
 					</div>
 				))}
-			</Disclosure>
+			</Disclosure>}
 			{providerDefaultsError && (
 				<div className="flex flex-wrap items-center gap-3 py-2">
 					<ErrorText>{t("settings.general.providerDefaults.failed")}</ErrorText>

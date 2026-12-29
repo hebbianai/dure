@@ -5,6 +5,7 @@ import {
 	defaultPositions,
 	dependencyEdges,
 	removeNode,
+	updateInput,
 	updateNode,
 } from "./graphEditing";
 import { normalizeGraphLayouts } from "./graphPresentation";
@@ -22,6 +23,13 @@ const template = () =>
 	);
 
 describe("graph editing", () => {
+	it("drops an unsupported bypass when switching a graph step to Goose", () => {
+		const bypass = updateInput(template().definition, "review", "permissionMode", { kind: "literal", value: "skip_permissions" });
+		const change = (value: string) => updateInput(bypass, "review", "providerId", { kind: "literal", value });
+		expect(change("goose").nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "default" });
+		expect(change("claude").nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "skip_permissions" });
+	});
+
 	it("keeps a missing source visible after deletion, including through save and reopen", () => {
 		const edited = removeNode(template().definition, "collect");
 		const reopened = parseDefinition(JSON.parse(JSON.stringify(edited)));

@@ -39,6 +39,15 @@ function response(result, generation = "generation-1") {
 }
 
 describe("provider launch defaults CLI contract", () => {
+  it.each([["goose", "require_approvals"], ["droid", "bypass_approvals"]])(
+    "refuses a misleading default for %s before writing", async (providerId, permissionMode) => {
+      const report = await collectProviderLaunchDefaults({ action: "set", providerId, permissionMode,
+        idempotencyKey: "change-mode", backend: { profile: profile("local", "local") },
+        requestBackend: () => { throw new Error("unexpected request"); } });
+      expect(report.error.code).toBe("permission_mode_unsupported");
+    },
+  );
+
   it.each([
     ["local", "local"],
     ["ssh-a", "ssh"],

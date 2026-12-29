@@ -31,6 +31,31 @@ afterEach(() => {
 });
 
 describe("Agent permission-mode dialog", () => {
+	it("does not offer a bypass as a relaunch target for Droid", async () => {
+		mocks.inspect.mockResolvedValue({
+			agentId: "agent-1", agentName: "worker", providerId: "droid",
+			permissionMode: "default", conversationId: "conversation-1",
+			sourceBinding: { sessionId: "session-old", workspaceId: "workspace-1" },
+		});
+		render(
+			<AgentPermissionModeDialog
+				agent={{
+					id: "agent-1", name: "worker", provider: "droid", projectId: "project-1",
+					worktreePath: "/repo/worktree", branch: "agent/worker",
+					sessionId: "session-old", sessionKind: "pty",
+				}}
+				panelId="agent:agent-1"
+				open
+				onOpenChange={vi.fn()}
+				busy={false}
+				execute={mocks.execute}
+			/>,
+		);
+		await screen.findByText("기본 권한 확인");
+		expect(screen.queryByLabelText("대상 모드")).toBeNull();
+		expect(mocks.execute).not.toHaveBeenCalled();
+	});
+
 	it("previews current mode, target mode, and restart impact before confirmation", async () => {
 		const inspection = {
 			agentId: "agent-1",

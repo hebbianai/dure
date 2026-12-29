@@ -1,7 +1,7 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
-import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES, permissionRefusal } from "./permission-override.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
 const RUNTIMES = ["chat", "terminal"];
@@ -26,13 +26,14 @@ export function runParentProblem(opts) {
 }
 
 /** What is wrong with the approvals a start asks for, or null. */
-export function permissionProblem(opts) {
+export function permissionProblem(opts, provider = opts.provider) {
+  const override = opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
   return first([
     [opts.skipPermissions === true && opts.permissionOverride !== undefined,
       "--skip-permissions and --permission-override both choose the approvals: give one."],
     [opts.permissionOverride !== undefined && !isPermissionOverride(opts.permissionOverride),
       `--permission-override is ${oneOf(Object.keys(PERMISSION_OVERRIDE_MODES))}.`],
-  ]);
+  ]) ?? permissionRefusal(provider || "claude", override)?.message ?? null;
 }
 
 /** The first thing wrong with the options of a `dure run` (or a bare `dure
@@ -71,7 +72,7 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [true, runParentProblem(opts)],
     [true, launchSelectionProblem(opts)],
     [opts.notify !== undefined && !notifyModes.includes(opts.notify), `--notify is ${oneOf(notifyModes)}.`],
-    [true, permissionProblem(opts)],
+    [true, permissionProblem(opts, opts.provider || (legacySpawn && opts.agent) || (opts.cloud ? "codex" : "claude"))],
     // Last, so that an option that is wrong is named before a task that is missing.
     [!opts.listEnvironments && !legacySpawn && !prompt,
       opts.lead === true ? `--lead needs the goal: ${task}.` : `Give the task: ${task}.`],
@@ -96,6 +97,7 @@ export function spawnReuseProblem(opts, { positionalPrompt }) {
     [!opts.project || !opts.name, "dure spawn --reuse needs --project PROJECT and --name AGENT."],
     [Boolean(opts.prompt) && Boolean(positionalPrompt), "Give the prompt once: with --prompt or as text."],
     [Boolean(opts.agent) && Boolean(opts.provider) && opts.agent !== opts.provider, "--agent and --provider name different providers: give one."],
+    [true, permissionProblem(opts, opts.provider || opts.agent)],
     [starting.length > 0, `dure spawn --reuse continues an agent that exists, so it takes no ${oneOf(starting)}.`],
   ]);
 }

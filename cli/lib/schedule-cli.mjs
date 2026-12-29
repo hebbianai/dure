@@ -3,6 +3,7 @@ import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
 import { classifyMessageArgs, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
+import { permissionRefusal } from "./permission-override.mjs";
 import { fixedByCreate, oneSchedule, scheduleSetProblem, scheduleUsageProblem } from "./schedule-usage.mjs";
 
 const EDIT_OPTIONS = {
@@ -72,6 +73,10 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     return;
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
+  if (opts.permissionOverride !== undefined) {
+    const refusal = opts.provider && permissionRefusal(opts.provider, opts.permissionOverride);
+    fail(refusal?.message ?? "dure schedule does not take --permission-override.", 2);
+  }
   if (sub === "prune") {
     await runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer });
     return;

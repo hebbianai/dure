@@ -434,6 +434,7 @@ export function WorkNewRunLine({
 									),
 									description: launchPermissionDescription(
 										value as LaunchPermissionSelection,
+										choices.provider,
 									),
 									...(value === "bypass_approvals"
 										? { tone: "danger" as const }

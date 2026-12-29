@@ -1561,6 +1561,7 @@ async function cmdProviderLaunchDefaults(opts) {
     providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
   } = await import("./lib/provider-launch-defaults.mjs");
+  if (opts.permissionOverride !== undefined) fail(permissionProblem(opts, opts.rest[1]) ?? commandUsage(PROVIDER_DEFAULTS_COMMANDS, sub));
   const command = providerLaunchDefaultsCommand(sub, opts.rest);
   if (!command) fail(`Usage: ${commandUsage(PROVIDER_DEFAULTS_COMMANDS, sub)}`);
   const backend = await backendProfileQueryContext(opts);
@@ -1578,8 +1579,7 @@ async function cmdProviderLaunchDefaults(opts) {
 
 async function cmdAgentSpawn(sub, opts) {
   const action = sub;
-  const operationId = opts.operationId;
-  const idempotencyKey = opts.idempotencyKey;
+  const { operationId, idempotencyKey } = opts;
   // --worktree NAME selects the same dedicated checkout `dure run` does.
   const namedWorktree =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
@@ -1599,8 +1599,9 @@ async function cmdAgentSpawn(sub, opts) {
         : opts.worktree === false
           ? { kind: "project_root" }
           : null;
-  const invalidPreview =
-    action === "preview" &&
+  const permissionError = permissionProblem(opts) ?? (action !== "preview" && (opts.permissionOverride !== undefined || opts.skipPermissions) && SPAWN_USAGE);
+  if (permissionError) fail(permissionError);
+  const invalidPreview = action === "preview" &&
     ((Boolean(opts.project) ? 1 : 0) + (opts.pathSpecified ? 1 : 0) !== 1 ||
       (opts.pathSpecified && !opts.path) ||
       !opts.provider ||
@@ -1613,7 +1614,6 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      permissionProblem(opts) !== null ||
       runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&

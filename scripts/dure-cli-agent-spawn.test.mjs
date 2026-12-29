@@ -1166,6 +1166,27 @@ describe("agent spawn query contract", () => {
     }
   });
 
+  it("passes Dure's provider rules for a Goose hand-off after command-line validation", async () => {
+    const intent = { providerId: "goose", agentName: "goose-1", permissionOverride: "require_approvals" };
+    const calls = [];
+    const report = await collectAgentSpawnQuery({
+      action: "preview",
+      projectId: "dure",
+      ...intent,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: profile() },
+      requestBackend: async (_profile, query) => {
+        calls.push(query);
+        return backendResult({ schemaVersion: 1, receipt: receipt(request(intent)) });
+      },
+    });
+    expect(report.complete).toBe(true);
+    expect(calls.map(({ body }) => body.permissionOverride)).toEqual(["require_approvals"]);
+    expect(report.receipt.plan.request.permissionMode).toBe("default");
+  });
+
   it.each(["codex", "claude"])(
     "%s inherits the backend provider permission default when the one-run override is omitted",
     async (providerId) => {

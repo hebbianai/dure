@@ -238,6 +238,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveUnfinished": "Le déplacement n’est pas terminé. Gardez le brouillon dans sa fenêtre d’origine si le panneau n’a pas été déplacé.",
 	"agents.chat.draftMoveRecoveryFailed": "Impossible de confirmer le déplacement. Gardez les deux fenêtres ouvertes et réessayez.",
 	"agents.permission.inheritHint": "Utilise les permissions de lancement enregistrées pour ce fournisseur.",
+	"agents.permission.withoutAsking": "{agent} exécute les commandes sans demander votre autorisation, sauf si vous avez modifié ce réglage dans {agent}.",
 	"agents.permission.standardHint": "Utilise le comportement normal des permissions du fournisseur.",
 	"agents.permission.autoEditHint": "Approuve automatiquement les modifications ; les autres actions suivent les règles du fournisseur.",
 	"agents.permission.bypassHint": "Les agents pourront modifier des fichiers et exécuter des commandes sans demander, parfois hors du bac à sable.",
