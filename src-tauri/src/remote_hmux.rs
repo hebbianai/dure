@@ -2879,7 +2879,8 @@ mod tests {
         let moved = Moved { names_default_mode: true, ..Moved::default() };
         let recipe = |mode, moved| {
             let recipe = remote_managed_rehost_recipe("claude", mode, None, None, None, moved).unwrap();
-            recipe.command_template().join(" ")
+            // Without the quotes a shell needs.
+            recipe.command_template().join(" ").replace('\'', "")
         };
         assert!(recipe(PermissionMode::Default, moved).contains("--permission-mode default"));
         assert!(!recipe(PermissionMode::Default, Moved::default()).contains("--permission-mode"));

@@ -3366,8 +3366,9 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let to_codex = codex_to_go_on_with(&mut fixture).await;
     let accounts = fixture.account.parent().unwrap().to_owned();
     use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
-    // One for each move, and one for the restart.
+    // One for each move, and one for each later start.
     let prompts = FakePromptDeliverer::new([
+        DeliveryOutcome::Succeed,
         DeliveryOutcome::Succeed,
         DeliveryOutcome::Succeed,
         DeliveryOutcome::Succeed,
