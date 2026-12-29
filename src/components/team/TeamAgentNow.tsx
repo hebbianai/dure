@@ -239,7 +239,7 @@ export function TeamAgentNow({
 	);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
-	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
+	const liveActivityAtMs = useVerifiedAgentActivityAt(partner, profile);
 	const nowMs = useQuietProgressNowMs(
 		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
 	);

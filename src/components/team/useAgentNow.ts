@@ -220,11 +220,14 @@ export function useAgentNow(
 
 /** Last verified live-observed runtime activity timestamp for an agent this
  * app runs, used as a fallback age when no interim finding is available. */
-export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined): number | undefined {
+export function useVerifiedAgentActivityAt(
+	principal: TeamPrincipal | undefined,
+	profile?: string,
+): number | undefined {
 	const id = principal?.kind === "agent" ? principal.agentId : undefined;
 	return useStore((state) => {
 		if (id === undefined) return undefined;
-		const sessionId = agentIndexOf(state.agents).get(id)?.sessionId;
+		const sessionId = agentOnProfile(state.agents, id, profile)?.sessionId;
 		if (sessionId === undefined) return undefined;
 		const runtime = state.sessionAgentRuntimeState[sessionId];
 		const observed = hasSessionAgentRuntimeObservation(

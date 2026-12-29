@@ -720,6 +720,21 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 			with: [{ principal: "p-headless", kind: "agent", agentId: "headless", here: false }],
 		};
 
+		// Hide the remote row while idle, then verify attention resurfaces it and blocks hiding.
+		useStore.setState({
+			agents: [agentFixture({ id: "headless" })],
+			structuredAgentRuntimeTiers: {
+				local: { headless: activity() },
+				"ssh-box": { headless: activity({ activity: "working", attention: "none" }) },
+			},
+		});
+		const idleRemoteRow = readWorkConversationList([remote]).rows.find(
+			(item) => item.key === "ssh-box\nheadless",
+		);
+		expect(idleRemoteRow).toMatchObject({ waits: false });
+		const hidden = changeRow(noChoices, idleRemoteRow!, { operation: "hide" });
+		expect(rowChoices(idleRemoteRow!, hidden)).toMatchObject({ hidden: true, canHide: true });
+
 		// Listed local agent does not mask an unlisted namesake on ssh-box.
 		useStore.setState({
 			agents: [agentFixture({ id: "headless" })],
@@ -732,12 +747,8 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 			(item) => item.key === "ssh-box\nheadless",
 		);
 		expect(remoteRow).toMatchObject({ waits: true, unlistedNeedsPerson: true });
-
-		// Previously hidden unlisted row resurfaces and cannot be hidden while waiting.
 		expect(() => changeRow(noChoices, remoteRow!, { operation: "hide" })).toThrow();
-		// Even with an explicit stored hidden mark at newest.seq, attention keeps it unhidden.
-		const forcedHidden = { ...noChoices, hidden: { "ssh-box\nheadless": "dm-headless\n4" } };
-		expect(rowChoices(remoteRow!, forcedHidden)).toMatchObject({ hidden: false, canHide: false });
+		expect(rowChoices(remoteRow!, hidden)).toMatchObject({ hidden: false, canHide: false });
 
 		// Input and error also wait; working, exited, and departed (`here: false`) do not.
 		useStore.setState({ agents: [] });

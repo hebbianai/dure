@@ -914,14 +914,19 @@ describe("the mark on a Work row (#2651)", () => {
 		render(<WorkConversationList />);
 		expect(dotTone("headless")).toBe("attention");
 
-		// A departed unlisted agent (`here === false`) shows no stale attention dot.
+		// A departed unlisted agent (`here === false`) moves to Finished and shows no stale attention dot.
 		cleanup();
 		listed.rows = [
 			row("headless", 0, {
-				with: [{ principal: "p-headless", kind: "agent", agentId: "headless", here: false }],
+				with: [{ principal: "agent", kind: "agent", agentId: "headless", name: "headless", here: false }],
 			}),
 		];
 		render(<WorkConversationList />);
+		const finishedToggle = document.querySelector<HTMLButtonElement>(
+			"[data-slot='work-finished-band'] button[aria-expanded]",
+		);
+		expect(finishedToggle).toBeTruthy();
+		fireEvent.click(finishedToggle as HTMLButtonElement);
 		expect(dotTone("headless")).toBeUndefined();
 	});
 

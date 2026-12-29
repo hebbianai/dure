@@ -105,7 +105,7 @@ function useAgentWords(
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
 	const current =
-		useAppAgentNow(row.agent?.id, askedAtMs, row.agent?.profile) ??
+		useAppAgentNow(row.agent?.id, askedAtMs) ??
 		(unlisted ? unlistedChatAgentNow(unlisted, askedAtMs) : null);
 	// Before the first observation the display fallback is "exited". An
 	// unreachable backend has not confirmed that its agent stopped.

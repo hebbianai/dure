@@ -398,13 +398,15 @@ describe("WorkAgentAsks", () => {
 					turnId: null,
 					clientMessageId: "message-2",
 					payload: {
-						questions: [
-							{
-								header: "Database",
-								question: "Which database?",
-								options: [{ label: "Postgres" }, { label: "SQLite" }],
-							},
-						],
+						input: {
+							questions: [
+								{
+									header: "Database",
+									question: "Which database?",
+									options: [{ label: "Postgres" }, { label: "SQLite" }],
+								},
+							],
+						},
 					},
 					createdAtMs: 2,
 				},
