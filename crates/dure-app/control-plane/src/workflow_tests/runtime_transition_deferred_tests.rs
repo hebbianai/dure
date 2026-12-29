@@ -1286,17 +1286,3 @@ async fn shutdown_allows_native_hibernation_but_refuses_wake() {
     assert_eq!(close.state, dure_app::AgentRuntimeCloseStateV1::Stopped);
     assert!(launcher.requests().is_empty());
 }
-
-#[tokio::test]
-async fn shutdown_does_not_require_the_source_adapter_to_move_to_codex() {
-    let (_root, mut state, launcher, source, _) =
-        native_before_sleep("closed-move", "codebuff").await;
-    state.agent_providers = Arc::new(provider_extension::test_local_agent_provider_registry());
-    assert!(agent_runtime_transition_apply::takes_agent(
-        &state,
-        &source,
-        &ProviderIdV1::new("codex").unwrap(),
-        &AgentExecutionProfileV1::ProviderDefault,
-    ));
-    assert!(launcher.requests().is_empty());
-}

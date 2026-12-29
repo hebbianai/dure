@@ -48,8 +48,8 @@ pub(super) async fn admit(
             ),
             AgentInteractionProfileV1::NativeCli => (
                 "agent_runtime_native_profile_unavailable",
-                "A terminal agent can move to Codex from Claude Code or a provider that has \
-                 shut down. Nothing was stopped or changed.",
+                "A terminal agent goes on with another provider only between Claude Code and \
+                 Codex so far. Nothing was stopped or changed.",
             ),
         };
         return Err(crate::BackendDispatchError::terminal(code).with_message(message));
@@ -274,8 +274,7 @@ pub(super) async fn admit_conversation(
 }
 
 /// Whether `provider` takes the Agent of `source` in the view it has. Between
-/// terminals Codex accepts Claude Code and retired sources. The same
-/// organization, transcript and unsent-input checks still govern admission.
+/// terminals that is Claude Code and Codex alone so far.
 fn starts_moved_agents(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -283,12 +282,10 @@ fn starts_moved_agents(
 ) -> bool {
     match source.interaction_profile {
         AgentInteractionProfileV1::NativeCli => {
-            provider.as_str() == "codex"
-                && (source.provider_id.as_str() == "claude"
-                    || dure_provider_adapter::provider_shutdown_message(
-                        source.provider_id.as_str(),
-                    )
-                    .is_some())
+            matches!(
+                (source.provider_id.as_str(), provider.as_str()),
+                ("claude", "codex") | ("codex", "claude")
+            )
         }
         AgentInteractionProfileV1::StructuredProtocol => state
             .structured_runtimes
@@ -297,17 +294,20 @@ fn starts_moved_agents(
     }
 }
 
-/// Whether `provider` can go on with the Agent `source` runs on `login`: its
-/// Chat takes a moved Agent, and has the Agent's permission mode or a
+/// Whether recovery can move the Agent of `source` to `provider` on `login` by
+/// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too.
+/// organizations too. So far it moves Agents only away from Claude, though a
+/// person may move one back: nothing yet keeps an Agent from going to and fro
+/// between two providers at their limits.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    starts_moved_agents(state, source, provider)
+    source.provider_id.as_str() == "claude"
+        && starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
 

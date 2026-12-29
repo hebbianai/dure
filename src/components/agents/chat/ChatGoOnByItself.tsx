@@ -10,7 +10,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationTypes";
 import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
-import { allowGoingOn, type GoOnList } from "@/lib/agents/goOnByItself";
+import { allowGoingOn, goesOnByItself, type GoOnList } from "@/lib/agents/goOnByItself";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { cn } from "@/lib/utils";
@@ -86,7 +86,8 @@ export function GoOnByItself({
 		executionProfile.kind === "credential_reference"
 			? executionProfile.credential_generation
 			: null;
-	const offered = generation !== null && stoppedAtLimit(stoppedBy);
+	const offered =
+		generation !== null && stoppedAtLimit(stoppedBy) && goesOnByItself(from);
 	const allowed = useBackendLoginNames(
 		offered ? backendProfileId : undefined,
 		from,

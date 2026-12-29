@@ -155,9 +155,10 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
 }
 
-/// What Codex's record says of the agent's folder.
+/// What Codex's record says of the agent's folder, and what Claude Code's does.
 pub(crate) struct Trust {
     pub(crate) given: AtomicBool,
+    pub(crate) of_claude: AtomicBool,
     /// Whether Codex has a record that takes an answer.
     pub(crate) kept: AtomicBool,
 }
@@ -166,6 +167,7 @@ impl Trust {
     fn given() -> Arc<Self> {
         Arc::new(Self {
             given: AtomicBool::new(true),
+            of_claude: AtomicBool::new(true),
             kept: AtomicBool::new(true),
         })
     }
@@ -215,8 +217,11 @@ impl ProviderCredentialProfileLaunchPreparer for Logins {
         _directory: Option<&Path>,
         _workspace: &Path,
     ) -> Result<bool, &'static str> {
-        // The folder the agent runs in is trusted for Claude all along.
-        Ok(provider_id.as_str() == "claude" || self.trust.given.load(Ordering::SeqCst))
+        let trust = match provider_id.as_str() {
+            "claude" => &self.trust.of_claude,
+            _ => &self.trust.given,
+        };
+        Ok(trust.load(Ordering::SeqCst))
     }
 
     fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
@@ -245,7 +250,7 @@ pub(crate) fn personal(id: &str) -> Option<ProviderOrganizationV1> {
     organization(id, ProviderOrganizationKindV1::Personal)
 }
 
-fn company(id: &str) -> Option<ProviderOrganizationV1> {
+pub(crate) fn company(id: &str) -> Option<ProviderOrganizationV1> {
     organization(id, ProviderOrganizationKindV1::Company)
 }
 
@@ -271,7 +276,7 @@ pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) -> Arc<
 }
 
 pub(crate) struct Fixture {
-    root: TempDir,
+    pub(crate) root: TempDir,
     _destination: TempDir,
     pub(crate) state: ServiceState,
     pub(crate) claude: Arc<ChatRuntime>,
@@ -429,312 +434,6 @@ pub(crate) async fn record_in_claude(
         })
         .await
         .unwrap();
-}
-
-/// The backend can't tell the person's own command from an agent's: the
-/// caller an agent names is a claim, and every process runs as the same
-/// user. So every move to another provider keeps the organization rule an
-/// automatic move keeps: a company login's work never goes to a personal
-/// login or to another company's, nor where the organization is unknown.
-/// Two personal logins share. A refused move stops nothing.
-#[tokio::test]
-async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
-    for (claude, codex) in [
-        (company("org-acme"), personal("user-codex")),
-        (company("org-acme"), company("org-other")),
-        (company("org-acme"), None),
-        (personal("user-claude"), company("org-acme")),
-    ] {
-        let case = format!("{claude:?} to {codex:?}");
-        let fixture = fixture(claude, codex).await;
-        let error = agent_runtime_transition_apply::apply(
-            &fixture.state,
-            "move-refused",
-            go_on_with_codex(&fixture.codex_login),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.code, "agent_runtime_transition_request_invalid",
-            "{case}"
-        );
-        assert!(
-            error
-                .message
-                .starts_with("Work moves to another provider only between personal logins"),
-            "{case}: {}",
-            error.message
-        );
-        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
-        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
-        assert_eq!(selected_provider(&fixture.state).await, "claude", "{case}");
-    }
-}
-
-/// A recovery group is a boundary for cross-provider moves too: when either
-/// the source login or the target login is named in a recovery group of its
-/// own provider, the move is refused with `"{C} isn't in a group with {A}."`
-/// even when both accounts are personal plans (#4643).
-#[tokio::test]
-async fn a_move_to_another_providers_login_respects_recovery_groups() {
-    use dure_app::{
-        ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
-    };
-
-    for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
-        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
-        let state = &fixture.state;
-        let source_ref = state
-            .store
-            .agent_runtime_selection(&agent())
-            .await
-            .unwrap()
-            .unwrap()
-            .execution_profile
-            .reference_id()
-            .unwrap_or("default")
-            .to_owned();
-        if group_source {
-            state
-                .store
-                .put_provider_recovery_policy(
-                    &ProviderRecoveryPolicyPutV1 {
-                        schema_version: 1,
-                        provider_id: ProviderIdV1::new("claude").unwrap(),
-                        expected_revision: 0,
-                        idempotency_key: "group-claude-source".into(),
-                        enabled: true,
-                        accounts: Vec::new(),
-                        continue_after_reset: false,
-                        groups: vec![ProviderRecoveryGroupV1 {
-                            name: "Client X".into(),
-                            accounts: vec![source_ref.clone(), "claude-backup".into()],
-                        }],
-                        go_on_with: None,
-                        terminals_go_on_with: None,
-                    },
-                    10,
-                )
-                .await
-                .unwrap();
-        } else {
-            let codex_ref = fixture
-                .codex_login
-                .reference_id()
-                .expect("codex reference")
-                .to_owned();
-            state
-                .store
-                .put_provider_recovery_policy(
-                    &ProviderRecoveryPolicyPutV1 {
-                        schema_version: 1,
-                        provider_id: ProviderIdV1::new("codex").unwrap(),
-                        expected_revision: 0,
-                        idempotency_key: "group-codex-target".into(),
-                        enabled: true,
-                        accounts: Vec::new(),
-                        continue_after_reset: false,
-                        groups: vec![ProviderRecoveryGroupV1 {
-                            name: "Codex isolated".into(),
-                            accounts: vec![codex_ref, "codex-backup".into()],
-                        }],
-                        go_on_with: None,
-                        terminals_go_on_with: None,
-                    },
-                    10,
-                )
-                .await
-                .unwrap();
-        }
-        let error = agent_runtime_transition_apply::apply(
-            state,
-            "move-refused-group",
-            go_on_with_codex(&fixture.codex_login),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.code, "agent_runtime_transition_request_invalid",
-            "{case}"
-        );
-        let target_name = fixture.codex_login.reference_id().unwrap();
-        assert_eq!(
-            error.message,
-            format!("{target_name} isn't in a group with {source_ref}."),
-            "{case}"
-        );
-        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
-        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
-        assert_eq!(selected_provider(state).await, "claude", "{case}");
-    }
-}
-
-/// A cross-provider move from a login signed in to the same provider account
-/// as a grouped account (including `default`) is refused as `OutsideGroup`,
-/// while a login whose provider account cannot be known does not count as
-/// inside the group (#4643).
-#[tokio::test]
-async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_unknown() {
-    use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
-
-    for (case, default_account_uuid, expect_refused) in [
-        (
-            "same provider account as grouped account",
-            Some("acct-shared-a"),
-            true,
-        ),
-        (
-            "unknown provider account does not count as in group",
-            None,
-            false,
-        ),
-    ] {
-        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
-        let state = &fixture.state;
-        let claude_provider = ProviderIdV1::new("claude").unwrap();
-        // Register a grouped Claude profile folder signed in to `acct-shared-a`.
-        let grouped_dir = fixture.root.path().join("accounts/claude-grouped");
-        dure_private_files::create_private_directory(&grouped_dir).unwrap();
-        fs::write(
-            grouped_dir.join(".claude.json"),
-            json!({ "oauthAccount": {
-                "accountUuid": "acct-shared-a",
-                "organizationUuid": "user-claude",
-                "organizationType": "claude_max",
-            }})
-            .to_string(),
-        )
-        .unwrap();
-        state
-            .credential_profiles
-            .register(RegisterProviderCredentialProfileBodyV1 {
-                schema_version: 1,
-                provider_id: "claude".into(),
-                reference_id: "claude-grouped".into(),
-                profile_directory_name: "claude-grouped".into(),
-            })
-            .await
-            .unwrap();
-        let mut default_oauth = serde_json::Map::new();
-        if let Some(uuid) = default_account_uuid {
-            default_oauth.insert("accountUuid".into(), json!(uuid));
-        }
-        default_oauth.insert("organizationUuid".into(), json!("user-claude"));
-        default_oauth.insert("organizationType".into(), json!("claude_max"));
-        fs::write(
-            fixture.root.path().join(".claude.json"),
-            json!({ "oauthAccount": default_oauth }).to_string(),
-        )
-        .unwrap();
-        // Move the Claude agent onto Claude's `default` login before grouping.
-        agent_runtime_transition_apply::apply(
-            state,
-            "move-to-claude-default",
-            AgentRuntimeTransitionApplyBodyV1 {
-                target_provider_id: None,
-                ..go_on_with_codex(&AgentExecutionProfileV1::ProviderDefault)
-            },
-        )
-        .await
-        .unwrap();
-        state
-            .store
-            .put_provider_recovery_policy(
-                &ProviderRecoveryPolicyPutV1 {
-                    schema_version: 1,
-                    provider_id: claude_provider,
-                    expected_revision: 0,
-                    idempotency_key: "group-claude-provider-account".into(),
-                    enabled: true,
-                    accounts: Vec::new(),
-                    continue_after_reset: false,
-                    groups: vec![ProviderRecoveryGroupV1 {
-                        name: "Client X".into(),
-                        accounts: vec!["claude-grouped".into(), "claude-backup".into()],
-                    }],
-                    go_on_with: None,
-                    terminals_go_on_with: None,
-                },
-                10,
-            )
-            .await
-            .unwrap();
-
-        let mut move_body = go_on_with_codex(&fixture.codex_login);
-        move_body.expected_source_revision = Some(2);
-        let result =
-            agent_runtime_transition_apply::apply(state, "move-provider-account-group", move_body)
-                .await;
-        if expect_refused {
-            let error = result.unwrap_err();
-            let target_name = fixture.codex_login.reference_id().unwrap();
-            assert_eq!(
-                error.code, "agent_runtime_transition_request_invalid",
-                "{case}"
-            );
-            assert_eq!(
-                error.message,
-                format!("{target_name} isn't in a group with default."),
-                "{case}"
-            );
-            assert_eq!(selected_provider(state).await, "claude", "{case}");
-        } else {
-            result.expect(case);
-            assert_eq!(selected_provider(state).await, "codex", "{case}");
-        }
-    }
-}
-
-/// If the recovery policy or registered accounts cannot be read, a move to
-/// another provider must refuse with a retryable error rather than assuming
-/// no groups exist and letting two personal logins cross a group boundary
-/// (#4643).
-#[tokio::test]
-async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_read() {
-    for (case, drop_sql) in [
-        ("unreadable policy", "DROP TABLE provider_recovery_policies"),
-        (
-            "unreadable accounts",
-            "DROP TABLE provider_credential_profiles",
-        ),
-    ] {
-        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
-        let state = &fixture.state;
-        let options =
-            sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
-        let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
-            .await
-            .unwrap();
-        // Disable foreign-key checks so dropping provider_credential_profiles
-        // succeeds even when child tables reference it.
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        sqlx::query(drop_sql).execute(&mut conn).await.unwrap();
-        sqlx::Connection::close(conn).await.unwrap();
-
-        let error = agent_runtime_transition_apply::apply(
-            state,
-            "move-refused-unreadable",
-            go_on_with_codex(&fixture.codex_login),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.disposition,
-            BackendFailureDispositionV1::RetrySame,
-            "{case}"
-        );
-        assert!(
-            error.message.contains("Nothing was stopped or changed."),
-            "{case}: unexpected message: {}",
-            error.message
-        );
-        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
-        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
-        assert_eq!(selected_provider(state).await, "claude", "{case}");
-    }
 }
 
 /// The agent stays the same agent: the same conversation, now on Codex in a
@@ -977,12 +676,12 @@ async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
     );
 }
 
-/// Among active providers only Claude Code to Codex is supported. Other
-/// destinations are refused before looking at the terminal.
+/// Between terminals an agent goes on between Claude Code and Codex alone, and
+/// any other move is refused before its terminal is looked at.
 #[tokio::test]
 async fn a_terminal_goes_on_with_no_other_provider() {
     let terminal = AgentInteractionProfileV1::NativeCli;
-    for (source, target) in [("codex", "claude"), ("claude", "gemini")] {
+    for (source, target) in [("codex", "gemini"), ("claude", "gemini")] {
         let (_root, _destination, mut state, launcher) =
             super::project_move_tests::setup_provider_mode(Vec::new(), source, terminal).await;
         make_fixture_mutation_authority(&mut state);
@@ -998,9 +697,10 @@ async fn a_terminal_goes_on_with_no_other_provider() {
         .await
         .unwrap_err();
         assert_eq!(refused.code, "agent_runtime_native_profile_unavailable");
-        assert_eq!(
-            refused.message,
-            "A terminal agent can move to Codex from Claude Code or a provider that has shut down. Nothing was stopped or changed."
+        assert!(
+            refused
+                .message
+                .contains("only between Claude Code and Codex")
         );
         assert_eq!(selected_provider(&state).await, source);
         assert!(launcher.requests().is_empty());
@@ -1434,6 +1134,25 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
     assert!(takes(&selection));
     selection.permission_mode = ProviderPermissionModeV1::Plan;
     assert!(!takes(&selection));
+}
+
+/// A person may move a terminal back to Claude Code. Recovery doesn't, so that no
+/// agent goes to and fro between two providers at their limits.
+#[tokio::test]
+async fn recovery_moves_no_agent_back_to_claude() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let selection = fixture.state.store.agent_runtime_selection(&agent()).await;
+    let mut selection = selection.unwrap().unwrap();
+    selection.interaction_profile = AgentInteractionProfileV1::NativeCli;
+    let claude_login = selection.execution_profile.clone();
+    let takes = |selection: &AgentRuntimeSelectionV1, provider: &str, login| {
+        let provider = ProviderIdV1::new(provider).unwrap();
+        agent_runtime_transition_apply::takes_agent(&fixture.state, selection, &provider, login)
+    };
+    assert!(takes(&selection, "codex", &fixture.codex_login));
+    selection.provider_id = ProviderIdV1::new("codex").unwrap();
+    selection.execution_profile = fixture.codex_login.clone();
+    assert!(!takes(&selection, "claude", &claude_login));
 }
 
 pub(crate) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
