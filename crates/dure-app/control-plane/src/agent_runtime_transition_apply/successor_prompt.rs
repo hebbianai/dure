@@ -756,6 +756,7 @@ async fn queue_handover(
     // An earlier handover went first too, so the first page has it.
     let waiting = state.store.read_queued_agent_turns(session, 0).await.ok()?;
     let mut carried = Vec::new();
+    let mut newest = true;
     for earlier in waiting.inputs {
         let Some(told) = earlier
             .notice
@@ -764,9 +765,10 @@ async fn queue_handover(
             continue;
         };
         // An earlier attempt at this same move, whose commit was refused.
-        let same = told.from_provider == chat_notice.from_provider
-            && told.provider == chat_notice.provider;
-        if same && carried.is_empty() {
+        if std::mem::take(&mut newest)
+            && told.from_provider == chat_notice.from_provider
+            && told.provider == chat_notice.provider
+        {
             return Some(());
         }
         let id = earlier.client_message_id;
