@@ -728,6 +728,121 @@ pub struct SessionPresentation {
     /// Absent or false from older computers; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removable: bool,
+    /// Quiet summary of an agent that stopped, ended, or rested without
+    /// finishing its work (#4859). Populated only by this box's own backend;
+    /// absent when clean, dismissed, or from older computers. An unreadable or
+    /// future-trigger entry reads as absent without affecting the catalog.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_unfinished"
+    )]
+    pub unfinished: Option<SessionUnfinished>,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// Uncommitted or unpushed worktree edits for an unfinished agent (#4859).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUnfinishedWorktree {
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub uncommitted_files: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub unpushed_commits: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// Quiet summary of an agent that stopped, ended, or rested without finishing
+/// (#4859). Only this box's backend populates it; screen layouts never set it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUnfinished {
+    /// Stable per-episode dismissal key echoed back in `DismissUnfinishedV1`.
+    pub episode: String,
+    /// `"stopped"`, `"ended"`, or `"rested"`. Kept as a string so newer triggers
+    /// degrade cleanly without failing catalog deserialization.
+    pub trigger: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<SessionUnfinishedWorktree>,
+    /// Optional structural cause (`"no_completed_turn"` or `"cut_off"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// Optional bounded last assistant sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sentence: Option<String>,
+    /// Unix milliseconds when this unfinished episode was first observed.
+    pub observed_at_ms: u64,
+    /// Whether this hub accepts `DismissUnfinishedV1` for this row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissable: bool,
+}
+
+const MAX_UNFINISHED_EPISODE_BYTES: usize = 256;
+const MAX_UNFINISHED_BRANCH_BYTES: usize = 256;
+
+fn sanitize_unfinished_text(text: &str, max_bytes: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_bytes
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || crate::notice::is_unseen_character(ch))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn readable_unfinished<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SessionUnfinished>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Ok(raw) = serde_json::from_value::<SessionUnfinished>(value) else {
+        return Ok(None);
+    };
+    let Some(episode) = sanitize_unfinished_text(&raw.episode, MAX_UNFINISHED_EPISODE_BYTES) else {
+        return Ok(None);
+    };
+    if !matches!(raw.trigger.as_str(), "stopped" | "ended" | "rested") {
+        return Ok(None);
+    }
+    if !(1..=8_640_000_000_000_000).contains(&raw.observed_at_ms) {
+        return Ok(None);
+    }
+    let worktree = raw.worktree.and_then(|wt| {
+        if wt.uncommitted_files == 0 && wt.unpushed_commits == 0 {
+            return None;
+        }
+        Some(SessionUnfinishedWorktree {
+            uncommitted_files: wt.uncommitted_files,
+            unpushed_commits: wt.unpushed_commits,
+            branch: wt
+                .branch
+                .as_deref()
+                .and_then(|b| sanitize_unfinished_text(b, MAX_UNFINISHED_BRANCH_BYTES)),
+        })
+    });
+    let cause = raw
+        .cause
+        .filter(|c| matches!(c.as_str(), "no_completed_turn" | "cut_off"));
+    let last_sentence = raw.last_sentence.and_then(|text| {
+        program_report(serde_json::Value::String(text))
+            .ok()
+            .flatten()
+    });
+    Ok(Some(SessionUnfinished {
+        episode,
+        trigger: raw.trigger,
+        worktree,
+        cause,
+        last_sentence,
+        observed_at_ms: raw.observed_at_ms,
+        dismissable: raw.dismissable,
+    }))
 }
 
 /// The desktop activity feed's failure facts. A newer reason is a token the
@@ -2672,5 +2787,58 @@ mod tests {
                 "{forbidden} 이 폰으로 나가는 문서에 들어왔습니다: {fields:?}"
             );
         }
+    }
+
+    #[test]
+    fn unfinished_presentation_round_trips_and_discards_unreadable_entries() {
+        let valid = SessionUnfinished {
+            episode: "rest:term:ep1:1".into(),
+            trigger: "stopped".into(),
+            worktree: Some(SessionUnfinishedWorktree {
+                uncommitted_files: 3,
+                unpushed_commits: 1,
+                branch: Some("agent/auth-refresh".into()),
+            }),
+            cause: None,
+            last_sentence: Some("Stopped before committing.".into()),
+            observed_at_ms: 1_700_000_000_000,
+            dismissable: true,
+        };
+        let shown = SessionPresentation {
+            unfinished: Some(valid.clone()),
+            ..SessionPresentation::default()
+        };
+        let round_tripped: SessionPresentation =
+            serde_json::from_value(serde_json::to_value(&shown).unwrap()).unwrap();
+        assert_eq!(round_tripped.unfinished, Some(valid));
+
+        // Newer unknown trigger, bad episode, or zero-count worktree degrade safely.
+        let future_trigger: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "unfinished": {
+                "episode": "ep-1",
+                "trigger": "future_trigger",
+                "observedAtMs": 1_700_000_000_000u64,
+                "dismissable": true,
+                "extraField": 42
+            }
+        }))
+        .unwrap();
+        assert_eq!(future_trigger.unfinished, None);
+
+        let cleaned: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "unfinished": {
+                "episode": "ep-2",
+                "trigger": "ended",
+                "worktree": { "uncommittedFiles": 0, "unpushedCommits": 0 },
+                "cause": "future_cause",
+                "observedAtMs": 1_700_000_000_000u64,
+                "extraField": "ignored"
+            }
+        }))
+        .unwrap();
+        let entry = cleaned.unfinished.expect("valid entry kept");
+        assert_eq!(entry.worktree, None);
+        assert_eq!(entry.cause, None);
+        assert!(!entry.dismissable);
     }
 }

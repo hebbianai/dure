@@ -1809,6 +1809,8 @@ struct SwitchSessionAccountInput {
     action_id: String,
     account_id: Option<String>,
     confirm_restart: bool,
+    #[serde(default)]
+    confirm_outside_project: Option<dure_hub_protocol::session_account::OutsideProjectConfirm>,
 }
 
 #[tauri::command]
@@ -1822,6 +1824,7 @@ async fn hub_switch_session_account(
         action_id,
         account_id,
         confirm_restart,
+        confirm_outside_project,
     } = input;
     session_account_request(
         app,
@@ -1831,6 +1834,7 @@ async fn hub_switch_session_account(
             action_id,
             account_id,
             confirm_restart,
+            confirm_outside_project,
         },
     )
     .await
@@ -1949,6 +1953,55 @@ async fn hub_settle_fault(
         message: error.to_string(),
     })?;
     Ok(FaultChoiceAnswer {
+        outcome: result.outcome,
+    })
+}
+
+/// The computer's answer to dismissing an unfinished-agent notice ("It's fine").
+#[derive(Debug, Serialize)]
+pub struct DismissUnfinishedAnswer {
+    pub outcome: dure_hub_protocol::agent_unfinished::DismissUnfinishedOutcome,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DismissUnfinishedInput {
+    agent_id: String,
+    episode: String,
+}
+
+/// Dismiss an unfinished-agent notice for its current episode on the paired
+/// computer (`DismissUnfinishedV1`, #4859).
+#[tauri::command]
+async fn hub_dismiss_unfinished(
+    app: AppHandle,
+    id: String,
+    input: DismissUnfinishedInput,
+) -> Result<DismissUnfinishedAnswer, CommandError> {
+    let DismissUnfinishedInput { agent_id, episode } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_dismiss_unfinished(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::DismissUnfinishedV1 { agent_id, episode },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(DismissUnfinishedAnswer {
         outcome: result.outcome,
     })
 }
@@ -3729,6 +3782,7 @@ pub fn run() {
             hub_remove_agent,
             hub_mark_agent_read,
             hub_settle_fault,
+            hub_dismiss_unfinished,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
@@ -4378,6 +4432,7 @@ mod tests {
                     signed_out: None,
                     login_expires_at_ms: None,
                     outside_project: None,
+                    outside_project_confirm: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4400,6 +4455,7 @@ mod tests {
                     signed_out: None,
                     login_expires_at_ms: None,
                     outside_project: None,
+                    outside_project_confirm: None,
                 },
             ],
         )

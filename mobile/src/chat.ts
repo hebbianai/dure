@@ -14,6 +14,7 @@
  */
 
 import { isShutdownProvider } from "@/lib/agents/providerCatalog";
+import { parseSessionUnfinished } from "@/lib/work/unfinishedCopy";
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
@@ -124,13 +125,19 @@ export function offersServerChat(session: RemoteSession): boolean {
 
 /**
  * Whether a computer's row opens on a chat alone, with nothing to attach: a
- * chat-owned agent's (#562), or an ended agent's whose computer reads its
- * last conversation, read only (#844).
+ * chat-owned agent's (#562), an ended agent's whose computer reads its last
+ * conversation (#844), or an ended unfinished agent whose quiet bar lets the
+ * person dismiss or continue it (#4859).
  */
 export function opensChatOnly(
-  session: Pick<RemoteSession, "ready"> & Partial<Pick<HubProbeSession, "agent_chat" | "last_conversation">>,
+  session: Pick<RemoteSession, "ready"> & Partial<Pick<HubProbeSession, "agent_chat" | "last_conversation" | "presentation">>,
 ): boolean {
-  return session.agent_chat === true || (session.last_conversation === true && !session.ready);
+  return (
+    session.agent_chat === true ||
+    (!session.ready &&
+      (session.last_conversation === true ||
+        parseSessionUnfinished(session.presentation?.unfinished) !== undefined))
+  );
 }
 
 /**
@@ -148,8 +155,16 @@ export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_cha
 /** The backend offers Resume on one generation of a terminal agent. */
 export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
   if (isShutdownProvider(session.provider_id) || !session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
-      session.presentation?.restingSinceMs !== undefined || session.failure?.code !== "provider_exited" ||
-      session.failure.terminal_epoch !== session.terminal_epoch) return undefined;
+      session.presentation?.restingSinceMs !== undefined) return undefined;
+  const currentEpochFailure =
+    session.failure != null &&
+    session.failure.terminal_epoch === session.terminal_epoch;
+  const unexpectedExit =
+    currentEpochFailure && session.failure?.code === "provider_exited";
+  const unfinished =
+    !currentEpochFailure &&
+    parseSessionUnfinished(session.presentation?.unfinished) !== undefined;
+  if (!unexpectedExit && !unfinished) return undefined;
   return session.presentation?.agentId?.trim() || undefined;
 }
 

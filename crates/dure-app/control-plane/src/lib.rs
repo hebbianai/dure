@@ -2491,6 +2491,7 @@ async fn apply_agent_spawn_once(
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
                         launch_features: &launch_features,
+                        names_default_mode: false,
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(
@@ -2826,6 +2827,7 @@ async fn workflow_launch_request(
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: provider_defaults.launch_features(&request.provider_id),
+            names_default_mode: false,
         })
         .map_err(|error| {
             state

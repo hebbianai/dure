@@ -290,6 +290,9 @@ export async function advanceRemoteManagedAgentRuntime(
 			...(agent.launchFeatures?.length
 				? { launchFeatures: agent.launchFeatures }
 				: {}),
+			...(binding.backendProfileId
+				? { backendProfileId: binding.backendProfileId }
+				: {}),
 		});
 		let receipt: RemoteHmuxManagedCreateReceiptV1;
 		switch (resolution.state) {

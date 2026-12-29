@@ -446,6 +446,9 @@ async function requestRemoteManagedRehost(
 				initialColumns: REMOTE_REHOST_COLUMNS,
 				terminalEnvironment: currentAgent.terminalEnv ?? {},
 				...(expectedTargetBuildId ? { expectedTargetBuildId } : {}),
+				...(sourceBinding.backendProfileId
+					? { backendProfileId: sourceBinding.backendProfileId }
+					: {}),
 				...(targetCredentialId && targetCredentialProfileDirectory
 					? {
 							targetCredentialId,

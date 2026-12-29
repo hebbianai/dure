@@ -123,6 +123,8 @@ export interface RemoteHmuxManagedCreateRequestV1 {
 	credentialProfileDirectory?: string;
 	/** The Agent's launch features (`Agent.launchFeatures`). */
 	launchFeatures?: readonly string[];
+	/** The backend that keeps the Agent and knows how it came to its provider. */
+	backendProfileId?: string;
 }
 
 export interface RemoteHmuxManagedCreateReceiptV1 {
@@ -166,6 +168,8 @@ export interface RemoteHmuxManagedRehostRequestV1 {
 	bridgeNonce: string;
 	/** The Agent's launch features (`Agent.launchFeatures`). */
 	launchFeatures?: readonly string[];
+	/** As on a create. */
+	backendProfileId?: string;
 }
 
 export interface RemoteHmuxManagedRehostReconcileRequestV1 {

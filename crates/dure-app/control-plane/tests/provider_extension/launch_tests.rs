@@ -84,6 +84,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved,
                     launch_features: &BTreeSet::new(),
+                    names_default_mode: false,
                 })
                 .unwrap()
                 .unwrap();
@@ -147,6 +148,7 @@ fn antigravity_and_codex_need_their_launcher_and_an_activity_only_one_does_not()
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         })
     };
     // Codex runs under Dure's launcher or driver, or not at all.
@@ -193,6 +195,7 @@ fn pi_native_launch_keeps_the_exact_selection_with_or_without_a_wrapper() {
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         })
         .unwrap()
         .unwrap();
@@ -257,6 +260,7 @@ fn gemini_and_qwen_use_the_same_native_command_for_fresh_and_exact_resume() {
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved: false,
                     launch_features: &BTreeSet::new(),
+                    names_default_mode: false,
                 })
                 .unwrap()
                 .unwrap();
@@ -322,6 +326,7 @@ fn openclaude_launch_and_resume_use_a_published_shell_wrapper_only_on_unix() {
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
                 launch_features: &BTreeSet::new(),
+                names_default_mode: false,
             })
             .unwrap()
             .unwrap();
@@ -459,6 +464,7 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         })
         .unwrap();
     if cfg!(windows) {
@@ -526,6 +532,7 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         })
         .unwrap();
     assert_eq!(integration.0.load(Ordering::SeqCst), 1);
@@ -591,6 +598,7 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         })
         .unwrap()
         .unwrap();
@@ -972,6 +980,7 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
                 launch_features: &BTreeSet::new(),
+                names_default_mode: false,
             })
             .unwrap();
         let launch = provider
@@ -1030,6 +1039,7 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved,
                 launch_features: &BTreeSet::new(),
+                names_default_mode: false,
             })
             .unwrap();
         for arguments in [
@@ -1040,6 +1050,51 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
                 claude_settings_documents(arguments),
                 std::slice::from_ref(&expected)
             );
+        }
+    }
+}
+
+/// An Agent Dure put on Claude Code by itself starts and starts again in the
+/// Default mode, whatever mode its account stores, until a person picks one
+/// (#2857).
+#[test]
+fn claude_is_told_its_default_mode_where_nobody_chose_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, _, _) = claude_with_managed_hooks(root.path());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    for (names_default_mode, permission_mode, expected) in [
+        (true, ProviderPermissionModeV1::Default, Some("default")),
+        (false, ProviderPermissionModeV1::Default, None),
+        (
+            true,
+            ProviderPermissionModeV1::AutoEdit,
+            Some("acceptEdits"),
+        ),
+        (true, ProviderPermissionModeV1::Plan, Some("plan")),
+    ] {
+        let session = provider
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &claude,
+                permission_mode: &permission_mode,
+                model: None,
+                effort: None,
+                provider_conversation_ref: Some(CONVERSATION),
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+                launch_features: &BTreeSet::new(),
+                names_default_mode,
+            })
+            .unwrap();
+        for arguments in [
+            &session.launch.arguments,
+            session.resume_arguments.as_ref().unwrap(),
+        ] {
+            let named: Vec<_> = arguments
+                .windows(2)
+                .filter(|pair| pair[0] == "--permission-mode")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert_eq!(named, expected.as_slice(), "{arguments:?}");
         }
     }
 }
@@ -1093,6 +1148,7 @@ fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved,
                 launch_features: features,
+                names_default_mode: false,
             })
             .unwrap();
         for arguments in [
@@ -1169,6 +1225,7 @@ fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: &BTreeSet::new(),
+            names_default_mode: false,
         });
         if refused {
             assert_eq!(
