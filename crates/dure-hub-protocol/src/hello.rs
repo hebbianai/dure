@@ -132,6 +132,23 @@ pub struct HubHello {
     pub agent_load_v1: bool,
 }
 
+/// Words typed on a notification travel as a string, never in diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AlertText<T = String>(pub T);
+
+impl<T> From<T> for AlertText<T> {
+    fn from(text: T) -> Self {
+        Self(text)
+    }
+}
+
+impl<T> std::fmt::Debug for AlertText<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HubRequest {
@@ -547,6 +564,17 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_conversation_id: Option<String>,
     },
+
+    /// Like an ordinary text prompt, but only at rest and once per phone
+    /// and notice. An older hub must never ignore these constraints.
+    AgentAlertPromptV1 {
+        box_id: String,
+        workspace_id: String,
+        session_id: String,
+        text: AlertText,
+        expected_terminal_epoch: String,
+        notice: String,
+    },
     /// [`Self::AgentPromptV1`] with pictures (#1749): its fields, and one
     /// header per picture. The pictures follow the greeting as raw byte
     /// frames, one per header in order (`prompt_image::write_image`); the text may
@@ -657,6 +685,16 @@ pub enum HubRequest {
         /// message it already sent instead of sending a second one.
         action_id: String,
         text: String,
+    },
+
+    /// AgentChatSendV1 with a required conversation fence. An older hub
+    /// treats this kind as unsupported instead of ignoring the fence.
+    AgentChatAlertSendV1 {
+        box_id: String,
+        agent_id: String,
+        action_id: String,
+        interaction_session_id: String,
+        text: AlertText,
     },
     /// Interrupt the running turn the timeline showed.
     AgentChatInterruptV1 {
@@ -1255,6 +1293,32 @@ mod tests {
             serde_json::to_value(read_hello(&mut framed.as_slice()).unwrap().request).unwrap(),
             wire
         );
+    }
+
+    #[test]
+    fn answer_reply_cannot_become_an_unfenced_write_after_a_downgrade() {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            AgentChatSendV1 {},
+            AgentPromptV1 {},
+            #[serde(other)]
+            Unsupported,
+        }
+        for request in [
+            serde_json::json!({"kind":"agent_chat_alert_send_v1", "box_id":"local","agent_id":"agent",
+                "interaction_session_id":"i","action_id":"p","text":"hello"}),
+            serde_json::json!({"kind":"agent_alert_prompt_v1","box_id":"local","workspace_id":"w","session_id":"s",
+                "notice":"t.0123456789abcdef0123456789abcdef","expected_terminal_epoch":"e","text":"hello"}),
+        ] {
+            let new: HubRequest = serde_json::from_value(request.clone()).unwrap();
+            assert!(!format!("{new:?}").contains("hello"));
+            assert_eq!(serde_json::to_value(&new).unwrap(), request);
+            assert!(matches!(
+                serde_json::from_value::<Older>(request).unwrap(),
+                Older::Unsupported
+            ));
+        }
     }
 
     #[test]

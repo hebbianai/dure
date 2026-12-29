@@ -2369,11 +2369,6 @@ export function startApp(root: HTMLElement): () => void {
     rows: listedRows,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
-    shows: ({ hub, sessionId, chatAnswer }) => {
-      const { screen } = state;
-      return screen.kind === (chatAnswer ? "agent-chat" : "terminal") && screen.source.kind === "hub"
-        && screen.source.id === hub && screen.session.session_id === sessionId;
-    },
     openWork: () => leaveForHomeAction(() => {
       if (state.screen.kind === "new") newAgent.release();
       workQueue?.closeDetail(); setState({
@@ -2382,7 +2377,12 @@ export function startApp(root: HTMLElement): () => void {
         removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
       });
     }),
-    openAgent: (source) => actionsOpenSession(source),
+    openAgent: actionsOpenSession,
+    restoreChatReply: chatOnly.restoreReply,
+    restoreTerminalReply: () => {
+      switchSessionView("chat");
+      if (state.screen.kind === "terminal" && state.screen.view === "chat") chat?.restoreReply();
+    },
     talk: home.talk,
     openTalk,
     putBack: chatOnly.putBack,

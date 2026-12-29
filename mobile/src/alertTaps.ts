@@ -8,13 +8,15 @@
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
-import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import type { SessionSource, UnifiedRow, UnifiedSource } from "./allSessions";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
+import { accountId } from "./hostAccounts";
+import { OWN_BOX } from "./hostListing";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
-import type { Unsent } from "./personalKept";
+import { agentBox, putBack, type Unsent } from "./personalKept";
 import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
 import { askingTalk, type WorkListing, workNow } from "./talkAsk";
 
@@ -27,11 +29,15 @@ interface AlertTapsApp {
 	/** Reads every computer's listing again. */
 	readonly readHubs: () => Promise<unknown>;
 	/** The screen that is up: another one means that the person moved on. */
-	readonly screen: () => unknown;
-	/** The agent's own screen is up already. */
-	readonly shows: (activation: PushActivation) => boolean;
+	readonly screen: () => {
+		readonly kind: string;
+		readonly source?: SessionSource;
+		readonly session?: { readonly session_id: string };
+	} | undefined;
 	readonly openWork: () => void;
-	readonly openAgent: (source: UnifiedSource) => void;
+	readonly openAgent: (source: UnifiedSource) => Promise<void>;
+	readonly restoreChatReply: () => void;
+	readonly restoreTerminalReply: () => void;
 	/** The conversation as its computer lists it, or none. */
 	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
 	readonly openTalk: (talk: RecentListRow) => void;
@@ -47,6 +53,14 @@ interface AlertTapsApp {
 export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
 	/** Taps so far. */
 	let taps = 0;
+
+	function shows({ hub, sessionId, chatAnswer }: PushActivation, target?: Extract<UnifiedSource, { kind: "hub" }>): boolean {
+		const screen = app.screen();
+		const chat = chatAnswer || target?.session.agent_chat;
+		return screen?.kind === (chat ? "agent-chat" : "terminal") && screen.source?.kind === "hub"
+			&& screen.source.id === (target?.hubId ?? hub) && screen.session?.session_id === sessionId
+			&& (!target || screen.source.boxId === target.session.box_id);
+	}
 
 	/** What `find` finds now, or else after one fresh read. `undefined` where the
 	 * person moved on meanwhile, `null` where there is none. */
@@ -70,10 +84,33 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 	 * computer lists leaves the phone where it is, with the reason.
 	 */
 	async function openAgent(activation: PushActivation): Promise<void> {
-		if (app.shows(activation)) return;
+		const tap = taps;
+		if (activation.unsent) {
+			// Both pairings of a reinstalled Host share the account's box. An open
+			// screen knows its place even while the listing is unavailable.
+			const place = accountId(activation.hub, app.listing().held?.hubs);
+			const screen = app.screen();
+			const source = screen?.source;
+			const here = screen?.session?.session_id === activation.sessionId && source?.kind === "hub" &&
+				source.boxId === OWN_BOX && (source.id === activation.hub || source.place === place);
+			const openPlace = here ? source.place : undefined;
+			putBack(localStorage, openPlace ?? place, agentBox(activation.sessionId), activation.unsent);
+			if (here) {
+				if (screen.kind === "agent-chat") return app.restoreChatReply();
+				if (screen.kind === "terminal") return app.restoreTerminalReply();
+			}
+		} else if (shows(activation)) return;
 		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
+		if (tap !== taps) return;
 		if (row === null) app.say(t("notifications.push.open.unavailable"));
 		if (!row) return;
+		if (activation.unsent && row.source.kind === "hub") {
+			if (!shows(activation, row.source)) await app.openAgent(row.source);
+			if (tap !== taps || !shows(activation, row.source)) return;
+			if (row.source.session.agent_chat) app.restoreChatReply();
+			else app.restoreTerminalReply();
+			return;
+		}
 		const talk = askingTalk(workNow(app.listing()), row.key);
 		if (talk) app.openTalk(talk);
 		else app.openAgent(row.source);
@@ -124,9 +161,9 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 		const before = app.screen();
 		const here = () => {
 			const screen = app.screen();
-			return tap === taps && screen !== undefined && (screen === before || app.shows(activation));
+			return tap === taps && screen !== undefined && (screen === before || shows(activation));
 		};
-		if (!app.shows(activation)) app.openAgent(row.source);
+		if (!shows(activation)) app.openAgent(row.source);
 		if (!row.source.reachable) {
 			app.say(t("notifications.push.answer.failed"));
 			return;

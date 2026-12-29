@@ -2204,3 +2204,50 @@ async fn a_receipt_watcher_survives_a_timed_out_read() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn idle_acp_reattach_releases_an_abandoned_queued_start_for_registration() {
+    use crate::agent_conversation::registry::AgentConversationRuntimeRegistry;
+    use crate::timeline_bridge_test_support::abandon_queued_start;
+
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    abandon_queued_start(&temporary.path().join("domain.sqlite"), &binding, 1).await;
+
+    let (_acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "idle.sock",
+        Agent::in_mode("default"),
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let attached = attached.unwrap();
+    assert!(attached.commands.attached_idle());
+    // Attach leaves the abandoned queued start open for registration to settle.
+    assert!(newest_page(&service, &binding).await.active_turn.is_some());
+
+    let registry = AgentConversationRuntimeRegistry::default();
+    registry
+        .register_attached(&service, &binding, attached.commands.clone())
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert!(page.active_turn.is_none());
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+    assert!(page.rows.iter().any(|row| {
+        matches!(
+            &row.item.body,
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        )
+    }));
+    let queued: Vec<_> = page
+        .queued_inputs
+        .inputs
+        .iter()
+        .map(|item| item.client_message_id.as_str())
+        .collect();
+    assert_eq!(queued, ["client-delivery-1-queued"]);
+}

@@ -37,6 +37,8 @@ export interface Answer {
 /** What the person left in a conversation's field. */
 export interface Draft {
 	readonly text: string;
+	/** Alert replies wait separately from the agent's ordinary draft. */
+	readonly replies?: readonly Unsent[];
 	/** The answer in it that a computer never confirmed. */
 	readonly answer?: Answer;
 	/** The files in it, for as long as the app runs: the store has no room. */
@@ -50,6 +52,11 @@ export interface Draft {
 /** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
 export interface Unsent {
 	readonly text: string;
+	readonly uncertain?: boolean;
+	readonly conversationChanged?: boolean;
+	readonly interactionSessionId?: string;
+	/** Preserve the press and its original words through edits and undo. */
+	readonly edited?: string;
 	/** Its name, where it may have arrived after all. */
 	readonly clientId?: string;
 }
@@ -184,10 +191,17 @@ const isSeq = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 function isDraft(value: unknown): value is KeptDraft {
-	const { hubId, text, answer, files, replyTo } = (value ?? {}) as Partial<KeptDraft>;
+	const { hubId, text, answer, files, replyTo, replies } = (value ?? {}) as Partial<KeptDraft>;
 	return (
 		typeof hubId === "string" &&
 		typeof text === "string" &&
+		(replies === undefined || (Array.isArray(replies) && replies.every((reply) =>
+			typeof reply?.text === "string" &&
+			(reply.uncertain === undefined || typeof reply.uncertain === "boolean") &&
+			(reply.conversationChanged === undefined || typeof reply.conversationChanged === "boolean") &&
+			(reply.edited === undefined || typeof reply.edited === "string") &&
+			(reply.clientId === undefined || typeof reply.clientId === "string") &&
+			(reply.interactionSessionId === undefined || typeof reply.interactionSessionId === "string")))) &&
 		(files === undefined || Array.isArray(files)) &&
 		(replyTo === undefined || isSeq(replyTo)) &&
 		(answer === undefined ||
@@ -212,6 +226,7 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 	return {
 		text,
 		...(answer ? { answer } : {}),
+		...(kept.replies ? { replies: kept.replies } : {}),
 		...(replyTo !== undefined ? { replyTo } : {}),
 		...(items ? { items } : files ? { filesLost: files } : {}),
 	};
@@ -239,17 +254,35 @@ function writeDraft(storage: Storage, hubId: string, conversation: string, draft
 	const key = recentKey(hubId, conversation);
 	if (items.length > 0) leftItems.set(key, items);
 	else leftItems.delete(key);
-	const empty = draft.text.trim() === "" && items.length === 0 && draft.replyTo === undefined && draft.answer === undefined;
+	const empty = !draft.replies?.length && draft.text.trim() === "" && items.length === 0 && draft.replyTo === undefined && draft.answer === undefined;
 	if (empty && others.length === drafts.length) return;
 	const kept: KeptDraft = {
 		hubId,
 		conversation,
 		text: draft.text,
+		...(draft.replies?.length ? { replies: draft.replies } : {}),
 		...(draft.answer ? { answer: draft.answer } : {}),
 		...(draft.replyTo !== undefined ? { replyTo: draft.replyTo } : {}),
 		...(files.length > 0 ? { files } : {}),
 	};
 	saveDrafts(storage, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
+}
+
+/** Agent boxes share the draft store and its pairing lifetime. Their keys
+ * cannot be conversation IDs, even before a computer has listed the agent. */
+const AGENT = "\0agent:";
+export const agentBox = (id: string) => AGENT + id;
+export interface ReplyKey {
+	readonly hubId: string;
+	readonly agentId: string;
+}
+
+export function agentDraft({ hubId, agentId }: ReplyKey) {
+	const box = agentBox(agentId);
+	return {
+		read: () => keptDraft(localStorage, hubId, box),
+		write: (draft: Draft) => keepDraft(localStorage, hubId, box, draft),
+	};
 }
 
 /**
@@ -262,6 +295,12 @@ function writeDraft(storage: Storage, hubId: string, conversation: string, draft
 export function putBack(storage: Storage, hubId: string, conversation: string, unsent: Unsent): void {
 	const left = keptDraft(storage, hubId, conversation);
 	const { text, clientId } = unsent;
+	if (conversation.startsWith(AGENT)) {
+		const waiting = left?.replies ?? [];
+		if (clientId && waiting.some((other) => other.clientId === clientId)) return;
+		writeDraft(storage, hubId, conversation, { text: left?.text ?? "", replies: [...waiting, unsent] });
+		return;
+	}
 	const draft: Draft = left?.answer
 		? { text: before(left.text, text) }
 		: { text: before(text, left?.text ?? ""), ...(clientId === undefined ? {} : { answer: { text, clientId } }) };

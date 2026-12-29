@@ -60,12 +60,7 @@ pub(super) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
         "provider_credential_profile.register" => {
-            let body: provider_credential_profile::RegisterProviderCredentialProfileBodyV1 =
-                serde_json::from_value(request.body.clone()).map_err(|_| {
-                    BackendDispatchError::from("provider_credential_profile_request_invalid")
-                })?;
-            let profile = state.credential_profiles.register(body).await?;
-            Ok(json!({ "schemaVersion": 1, "profile": profile }))
+            register(state, &request.body, cfg!(not(windows))).await
         }
         provider_account_name::RENAME_OPERATION => {
             provider_account_name::rename(state, &request.body).await
@@ -132,6 +127,26 @@ pub(super) async fn dispatch(
     }
 }
 
+async fn register(
+    state: &ServiceState,
+    body: &Value,
+    multiple_accounts_supported: bool,
+) -> Result<Value, BackendDispatchError> {
+    // Registration publishes a generation in the folder and in the store.
+    // Refuse before either is opened, leaving existing logins available to list and forget.
+    if !multiple_accounts_supported {
+        return Err(BackendDispatchError::terminal(
+            provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
+        ));
+    }
+    let body: provider_credential_profile::RegisterProviderCredentialProfileBodyV1 =
+        serde_json::from_value(body.clone()).map_err(|_| {
+            BackendDispatchError::from("provider_credential_profile_request_invalid")
+        })?;
+    let profile = state.credential_profiles.register(body).await?;
+    Ok(json!({ "schemaVersion": 1, "profile": profile }))
+}
+
 /// A refused account removal, with the check that refused it as its reason.
 /// The detail names the failed check, never the account's folder.
 fn provider_credential_launch_error(
@@ -144,4 +159,61 @@ fn provider_credential_launch_error(
         error.details = Some(json!({ "reasonCode": reason }));
     }
     error
+}
+
+#[cfg(test)]
+mod provider_credential_profile_tests {
+    use super::*;
+    use dure_app::ProviderCredentialProfileStore as _;
+
+    fn registration() -> Value {
+        json!({
+            "schemaVersion": 1, "providerId": "codex",
+            "referenceId": "codex-work", "profileDirectoryName": "codex-work"
+        })
+    }
+
+    #[tokio::test]
+    async fn unsupported_registration_leaves_the_folder_and_store_empty() {
+        let (_root, state, _, _) = crate::service_fixture::fixture(Vec::new()).await;
+        let accounts = state.credential_profiles.dure_home().join("accounts");
+        let folder = accounts.join("codex-work");
+        dure_private_files::create_private_directory(&accounts).unwrap();
+        dure_private_files::create_private_directory(&folder).unwrap();
+
+        let error = register(&state, &registration(), false).await.unwrap_err();
+        assert_eq!(error.code, "credential_multiple_accounts_unsupported");
+        assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+        let provider = ProviderIdV1::new("codex").unwrap();
+        assert!(
+            state
+                .store
+                .provider_credential_profiles(&provider)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_refuses_registration_before_looking_for_the_folder() {
+        let (_root, state, _, _) = crate::service_fixture::fixture(Vec::new()).await;
+        let operation = "provider_credential_profile.register";
+        let request =
+            crate::service_fixture::test_request(&state, operation, &[operation], registration());
+        let error = super::dispatch(&state, &serde_json::from_value(request).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "credential_multiple_accounts_unsupported");
+        assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+        assert!(
+            !state
+                .credential_profiles
+                .dure_home()
+                .join("accounts")
+                .exists()
+        );
+    }
 }
