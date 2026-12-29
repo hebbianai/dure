@@ -373,11 +373,12 @@ async fn terminal_inbox(deleted: bool) -> Seen {
         let mut route = mentioned.restart().await;
         mentioned.pass(&mut route, &turns).await;
     }
+    let start = json!(0);
     let read = worker_read(
         &mentioned.state,
         &mentioned.context,
         "word-read",
-        &json!(0),
+        &start,
         128,
         None,
     );
@@ -425,7 +426,8 @@ async fn places(root: &Path) -> BTreeSet<String> {
                         "SELECT EXISTS (SELECT 1 FROM \"{table}\" \
                          WHERE instr(CAST(\"{column}\" AS TEXT), ?1) > 0)"
                     );
-                    let holds: i64 = sqlx::query_scalar(&holds)
+                    // The names are the database's own.
+                    let holds: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(holds))
                         .bind(WORD)
                         .fetch_one(&pool)
                         .await
