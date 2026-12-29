@@ -11,13 +11,8 @@ publish.workspace = true
 name = "hmux-session-starter"
 path = "src/main.rs"
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
 dure-code-signature = { path = "../../../crates/dure-app/code-signature" }
 getrandom.workspace = true
+libc.workspace = true
 mach2 = "0.7"
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-tempfile.workspace = true

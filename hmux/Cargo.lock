@@ -1306,7 +1306,6 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "mach2",
- "tempfile",
 ]
 
 [[package]]
