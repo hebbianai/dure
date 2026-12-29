@@ -11,9 +11,15 @@ const NOISE_MARGIN: f32 = 2.5;
 /// Upper bound on adaptive room noise so loud continuous speech or brief peaks
 /// never raise the floor into the voice range.
 const MAX_NOISE_FLOOR: f32 = 0.02;
-/// Minimum-statistics window (2 seconds) so a sudden persistent fan/AC onset
-/// gets absorbed into the noise floor without swallowing brief speech.
-const NOISE_FLOOR_WINDOW_FRAMES: usize = 100;
+/// Frames below this RMS keep `threshold_for_floor(rms) == SILENCE_RMS`, so
+/// they can initialize the quiet-room baseline immediately on frame 0.
+const QUIET_FLOOR_INIT: f32 = SILENCE_RMS / NOISE_MARGIN;
+/// Stationary observation window (1 second) required before initializing or
+/// raising the noise floor above [`SILENCE_RMS`].
+const STATIONARY_WINDOW_FRAMES: usize = 50;
+/// Maximum peak-to-trough RMS ratio within a window to treat it as steady room
+/// or fan noise rather than modulated speech.
+const STATIONARY_RANGE_RATIO: f32 = 2.5;
 const FLOOR_DECAY_ALPHA: f32 = 0.25;
 const FLOOR_ATTACK_ALPHA: f32 = 0.05;
 
@@ -29,7 +35,6 @@ const MIN_VOICE_FRAMES: usize = 3;
 pub(crate) const SHORTEST_SPEECH: std::time::Duration = std::time::Duration::from_millis(300);
 const SHORTEST_SPEECH_SAMPLES: usize =
     SPEECH_RATE as usize * SHORTEST_SPEECH.as_millis() as usize / 1000;
-const MIN_CLIP_FLOOR_FRAMES: usize = SHORTEST_SPEECH_SAMPLES / FRAME_SAMPLES;
 
 /// Mono 16 kHz samples in -1..1, the one shape every engine is handed.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +73,7 @@ impl Speech {
 
     fn from_frames_with_floor(captured: &Captured, frames: &[f32], floor: Option<f32>) -> Self {
         let mono = Self::mono_16k(captured, frames);
-        let threshold = floor.map_or_else(|| estimate_clip_threshold(&mono), threshold_for_floor);
+        let threshold = floor.map_or(SILENCE_RMS, threshold_for_floor);
         Self {
             samples: without_quiet_ends(mono, threshold),
             threshold,
@@ -107,27 +112,6 @@ fn frame_rms(frame: &[f32]) -> f32 {
     power.sqrt()
 }
 
-/// Estimates an ambient floor for a standalone clip when no streaming floor is
-/// available, using the 10th-percentile 20 ms frame RMS. Loud all-voice clips
-/// exceed `MAX_NOISE_FLOOR` and fall back to [`SILENCE_RMS`].
-fn estimate_clip_threshold(samples: &[f32]) -> f32 {
-    let mut energies: Vec<f32> = samples
-        .chunks_exact(FRAME_SAMPLES)
-        .map(frame_rms)
-        .filter(|rms| rms.is_finite())
-        .collect();
-    if energies.len() < MIN_CLIP_FLOOR_FRAMES {
-        return SILENCE_RMS;
-    }
-    let idx = energies.len() / 10;
-    let (_, percentile, _) = energies.select_nth_unstable_by(idx, f32::total_cmp);
-    if *percentile <= MAX_NOISE_FLOOR {
-        threshold_for_floor(*percentile)
-    } else {
-        SILENCE_RMS
-    }
-}
-
 /// Use complete 20 ms frames for trimming so a brief loud ending is preserved
 /// without averaging a soft word into surrounding quiet.
 fn has_voiced_frame(samples: &[f32], threshold: f32) -> bool {
@@ -155,13 +139,18 @@ fn has_sustained_voice(samples: &[f32], threshold: f32, required: usize) -> bool
 
 /// Adaptive estimate of the room's steady background noise floor in 20 ms RMS.
 ///
-/// Tracks downward rapidly when the room quiets and upward gently on steady
-/// ambient frames, while ignoring loud speech and brief peaks above
-/// [`MAX_NOISE_FLOOR`]. Preserved across phrase releases in [`crate::live::Live`].
+/// Starts at [`SILENCE_RMS`] so immediate soft speech on frame 0 is never
+/// swallowed. Only initializes or raises the floor above [`SILENCE_RMS`] after
+/// observing a stationary, low-dynamic-range noise window (steady room/fan
+/// hum), tracks downward rapidly when the room quiets, and ignores loud speech
+/// and brief peaks above [`MAX_NOISE_FLOOR`]. Preserved across phrase releases
+/// in [`crate::live::Live`].
 #[derive(Clone, Debug, Default)]
 struct NoiseFloor {
     level: Option<f32>,
     window_min: f32,
+    window_max: f32,
+    window_sum: f32,
     window_frames: usize,
 }
 
@@ -178,35 +167,50 @@ impl NoiseFloor {
         if !rms.is_finite() {
             return;
         }
-        let current = match self.level {
-            Some(level) => level,
+        match self.level {
             None => {
-                if rms <= MAX_NOISE_FLOOR {
+                // Only initialize immediately on quiet-room frames whose
+                // threshold remains SILENCE_RMS; higher levels wait for a
+                // stationary window so immediate soft speech is never dropped.
+                if rms <= QUIET_FLOOR_INIT {
                     self.level = Some(rms);
-                    self.window_min = rms;
-                    self.window_frames = 1;
                 }
-                return;
             }
-        };
-
-        let threshold = threshold_for_floor(current);
-        if rms < current {
-            self.level = Some(current + FLOOR_DECAY_ALPHA * (rms - current));
-        } else if rms < threshold && rms <= MAX_NOISE_FLOOR {
-            self.level = Some(current + FLOOR_ATTACK_ALPHA * (rms - current));
+            Some(current) => {
+                let threshold = threshold_for_floor(current);
+                if rms < current * 0.5 {
+                    // The room became markedly quieter (e.g. fan stopped): drop quickly.
+                    self.level = Some(current + FLOOR_DECAY_ALPHA * (rms - current));
+                } else if rms < threshold && rms <= MAX_NOISE_FLOOR {
+                    // Track normal ambient fluctuations symmetrically around the mean.
+                    self.level = Some(current + FLOOR_ATTACK_ALPHA * (rms - current));
+                }
+            }
         }
 
-        if self.window_frames == 0 || rms < self.window_min {
+        if self.window_frames == 0 {
             self.window_min = rms;
+            self.window_max = rms;
+            self.window_sum = rms;
+        } else {
+            self.window_min = self.window_min.min(rms);
+            self.window_max = self.window_max.max(rms);
+            self.window_sum += rms;
         }
         self.window_frames += 1;
-        if self.window_frames >= NOISE_FLOOR_WINDOW_FRAMES {
-            if self.window_min <= MAX_NOISE_FLOOR && self.window_min > self.level.unwrap_or(0.0) {
-                self.level = Some(self.window_min);
+
+        if self.window_frames >= STATIONARY_WINDOW_FRAMES {
+            let window_mean = self.window_sum / self.window_frames as f32;
+            let stationary = self.window_min <= MAX_NOISE_FLOOR
+                && window_mean <= MAX_NOISE_FLOOR
+                && self.window_max <= self.window_min * STATIONARY_RANGE_RATIO;
+            if stationary && window_mean > self.level.unwrap_or(0.0) {
+                self.level = Some(window_mean);
             }
             self.window_frames = 0;
-            self.window_min = f32::INFINITY;
+            self.window_min = 0.0;
+            self.window_max = 0.0;
+            self.window_sum = 0.0;
         }
     }
 }
@@ -368,7 +372,7 @@ mod tests {
         let frames = (seconds * FRAMES_PER_SECOND as f32) as usize;
         let per_frame = rate as usize / FRAMES_PER_SECOND;
         let mut samples = Vec::with_capacity(frames * per_frame);
-        // Deterministic modulation in [0.75, 1.35] * base_rms mimicking fan/AC hum.
+        // Deterministic modulation in [0.70, 1.30] * base_rms mimicking fan/AC hum.
         for frame in 0..frames {
             let factor = 1.0 + 0.3 * ((frame as f32) * 0.7).sin();
             let amp = base_rms * factor;
@@ -458,14 +462,14 @@ mod tests {
     }
 
     #[test]
-    fn steady_room_noise_and_single_frame_spikes_hold_no_voice() {
-        for base_rms in [0.003, 0.006, 0.012] {
-            let room = fluctuating_noise(16_000, base_rms, 2.0);
-            assert!(
-                !Speech::from_captured(&room).has_voice(),
-                "steady {base_rms} RMS noise should not count as voice"
-            );
-        }
+    fn standalone_soft_speech_clip_still_has_voice_while_single_frame_click_does_not() {
+        let soft_word = Captured {
+            samples: vec![0.008; 500 * 16],
+            channels: 1,
+            sample_rate: 16_000,
+        };
+        assert!(Speech::from_captured(&soft_word).has_voice());
+
         // An isolated 20 ms click surrounded by silence is not speech.
         let mut click = vec![0.0005; 16_000];
         click[8_000..8_000 + FRAME_SAMPLES].fill(0.15);
@@ -478,14 +482,17 @@ mod tests {
     }
 
     #[test]
-    fn speech_over_steady_room_noise_is_kept_and_surrounding_hum_is_trimmed() {
+    fn speech_over_known_room_noise_floor_is_kept_and_surrounding_hum_is_trimmed() {
         let hum = fluctuating_noise(16_000, 0.008, 3.0).samples;
         let word = tone(16_000, 220.0, 0.6, 1).samples;
-        let speech = Speech::from_captured(&Captured {
-            samples: [hum.clone(), word.clone(), hum].concat(),
-            channels: 1,
-            sample_rate: 16_000,
-        });
+        let speech = Speech::from_captured_with_floor(
+            &Captured {
+                samples: [hum.clone(), word.clone(), hum].concat(),
+                channels: 1,
+                sample_rate: 16_000,
+            },
+            Some(0.008),
+        );
         assert!(speech.has_voice());
         assert!(speech.samples().len() < 3 * 16_000);
         assert!(
@@ -497,9 +504,15 @@ mod tests {
     }
 
     #[test]
-    fn noise_floor_adapts_to_room_hum_without_raising_on_loud_speech() {
+    fn noise_floor_adapts_only_to_stationary_room_hum_and_ignores_modulated_soft_speech() {
         let mut floor = NoiseFloor::default();
-        // Loud speech at start never raises the ambient floor.
+        // Immediate soft speech on frame 0 does not raise the threshold.
+        for _ in 0..20 {
+            floor.observe(0.012);
+        }
+        assert_eq!(floor.threshold(), SILENCE_RMS);
+
+        // Loud speech never raises the ambient floor.
         for _ in 0..200 {
             floor.observe(0.3);
         }
@@ -514,11 +527,20 @@ mod tests {
         floor.observe(0.2);
         assert_eq!(floor.threshold(), SILENCE_RMS);
 
-        // A persistent fan onset (0.008 RMS for 2 seconds) is absorbed.
-        for _ in 0..(NOISE_FLOOR_WINDOW_FRAMES * 2) {
-            floor.observe(0.008);
+        // Continuous modulated soft speech (0.003 consonants .. 0.015 vowels)
+        // over 2 seconds is non-stationary and must not raise the floor.
+        for i in 0..(STATIONARY_WINDOW_FRAMES * 2) {
+            let rms = if i % 6 < 2 { 0.003 } else { 0.015 };
+            floor.observe(rms);
         }
-        assert!(floor.threshold() >= 0.008 * NOISE_MARGIN * 0.95);
+        assert_eq!(floor.threshold(), SILENCE_RMS);
+
+        // A persistent stationary fan onset (0.008 RMS for 2 seconds) is absorbed.
+        for i in 0..(STATIONARY_WINDOW_FRAMES * 2) {
+            let rms = 0.008 * (1.0 + 0.3 * (i as f32 * 0.7).sin());
+            floor.observe(rms);
+        }
+        assert!(floor.threshold() >= 0.008 * NOISE_MARGIN * 0.9);
 
         // When the room quiets again, the floor drops quickly back to SILENCE_RMS.
         for _ in 0..20 {

@@ -505,14 +505,35 @@ mod tests {
     }
 
     #[test]
-    fn steady_room_noise_never_triggers_reads_or_settles_text() {
+    fn steady_room_noise_adapts_and_stops_triggering_reads_or_settling_text() {
         for base_rms in [0.003, 0.006, 0.012] {
             let mut live = Live::default();
-            for tick in 0..50 {
+            // During the initial 1-second stationary-window adaptation, at most
+            // an early preview may run (answered empty by Whisper's filter),
+            // and no Phrase read may ever fire.
+            let mut early_previews = 0usize;
+            for tick in 0..10 {
+                let chunk = room_noise(base_rms, 200, tick * 10);
+                if let Some(read) = live.poll(|| Some(chunk)) {
+                    assert_eq!(
+                        read.reading,
+                        Reading::Preview,
+                        "steady {base_rms} RMS noise must never emit a Phrase read"
+                    );
+                    early_previews += 1;
+                    answer(read, "", 100);
+                }
+            }
+            assert!(
+                early_previews <= 1,
+                "at most one early preview before {base_rms} RMS adaptation, got {early_previews}"
+            );
+            // Once adapted, subsequent ticks stay completely silent with zero reads.
+            for tick in 10..50 {
                 let chunk = room_noise(base_rms, 200, tick * 10);
                 assert!(
                     live.poll(|| Some(chunk)).is_none(),
-                    "tick {tick} at {base_rms} RMS should not trigger a read"
+                    "post-adaptation tick {tick} at {base_rms} RMS should not trigger a read"
                 );
             }
             assert_eq!(live.text(), LiveText::default());
@@ -522,6 +543,45 @@ mod tests {
                     .has_voice(),
                 "trailing {base_rms} RMS noise should not trigger a final read"
             );
+        }
+    }
+
+    #[test]
+    fn immediate_soft_speech_on_frame_zero_is_detected_and_settled() {
+        for (level, duration_ms) in [(0.008, 400), (0.008, 800), (0.015, 400), (0.015, 800)] {
+            let mut live = Live::default();
+            // Stream soft speech from frame 0 in 200 ms meter ticks, then a 600 ms quiet pause.
+            for _ in 0..(duration_ms / 200) {
+                let chunk = Captured {
+                    samples: vec![level; 200 * 16],
+                    channels: 1,
+                    sample_rate: 16_000,
+                };
+                if let Some(preview) = live.poll(|| Some(chunk)) {
+                    assert_eq!(preview.reading, Reading::Preview);
+                    answer(preview, "soft", 100);
+                }
+            }
+            let phrase = live
+                .poll(|| {
+                    Some(Captured {
+                        samples: vec![0.0; 600 * 16],
+                        channels: 1,
+                        sample_rate: 16_000,
+                    })
+                })
+                .expect("immediate soft speech on frame 0 must trigger a phrase read");
+            assert_eq!(
+                phrase.reading,
+                Reading::Phrase {
+                    previous_language: None,
+                    end: PhraseEnd::Pause,
+                }
+            );
+            assert!(phrase.speech.has_voice());
+            answer(phrase, "soft start", 200);
+            assert!(live.poll(|| None).is_none());
+            assert_eq!(live.text().settled, "soft start");
         }
     }
 
@@ -544,12 +604,18 @@ mod tests {
     #[test]
     fn noise_floor_survives_phrase_release_so_trailing_room_hum_stays_silent() {
         let mut live = Live::default();
-        // Establish 0.008 RMS room noise before speaking.
-        assert!(live.poll(|| Some(room_noise(0.008, 400, 0))).is_none());
+        // Establish 0.008 RMS room noise over >1 s so the stationary floor adapts.
+        for tick in 0..9 {
+            let chunk = room_noise(0.008, 200, tick * 10);
+            if let Some(read) = live.poll(|| Some(chunk)) {
+                assert_eq!(read.reading, Reading::Preview);
+                answer(read, "", 100);
+            }
+        }
         // Speak at normal level (0.2 RMS), then return to 0.008 RMS room noise.
         let mut spoken = audio(800, 0);
         spoken.samples.fill(0.2);
-        spoken.samples.extend(room_noise(0.008, 600, 20).samples);
+        spoken.samples.extend(room_noise(0.008, 600, 90).samples);
         let phrase = live.poll(|| Some(spoken)).unwrap();
         assert_eq!(
             phrase.reading,
@@ -562,7 +628,7 @@ mod tests {
 
         // After settling and releasing the phrase, continued room noise stays silent.
         for tick in 0..30 {
-            let chunk = room_noise(0.008, 200, 50 + tick * 10);
+            let chunk = room_noise(0.008, 200, 120 + tick * 10);
             assert!(
                 live.poll(|| Some(chunk)).is_none(),
                 "post-release tick {tick} should not trigger a read"
@@ -577,7 +643,7 @@ mod tests {
         );
         assert!(
             !live
-                .end(room_noise(0.008, 200, 400), &Stop::default())
+                .end(room_noise(0.008, 200, 500), &Stop::default())
                 .has_voice()
         );
     }
