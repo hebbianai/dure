@@ -361,10 +361,10 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
-async fn claim_issues_migrate_a_single_proven_claim_from_v122() {
+async fn claim_issues_migrate_a_single_proven_claim_from_v123() {
     let directory = tempfile::tempdir().unwrap();
     let steps = steps::record().await;
-    let end = steps.iter().position(|step| step.from == 122).unwrap();
+    let end = steps.iter().position(|step| step.from == 123).unwrap();
     let builder = newest(directory.path(), &Rows::read(), &steps[..end])
         .await
         .unwrap();
@@ -380,6 +380,48 @@ async fn claim_issues_migrate_a_single_proven_claim_from_v122() {
         claims[0].agent_id.as_ref().unwrap().as_str(),
         "agents.agent_id"
     );
+}
+
+#[tokio::test]
+async fn pr_review_before_person_answers_keeps_the_pending_readers_message() {
+    let rows = Rows::read();
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps::record()
+        .await
+        .iter()
+        .take_while(|step| step.to <= 122)
+    {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 122);
+    builder.connection.close().await.unwrap();
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 122 && step.to == 123 && !step.rebuilds)
+    );
+    let pending = store.pending_reviews(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let old = &pending[0].question;
+    assert_eq!(old.reader.as_str(), "agent-2");
+    assert!(!old.by_person);
+    assert_eq!(
+        old.details.reason.as_deref(),
+        Some("Please check the release build.")
+    );
+    let by: Option<String> =
+        sqlx::query_scalar("SELECT answered_by FROM pull_request_review_messages WHERE id=1")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(by, None);
 }
 
 #[tokio::test]

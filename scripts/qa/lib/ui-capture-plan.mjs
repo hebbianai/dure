@@ -88,8 +88,9 @@ const paneHealthHover = {
 
 const projectReaders = {
   page: "scripts/qa/project-readers.fixture.html",
-  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
-  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+  scenes: ["settings", "team", "files", "long", "reason", "moved", "refused", "read-only", "list"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => scene + "-" + lang)),
+  about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
 const settingsStorage = {

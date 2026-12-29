@@ -2647,4 +2647,7 @@ CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
 );
 
 -- step 122 -> 123 (oldest reader 53, oldest writer 53)
+ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;
+
+-- step 123 -> 124 (oldest reader 53, oldest writer 53)
 ALTER TABLE work_claims ADD COLUMN other_issues_json TEXT;

@@ -5,6 +5,9 @@
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
 import { type ReactNode, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
@@ -86,29 +89,50 @@ export function WorkAgentAsks({
 	 * while that terminal shows already: the card offers no way there. */
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const target = agent && agentSessionWindowTarget(agent);
-	if (agent && target) {
-		return target.kind === "chat" ? (
-			<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
-		) : (
-			<TerminalAgentAsks
-				agent={agent}
-				title={title}
-				line={line}
-				onOpenTerminal={onOpenTerminal}
-			/>
-		);
-	}
-	if (!agent && unlisted) {
-		return (
-			<UnlistedChatAgentAsks
-				profile={unlisted.profile}
-				agentId={unlisted.agentId}
-				line={line}
-			/>
-		);
-	}
-	return line;
+	if (!agent) return unlisted ? (
+		<UnlistedChatAgentAsks
+			profile={unlisted.profile}
+			agentId={unlisted.agentId}
+			line={line}
+		/>
+	) : line;
+	const target = agentSessionWindowTarget(agent);
+	const own = !target ? line : target.kind === "chat" ? (
+		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
+	) : (
+		<TerminalAgentAsks
+			agent={agent}
+			title={title}
+			line={line}
+			onOpenTerminal={onOpenTerminal}
+		/>
+	);
+	return <>{own}<WorkReviewAsks agent={agent} title={title} /></>;
+}
+
+/** The same place above the first message box, before a direct conversation exists. */
+export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string }) {
+	const questions = useAgentAttention(useShallow(({ waitingReviews }) =>
+		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
+	));
+	if (!questions.length) return null;
+	// A new revision restarts the press guard while the PR keeps its draft and focus.
+	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
+	return (
+		<AsksPlace>
+			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+				{questions.map((question) => (
+					<WorkWaitingReview
+						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
+						question={question}
+						author={title || agent.displayName || agent.name}
+						projectId={agent.projectId}
+						stack={stack}
+					/>
+				))}
+			</div>
+		</AsksPlace>
+	);
 }
 
 /** A terminal agent's request, as the Host reports it beside its runtime. */

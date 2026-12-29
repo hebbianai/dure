@@ -4,6 +4,8 @@
 // and every surface holds the same object. Work's rows and the counts that
 // lead to them read it as `readWorkNeedsPerson` narrows it.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import type { WaitingReview } from "@/lib/ipc/dureProjects";
 import type {
 	AgentDisplayState,
 	RestingAfterFailure,
@@ -72,6 +74,7 @@ let mapCache: {
 	displayStates?: Readonly<Record<string, AgentDisplayState>>;
 	waitingSince?: Readonly<Record<string, number>>;
 	failures?: AgentExitFailures;
+	waitingReviews?: readonly WaitingReview[];
 	recoveryWaits?: Readonly<Record<string, number>>;
 	waitsForLead?: Readonly<Record<string, true>>;
 	restingAfterFailure?: Readonly<Record<string, RestingAfterFailure>>;
@@ -85,6 +88,7 @@ function needsPersonFor(
 	displayStates: Readonly<Record<string, AgentDisplayState>>,
 	waitingSince: Readonly<Record<string, number>>,
 	failures: AgentExitFailures,
+	waitingReviews: readonly WaitingReview[],
 	recoveryWaits: Readonly<Record<string, number>>,
 	waitsForLead: Readonly<Record<string, true>>,
 	restingAfterFailure: Readonly<Record<string, RestingAfterFailure>>,
@@ -94,13 +98,22 @@ function needsPersonFor(
 		mapCache.displayStates === displayStates &&
 		mapCache.waitingSince === waitingSince &&
 		mapCache.failures === failures &&
+		mapCache.waitingReviews === waitingReviews &&
 		mapCache.recoveryWaits === recoveryWaits &&
 		mapCache.waitsForLead === waitsForLead &&
 		mapCache.restingAfterFailure === restingAfterFailure
 	) {
 		return mapCache.value;
 	}
+	const reviewAskedMs = new Map<string, number>();
+	if (waitingReviews.length) {
+		const local = new Set(agents.filter((agent) => agentBackendProfileId(agent) === "local").map((agent) => agent.id));
+		for (const { authorId, askedMs } of waitingReviews) {
+			if (local.has(authorId)) reviewAskedMs.set(authorId, Math.min(askedMs, reviewAskedMs.get(authorId) ?? Infinity));
+		}
+	}
 	const next = deriveNeedsPerson(agents, {
+		reviewAskedMs,
 		displayStates,
 		waitingSince,
 		failures,
@@ -109,7 +122,7 @@ function needsPersonFor(
 		restingAfterFailure,
 	});
 	const value = sameNeedsPersonMap(mapCache.value, next) ? mapCache.value : next;
-	mapCache = { agents, displayStates, waitingSince, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
+	mapCache = { agents, displayStates, waitingSince, waitingReviews, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
 	return value;
 }
 
@@ -122,6 +135,7 @@ export function readNeedsPerson(): NeedsPersonMap {
 		attention.displayStates,
 		attention.waitingSince,
 		selectAgentExitFailures(state),
+		attention.waitingReviews,
 		attention.recoveryWaits,
 		attention.waitsForLead,
 		attention.restingAfterFailure,

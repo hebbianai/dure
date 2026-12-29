@@ -199,6 +199,8 @@ export function needsPersonReason(
 }
 
 export interface NeedsPersonFacts {
+	/** Local author id → when the oldest review still waiting was asked. */
+	readonly reviewAskedMs?: ReadonlyMap<string, number>;
 	readonly displayStates: Readonly<Record<string, AgentDisplayState | undefined>>;
 	readonly waitingSince: Readonly<Record<string, number | undefined>>;
 	/** Agent id → its current-epoch failure capsule. */
@@ -226,7 +228,12 @@ export function deriveNeedsPerson(
 			continuesAtMs: facts.recoveryWaits?.[id],
 			waitsForLead: facts.waitsForLead?.[id],
 		});
-		if (need) map.set(id, need);
+		const askedMs = facts.reviewAskedMs?.get(id);
+		// The agent's own requests come first. A review survives an exit,
+		// even one Work would otherwise leave out.
+		if (askedMs !== undefined && (!need || exitedOnItsOwn(need))) {
+			map.set(id, { reason: "input", sinceMs: askedMs });
+		} else if (need) map.set(id, need);
 	}
 	return map;
 }

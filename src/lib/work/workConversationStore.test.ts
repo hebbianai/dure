@@ -31,6 +31,16 @@ describe("a Work conversation asked for by place (#3105)", () => {
 	});
 });
 
+it("keeps a request to write to this row only until another is chosen", () => {
+	const store = () => useWorkConversationStore.getState();
+	store().requestComposer("local\nfinch");
+	expect(store().selected).toBe("local\nfinch");
+	store().composerFocused("server\nfinch");
+	expect(store().compose).toBe("local\nfinch");
+	store().select("local\norbit");
+	expect(store().compose).toBeNull();
+});
+
 describe("a found message the person opened (#3270)", () => {
 	const match = { row: "local\na", conversation: "local dm-a", seq: 3 };
 	const store = () => useWorkConversationStore.getState();

@@ -20,6 +20,7 @@ async fn decide(
         reader,
         rev,
         Observation {
+            files: None,
             current: state
                 .store
                 .review_at(&event.event_id, &rev.head_ref_oid)
@@ -30,7 +31,12 @@ async fn decide(
             backend: Some("work".into()),
             project: None,
         },
-        answer,
+        answer.map(|(old, choice, reason)| Reply {
+            old,
+            choice,
+            reason,
+            person_head: None,
+        }),
     )
     .await
 }
@@ -337,11 +343,7 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
     )
     .await;
     assert!(independent(&state, &a, &heron, 12).await.is_ok());
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
+    let pool = review_db(&state).await;
     sqlx::query("UPDATE agent_spawn_events SET started_by_agent=1 WHERE agent_id=? AND sequence=1")
         .bind(heron.as_str())
         .execute(&pool)
@@ -516,11 +518,7 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
 }
 
 async fn removed(state: &ServiceState, reader: &AgentIdV1) {
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
+    let pool = review_db(state).await;
     sqlx::query("INSERT INTO agent_runtime_closes (operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms) VALUES ('remove-reader','remove-reader',?,'stopped',2,'{}','{}',1,1)")
         .bind(reader.as_str()).execute(&pool).await.unwrap();
     state
@@ -839,12 +837,16 @@ async fn pr_review_decide_carries_the_last_yes_through_a_real_merge_but_never_a_
     }
 }
 
-async fn make_due(state: &ServiceState) {
-    let pool = sqlx::SqlitePool::connect_with(
+async fn review_db(state: &ServiceState) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn make_due(state: &ServiceState) {
+    let pool = review_db(state).await;
     sqlx::query("UPDATE pull_request_review_messages SET due_ms=0")
         .execute(&pool)
         .await
@@ -861,11 +863,7 @@ async fn pr_review_refuses_a_parent_session_with_several_possible_leads() {
     let (child, _repo) = spawn_linked_child(&state).await;
     let candidate = known_agent(&state, "possible-parent", "example").await;
     let other = known_agent(&state, "another-parent", "example").await;
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
+    let pool = review_db(&state).await;
     for owner in [&candidate, &other] {
         sqlx::query("INSERT INTO agent_runtime_session_history(session_id,runtime_workspace_id,agent_id,first_bound_at_ms) VALUES (?,?,?,1)").bind(PARENT_SESSION).bind(PARENT_WORKSPACE).bind(owner.as_str()).execute(&pool).await.unwrap();
     }

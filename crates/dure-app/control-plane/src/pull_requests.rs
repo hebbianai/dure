@@ -679,6 +679,9 @@ pub(crate) async fn attach_to_runs(
                         "state": question.state, "reader": reader, "head": question.head,
                         "reason": question.details.reason.as_deref().unwrap_or_default(),
                     });
+                    if question.by_person {
+                        run["pullRequests"][index]["review"]["answeredBy"] = json!("person");
+                    }
                 }
             }
         }
