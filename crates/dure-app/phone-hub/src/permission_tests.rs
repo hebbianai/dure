@@ -824,6 +824,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         agent_name: "outside".into(),
         asked_by: None,
         schedule: None,
+        moves: false,
         account_gone: false,
         server: None,
     }]);

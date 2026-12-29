@@ -105,11 +105,11 @@ describe("the names of what waits, for the person's phones", () => {
 });
 
 describe("a Trust pressed on the person's phone", () => {
-	const trusted = async (receipt: unknown, server?: string) => {
+	const trusted = async (receipt: unknown, server?: string, moves?: boolean) => {
 		render(<FolderQuestionPhones waiting={[]} />);
 		const [event, heard] = mocks.listen.mock.calls[0];
 		expect(event).toBe("folder-trust://from-phone");
-		const payload = { agentName: agent, folder, provider: "claude", phone, receipts: [receipt], server: server ?? null };
+		const payload = { agentName: agent, folder, provider: "claude", phone, receipts: [receipt], server: server ?? null, moves };
 		await act(async () => heard({ payload }));
 	};
 
@@ -119,6 +119,13 @@ describe("a Trust pressed on the person's phone", () => {
 		expect(mocks.note.mock.calls).toEqual([[said, { ms: 6_000, path: folder }]]);
 		for (const name of [agent, folder, phone]) expect(said).toContain(name);
 		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it("says that an agent moved", async () => {
+		const provider = "Claude Code";
+		await trusted({ status: "completed" }, undefined, true);
+		expect(mocks.note.mock.calls[0][0]).toBe(t("agents.folderTrust.movedFromPhone", { agent, provider, folder, phone }));
+		expect(mocks.list).not.toHaveBeenCalled();
 	});
 
 	it("lists the agent that started on the server it is on", async () => {
