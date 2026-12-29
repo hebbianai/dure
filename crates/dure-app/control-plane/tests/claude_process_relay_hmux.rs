@@ -1,3 +1,6 @@
+// This relay is bound to a socket file and its Unix process tree is checked with ps.
+#![cfg(unix)]
+
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -98,9 +101,10 @@ impl Drop for SdkHostFixture {
 fn native_claude_relay_stays_inside_one_exact_hmux_generation() {
     let runtime = required_executable("DURE_HMUX_RUNTIME_BIN");
     let node = required_executable("DURE_NODE_BIN");
-    let relay = PathBuf::from(env!("CARGO_BIN_EXE_dure-claude-process-relay"))
-        .canonicalize()
-        .unwrap();
+    let relay = dunce::canonicalize(PathBuf::from(env!(
+        "CARGO_BIN_EXE_dure-claude-process-relay"
+    )))
+    .unwrap();
     let root = tempfile::tempdir().unwrap();
     let discovery_root = root.path().join("discovery");
     let state_directory = root.path().join("state");
@@ -112,7 +116,7 @@ fn native_claude_relay_stays_inside_one_exact_hmux_generation() {
     let capability = "hmux-relay-capability-test-0123456789";
     write_owner_only(&relay_capability, capability);
     write_owner_only(&host_capability, capability);
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let cwd = dunce::canonicalize(std::env::current_dir().unwrap()).unwrap();
 
     let created = ManagedSessionCreator::new(&runtime)
         .with_discovery_root(&discovery_root)
@@ -146,10 +150,11 @@ fn native_claude_relay_stays_inside_one_exact_hmux_generation() {
         "a waiting relay must leave its one-shot capability available for control-plane recovery"
     );
 
-    let host_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-process-relay-host-fixture.mjs")
-        .canonicalize()
-        .unwrap();
+    let host_fixture = dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-process-relay-host-fixture.mjs"),
+    )
+    .unwrap();
     let mut sdk_host = SdkHostFixture {
         child: Command::new(node)
             .args([
@@ -259,7 +264,7 @@ fn write_owner_only(path: &Path, value: &str) {
 fn required_executable(name: &str) -> PathBuf {
     let path =
         PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required")));
-    let path = path.canonicalize().unwrap();
+    let path = dunce::canonicalize(&path).unwrap();
     assert!(path.is_file(), "{name} is not a file");
     path
 }

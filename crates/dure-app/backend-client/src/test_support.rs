@@ -318,6 +318,7 @@ pub fn exact_peers() -> bool {
         }
         result == 0
     }
+    // Windows doesn't ask a pipe for its exact process yet (`peer::exact_peer`).
     #[cfg(not(target_os = "linux"))]
-    true
+    !cfg!(windows)
 }

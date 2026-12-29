@@ -172,6 +172,7 @@ fn fixture() -> Fixture {
         &["config", "user.email", "worktree-identity@example.invalid"],
     );
     git(&repository, &["config", "commit.gpgsign", "false"]);
+    git(&repository, &["config", "core.autocrlf", "false"]);
     std::fs::write(repository.join("tracked.txt"), "base\n").unwrap();
     git(&repository, &["add", "tracked.txt"]);
     git(&repository, &["commit", "-m", "base"]);

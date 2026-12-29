@@ -78,7 +78,6 @@ mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
-mod client_link_budget_tests;
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;

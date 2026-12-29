@@ -341,6 +341,10 @@ fn what_a_backend_wrote_before_the_app_published_names_the_backend_that_runs_now
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn codex_keeps_running_the_persons_own_notify_chain() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
@@ -405,6 +409,10 @@ fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn an_earlier_backends_claude_only_document_gains_the_other_providers() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
@@ -440,6 +448,10 @@ fn an_earlier_backends_claude_only_document_gains_the_other_providers() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn a_hooks_directory_others_can_open_leaves_its_providers_out_and_claude_and_codex_in() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
@@ -514,7 +526,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
 
 #[test]
 fn a_document_an_app_wrote_meanwhile_is_not_replaced() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let path = root.path().join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
     assert!(crate::private_record::create_bytes(&path, b"backend\n").unwrap());
     assert!(!crate::private_record::create_bytes(&path, b"later\n").unwrap());
@@ -523,6 +535,10 @@ fn a_document_an_app_wrote_meanwhile_is_not_replaced() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn a_refused_codex_start_names_the_config_and_what_is_wrong_with_it() {
     let root = tempfile::tempdir().unwrap();
     let installation = installation(root.path(), "1.0.0");
@@ -564,6 +580,10 @@ fn a_refused_codex_start_names_the_config_and_what_is_wrong_with_it() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn a_refused_start_names_the_file_of_the_backends_own_it_could_not_write() {
     // A directory in a file's place stops the write, for root too.
     for (blocked, refused, kept) in [
@@ -609,6 +629,10 @@ fn a_refused_start_names_the_file_of_the_backends_own_it_could_not_write() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "only Claude's integration is published on Windows yet (#1954)"
+)]
 fn a_refused_start_names_a_hooks_directory_others_can_open() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
