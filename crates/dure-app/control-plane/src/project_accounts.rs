@@ -9,20 +9,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use dure_app::{
-    AccountMoveBoundaryRequestV1, AccountMoveBoundaryV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentSignedOutSwitchV1, AgentSpawnJournalStore as _, AgentSpawnParentAgentV1,
-    AgentSpawnParentV1, DomainStore as _, DomainStoreErrorV1, EffectiveAccountSetV1,
-    GoOnProviderInputsV1, MAX_PROJECT_ALLOWED_ACCOUNTS_V1, PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1,
-    PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1, PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
-    PROJECT_ACCOUNTS_UNREADABLE_CODE_V1, PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectAccountDecisionV1,
-    ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1, ProjectIdV1, ProjectMoveCheckV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentSignedOutSwitchV1, AgentSpawnJournalStore as _,
+    AgentSpawnParentAgentV1, AgentSpawnParentV1, DomainStore as _, DomainStoreErrorV1,
+    EffectiveAccountSetV1, GoOnProviderInputsV1, MAX_PROJECT_ALLOWED_ACCOUNTS_V1,
+    PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1, PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+    PROJECT_ACCOUNTS_SCHEMA_VERSION_V1, PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
+    PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectAccountDecisionV1, ProjectAllowedAccountV1,
+    ProjectAllowedAccountsRecordV1, ProjectIdV1, ProjectMoveCheckV1,
     ProviderCredentialProfileStore as _, ProviderCredentialProfileV1, ProviderIdV1,
     ProviderRecoveryAccountIdentitiesV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1,
-    ProviderRecoveryStore as _, allowed_recovery_accounts, decide_account_move,
-    decide_account_start, effective_recovery_policy,
-    project_accounts_move_current_not_allowed_message, project_accounts_move_widens_message,
-    project_accounts_not_allowed_message, project_accounts_unreadable_message,
-    project_move_allowed_without_person, provider_reports_account_identity,
+    ProviderRecoveryStore as _, allowed_recovery_accounts, decide_account_start,
+    effective_recovery_policy, project_accounts_move_current_not_allowed_message,
+    project_accounts_move_widens_message, project_accounts_not_allowed_message,
+    project_accounts_unreadable_message, project_move_allowed_without_person,
+    provider_reports_account_identity,
 };
 use dure_app_sqlite::{SignedOutSwitchPoliciesV1, SqliteDomainStore};
 use dure_phone_hub::signed_answers::{
@@ -566,12 +566,6 @@ pub(crate) async fn recovery_hold_for_attempt(
     } else {
         None
     }
-}
-
-pub(crate) fn check_move_boundary(
-    request: AccountMoveBoundaryRequestV1<'_>,
-) -> AccountMoveBoundaryV1 {
-    decide_account_move(request)
 }
 
 /// Single owner for signed-out automatic switches across `provider_recovery_api`,

@@ -375,9 +375,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
-        background_tasks.spawn(
-            crate::provider_credential_profile::prune_worktree_trust_hourly(Arc::clone(&state)),
-        );
+        background_tasks.spawn(prune_worktree_trust_hourly(Arc::clone(&state)));
         let held = Arc::clone(&state);
         background_tasks.spawn(async move {
             // What stays is forgotten when an app next lists the questions.
@@ -1034,6 +1032,17 @@ async fn prepare_control_plane(
         starting,
         start,
     })
+}
+
+/// Takes back the trust of worktrees removed outside Dure, and what the person
+/// took back in agy, at the backend's start and hourly.
+async fn prune_worktree_trust_hourly(state: Arc<ServiceState>) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        hourly.tick().await;
+        state.credential_profiles.prune_worktree_trust().await;
+    }
 }
 
 #[cfg(test)]
