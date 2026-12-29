@@ -2239,14 +2239,10 @@ async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfi
     let binding = interaction_binding();
     let session = &binding.interaction_session_id;
     let runtime = binding.runtime.clone();
-    let remote_notice = AgentNoticeV1 {
-        schema_version: 1,
-        kind: dure_app::AgentNoticeKindV1::RemoteMessage,
-        source: Some("worker-remote".into()),
-        origin: None,
-        count: None,
-        from: None,
-    };
+    let remote_notice = AgentNoticeV1::remote_message(dure_app::AgentNoticeSenderV1 {
+        label: "worker-remote".into(),
+        remote: None,
+    });
 
     for (id, text, ts, route) in [
         (
@@ -2333,7 +2329,7 @@ async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfi
                 row.item
                     .client_message_id
                     .as_ref()
-                    .map(|id| (row.sequence, id.as_str()))
+                    .map(|id| (row.cursor.sequence, id.as_str()))
             }
             _ => None,
         })
@@ -2361,7 +2357,7 @@ async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfi
                 .map(AgentClientMessageIdV1::as_str)
                 == Some("start-live-1") =>
             {
-                Some(row.sequence)
+                Some(row.cursor.sequence)
             }
             _ => None,
         })
@@ -2644,14 +2640,10 @@ async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeat
     let binding = interaction_binding();
     let session = &binding.interaction_session_id;
     let runtime = binding.runtime.clone();
-    let remote_notice = AgentNoticeV1 {
-        schema_version: 1,
-        kind: dure_app::AgentNoticeKindV1::RemoteMessage,
-        source: Some("remote-peer".into()),
-        origin: None,
-        count: None,
-        from: None,
-    };
+    let remote_notice = AgentNoticeV1::remote_message(dure_app::AgentNoticeSenderV1 {
+        label: "remote-peer".into(),
+        remote: None,
+    });
 
     for (id, text, ts, route) in [
         (
@@ -2829,7 +2821,8 @@ async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeat
                     && matches!(
                         &row.item.body,
                         AgentTimelineItemBodyV1::Notice { notice, .. }
-                            if notice.source.as_deref() == Some("remote-peer")
+                            if notice.sender.as_ref().map(|s| s.label.as_str())
+                                == Some("remote-peer")
                     )
             }));
         }
