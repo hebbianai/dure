@@ -33,6 +33,7 @@ export const team: Record<string, string> = {
 	"team.message.react": "Adicionar uma reação",
 	"team.message.reply": "Responder na conversa",
 	"team.message.answer": "Responder",
+	"team.message.suggestedReplies": "Respostas sugeridas",
 	"team.message.quote": "{name}: {words}",
 	"team.message.quoteEarlier": "Uma mensagem anterior",
 	"team.message.edit": "Editar",

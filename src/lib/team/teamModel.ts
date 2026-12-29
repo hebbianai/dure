@@ -475,6 +475,8 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
+	/** Optional replies to offer under these words. Only an ask waits for an answer. */
+	choices?: readonly string[];
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
 	/** It is a newer version of an earlier message: `first` is the oldest

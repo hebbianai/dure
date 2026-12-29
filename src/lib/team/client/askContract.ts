@@ -68,6 +68,29 @@ function readResponse(value: unknown): TeamAskResponse {
 	return { kind: "unknown" };
 }
 
+const MAX_CHOICE_LENGTH = 80;
+
+/** An ask takes precedence over an offer. Never shorten the list or change
+ * the words a press will send. Count Unicode code points as the host does. */
+export function readQuestion(doc: Record<string, unknown>): Pick<TeamMessage, "ask" | "choices"> {
+	if (doc.ask !== undefined && doc.ask !== null) {
+		const ask = readAsk(doc.ask);
+		return ask ? { ask } : {};
+	}
+	const { choices } = doc;
+	if (!Array.isArray(choices) || choices.length < 2 || choices.length > 6) return {};
+	const seen = new Set<string>();
+	for (const choice of choices) {
+		// Bound the allocation before counting a string with surrogate pairs.
+		if (!text(choice) || choice.length > 2 * MAX_CHOICE_LENGTH) return {};
+		if ([...choice].length > MAX_CHOICE_LENGTH || /[\r\n\v\f\u0085\u2028\u2029]/u.test(choice)) return {};
+		const label = choice.trim();
+		if (!label || seen.has(label)) return {};
+		seen.add(label);
+	}
+	return { choices };
+}
+
 export function readAsk(value: unknown): TeamAsk | undefined {
 	const doc = record(value);
 	if (!doc) return undefined;

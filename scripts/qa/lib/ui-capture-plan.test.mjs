@@ -12,6 +12,18 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("captures Work suggested replies at both widths and in both themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
+    const views = uiCaptureViews(fixture);
+    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
+      for (const scene of [state, `${state}-narrow`]) {
+        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
+        expect(viewport.width).toBe(scene === state ? 900 : 400);
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("captures provider rules and a saved Hermes bypass in both themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
     for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude"]) {

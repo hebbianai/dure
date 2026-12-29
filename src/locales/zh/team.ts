@@ -33,6 +33,7 @@ export const team: Record<string, string> = {
 	"team.message.react": "添加表情回应",
 	"team.message.reply": "在话题中回复",
 	"team.message.answer": "回复",
+	"team.message.suggestedReplies": "建议回复",
 	"team.message.quote": "{name}：{words}",
 	"team.message.quoteEarlier": "较早的消息",
 	"team.message.edit": "编辑",
