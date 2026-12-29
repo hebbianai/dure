@@ -132,6 +132,7 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
@@ -2416,8 +2417,13 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    // A structured refusal already has its wire code, guidance and disposition.
+    if agent_spawn_preview::is_structured_refusal(&error) {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -4798,10 +4804,7 @@ async fn dispatch_authorized(
             .await
             {
                 Ok(value) => Ok(value),
-                Err(error) if agent_spawn_preview::is_structured_refusal(&error) => Err(error),
-                Err(error) => {
-                    Err(agent_spawn_preview_failure(state, &request.body, error.message).await)
-                }
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
         }
         "agent_spawn.apply" => {

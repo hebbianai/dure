@@ -60,6 +60,8 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+    /// A preview can change the login, but its environment is already fixed.
+    default_only: bool,
 }
 
 /// Who needs an account.
@@ -199,6 +201,59 @@ pub(super) async fn choose(
     })
 }
 
+/// With the cloud fixed and no environment named, a new preview can
+/// take another login only if its default ran the project successfully.
+pub(super) async fn after_task_limit(
+    state: &ServiceState,
+    request: &mut AgentSpawnPreviewIntentV1,
+    choice: Option<Choice>,
+    now: i64,
+    root: &std::path::Path,
+) -> Result<Notice, crate::BackendDispatchError> {
+    let provider = &request.provider_id;
+    let source = &request.execution_profile;
+    if choice == Some(Choice::Automatic)
+        && matches!(
+            request.worktree,
+            AgentSpawnWorktreePolicyV1::Cloud {
+                environment_id: None
+            }
+        )
+        && state
+            .credential_profiles
+            .observe_profile_login(provider, source, now)
+            .await
+            .is_some_and(|login| login.allows_alternative(source))
+        && let Some(account) = candidate(
+            state,
+            provider,
+            source,
+            None,
+            now,
+            Need::Start(Launch {
+                request,
+                root,
+                may_stay: false,
+                included_room: Some(crate::agent_start::ROOM_PERCENT),
+                default_only: true,
+            }),
+        )
+        .await
+        && let Some((profile, notice)) =
+            with_week(state, request, account.execution_profile(), None, now).await
+    {
+        request.execution_profile = profile;
+        return Ok(notice);
+    }
+    let (alternative, message) = state
+        .credential_profiles
+        .cloud_task_advice(provider, source)
+        .await;
+    Err(crate::BackendDispatchError::terminal("cloud_task_limit")
+        .with_message(&message)
+        .with_details(serde_json::json!({ "alternative": alternative })))
+}
+
 /// The account to take first while the request's own has room, when that is
 /// another one. The agent stays as selected without a week to say why.
 async fn first(
@@ -211,6 +266,16 @@ async fn first(
     let choice = chosen(state, request, model, now, root, true);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
+    with_week(state, request, profile, model, now).await
+}
+
+async fn with_week(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    profile: AgentExecutionProfileV1,
+    model: Option<&str>,
+    now: i64,
+) -> Option<(AgentExecutionProfileV1, Notice)> {
     let login = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, &profile, now)
@@ -262,6 +327,7 @@ async fn chosen(
             root,
             may_stay,
             included_room: None,
+            default_only: false,
         }),
     )
     .await
@@ -287,6 +353,7 @@ pub(crate) async fn for_cloud(
         root,
         may_stay,
         included_room: Some(included_room),
+        default_only: false,
     };
     candidate(
         state,
@@ -502,9 +569,14 @@ pub(crate) async fn candidate(
         {
             // Another login's environments say nothing about this project.
             let project = launch.request.project_id.as_str();
-            if proven_environment(state, provider, &target, project)
-                .await
-                .is_none()
+            let environment = proven_environment(state, provider, &target, project).await;
+            if environment.is_none()
+                || (launch.default_only && environment != Some(None))
+                || state
+                    .store
+                    .codex_cloud_task_limited(&target, now)
+                    .await
+                    .unwrap_or(true)
             {
                 excluded.push(account.profile);
                 continue;

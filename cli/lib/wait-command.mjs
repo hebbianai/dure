@@ -621,7 +621,10 @@ export async function collectWait(options, {
         if (met) return result("completed", 0);
         // Progress wraps each delivery with read times. A read can leave its old wake on the receipt.
         const pending = observation.deliveries?.filter((entry) => entry.observedAtMs == null);
-        diagnostic = deferredWake(pending?.map((entry) => entry.delivery ?? entry)) ?? undefined;
+        diagnostic = deferredWake(
+          pending?.map((entry) => entry.delivery ?? entry),
+          { limitResetsAtMs: observation.limitResetsAtMs },
+        ) ?? undefined;
         if (options.until === "turn_started" && observation.runtimeObservation === "generation_changed") return result("unknown", 2, "wait_generation_changed", "Provider evidence belongs to a replaced generation; inbox facts remain queryable.");
       } else if (subject === "run") {
         if (!report.receipt) return result("unknown", 2, "wait_operation_not_found", "No receipt was found for this exact execution request.");

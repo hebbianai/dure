@@ -3102,6 +3102,38 @@ async fn continue_native(
     };
     let session =
         WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
+    let after_limit_reset = after_reset
+        && !attempt.repairs_passing_fault()
+        && record.native_failure.reason.account_recovery_cause()
+            == Some(AccountRecoveryCauseV1::Limit);
+    if after_limit_reset
+        && let Some(inspection) = inspection
+            .as_ref()
+            .filter(|inspection| inspection.limit_menu_open())
+    {
+        let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+        if crate::limit_menu::status_for_agent(
+            state,
+            &record.agent_id,
+            &selection,
+            inspection,
+            record.native_failure.limit_resets_at_ms,
+            now,
+        )
+        .await
+            != crate::limit_menu::LimitMenuResetReading::Reset
+        {
+            return Ok(AgentRecoveryHoldV1::Owned);
+        }
+        match state
+            .workflow_prompt_deliverer
+            .dismiss_limit_menu(session.clone())
+            .await
+        {
+            Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Closed) => {}
+            _ => return Ok(AgentRecoveryHoldV1::Owned),
+        }
+    }
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state
         .store

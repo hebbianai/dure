@@ -713,6 +713,10 @@ pub(crate) async fn invoke(
             if !waited_limits.is_empty() {
                 response["waitedLimits"] = json!(waited_limits);
             }
+            let limit_menus = state.native_limits.limit_menus(observed_at_ms);
+            if !limit_menus.is_empty() {
+                response["limitMenus"] = json!(limit_menus);
+            }
             Ok(response)
         }
         FAULT_SETTLE_OPERATION => {
