@@ -1,13 +1,16 @@
 //! The agent doesn't get a message its person deleted (#3633), in one test:
-//! every place that keeps a message's words on their way to an agent, with
-//! the message deleted there, and what the agent is given after it.
+//! each place in the backend's databases that keeps a message's words on
+//! their way to an agent, with the message deleted there, and what the agent
+//! is given after it.
 //!
 //! The places are not a list kept by hand. Each case brings a message with
 //! a word that nothing else writes ([`WORD`]) to one place, and the test reads
 //! every table of every database under the backend's folder for that word.
 //! What it finds must be in [`PLACES`], and what is in [`PLACES`] must be
-//! found: a table or column that newly keeps a message's words fails here
-//! until it has a line, beside the case that shows what its agent is given.
+//! found: a table or column that newly keeps a message's words in one of
+//! these cases fails here until it has a line, beside the case that shows
+//! what its agent is given. Words that a Host holds, or that were typed
+//! into a terminal, are in no database and past taking back.
 //!
 //! Each case runs twice. Without the delete the agent must be given the
 //! word by every way the case names, which shows that the place is on the
@@ -456,9 +459,9 @@ async fn failed_turn(deleted: bool) -> Seen {
 }
 
 /// A terminal agent has the message in its inbox and was not woken with
-/// it: an earlier message woke the agent, which has not read its inbox
-/// since. What it is given is what its inbox answers, and what it is woken
-/// with from then on.
+/// it: an earlier message woke the agent. It lists its inbox's Events,
+/// which gives it no words, and the person deletes the message. What the
+/// agent is given is what its inbox answers when it asks for the message.
 async fn terminal_inbox(deleted: bool) -> Seen {
     let mentioned = Mentioned::start().await;
     let root = mentioned._root.path().to_owned();
@@ -468,7 +471,16 @@ async fn terminal_inbox(deleted: bool) -> Seen {
     mentioned.pass(&mut route, &turns).await;
     let (seq, id) = mentioned.mention(&format!("{WORD}, please"), "word").await;
     mentioned.pass(&mut route, &turns).await;
-    let woken = mentioned.wakes.requests().len();
+    let start = json!(0);
+    let listed = worker_read(
+        &mentioned.state,
+        &mentioned.context,
+        "word-listed",
+        &start,
+        128,
+        None,
+    );
+    listed.await;
     let mut kept = places(&root).await;
     if deleted {
         let delete = dure_team::host::Command::Delete {
@@ -483,26 +495,13 @@ async fn terminal_inbox(deleted: bool) -> Seen {
         mentioned.pass(&mut route, &turns).await;
     }
     let message = mentioned.message_of(&id).await.to_string();
-    let start = json!(0);
-    let read = worker_read(
-        &mentioned.state,
-        &mentioned.context,
-        "word-read",
-        &start,
-        128,
-        None,
-    );
-    let read = read.await.to_string();
-    let woken = format!("{:?}", &mentioned.wakes.requests()[woken..]);
     kept.extend(places(&root).await);
-    let given = vec![(INBOX, message), (INBOX, read), (INBOX, woken)];
+    let given = vec![(INBOX, message)];
     Seen { kept, given }
 }
 
 /// Every table and column of every database under `root` that holds the
-/// word now, as "database: table.column". Each database is read from a copy
-/// of its file and of what it has written ahead: the backend keeps some of
-/// its databases to itself, and the copy takes no lock of theirs.
+/// word now, as "database: table.column".
 async fn places(root: &Path) -> BTreeSet<String> {
     let copies = TempDir::new().unwrap();
     let mut found = BTreeSet::new();
@@ -531,49 +530,70 @@ async fn places(root: &Path) -> BTreeSet<String> {
                 })
                 .collect();
             let database = database.join("/");
-            let copy = copies.path().join("copy.sqlite");
-            let beside = |file: &Path, end: &str| {
-                std::path::PathBuf::from(format!("{}{end}", file.display()))
-            };
-            for end in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(beside(&copy, end));
-            }
-            std::fs::copy(&path, &copy).unwrap();
-            if beside(&path, "-wal").exists() {
-                std::fs::copy(beside(&path, "-wal"), beside(&copy, "-wal")).unwrap();
-            }
-            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&copy);
-            let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-            let tables: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
-                    .fetch_all(&pool)
-                    .await
-                    .unwrap();
-            for table in tables {
-                let columns: Vec<String> =
-                    sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
-                        .bind(&table)
-                        .fetch_all(&pool)
-                        .await
-                        .unwrap();
-                for column in columns {
-                    let holds = format!(
-                        "SELECT EXISTS (SELECT 1 FROM \"{table}\" \
-                         WHERE instr(CAST(\"{column}\" AS TEXT), ?1) > 0)"
-                    );
-                    // The names are the database's own.
-                    let holds: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(holds))
-                        .bind(WORD)
-                        .fetch_one(&pool)
-                        .await
-                        .unwrap();
-                    if holds != 0 {
-                        found.insert(format!("{database}: {table}.{column}"));
-                    }
+            // The backend may write between the two copies of a database:
+            // such a copy does not open, and is taken again.
+            let mut tries = 0;
+            let held = loop {
+                match held_in(&path, copies.path()).await {
+                    Ok(held) => break held,
+                    Err(_) if tries < 4 => tries += 1,
+                    Err(error) => panic!("{database}: {error}"),
                 }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            for column in held {
+                found.insert(format!("{database}: {column}"));
             }
-            pool.close().await;
         }
     }
     found
+}
+
+/// The columns of the database at `path` that hold the word, as
+/// "table.column". The database is read from a copy of its file and of what
+/// it has written ahead, in `copies`: the backend keeps some of its
+/// databases to itself, and the copy takes no lock of theirs.
+async fn held_in(
+    path: &Path,
+    copies: &Path,
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let copy = copies.join("copy.sqlite");
+    let beside =
+        |file: &Path, end: &str| std::path::PathBuf::from(format!("{}{end}", file.display()));
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(beside(&copy, end));
+    }
+    std::fs::copy(path, &copy)?;
+    if beside(path, "-wal").exists() {
+        std::fs::copy(beside(path, "-wal"), beside(&copy, "-wal"))?;
+    }
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&copy);
+    let pool = sqlx::SqlitePool::connect_with(options).await?;
+    let mut held = Vec::new();
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .fetch_all(&pool)
+            .await?;
+    for table in tables {
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
+            .bind(&table)
+            .fetch_all(&pool)
+            .await?;
+        for column in columns {
+            let holds = format!(
+                "SELECT EXISTS (SELECT 1 FROM \"{table}\" \
+                 WHERE instr(CAST(\"{column}\" AS TEXT), ?1) > 0)"
+            );
+            // The names are the database's own.
+            let holds: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(holds))
+                .bind(WORD)
+                .fetch_one(&pool)
+                .await?;
+            if holds != 0 {
+                held.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    pool.close().await;
+    Ok(held)
 }

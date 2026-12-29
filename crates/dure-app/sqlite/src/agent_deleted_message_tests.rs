@@ -390,8 +390,9 @@ async fn a_failed_turn_names_no_message_its_sender_deleted() {
 /// A turn took Dure's notice of a cut with several messages inside it, and
 /// failed. The notice is one input, and nothing takes a message's words out
 /// of what a turn took: once the sender of one of its messages deletes that
-/// message, the failed turn offers nothing for sending again, and a recovery
-/// gives the agent nothing of it (#3633). Until then it is the whole notice.
+/// message, the failed turn names no message for sending again (#3633).
+/// Until then it names the whole notice. A recovery asks the same of what
+/// its turn took, which this test does not reach.
 #[tokio::test]
 async fn a_failed_turn_gives_no_notice_again_that_holds_a_deleted_message() {
     for deleted in ["client-message-steered", "client-message-1"] {

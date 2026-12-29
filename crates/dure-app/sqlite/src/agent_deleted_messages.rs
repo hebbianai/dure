@@ -34,8 +34,10 @@ impl SqliteDomainStore {
     /// It is a write of its own, after the one that withdraws what turns
     /// hold of the message
     /// ([`SqliteDomainStore::withdraw_held_agent_input`]): that one decides
-    /// what an agent is given, this one what a person reads. True when a row
-    /// was written: the conversation's readers have something new to read.
+    /// what an agent is given from the queue, this one what a person reads
+    /// and what a failed turn gives again ([`holds_deleted_on`]). True when
+    /// a row was written: the conversation's readers have something new to
+    /// read.
     pub async fn say_agent_input_deleted(
         &self,
         session: &AgentInteractionSessionIdV1,
@@ -114,7 +116,8 @@ async fn said_on(
 /// sending again and what a recovery gives its agent ask this of each input.
 ///
 /// The notice names no message, so a message is known there by its words,
-/// as where a waiting notice is put together again.
+/// wherever the conversation has them: a notice that holds the same words
+/// as a deleted message is not given again either.
 pub(crate) async fn holds_deleted_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,

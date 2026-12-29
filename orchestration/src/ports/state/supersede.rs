@@ -67,78 +67,74 @@ impl StoreState {
         if expected.is_settled_message() == settled_at.is_some() {
             return Ok(false);
         }
-        let Some((common, receipt)) = self.unread_message(expected) else {
+        let Some(InteractionRecord::Message { common, .. }) = self
+            .interactions
+            .iter_mut()
+            .find(|record| *record == expected)
+        else {
             return Ok(false);
         };
-        if !keyed(common) {
+        if common.audience.grants.len() != 1 || !keyed(common) {
             return Ok(false);
         }
+        let Some(event) = self.events.iter().find(|event| {
+            event.target == common.target
+                && matches!(&event.kind,
+                EventKind::InteractionOpened { interaction_id } if *interaction_id == common.id)
+        }) else {
+            return Ok(false);
+        };
+        let Some(entry) = self.deliveries.iter_mut().find(|entry| {
+            entry.receipt.event_cursor == event.cursor
+                && entry.receipt.endpoint.is_some()
+                && entry.receipt.state == DeliveryState::Queued
+        }) else {
+            return Ok(false);
+        };
         common.revision = next_revision(common.revision)?;
         common.title = title;
         common.description_markdown = markdown;
         // An in-flight claim records its own outcome. A completed write
         // stays on settlement. A reopened request needs its own attempt.
-        let wake = &mut receipt.wake;
+        let wake = &mut entry.receipt.wake;
         match (wake.as_ref().map(|wake| wake.state), settled_at) {
             (Some(DeliveryWakeState::Uncertain), _)
             | (Some(DeliveryWakeState::Triggered), Some(_)) => {}
             (_, None) => *wake = None,
-            (_, Some(at)) => receipt.supersede_wake(at),
+            (_, Some(at)) => entry.receipt.supersede_wake(at),
         }
         Ok(true)
     }
 
-    /// Takes the words out of an unread Message whose sender deleted it: it
-    /// stays in its one recipient's inbox and says only `title` and
-    /// `markdown`. The observed record fences its identity and revision,
-    /// and the read state comes from this transaction. Its wake stays as it
-    /// is: what a wake wrote is past taking back, and one still to write
-    /// names what the Message says now. A keyed Message is settled instead.
-    pub fn withdraw_unread_message(
+    /// Takes the words out of a Message whose sender deleted it: it stays
+    /// in its recipient's inbox and says only `title` and `markdown`. It
+    /// does so whether or not the recipient listed it: a read of Events
+    /// gives no words, so nothing here says that a Session has them. The
+    /// observed record fences its identity and revision. Its wake stays as
+    /// it is: what a wake wrote is past taking back, and one still to write
+    /// names what the Message says now. False where it says so already. A
+    /// keyed Message is settled instead.
+    pub fn withdraw_message(
         &mut self,
         expected: &InteractionRecord,
         title: String,
         markdown: String,
     ) -> Result<bool, StoreError> {
-        let Some((common, _)) = self.unread_message(expected) else {
+        let Some(InteractionRecord::Message { common, .. }) = self
+            .interactions
+            .iter_mut()
+            .find(|record| *record == expected)
+        else {
             return Ok(false);
         };
-        if keyed(common) {
+        let says_so = common.title == title && common.description_markdown == markdown;
+        if keyed(common) || says_so {
             return Ok(false);
         }
         common.revision = next_revision(common.revision)?;
         common.title = title;
         common.description_markdown = markdown;
         Ok(true)
-    }
-
-    /// The Message `expected` with its delivery, while its one recipient has
-    /// not read it.
-    fn unread_message(
-        &mut self,
-        expected: &InteractionRecord,
-    ) -> Option<(&mut InteractionCommon, &mut DeliveryReceipt)> {
-        let InteractionRecord::Message { common, .. } = self
-            .interactions
-            .iter_mut()
-            .find(|record| *record == expected)?
-        else {
-            return None;
-        };
-        if common.audience.grants.len() != 1 {
-            return None;
-        }
-        let opened = self.events.iter().find(|event| {
-            event.target == common.target
-                && matches!(&event.kind,
-                EventKind::InteractionOpened { interaction_id } if *interaction_id == common.id)
-        })?;
-        let entry = self.deliveries.iter_mut().find(|entry| {
-            entry.receipt.event_cursor == opened.cursor
-                && entry.receipt.endpoint.is_some()
-                && entry.receipt.state == DeliveryState::Queued
-        })?;
-        Some((common, &mut entry.receipt))
     }
 
     /// A settled Message stays unread, but neither a Session move nor a late

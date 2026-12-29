@@ -183,11 +183,11 @@ impl crate::SqliteDomainStore {
             .map_err(|error| map_orchestration_store("revise_child_request", error))
     }
 
-    /// Takes the words out of the Message with this ID where it waits unread
-    /// in a Session's inbox, as its sender deleted it: there it says only
-    /// `title` and `markdown`. True once it says so. A Message that was
-    /// read keeps its words, which its reader has.
-    pub async fn withdraw_unread_message(
+    /// Takes the words out of the Message `interaction_id`, which its
+    /// sender deleted: in its recipient's inbox it says only `title` and
+    /// `markdown` from now on, however far its delivery came
+    /// (`StoreState::withdraw_message`). True when a record changed.
+    pub async fn withdraw_message(
         &self,
         interaction_id: &str,
         title: &str,
@@ -203,24 +203,19 @@ impl crate::SqliteDomainStore {
         for record in records {
             let message: InteractionRecord = decode_domain(record, "message")?;
             for delivery in &deliveries {
-                let receipt = &delivery.receipt;
-                if receipt.state != agent_orchestration::contract::DeliveryState::Queued {
-                    continue;
-                }
                 withdrawn |= self
                     .interaction_store()
                     .transact(
                         &message.common().target.authority,
-                        Scope::Delivery(&receipt.receipt_id),
+                        Scope::Delivery(&delivery.receipt.receipt_id),
                         |state| {
                             let (title, markdown) = (title.to_owned(), markdown.to_owned());
-                            let changed =
-                                state.withdraw_unread_message(&message, title, markdown)?;
+                            let changed = state.withdraw_message(&message, title, markdown)?;
                             Ok((changed, changed))
                         },
                     )
                     .await
-                    .map_err(|error| map_orchestration_store("withdraw_unread_message", error))?;
+                    .map_err(|error| map_orchestration_store("withdraw_message", error))?;
             }
         }
         Ok(withdrawn)

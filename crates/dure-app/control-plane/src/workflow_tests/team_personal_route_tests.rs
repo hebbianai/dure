@@ -80,7 +80,7 @@ pub(super) struct Mentioned {
     pub(super) _root: TempDir,
     pub(super) state: ServiceState,
     pub(super) context: Value,
-    pub(super) wakes: FakePromptDeliverer,
+    wakes: FakePromptDeliverer,
     pub(super) notes: ResourceId,
     agent: PrincipalId,
 }
