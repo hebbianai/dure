@@ -17,7 +17,10 @@ pub(crate) async fn inspect_worktree(
     root: PathBuf,
     base_commit_sha: Option<String>,
 ) -> Option<AgentUnfinishedWorktreeV1> {
-    inspect_worktree_within(root, base_commit_sha, GIT_TIMEOUT).await
+    tokio::task::spawn_blocking(move || inspect_sync(&root, base_commit_sha.as_deref()))
+        .await
+        .ok()
+        .flatten()
 }
 
 pub(super) async fn inspect_worktree_within(

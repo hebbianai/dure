@@ -67,18 +67,19 @@ function requester(profileId: string, invokeCommand?: DureBackendInvoke) {
 	return createDureBackendRequester({
 		profileId,
 		invokeCommand,
-		invalidResponseCode: "agent_run_response_invalid",
+		invalidResponseCode: "agent_unfinished_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
-		backendChangedCode: "agent_run_backend_changed",
+		backendChangedCode: "agent_unfinished_backend_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "agent_run_transport_failed",
+		requestFailedCode: "agent_unfinished_transport_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
 }
 
 function invalidResponse(): DureBackendRequestError {
 	return new DureBackendRequestError(
-		"agent_run_response_invalid",
+		// Not a refusal: agent_unfinished_response_invalid
+		"agent_unfinished_response_invalid",
 		t("ipc.dureRun.invalidResponse"),
 		{ kind: "contract" },
 	);
@@ -212,9 +213,9 @@ const AGENT_UNFINISHED_CHANGES = {
 	capability: CAPABILITY,
 	topic: "agent_unfinished.changes",
 	subscriptionPrefix: "agent-unfinished-changes",
-	invalidResponseCode: "agent_runtime_changes_response_invalid",
+	invalidResponseCode: "agent_unfinished_changes_response_invalid",
 	invalidResponseMessage: "ipc.dureRun.invalidResponse",
-	requestFailedCode: "agent_runtime_changes_transport_failed",
+	requestFailedCode: "agent_unfinished_changes_transport_failed",
 	requestFailedMessage: "ipc.dureRun.requestFailed",
 } as const;
 
