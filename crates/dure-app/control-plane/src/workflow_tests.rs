@@ -139,7 +139,7 @@ mod runtime_transition_in_place_tests;
 mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
-mod schedule_runtime_tests;
+pub(crate) mod schedule_runtime_tests;
 mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
@@ -1345,7 +1345,7 @@ fn trust_in_claude(home: &Path, folder: &Path) {
     fs::write(home.join(".claude.json"), record.to_string()).unwrap();
 }
 
-async fn fixture(
+pub(crate) async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     fixture_with_delivery(outcomes, vec![DeliveryOutcome::Succeed]).await

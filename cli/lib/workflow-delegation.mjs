@@ -302,6 +302,7 @@ export async function delegateWorkflowTask({
   const asking = askingFirstPrompt(requestBackend);
   let bindingGeneration;
   let receipt;
+  let permissionMode;
   let folder;
   try {
     const binding = await requestBackend(
@@ -355,6 +356,7 @@ export async function delegateWorkflowTask({
       providerId: workerProvider,
       workspaceId: session.workspaceId,
     });
+    permissionMode = response.result.permissionMode;
     folder = receipt.status === "starting" ? waitingFolder(response?.result) : undefined;
     if (receipt.status === "start_failed") {
       fail("workflow_delegate_start_failed", {
@@ -395,6 +397,7 @@ export async function delegateWorkflowTask({
     generation: receipt.generation,
     status: receipt.status,
     worker: receipt.session,
+    ...(permissionMode && { permissionMode }),
     ...(asking.answer() && { firstPrompt: asking.answer() }),
     ...(asking.settlement() && { settlement: asking.settlement() }),
     // The worker starts once the person says in Dure that they trust it.
@@ -431,7 +434,7 @@ export function formatWorkflowDelegation(report) {
   return [
     `\x1b[32m✓\x1b[0m ${report.taskId} delegated to a new ${report.providerId} worker (${report.status})`,
     `worker\t${show(sessionId)} (workspace ${show(workspaceId)})`,
-    ...terminalApprovalLines(report.providerId),
+    ...terminalApprovalLines(report.providerId, report.permissionMode),
     ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: sessionId, workspaceId, backendId: report.profile.id }, report.settlement?.state),
     `wait\tdure wait ${taskArguments(report)}`,
     `result\tdure workflow show ${taskArguments(report)}`,

@@ -3076,6 +3076,7 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?,
     };
+    let mut permission_mode = None;
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
@@ -3086,6 +3087,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         // An agent coordinates it, and the prepared launch doesn't keep this.
         launch.unattended = true;
+        permission_mode = Some(launch.permission_mode.clone());
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -3179,7 +3181,11 @@ async fn delegate_once(
     let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": observed }))
+    let mut answer = json!({ "schemaVersion": 1, "receipt": observed });
+    if let Some(mode) = permission_mode {
+        answer["permissionMode"] = json!(mode);
+    }
+    Ok(answer)
 }
 
 async fn ensure_delegate_once_effective_launch(
@@ -4736,6 +4742,7 @@ pub(crate) async fn dispatch_authorized(
                 .await
             }
         }
+        agent_spawn_api::COMMAND_APPROVAL => agent_spawn_api::command_approval(&request.body).await,
         "agent_spawn.preview" => {
             match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
                 Ok(value) => Ok(value),

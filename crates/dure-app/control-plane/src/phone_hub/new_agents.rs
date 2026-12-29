@@ -153,6 +153,37 @@ impl AgentSpawnBackend for NewAgents {
     }
 }
 
+fn offer_permissions(
+    result: &mut Value,
+    provider: &ProviderIdV1,
+    saved: ProviderLaunchPermissionOverrideV1,
+    checked: Option<bool>,
+) {
+    let mut permissions = dure_provider_adapter::native_provider_launch_overrides(provider);
+    let mut approval = dure_provider_adapter::native_provider_command_approval(provider);
+    if checked.is_none() {
+        approval = "unknown";
+    } else if checked == Some(false) {
+        approval = "does_not_ask";
+        permissions.retain(|mode| *mode == ProviderLaunchPermissionOverrideV1::RequireApprovals);
+    }
+    let mode = if permissions.contains(&saved) {
+        saved
+    } else {
+        ProviderLaunchPermissionOverrideV1::RequireApprovals
+    };
+    if permissions.contains(&mode) {
+        result["defaults"]["permissionOverride"] = json!(mode);
+    }
+    result["permissions"] = json!(permissions);
+    result["commandApproval"] = json!(approval);
+    result["commandApprovalSupported"] = json!(
+        crate::control_plane_capabilities()
+            .iter()
+            .any(|cap| cap == crate::agent_spawn_api::COMMAND_APPROVAL)
+    );
+}
+
 async fn offer(
     state: &ServiceState,
     body: Value,
@@ -204,28 +235,11 @@ async fn offer(
             .provider_launch_defaults()
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-        let mut permissions = dure_provider_adapter::native_provider_launch_overrides(&provider);
-        let mut approval = dure_provider_adapter::native_provider_command_approval(&provider);
-        if dure_provider_adapter::terminal_approval_option(provider.as_str()).is_some()
-            && !crate::provider_executable::terminal_approval_available(&provider).await
-        {
-            approval = "unknown";
-            permissions
-                .retain(|mode| *mode == ProviderLaunchPermissionOverrideV1::RequireApprovals);
-        }
         let saved = ProviderLaunchPermissionOverrideV1::from_concrete(
             &defaults.resolve_permission_mode(&provider, None),
         );
-        let mode = if permissions.contains(&saved) {
-            saved
-        } else {
-            ProviderLaunchPermissionOverrideV1::RequireApprovals
-        };
-        if permissions.contains(&mode) {
-            result["defaults"]["permissionOverride"] = json!(mode);
-        }
-        result["permissions"] = json!(permissions);
-        result["commandApproval"] = json!(approval);
+        let checked = crate::agent_spawn_api::approval_available(&provider).await;
+        offer_permissions(&mut result, &provider, saved, checked);
         let registered = state
             .store
             .provider_credential_profiles(&provider)
@@ -560,6 +574,41 @@ mod tests {
     use hmux_client::ProviderStateEnvironment;
     use std::path::Path;
     use std::pin::Pin;
+
+    #[test]
+    fn approval_switch_capability_is_published() {
+        assert!(
+            crate::control_plane_capabilities()
+                .contains(&"agent_spawn.command_approval.v1".to_owned())
+        );
+    }
+
+    #[test]
+    fn approval_offer_preserves_saved_choice_on_inconclusive_check() {
+        use ProviderLaunchPermissionOverrideV1::*;
+        for (answer, approval, mode) in [
+            (None, "unknown", BypassApprovals),
+            (Some(false), "does_not_ask", RequireApprovals),
+            (Some(true), "asks", BypassApprovals),
+        ] {
+            let mut offer = json!({});
+            offer_permissions(
+                &mut offer,
+                &ProviderIdV1::new("oh-my-pi").unwrap(),
+                BypassApprovals,
+                answer,
+            );
+            assert_eq!(offer["defaults"]["permissionOverride"], json!(mode));
+            assert_eq!(offer["commandApproval"], approval);
+            assert_eq!(
+                offer["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(BypassApprovals)),
+                answer != Some(false)
+            );
+        }
+    }
 
     struct HangingSignInCheck {
         native: NativeProviderCredentialProfileLaunchPreparer,

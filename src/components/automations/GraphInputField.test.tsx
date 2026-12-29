@@ -14,12 +14,25 @@ function permissions() {
 	);
 	const node = definition.nodes[1];
 	const onChange = vi.fn();
-	const field = () => (
-		<GraphInputField field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
+	const field = (commandApproval = true) => (
+		<GraphInputField commandApproval={commandApproval} field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
 			node={node} definition={definition} catalog={[]} projects={[]} onChange={onChange} onSelect={vi.fn()} />
 	);
 	return { node, field, onChange };
 }
+
+it("shows only the selected computer's active approval hint", () => {
+	const { node, field } = permissions();
+	node.inputs.providerId = { kind: "literal", value: "oh-my-pi" };
+	node.inputs.permissionMode = { kind: "literal", value: "default" };
+	const { rerender } = render(field());
+	expect(screen.getByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeTruthy();
+	rerender(field(false));
+	expect(screen.getByText(t("agents.permission.withoutAsking", { agent: "Oh My Pi" }))).toBeTruthy();
+	node.inputs.permissionMode = { kind: "literal", value: "skip_permissions" };
+	rerender(field());
+	expect(screen.queryByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeNull();
+});
 
 it("shows a stored unsupported graph bypass until another mode is chosen", () => {
 	const { node, field, onChange } = permissions();

@@ -1,4 +1,4 @@
-import { useInheritedBypass } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { ArrowRight, Bot, Clock3, FileText } from "lucide-react";
 import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import { FormField } from "@/components/common/FormField";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
-import { providerAsksBeforeCommands, supportsNativeBypass, terminalApprovalHint } from "@/lib/agents/providerPermissions";
+import { providerAsksBeforeCommands, supportsNativeBypass, commandApprovalHint } from "@/lib/agents/providerPermissions";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type {
 	AgentPromptDraft,
@@ -93,9 +93,11 @@ export function AutomationFlow({
 	projects: ScheduleProject[];
 }) {
 	const provider = draft.runTemplate?.providerId;
-	const inheritsBypass = useInheritedBypass(provider, profileId) &&
-		provider && supportsNativeBypass(provider);
-	const approvalHint = provider && terminalApprovalHint(provider);
+	const permissions = useLaunchPermissions(profileId, provider);
+	const inheritsBypass = permissions.inheritsBypass && provider && supportsNativeBypass(provider);
+	const mode = draft.runTemplate?.permissionMode;
+	const skips = mode === "skip_permissions" || (mode === undefined && inheritsBypass);
+	const approvalHint = provider && !skips ? commandApprovalHint(provider, permissions.supported) : undefined;
 	const { name: agentName } = useScheduleAgent(
 		draft.agentPrompt?.agentId,
 		profileId,
@@ -340,7 +342,7 @@ export function AutomationFlow({
 										{inheritsBypass && ` · ${t("agents.chat.permissionSkip")}`}
 									</SelectOption>
 									<SelectOption value="default">
-										{!approvalHint && providerAsksBeforeCommands(draft.runTemplate.providerId)
+										{providerAsksBeforeCommands(draft.runTemplate.providerId, permissions.supported)
 											? t("automations.requireApprovals")
 											: t("agents.chat.permissionDefault")}
 									</SelectOption>

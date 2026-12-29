@@ -709,24 +709,26 @@ describe("AutomationEditor", () => {
 		});
 	});
 
-	it("shows an inherited Cline bypass without turning it into an override", async () => {
+	it.each([true, false])("shows an inherited Cline bypass without turning it into an override (approval capability %s)", async (commandApproval) => {
 		const { client } = fixture();
 		const schedule: AutomationSchedule = {
 			...providerDefault,
 			runTemplate: { ...providerDefault.runTemplate, providerId: "cline", permissionMode: undefined },
 		};
-		const { skipPermissions, providerLaunchDefaultsProfileId } = useStore.getState();
+		const { skipPermissions, providerLaunchDefaultsProfileId, providerLaunchDefaultsBackend } = useStore.getState();
 		try {
-			useStore.setState({ skipPermissions: { ...skipPermissions, cline: true }, providerLaunchDefaultsProfileId: authority.profileId });
+			useStore.setState({ skipPermissions: { ...skipPermissions, cline: true }, providerLaunchDefaultsProfileId: authority.profileId,
+				providerLaunchDefaultsBackend: { ...authority.backend, commandApproval } });
 			render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
 			fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 			const mode = await screen.findByLabelText(t("automations.permissions"));
 			expect(mode.textContent).toContain(t("automations.defaultPermissions"));
 			expect(mode.textContent).toContain(t("agents.chat.permissionSkip"));
 			chooseSelectValue(mode, "default");
-			expect(mode.textContent).toContain(t("automations.requireApprovals"));
+			expect(mode.textContent).toContain(commandApproval ? t("automations.requireApprovals") : t("agents.chat.permissionDefault"));
+			expect(screen.getByText(t(commandApproval ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" }))).toBeTruthy();
 		} finally {
-			useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId });
+			useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId, providerLaunchDefaultsBackend });
 		}
 	});
 

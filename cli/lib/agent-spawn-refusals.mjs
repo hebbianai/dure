@@ -1,3 +1,4 @@
+import { APPROVAL_REFUSALS } from "./permission-override.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
@@ -7,6 +8,7 @@ import { projectRootRefusal } from "./project-root-refusal.mjs";
 export const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
   provider_executable_unavailable:
     "The provider executable could not be resolved on the execution host. Install the selected provider there or fix the backend's PATH, then retry this request.",
+  ...APPROVAL_REFUSALS,
   permission_mode_unsupported:
     "The selected provider does not support the requested permission mode. Choose another permission mode, then retry this request.",
   model_selection_unsupported:

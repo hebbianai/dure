@@ -72,7 +72,7 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         hebbian_bounded_process::person_launch::search_path().as_deref(),
     )?;
     let mut command = Command::new(program);
-    command.args(script).args(approval_arguments(launch)?);
+    command.args(script).args(approval_arguments(launch));
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
     }
@@ -88,10 +88,10 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
 
 /// Windows launches the program directly, including when replaying a recipe.
 /// Check the executable, since other programs share the same bypass spelling.
-fn approval_arguments<'a>(launch: &WindowsLaunch<'a>) -> io::Result<&'a [String]> {
+fn approval_arguments<'a>(launch: &WindowsLaunch<'a>) -> &'a [String] {
     let path = Path::new(launch.program);
     let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
-        return Ok(launch.arguments);
+        return launch.arguments;
     };
     let Some(provider) = dure_provider_adapter::reviewed_native_provider_ids()
         .filter(|id| dure_provider_adapter::terminal_approval_option(id).is_some())
@@ -101,31 +101,29 @@ fn approval_arguments<'a>(launch: &WindowsLaunch<'a>) -> io::Result<&'a [String]
                 .is_some_and(|plan| name.eq_ignore_ascii_case(&plan.executable))
         })
     else {
-        return Ok(launch.arguments);
+        return launch.arguments;
     };
     let option = dure_provider_adapter::terminal_approval_option(provider.as_str()).unwrap();
-    if launch
-        .arguments
+    let marker = [Some(true), Some(false), None].into_iter().find(|answer| {
+        launch
+            .arguments
+            .first()
+            .is_some_and(|arg| arg == crate::provider_executable::approval_marker(*answer))
+    });
+    let args = &launch.arguments[usize::from(marker.is_some())..];
+    if args
         .first()
         .and_then(|arg| arg.split_once('='))
         .map(|(key, _)| key)
         != Some(option)
     {
-        return Ok(launch.arguments);
+        return launch.arguments;
     }
-    match crate::provider_executable::approval_help(path)
-        .and_then(|probe| {
-            hebbian_bounded_process::run(&probe, std::time::Duration::from_secs(5), 128 * 1024).ok()
-        })
-        .and_then(|output| crate::provider_executable::approval_support(&provider, output))
-    {
-        Some(true) => Ok(launch.arguments),
-        Some(false) => {
-            eprintln!("This Oh My Pi has no {option}. It uses its own approval rules.");
-            Ok(&launch.arguments[1..])
-        }
-        None => Err(io::Error::other(
-            "Could not check Oh My Pi's approval options.",
-        )),
+    use dure_provider_adapter::managed_environment as env;
+    match marker.unwrap_or_else(|| crate::provider_executable::approval_at(&provider, path)) {
+        Some(true) => return args,
+        Some(false) => eprintln!("{}", env::APPROVAL_LEGACY),
+        None => eprintln!("{}", env::APPROVAL_UNCHECKED),
     }
+    &args[1..]
 }

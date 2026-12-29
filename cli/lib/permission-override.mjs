@@ -40,7 +40,44 @@ export function permissionRefusal(provider, override, action = "start") {
   return null;
 }
 
-export function terminalApprovalLines(provider) {
+export function approvalCapability(provider, override) {
+  return override === undefined ? undefined : policyFor(provider)?.approvalCapability;
+}
+
+export function approvalRefusal(profile, provider, override) {
+  const required = approvalCapability(provider, override);
+  if (!required || !profile || profile.expected?.capabilities?.includes(required)) return null;
+  const computer = profile.displayName ?? profile.id;
+  return {
+    code: "permission_mode_unsupported",
+    message: `Dure on ${computer} is older and starts ${nameFor(provider)} without asking. Update it there, or leave out --permission-override.`,
+  };
+}
+
+export const APPROVAL_REFUSALS = Object.freeze({
+  approval_check_failed:
+    "Dure could not check whether Oh My Pi can ask before running commands. Check that Oh My Pi starts, or leave out --permission-override to use its own approval rules.",
+  approval_switch_unavailable:
+    "This version of Oh My Pi runs commands without asking. Update Oh My Pi, or leave out --permission-override to use its own approval rules.",
+});
+
+/** Resume can replace an existing agent without a spawn preview. Ask its
+ * computer before stopping it, including when it already has this mode. */
+export async function resumeApprovalRefusal(backend, requestBackend, providerId, override) {
+  const problem = approvalRefusal(backend.profile, providerId, override);
+  if (problem || override !== "require_approvals" || !policyFor(providerId)?.terminalApprovalOption) return problem;
+  const operation = approvalCapability(providerId, override);
+  const { result } = await requestBackend(backend.profile, {
+    operation, requiredCapabilities: [operation], body: { schemaVersion: 1, providerId },
+  }, backend.transportOptions);
+  const available = result?.schemaVersion === 1 ? result.available : undefined;
+  if (available === true) return null;
+  const code = available === false ? "approval_switch_unavailable" : "approval_check_failed";
+  return { code, message: APPROVAL_REFUSALS[code] };
+}
+
+export function terminalApprovalLines(provider, permissionMode) {
+  if (permissionMode === "skip_permissions" || permissionMode === "bypass_approvals") return [];
   const option = policyFor(provider)?.terminalApprovalOption;
   return option
     ? [`${nameFor(provider)} shows approval questions only in its terminal. Versions without ${option} use their own rules.`] : [];

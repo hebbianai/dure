@@ -243,6 +243,15 @@ describe("dure workflow delegate", () => {
     }
   });
 
+  it("keeps a worker's approval mode when formatting the terminal notice", async () => {
+    const report = await delegateWorkflowTask({
+      ...fixture({ answer: { permissionMode: "skip_permissions" } }),
+      summary: "Fix", instructions: "Line one",
+    });
+    expect(report.permissionMode).toBe("skip_permissions");
+    expect(formatWorkflowDelegation({ ...report, providerId: "oh-my-pi" })).not.toContain("only in its terminal");
+  });
+
   it("binds the calling Agent and starts one worker with the app's request", async () => {
     const options = fixture();
     const report = await delegateWorkflowTask({

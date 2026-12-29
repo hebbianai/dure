@@ -34,23 +34,26 @@ export function providerSkipArgument(provider: string): string | undefined {
 	return policy && "skipArgument" in policy ? policy.skipArgument : undefined;
 }
 
-export function commandApprovalHint(provider: Provider): string | undefined {
-	return launchPolicies.get(provider)?.commandApproval === "does_not_ask"
-		? t("agents.permission.withoutAsking", { agent: PROVIDERS[provider].label })
-		: undefined;
-}
-
-export function terminalApprovalHint(provider: string): string | undefined {
+function approval(provider: string, supported: boolean) {
 	const policy = launchPolicies.get(provider);
-	if (!policy || !("terminalApprovalOption" in policy)) return;
-	return t("agents.permission.terminalOnly", {
-		agent: PROVIDERS[provider as Provider].label,
-		option: policy.terminalApprovalOption,
-	});
+	if (policy && "approvalCapability" in policy && !supported) return "does_not_ask";
+	return policy?.commandApproval;
 }
 
-export function providerAsksBeforeCommands(provider: string): boolean {
-	return launchPolicies.get(provider)?.commandApproval === "asks";
+export function commandApprovalHint(provider: string, supported = true): string | undefined {
+	const policy = launchPolicies.get(provider);
+	if (!policy) return;
+	const agent = PROVIDERS[provider as Provider].label;
+	if (approval(provider, supported) === "does_not_ask")
+		return t("agents.permission.withoutAsking", { agent });
+	if ("terminalApprovalOption" in policy)
+		return t("agents.permission.terminalOnly", { agent });
+	if ("approvalCapability" in policy)
+		return t("agents.permission.asks", { agent });
+}
+
+export function providerAsksBeforeCommands(provider: string, supported = true): boolean {
+	return approval(provider, supported) === "asks";
 }
 
 /** App commands can also launch providers that have no native Host adapter. */
@@ -114,12 +117,13 @@ export function launchPermissionLabel(
 export function launchPermissionDescription(
 	permission: LaunchPermissionSelection,
 	provider: Provider,
+	supported = true,
 ): string {
 	switch (permission) {
 		case "inherit":
 			return t("agents.permission.inheritHint");
 		case "require_approvals":
-			return terminalApprovalHint(provider) ?? commandApprovalHint(provider) ?? t("agents.permission.standardHint");
+			return commandApprovalHint(provider, supported) ?? t("agents.permission.standardHint");
 		case "auto_edit":
 			return t("agents.permission.autoEditHint");
 		case "bypass_approvals":

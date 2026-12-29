@@ -13,8 +13,16 @@ describe("permission choices projected from the adapter", () => {
   beforeAll(() => vi.stubGlobal("localStorage", { getItem: () => null }));
   afterAll(() => vi.unstubAllGlobals());
 
+  it.each(["cline", "oh-my-pi"])("shows the older computer's approval posture for %s", (id) => {
+    expect(launchPermissionDescription("require_approvals", id, false)).toContain("runs commands without asking");
+    expect(launchPermissionDescription("require_approvals", id, true)).not.toContain("runs commands without asking");
+    const choices = runChoices("permissions", { permissions: ["require_approvals"], providers: [] }, id);
+    expect(choices[1].description).toContain("runs commands without asking");
+  });
+
   it("explains older terminal approvals without hiding the bypass warning", () => {
-    expect(launchPermissionDescription("require_approvals", "oh-my-pi")).toContain("--approval-mode");
+    expect(launchPermissionDescription("require_approvals", "oh-my-pi")).toBe("Oh My Pi shows its questions only in its terminal.");
+    expect(launchPermissionDescription("require_approvals", "cline")).toBe("Cline asks before it runs a command.");
     expect(launchPermissionDescription("bypass_approvals", "oh-my-pi"))
       .toBe(launchPermissionDescription("bypass_approvals", "cline"));
   });
@@ -45,10 +53,10 @@ describe("permission choices projected from the adapter", () => {
     expect(permissionRefusal(provider, "bypass_approvals", "set") === null).toBe(capability.supported);
     expect(permissionRefusal(provider, "require_approvals", "set")).toBeNull();
     expect(permissionRefusal(provider, "require_approvals", "resume")).toBeNull();
-    expect(Boolean(commandApprovalHint(provider))).toBe(runsWithoutAsking);
+    expect(Boolean(commandApprovalHint(provider)?.includes("runs commands without asking"))).toBe(runsWithoutAsking);
     expect(capability.detail).toBe(policy.skipArgument);
     expect(providerLaunchPermissionOverrides(provider)).toEqual(overrides);
-    const choices = runChoices("permissions", { permissions: overrides, commandApproval }, provider);
+    const choices = runChoices("permissions", { permissions: overrides, commandApproval, commandApprovalSupported: true }, provider);
     expect(choices.map((choice) => choice.change.permissionOverride)).toEqual([undefined, ...overrides]);
     const ordinary = choices.find((choice) => choice.change.permissionOverride === "require_approvals");
     if (ordinary) expect(ordinary.label).toBe(commandApproval === "asks" ? "Ask for approval" : "Provider rules");

@@ -1,4 +1,5 @@
 /** What New's sheets offer for how an agent runs, and what each choice sets. */
+import policies from "../../cli/lib/provider-permissions.json";
 import { PROVIDER_IDS, PROVIDERS } from "../../cli/lib/contracts/provider-catalog.mjs";
 import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { t } from "./i18n";
@@ -22,18 +23,31 @@ export const inherit = (): string => t("new.inherited");
 export const accountName = (account: Account): string =>
 	account.executionProfile.kind === "provider_default" ? t("new.providerDefault") : account.label;
 
-export function permissionLabel(value: NewInput["permissionOverride"], offer?: NewOffer): string {
-	if (value === "require_approvals" && offer?.commandApproval !== undefined && offer.commandApproval !== "asks")
+const policiesByProvider = new Map(Object.entries(policies));
+
+function approval(offer: NewOffer | undefined, provider: string | undefined) {
+	const policy = provider && policiesByProvider.get(provider);
+	if (policy && "approvalCapability" in policy && !offer?.commandApprovalSupported)
+		return "does_not_ask";
+	return offer?.commandApproval;
+}
+
+export function permissionLabel(value: NewInput["permissionOverride"], offer?: NewOffer, id = offer?.defaults?.providerId): string {
+	const answer = approval(offer, id);
+	if (value === "require_approvals" && answer !== undefined && answer !== "asks")
 		return t("new.permission.providerRules");
 	return value ? t(`new.permission.${value}`) : inherit();
 }
 
 function permissionDescription(offer: NewOffer | undefined, id: string | undefined) {
-	if (offer?.commandApproval !== "does_not_ask" || !id) return undefined;
+	if (!id || approval(offer, id) !== "does_not_ask") return undefined;
 	const known = PROVIDER_IDS.find((provider) => provider === id);
 	const agent = known
 		? PROVIDERS[known].label
-		: offer.providers.find((provider) => provider.providerId === id)?.label ?? id;
+		: offer?.providers.find((provider) => provider.providerId === id)?.label ?? id;
+	const policy = policiesByProvider.get(id);
+	if (offer?.commandApprovalSupported && policy && "terminalApprovalOption" in policy)
+		return t("new.permission.versionWithoutAsking", { agent });
 	return t("new.permission.withoutAsking", { agent });
 }
 
@@ -91,7 +105,7 @@ export function runChoices(
 			return [
 				{ label: inherit(), change: { permissionOverride: undefined } },
 				...(offer?.permissions ?? []).map((each) => ({
-					label: permissionLabel(each, offer),
+					label: permissionLabel(each, offer, providerId),
 					description: each === "require_approvals" ? permissionDescription(offer, providerId) : undefined,
 					change: { permissionOverride: each },
 				})),

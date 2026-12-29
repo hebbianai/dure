@@ -760,6 +760,23 @@ pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str
         .as_str()
 }
 
+/// Older hosts started these agents without an explicit approval posture.
+/// Both modes now set the same option, including on a recorded restart.
+fn approval_switches(entry: &NativeProviderAdapter) -> Option<(&'static str, &'static str)> {
+    let ([default], Some(skip), None) = (
+        entry.default_arguments,
+        entry.skip_permissions_argument,
+        entry.auto_edit_arguments,
+    ) else {
+        return None;
+    };
+    (default.split_once('=')?.0 == skip.split_once('=')?.0).then_some((*default, skip))
+}
+
+pub fn requires_command_approval_capability(provider: &ProviderIdV1) -> bool {
+    adapter(provider).and_then(approval_switches).is_some()
+}
+
 /// Oh My Pi presents approval only in its terminal. Older releases also
 /// consume the value of an unknown option as the first message. Check for
 /// the option advertised by the actual program before giving it the switch.

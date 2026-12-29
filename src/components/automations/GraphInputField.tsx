@@ -1,5 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
-import { terminalApprovalHint } from "@/lib/agents/providerPermissions";
+import { commandApprovalHint } from "@/lib/agents/providerPermissions";
 import { FormField } from "@/components/common/FormField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,6 +20,7 @@ import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
 
 export function GraphInputField({
+	commandApproval,
 	field,
 	spec,
 	node,
@@ -30,6 +31,7 @@ export function GraphInputField({
 	onChange,
 	onSelect,
 }: {
+	commandApproval: boolean;
 	field: string;
 	spec: FieldContract;
 	node: WorkflowNode;
@@ -72,8 +74,8 @@ export function GraphInputField({
 					? t("automations.graph.directoryHelp")
 					: field === "script"
 						? t("automations.graph.scriptHelp")
-						: field === "permissionMode" && node.inputs.providerId?.kind === "literal"
-							? terminalApprovalHint(String(node.inputs.providerId.value))
+						: field === "permissionMode" && text !== "skip_permissions" && node.inputs.providerId?.kind === "literal"
+							? commandApprovalHint(String(node.inputs.providerId.value), commandApproval)
 							: undefined
 			}
 		>

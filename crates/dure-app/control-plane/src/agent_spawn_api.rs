@@ -22,6 +22,38 @@ use crate::pull_requests;
 
 const LOCAL_HMUX_RUNTIME_KIND: &str = "runtime.hmux";
 pub(crate) const PROVIDER_PREFLIGHT_FAILED: &str = "agent_spawn_provider_preflight_failed";
+pub(crate) const COMMAND_APPROVAL: &str = "agent_spawn.command_approval.v1";
+
+/// A requested restart can bypass spawn preview. Resolve the same installation
+/// before the client asks to stop the existing agent.
+pub(crate) async fn command_approval(
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, crate::BackendDispatchError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Query {
+        schema_version: u16,
+        provider_id: dure_app::ProviderIdV1,
+    }
+    let query: Query = serde_json::from_value(body.clone())
+        .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    if query.schema_version != 1
+        || !dure_provider_adapter::requires_command_approval_capability(&query.provider_id)
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
+    let available = approval_available(&query.provider_id).await;
+    Ok(serde_json::json!({ "schemaVersion": 1, "available": available }))
+}
+
+pub(crate) async fn approval_available(provider: &dure_app::ProviderIdV1) -> Option<bool> {
+    if dure_provider_adapter::terminal_approval_option(provider.as_str()).is_some() {
+        crate::provider_executable::terminal_approval_available(provider).await
+    } else {
+        Some(true)
+    }
+}
+
 const RUNTIME_REQUIRED_CAPABILITIES: [&str; 2] = ["provider-launch", "session-create"];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -376,6 +408,19 @@ async fn preview_inner(
             runtime,
             worktree_base_reconciliation,
         );
+    }
+
+    if request.permission_override
+        == Some(dure_app::ProviderLaunchPermissionOverrideV1::RequireApprovals)
+    {
+        let reason = match approval_available(&request.provider_id).await {
+            Some(true) => None,
+            Some(false) => Some("approval_switch_unavailable"),
+            None => Some("approval_check_failed"),
+        };
+        if let Some(reason) = reason {
+            return Err(format!("{PROVIDER_PREFLIGHT_FAILED}:{reason}"));
+        }
     }
 
     let nonce = start.map_or_else(random_nonce, |start| Ok(start.nonce.to_owned()))?;
@@ -1683,6 +1728,46 @@ mod tests {
 
         let replay = fixture.preview(selected, 3).await.unwrap();
         assert_eq!(replay, first);
+    }
+
+    #[tokio::test]
+    async fn a_permission_restart_checks_only_the_providers_covered_by_the_capability() {
+        use serde_json::json;
+        let query = |id| json!({ "schemaVersion": 1, "providerId": id });
+        assert_eq!(
+            command_approval(&query("cline")).await.unwrap(),
+            json!({ "schemaVersion": 1, "available": true })
+        );
+        assert!(command_approval(&query("goose")).await.is_err());
+        let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+        assert_eq!(
+            command_approval(&query("oh-my-pi")).await.unwrap()["available"],
+            json!(crate::provider_executable::terminal_approval_available(&provider).await)
+        );
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_approval_choice_requires_a_verified_installation() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("unchecked");
+        intent.provider_id = ProviderIdV1::new("oh-my-pi").unwrap();
+        fixture.preview(intent.clone(), 2).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+        intent.idempotency_key = "requires-proof".into();
+        let installation =
+            crate::provider_executable::terminal_approval_available(&intent.provider_id).await;
+        let result = fixture.preview(intent, 3).await;
+        match installation {
+            Some(true) => assert!(result.is_ok()),
+            Some(false) => assert_eq!(
+                provider_preflight_reason(&result.unwrap_err()),
+                Some("approval_switch_unavailable")
+            ),
+            None => assert_eq!(
+                provider_preflight_reason(&result.unwrap_err()),
+                Some("approval_check_failed")
+            ),
+        }
     }
 
     #[tokio::test]

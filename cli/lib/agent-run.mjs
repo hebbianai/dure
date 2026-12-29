@@ -582,7 +582,7 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
     ...(presentation?.state !== "opened" && report.receipt?.state === "succeeded"
-      ? terminalApprovalLines(report.receipt.plan.request.providerId) : []),
+      ? terminalApprovalLines(report.receipt.plan.request.providerId, report.receipt.plan.request.permissionMode) : []),
     registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
       (!presentation || presentation.state === "headless"

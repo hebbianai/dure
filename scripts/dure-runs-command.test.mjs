@@ -5449,6 +5449,25 @@ describe("Closed Agents", () => {
       return f;
     }
 
+    it.each([true, false, null])("checks the installed program before a requested approval restart (%s)", async (available) => {
+      const f = runningFixture({ providerId: "oh-my-pi", permissionMode: "skip_permissions" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "oh-my-pi";
+      const operation = "agent_spawn.command_approval.v1";
+      const options = { confirmRestart: true };
+      expect((await resume(f, "require_approvals", options)).error.message).toContain("is older");
+      expect(transitions(f)).toHaveLength(0);
+      f.backend.profile.expected = { capabilities: [operation] };
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation((profile, request) => request.operation === operation
+        ? { result: { schemaVersion: 1, available } } : answer(profile, request));
+      const report = await resume(f, "require_approvals", options);
+      expect(f.requestBackend.mock.calls.map(([, request]) => request)).toContainEqual({
+        operation, requiredCapabilities: [operation], body: { schemaVersion: 1, providerId: "oh-my-pi" },
+      });
+      expect(transitions(f)).toHaveLength(available ? 1 : 0);
+      if (!available) expect(report.error.message).toContain(available === false ? "This version" : "could not check");
+    });
+
     it("previews and removes OpenCode bypass with a provider-rules notice", async () => {
       const f = runningFixture({ providerId: "opencode", permissionMode: "skip_permissions" });
       f.entry.providerId = f.runtime.projectionContext.agent.providerId = "opencode";

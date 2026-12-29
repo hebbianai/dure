@@ -560,7 +560,7 @@ export function formatScheduleCommand(report) {
     const lines = [`${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence, report.source?.profileId)}`];
     if (session) {
       lines.push(`Session: ${session.sessionId}`, `Workspace: ${session.workspaceId}`);
-      if (occurrence.runtime.lifecycle !== "exited") lines.push(...terminalApprovalLines(session.providerId));
+      if (occurrence.runtime.lifecycle !== "exited") lines.push(...terminalApprovalLines(session.providerId, occurrence.runtime.permissionMode));
     }
     if (report.resultMarkdown != null) lines.push("", report.resultMarkdown);
     return lines.join("\n");
@@ -602,7 +602,7 @@ export function formatScheduleCommand(report) {
       ].join("\t") + pauseLine(item, report.source),
     ),
     ...(report.schedule?.enabled && !report.schedule.deletedAtMs
-      ? terminalApprovalLines(report.schedule.runTemplate?.providerId) : []),
+      ? terminalApprovalLines(report.schedule.runTemplate?.providerId, report.schedule.runTemplate?.permissionMode) : []),
     ...partial,
   ].join("\n");
 }

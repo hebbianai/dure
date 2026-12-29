@@ -100,6 +100,28 @@ describe("phone New", () => {
 		expect(root.textContent).not.toContain(t("new.permission.bypass_approvals"));
 	});
 
+	it.each([
+		[true, "asks", "Ask for approval", ""],
+		[true, "unknown", "Provider rules", ""],
+		[true, "does_not_ask", "Provider rules", "This version of Oh My Pi runs commands without asking."],
+		[false, "asks", "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
+	] as const)("shows Oh My Pi with capability %s and answer %s", async (commandApprovalSupported, commandApproval, label, warning) => {
+		const bypass = commandApproval === "unknown";
+		const { root } = setup({ offer: async () => answered({
+			...newOffer, commandApprovalSupported, commandApproval,
+			providers: [{ providerId: "oh-my-pi", label: "Oh My Pi" }],
+			defaults: { providerId: "oh-my-pi", permissionOverride: bypass ? "bypass_approvals" : "require_approvals" },
+			permissions: bypass ? ["require_approvals", "bypass_approvals"] : ["require_approvals"],
+		}) });
+		await settle();
+		runLine(root).click();
+		expect(root.textContent).toContain(bypass ? t("new.permission.bypass_approvals") : label);
+		choose(root, t("new.permissions"));
+		expect(root.textContent).toContain(label);
+		if (warning) expect(root.textContent).toContain(warning);
+		else expect(root.textContent).not.toContain("runs commands without asking");
+	});
+
 	it("shows a saved Cline bypass in the permissions row", async () => {
 		const offer = { ...newOffer, providers: [{ providerId: "cline", label: "Cline" }],
 			defaults: { providerId: "cline", permissionOverride: "bypass_approvals" as const },

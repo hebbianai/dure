@@ -7,7 +7,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { synchronizeProviderLaunchDefaults } from "@/lib/settings/providerLaunchDefaults";
@@ -283,6 +283,25 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 	expect(bypass.classList.contains("dark:bg-glass-tray")).toBe(false);
 	expect(bypass.tabIndex).toBe(-1);
 	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
+});
+
+it.each([true, false])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
+	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
+	afterTest(() => { useStore.setState({ installedAgents, uiPrefs }); });
+	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	applyProviderLaunchDefaultsProjection({
+		document: { ...document, defaults: {} },
+		backend: { id: "local", generation: "generation-1", commandApproval },
+		readerVersion: 1,
+	}, "local");
+	render(<AgentLaunchPreferences />);
+	const cline = t(commandApproval ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
+	const omp = t(commandApproval ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
+	expect(screen.getByText(cline)).toBeTruthy();
+	expect(screen.getByText(omp)).toBeTruthy();
+	act(() => { useStore.setState({ skipPermissions: { cline: true, "oh-my-pi": true } }); });
+	expect(screen.queryByText(cline)).toBeNull();
+	expect(screen.queryByText(omp)).toBeNull();
 });
 
 it("shows the Cline bypass saved before the switch was available", ({ onTestFinished }) => {

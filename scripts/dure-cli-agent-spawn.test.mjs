@@ -477,6 +477,9 @@ describe("agent spawn query contract", () => {
         expect(output).toContain(message);
         expect(output).toContain("Versions without --approval-mode use their own rules.");
       }
+      value.plan.request.permissionMode = "skip_permissions";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain(message);
+      value.plan.request.permissionMode = "default";
       const presentation = { state: "opened", pane: { spaceId: "s", panelId: "p" } };
       expect(formatAgentRun(applied(value), { presentation })).not.toContain(message);
       value.plan.request.providerId = "cline";
@@ -4868,7 +4871,7 @@ describe("Run preview deadlines", () => {
     const localExchange = async (_endpoint, input, { deadlineMs }) => {
       const { operation, body, requestId } = JSON.parse(input);
       const answer = answers[calls.length];
-      calls.push({ operation, body, deadlineMs });
+      calls.push({ operation, body, deadlineMs, required: JSON.parse(input).expected.requiredCapabilities });
       if (answer === "timeout" || answer >= deadlineMs) {
         vi.advanceTimersByTime(deadlineMs);
         return { kind: "timeout" };
@@ -4896,6 +4899,18 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it.each(["cline", "oh-my-pi"])("requires the backend approval capability only for an explicit %s choice", async (providerId) => {
+    const permissionOverride = "require_approvals";
+    const refused = await run([], { providerId, permissionOverride });
+    expect(refused.calls).toHaveLength(0);
+    expect(refused.report.error.message).toContain("is older and starts");
+    expect(refused.report.error.message).toContain("leave out --permission-override");
+    expect((await run([], { providerId })).calls.length).toBeGreaterThan(0);
+    const current = await run([], { providerId, permissionOverride, offers: ["agent_spawn.command_approval.v1"] });
+    expect(current.calls[0].body.permissionOverride).toBe(permissionOverride);
+    expect(current.calls[0].required).toContain("agent_spawn.command_approval.v1");
+  });
 
   it("tells a backend that takes it that nobody attends a script's start", async () => {
     const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);

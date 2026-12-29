@@ -1,3 +1,4 @@
+import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
@@ -82,6 +83,21 @@ export function cloudRunProblem(providerId, opts) {
 
 export const AGENT_ORIGIN = "agent_spawn.started_by_agent.v1";
 export const acceptsAgentOrigin = (profile) => profile?.expected?.capabilities?.includes(AGENT_ORIGIN) === true;
+
+/** Fence both preview and launch against a different backend answering
+ * than the one which advertised the approval switches. */
+export function launchSupport(profile, starts, request, choice, unattended, startedByAgent) {
+  const { providerId, permissionOverride, worktree, executionProfile } = request;
+  const refusal = approvalRefusal(profile, providerId, permissionOverride);
+  if (refusal) return { unsupported: { code: refusal.code, details: {
+    message: refusal.message, disposition: "terminal", profileId: profile.id,
+  } } };
+  const support = starts ? startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent)
+    : { required: ["agent_spawn.preview.v2"] };
+  const capability = approvalCapability(providerId, permissionOverride);
+  if (capability) support.required?.push(capability);
+  return support;
+}
 
 export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent) {
   const required = worktree.kind === "cloud"

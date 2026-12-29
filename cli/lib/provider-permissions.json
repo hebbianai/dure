@@ -35,6 +35,7 @@
     "skipArgument": "--dangerously-skip-permissions"
   },
   "cline": {
+    "approvalCapability": "agent_spawn.command_approval.v1",
     "commandApproval": "asks",
     "overrides": [
       "require_approvals",
@@ -152,6 +153,7 @@
     ]
   },
   "oh-my-pi": {
+    "approvalCapability": "agent_spawn.command_approval.v1",
     "commandApproval": "asks",
     "overrides": [
       "require_approvals",

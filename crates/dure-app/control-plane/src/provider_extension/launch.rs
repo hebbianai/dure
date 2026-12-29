@@ -118,6 +118,7 @@ fn integrate_session_launch(
 // a reused Hmux broker. It is retained in the resume recipe as well.
 fn bind_launch_channel(
     provider: &ProviderIdV1,
+    recorded: bool,
     source: &dyn ProviderRuntimeIntegrationSource,
     plan: &mut AgentProviderLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
@@ -131,11 +132,39 @@ fn bind_launch_channel(
             .ok_or_else(missing_launch_plan)?
             .to_owned();
     }
-    if cfg!(unix) {
-        let prefix =
-            dure_provider_adapter::managed_environment::unix_approval_prefix(provider.as_str());
-        if !prefix.is_empty() {
-            put_before(plan, prefix);
+    if let Some(option) = dure_provider_adapter::terminal_approval_option(provider.as_str())
+        && plan
+            .arguments
+            .first()
+            .and_then(|arg| arg.split_once('='))
+            .is_some_and(|(key, _)| key == option)
+    {
+        use dure_provider_adapter::managed_environment as env;
+        if recorded || channel.is_none() {
+            // The program can be replaced before Hmux replays the command.
+            if cfg!(unix) {
+                put_before(plan, env::unix_approval_prefix(provider.as_str()));
+            }
+        } else {
+            let answer =
+                crate::provider_executable::approval_at(provider, Path::new(&plan.executable));
+            #[cfg(unix)]
+            if answer != Some(true) {
+                plan.arguments.remove(0);
+                put_before(
+                    plan,
+                    env::unix_launch_notice(if answer.is_none() {
+                        env::APPROVAL_UNCHECKED
+                    } else {
+                        env::APPROVAL_LEGACY
+                    }),
+                );
+            }
+            #[cfg(windows)]
+            plan.arguments.insert(
+                0,
+                crate::provider_executable::approval_marker(answer).into(),
+            );
         }
     }
     let Some(channel) = channel else {
@@ -205,10 +234,10 @@ pub(crate) fn bind_session_channel(
             executable,
             arguments: std::mem::take(arguments),
         };
-        bind_launch_channel(provider, source, &mut resume)?;
+        bind_launch_channel(provider, true, source, &mut resume)?;
         *arguments = resume.arguments;
     }
-    bind_launch_channel(provider, source, &mut plan.launch)
+    bind_launch_channel(provider, false, source, &mut plan.launch)
 }
 
 impl BundledAgentProvider {
@@ -298,7 +327,7 @@ impl AgentProviderImplementation for BundledAgentProvider {
             )?,
             &mut native,
         )?;
-        bind_launch_channel(provider_id, self.integrations.as_ref(), &mut native)?;
+        bind_launch_channel(provider_id, false, self.integrations.as_ref(), &mut native)?;
         Ok(native)
     }
 
@@ -425,7 +454,7 @@ impl AgentProviderImplementation for NativeAgentProviders {
                 &mut plan,
             )?;
         }
-        bind_launch_channel(provider_id, self.integrations.as_ref(), &mut plan)?;
+        bind_launch_channel(provider_id, false, self.integrations.as_ref(), &mut plan)?;
         Ok(plan)
     }
 

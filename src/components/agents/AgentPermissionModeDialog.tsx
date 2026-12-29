@@ -1,4 +1,6 @@
-import { terminalApprovalHint, commandApprovalHint, permissionModeLabel, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { commandApprovalHint, permissionModeLabel, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { AlertTriangle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -95,8 +97,9 @@ export function AgentPermissionModeDialog({
 		: undefined;
 	const unsupportedTarget =
 		targetMode === "skip_permissions" && !bypassSupported;
-	const approvalHint = preview && (terminalApprovalHint(agent.provider) ??
-		(targetMode === "default" || unsupportedTarget ? commandApprovalHint(agent.provider) : undefined));
+	const { supported } = useLaunchPermissions(agentBackendProfileId(agent));
+	const approvalHint = preview && (targetMode === "default" || unsupportedTarget)
+		? commandApprovalHint(agent.provider, supported) : undefined;
 
 	const submit = async () => {
 		if (!inspection || !preview || unsupportedTarget || busy) return;

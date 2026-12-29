@@ -192,6 +192,10 @@ describe("dure schedule", () => {
       .toContain("Oh My Pi shows approval questions only in its terminal.");
     expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule }))
       .toContain("Oh My Pi shows approval questions only in its terminal.");
+    schedule.runTemplate.permissionMode = "skip_permissions";
+    occurrence.runtime.permissionMode = "skip_permissions";
+    expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule })).not.toContain("only in its terminal");
+    expect(formatScheduleCommand({ kind: "dure.schedules.run_once", occurrence })).not.toContain("only in its terminal");
   });
   it("advertises the opt-in progress fields to a current schedule reader", () => {
     const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));

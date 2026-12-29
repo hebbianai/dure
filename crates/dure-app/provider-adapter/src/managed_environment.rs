@@ -55,29 +55,47 @@ program=$2
 shift 2
 case "${1-}" in
   "$option="*)
-    help=$(NO_COLOR=1 "$program" --help </dev/null) || {
-      echo "Could not check Oh My Pi's approval options." >&2
-      exit 1
-    }
     support=unknown
-    while read -r first second rest; do
-      case "$first" in -?,) first=$second ;; esac
-      case "${first%%=*}" in
-        "$option") support=yes; break ;;
-        --resume) support=legacy ;;
-      esac
-    done <<HELP
-$help
-HELP
+    # A descendant can keep a pipe open after the probe has been killed.
+    # A private file bounds the wait even then, without requiring GNU timeout.
+    if out=$(mktemp "${TMPDIR:-/tmp}/dure-help.XXXXXXXX"); then
+      NO_COLOR=1 "$program" --help </dev/null >"$out" 2>&1 &
+      probe=$!
+      (sleep 5; kill -KILL "$probe" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+      watchdog=$!
+      result=0
+      wait "$probe" 2>/dev/null || result=$?
+      kill "$watchdog" 2>/dev/null || :
+      wait "$watchdog" 2>/dev/null || :
+      if [ "$result" = 0 ] && [ "$(wc -c <"$out")" -le 131072 ]; then
+        while read -r first second rest || [ -n "$first" ]; do
+          case "$first" in -?,) first=$second ;; esac
+          case "${first%%=*}" in
+            "$option") support=yes; break ;;
+            --resume) support=legacy ;;
+          esac
+        done <"$out"
+      fi
+      rm -f "$out"
+    fi
     case "$support" in
       yes) ;;
       legacy)
-        echo "This Oh My Pi has no $option. It uses its own approval rules." >&2
+        echo "This version of Oh My Pi runs commands without asking. Its own approval rules apply." >&2
         shift ;;
-      *) echo "Could not read Oh My Pi's approval options." >&2; exit 1 ;;
+      *) echo "Dure could not check Oh My Pi. Its own approval rules apply." >&2; shift ;;
     esac ;;
 esac
 exec "$program" "$@""#;
+
+pub const APPROVAL_UNCHECKED: &str = "Dure could not check Oh My Pi. Its own approval rules apply.";
+pub const APPROVAL_LEGACY: &str =
+    "This version of Oh My Pi runs commands without asking. Its own approval rules apply.";
+const NOTICE: &str = r#"echo "$1" >&2; shift; exec "$@""#;
+
+pub fn unix_launch_notice(message: &str) -> Vec<String> {
+    wrapper_layer(NOTICE.into(), message)
+}
 
 /// Prefix for the provider command on a Unix host, including a remote host.
 pub fn unix_approval_prefix(provider: &str) -> Vec<String> {
@@ -135,7 +153,9 @@ pub fn managed_launch_program(command: &[String]) -> Option<&str> {
     }) {
         command = rest;
     }
-    if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == APPROVAL_CHECK) {
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| {
+        script == APPROVAL_CHECK || script == NOTICE
+    }) {
         command = rest;
     }
     command.first().map(String::as_str)
@@ -442,6 +462,8 @@ fn approval_check_keeps_the_message_and_resume_target_out_of_the_probe() {
         br#"#!/bin/sh
 if [ "$1" = --help ]; then
   [ "$#" = 1 ] || exit 5
+  if [ "$HELP" = stderr ]; then echo ' --approval-mode' >&2; exit 0; fi
+  if [ "$HELP" = slow ]; then exec sleep 12; fi
   [ "$HELP" != failed ] || exit 6
   if [ "$HELP" = broken ]; then echo 'could not read --resume options'; exit 0; fi
   printf 'omp\n  --resume=<id>\n'
@@ -478,10 +500,19 @@ printf '%s\n' "$@"
             assert!(old.status.success());
             assert_eq!(old.stdout, rest.as_bytes());
             assert!(String::from_utf8_lossy(&old.stderr).contains("own approval rules"));
+            if args[0] == "--" && flag.ends_with("always-ask") {
+                let before = std::time::Instant::now();
+                let slow = run("slow");
+                assert!(before.elapsed() < std::time::Duration::from_secs(8));
+                assert!(slow.status.success());
+                assert_eq!(slow.stdout, rest.as_bytes());
+            }
+            assert_eq!(run("stderr").stdout, current.stdout);
             for error in ["failed", "broken"] {
                 let failed = run(error);
-                assert!(!failed.status.success());
-                assert!(failed.stdout.is_empty());
+                assert!(failed.status.success());
+                assert_eq!(failed.stdout, rest.as_bytes());
+                assert!(String::from_utf8_lossy(&failed.stderr).contains("own approval rules"));
             }
         }
     }
