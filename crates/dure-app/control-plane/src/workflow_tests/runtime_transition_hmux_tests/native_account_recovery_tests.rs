@@ -3423,10 +3423,27 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
         .put_provider_recovery_policy(&policy, now_ms().unwrap())
         .await
         .unwrap();
+    // Recovery takes up only a stop from after its person allowed that.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    state_reporter::report_conversation(
+        &fixture.hmux,
+        &codex,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        true,
+        Some(THREAD),
+    );
+    state_reporter::report_turn_failure(&fixture.hmux, &codex, Some(AgentTurnFailure::UsageLimit));
     for _ in 0..3 {
         let _ = agent_recovery::advance(state, agent_id).await;
         stays();
     }
+    let taken_up = store.agent_recovery_attempts(agent_id).await.unwrap();
+    let taken_up = taken_up
+        .iter()
+        .find(|attempt| attempt.source_selection_revision() == 2)
+        .expect("recovery took up the stop on Codex");
+    assert_eq!(taken_up.target(), None);
 
     trust.of_claude.store(false, Ordering::SeqCst);
     let refused = agent_runtime_transition_apply::apply(state, "back-untrusted", to_claude())

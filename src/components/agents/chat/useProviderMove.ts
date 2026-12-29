@@ -43,20 +43,20 @@ export function useProviderMoveLogins(
 	const profileId = agentManagerBackendProfileId(agent);
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
 	// An older backend moves Chats alone, or terminals one way, and says so.
-	const [movesTerminals, setMovesTerminals] = useState<string>();
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; moves: boolean }>();
 	useEffect(() => {
-		setMovesTerminals(undefined);
 		if (!terminal || profileId === undefined || !target) return;
 		let shown = true;
 		void backendMovesTerminals(profileId, target).then((moves) => {
-			if (shown) setMovesTerminals(moves ? profileId : undefined);
+			if (shown) setAnswered({ profileId, target, moves });
 		});
 		return () => {
 			shown = false;
 		};
 	}, [terminal, profileId, target]);
+	const movesTerminal = answered?.moves === true && answered.profileId === profileId && answered.target === target;
 	const provider =
-		(!terminal || (profileId !== undefined && movesTerminals === profileId)) &&
+		(!terminal || movesTerminal) &&
 		!own.backend?.loading &&
 		!own.backend?.failed
 			? target
