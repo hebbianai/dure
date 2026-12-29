@@ -819,6 +819,32 @@ describe("a failed turn's actions", () => {
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
 
+	it("say why the turn can't be tried again once the message it held was deleted (#5119)", () => {
+		const rows = failedTurns({ reason: "provider_error", cause: overloaded });
+		const message = rows.find(({ item }) => item.body.type === "message")!.item;
+		// The backend gives the message's own row as the fact, and keeps no
+		// message of the turn to send again.
+		message.body = {
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "deleted",
+			value: { clientMessageId: message.clientMessageId, message: true },
+		};
+		const value = failedSession(rows);
+		value.page = { ...value.page!, latestFailure: { ...value.page!.latestFailure!, userInput: null } };
+		render(<AgentChatSurface session={value} />);
+		const box = document.querySelector("[data-agent-failed-turn]");
+		const why = t("agents.chat.turnFailure.heldDeleted");
+		expect(box?.contains(screen.getByText(why))).toBe(true);
+		expect(button(t("common.retry"))).toBeNull();
+		expect(box?.contains(button(t("agents.chat.recovery.goOn")))).toBe(true);
+		cleanup();
+		// A turn whose message stands offers the button, and no such line.
+		render(<AgentChatSurface session={failedSession(failedTurns({ reason: "provider_error", cause: overloaded }))} />);
+		expect(button(t("common.retry"))).toBeTruthy();
+		expect(screen.queryByText(why)).toBeNull();
+	});
+
 	it("offer Go on at a limit where the agent has no account to switch, unless it goes on by itself", () => {
 		const session = failedSession(failedTurns({ reason: "rate_limit" }));
 		const view = render(<AgentChatSurface session={session} />);

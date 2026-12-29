@@ -9,6 +9,7 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationType
 import {
 	canGoOnFromFailedTurn,
 	canResendFailedTurn,
+	failedTurnHeldDeleted,
 	resendFailedTurn,
 	sendUnconfirmedAgain,
 	unconfirmedToSendAgain,
@@ -94,6 +95,88 @@ describe("canResendFailedTurn", () => {
 				false,
 			);
 		expect(canResendFailedTurn(failed(), true)).toBe(false);
+	});
+});
+
+describe("a failed turn that held a deleted message (#5119)", () => {
+	type Body = AgentTimelineRowV1["item"]["body"];
+	const started: Body = { type: "lifecycle", state: "turn_started", detail: null };
+	const words: Body = { type: "message", role: "user", markdown: "finish the report" };
+	/** A message's own row as the backend gives it once its sender deleted
+	 * it, or with no `was` the row that only tells of the delete. */
+	const deleted = (was: Record<string, true> = { message: true }): Body => ({
+		type: "provider_evidence",
+		namespace: "dure.delivery",
+		kind: "deleted",
+		value: { clientMessageId: "second", ...was },
+	});
+	const overloaded: Body = {
+		type: "provider_evidence",
+		namespace: "provider.claude",
+		kind: "turn_failure_cause",
+		value: { error: "server_error", status: 529 },
+	};
+	/** An idle session whose first turn held `before` and ended, and whose
+	 * second held `held` and failed, with the message the store kept. */
+	const after = (
+		held: Body[],
+		userInput: string | null = null,
+		before: Body[] = [words],
+		patch: Partial<AgentChatSessionView> = {},
+	): AgentChatSessionView => {
+		const turns: [string, Body[]][] = [
+			["first", [started, ...before, { type: "lifecycle", state: "turn_completed", detail: null }]],
+			["second", [started, ...held, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }]],
+		];
+		const rows = turns
+			.flatMap(([clientMessageId, bodies]) => bodies.map((body) => ({ clientMessageId, body })))
+			.map(({ clientMessageId, body }, index): AgentTimelineRowV1 => ({
+				cursor: { epoch: "timeline-1", sequence: index + 1 },
+				item: { itemId: `item-${index + 1}`, turnId: null, clientMessageId, providerMessageId: null, body, createdAtMs: index + 1 },
+			}));
+		const session = chatComposerSessionFixture("claude");
+		return {
+			...session,
+			page: {
+				...session.page!,
+				rows,
+				latestFailure: { itemId: `item-${rows.length}`, createdAtMs: rows.length, reason: "provider_error", userInput },
+			},
+			...patch,
+		};
+	};
+
+	it("names the turn's message where the store kept none of it to send again", () => {
+		expect(failedTurnHeldDeleted(after([deleted(), overloaded]))).toBe("second");
+		// Also where the agent had begun: there is still nothing to send.
+		const answer: Body = { type: "message", role: "assistant", markdown: "Starting." };
+		expect(failedTurnHeldDeleted(after([deleted(), answer, overloaded]))).toBe("second");
+	});
+
+	it("names none while a message of the turn stands, which is sent again", () => {
+		expect(failedTurnHeldDeleted(after([words, deleted(), overloaded], "finish the report"))).toBeUndefined();
+		expect(canResendFailedTurn(after([words, deleted(), overloaded], "finish the report"))).toBe(true);
+	});
+
+	it("names none for a failure that offers no second try anyway", () => {
+		expect(failedTurnHeldDeleted(after([deleted()]))).toBeUndefined();
+		const unconfirmed: Body = { type: "provider_evidence", namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "second", unconfirmed: true } };
+		expect(failedTurnHeldDeleted(after([deleted(), unconfirmed]))).toBeUndefined();
+	});
+
+	it("names none for a delete that the failed turn's own rows don't show", () => {
+		// The row that only tells of the delete stands where it happened.
+		expect(failedTurnHeldDeleted(after([deleted({}), overloaded]))).toBeUndefined();
+		// A message of an earlier turn.
+		expect(failedTurnHeldDeleted(after([overloaded], null, [deleted()]))).toBeUndefined();
+	});
+
+	it("names none once the failure was answered, or while a message waits", () => {
+		const held = [deleted(), overloaded];
+		const failure = after(held).page!.latestFailure!.itemId;
+		expect(failedTurnHeldDeleted(after(held, null, [words], { resentFailureItemId: failure }))).toBeUndefined();
+		const waits = [{ clientMessageId: "third", sequence: 9, preview: "and the tests" }];
+		expect(failedTurnHeldDeleted(after(held, null, [words], { queuedMessages: waits }))).toBeUndefined();
 	});
 });
 
