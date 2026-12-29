@@ -7,6 +7,9 @@ pub(crate) mod lifecycle;
 pub(crate) mod progress;
 
 use super::*;
+use crate::codex_app_server_protocol::{
+    config_read_params, configured_developer_instructions, join_developer_instructions,
+};
 use hmux_client::{
     AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, ReportWait,
     SessionFence,
@@ -15,6 +18,9 @@ use lifecycle::Lifecycle;
 use std::sync::Arc;
 use tokio::{sync::Mutex, task::JoinSet};
 
+const CONFIG_READ_TIMEOUT: Duration = Duration::from_millis(500);
+const CONFIG_READ_ID_PREFIX: &str = "dure/native-config/";
+
 pub(crate) struct Options {
     runtime: PathBuf,
     executable: OsString,
@@ -22,6 +28,8 @@ pub(crate) struct Options {
 }
 
 pub(crate) struct ManagedLifecycle {
+    pub(crate) cwd: PathBuf,
+    pub(crate) config_read_timeout: Duration,
     pub(crate) guidance: Option<String>,
     pub(crate) resume_permissions: Option<Value>,
     pub(crate) reporter: ManagedAgentStateReporter,
@@ -194,10 +202,12 @@ pub(crate) fn inject_thread_developer_guidance(payload: &mut Value, guidance: &s
     else {
         return false;
     };
-    let merged = match params.get("developerInstructions").and_then(Value::as_str) {
-        Some(existing) if !existing.is_empty() => format!("{existing}\n\n{guidance}"),
-        _ => guidance.to_owned(),
+    let existing = match params.get("developerInstructions") {
+        Some(Value::String(text)) => Some(text.as_str()),
+        None | Some(Value::Null) => None,
+        _ => return false,
     };
+    let merged = join_developer_instructions(existing, guidance);
     params.insert("developerInstructions".into(), Value::String(merged));
     true
 }
@@ -211,13 +221,15 @@ pub(crate) fn apply_resume_permissions(payload: &mut Value, permissions: &Value)
     ) else {
         return false;
     };
+    let mut changed = false;
     for (key, value) in permissions {
         let slot = params.entry(key.clone()).or_insert(Value::Null);
         if slot.is_null() {
             *slot = value.clone();
+            changed = true;
         }
     }
-    true
+    changed
 }
 
 fn fence() -> Result<SessionFence, CodexConnectionDriverError> {
@@ -319,6 +331,8 @@ pub async fn run_from_arguments(
             &mut server,
             &mut tui,
             ManagedLifecycle {
+                cwd,
+                config_read_timeout: CONFIG_READ_TIMEOUT,
                 guidance,
                 resume_permissions,
                 reporter,
@@ -396,14 +410,102 @@ pub(crate) async fn serve(
     result
 }
 
-async fn relay(
+fn is_config_read_id(payload: &Value) -> bool {
+    payload
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with(CONFIG_READ_ID_PREFIX))
+}
+
+/// Codex uses explicit thread instructions in place of its configuration.
+/// Only look up the fallback when the client did not supply its own text.
+fn thread_config_read(payload: &mut Value, cwd: &Path) -> Option<Value> {
+    let params = conversation_thread_params(payload, &["thread/start", "thread/resume"])?;
+    match params.get("developerInstructions") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) if text.is_empty() => {}
+        _ => return None,
+    }
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| cwd.to_str());
+    Some(config_read_params(cwd))
+}
+
+struct PendingConfigRead<'a> {
+    id: String,
+    message: Message,
+    payload: Value,
+    guidance: &'a str,
+    resume_permissions: Option<&'a Value>,
+    deadline: Instant,
+}
+
+impl PendingConfigRead<'_> {
+    fn finish(mut self, reply: Option<&Value>) -> Message {
+        // An unavailable config leaves Codex in charge of the person's rules.
+        let configured = reply
+            .filter(|reply| reply.get("error").is_none())
+            .and_then(|reply| reply.get("result"))
+            .and_then(configured_developer_instructions);
+        if let Some(existing) = configured {
+            self.payload["params"]["developerInstructions"] =
+                join_developer_instructions(existing, self.guidance).into();
+        }
+        client_message(
+            self.message,
+            self.payload,
+            configured.is_some(),
+            self.resume_permissions,
+        )
+    }
+}
+
+fn client_message(
+    message: Message,
+    mut payload: Value,
+    guided: bool,
+    resume_permissions: Option<&Value>,
+) -> Message {
+    let permitted = resume_permissions
+        .is_some_and(|permissions| apply_resume_permissions(&mut payload, permissions));
+    if !guided && !permitted {
+        return message;
+    }
+    match message {
+        Message::Binary(_) => Message::binary(payload.to_string().into_bytes()),
+        _ => Message::text(payload.to_string()),
+    }
+}
+
+async fn wait_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+pub(crate) async fn relay(
     mut upstream: Socket,
     mut downstream: Socket,
     connection: u64,
     lifecycle: &Mutex<ManagedLifecycle>,
 ) -> Result<(), CodexConnectionDriverError> {
     let mut downstream_open = true;
-    let recovery_changed = Arc::clone(&lifecycle.lock().await.recovery_changed);
+    let (recovery_changed, cwd, config_read_timeout, guidance, resume_permissions) = {
+        let lifecycle = lifecycle.lock().await;
+        (
+            Arc::clone(&lifecycle.recovery_changed),
+            lifecycle.cwd.clone(),
+            lifecycle.config_read_timeout,
+            lifecycle.guidance.clone(),
+            lifecycle.resume_permissions.clone(),
+        )
+    };
+    let mut config_sequence = 0_u64;
+    let mut pending_config: Option<PendingConfigRead<'_>> = None;
     loop {
         // Register before reading the shared deadline so an auxiliary client's
         // report failure cannot leave the selected stream asleep indefinitely.
@@ -414,9 +516,12 @@ async fn relay(
             let lifecycle = lifecycle.lock().await;
             lifecycle.recovery_deadline(connection)
         };
+        let config_deadline = pending_config.as_ref().map(|pending| pending.deadline);
         tokio::select! {
             () = &mut changed => {}
-            message = downstream.next(), if downstream_open => {
+            // Hold later client requests in order while still draining Codex
+            // and servicing recovery on this connection.
+            message = downstream.next(), if downstream_open && pending_config.is_none() => {
                 let message = match message {
                     Some(Ok(message)) if !message.is_close() => message,
                     _ => {
@@ -432,19 +537,13 @@ async fn relay(
                 let mut message = message;
                 if matches!(message, Message::Text(_) | Message::Binary(_)) {
                     let mut payload = message_json(message.clone())?;
-                    if payload.get("method").is_some() && Lifecycle::owns_request_id(&payload) {
+                    if payload.get("method").is_some()
+                        && (Lifecycle::owns_request_id(&payload) || is_config_read_id(&payload)) {
                         return Err(CodexConnectionDriverError::new("native_request_id_reserved"));
                     }
-                    let (admitted, guidance, resume_permissions) = {
-                        let mut lifecycle = lifecycle.lock().await;
-                        let admitted =
-                            matches!(lifecycle.client(connection, &payload).await, Ok(true));
-                        (
-                            admitted,
-                            lifecycle.guidance.clone(),
-                            lifecycle.resume_permissions.clone(),
-                        )
-                    };
+                    let admitted = matches!(
+                        lifecycle.lock().await.client(connection, &payload).await, Ok(true)
+                    );
                     if !admitted {
                         // A full pending-request budget or one helper's bad
                         // request must not terminate other clients' live work.
@@ -456,21 +555,26 @@ async fn relay(
                         }
                         continue;
                     }
-                    let guided = guidance.is_some_and(|guidance| {
-                        inject_thread_developer_guidance(&mut payload, &guidance)
-                    });
-                    let permitted = resume_permissions.is_some_and(|permissions| {
-                        apply_resume_permissions(&mut payload, &permissions)
-                    });
-                    if guided || permitted {
-                        // Preserve the client's frame type on the rewritten wire.
-                        message = match message {
-                            Message::Binary(_) => {
-                                Message::Binary(payload.to_string().into_bytes().into())
-                            }
-                            _ => Message::Text(payload.to_string().into()),
-                        };
+                    if let Some(guidance) = guidance.as_deref()
+                        && let Some(params) = thread_config_read(&mut payload, &cwd)
+                    {
+                        config_sequence += 1;
+                        let id = format!("{CONFIG_READ_ID_PREFIX}{config_sequence}");
+                        let request = json!({"id": id, "method": "config/read", "params": params});
+                        if upstream.send(Message::text(request.to_string())).await.is_err() {
+                            return Ok(());
+                        }
+                        pending_config = Some(PendingConfigRead {
+                            id, message, payload, guidance,
+                            resume_permissions: resume_permissions.as_ref(),
+                            deadline: Instant::now() + config_read_timeout,
+                        });
+                        continue;
                     }
+                    let guided = guidance.as_deref().is_some_and(|guidance| {
+                        inject_thread_developer_guidance(&mut payload, guidance)
+                    });
+                    message = client_message(message, payload, guided, resume_permissions.as_ref());
                 }
                 if upstream.send(message).await.is_err() { return Ok(()) }
             }
@@ -479,6 +583,15 @@ async fn relay(
                 if message.is_close() { return Ok(()) }
                 if matches!(message, Message::Text(_) | Message::Binary(_)) {
                     let payload = message_json(message.clone())?;
+                    if payload.get("method").is_none() && is_config_read_id(&payload) {
+                        if let Some(pending) = pending_config.take_if(|pending| payload["id"] == pending.id)
+                            && upstream.send(pending.finish(Some(&payload))).await.is_err()
+                        {
+                            return Ok(());
+                        }
+                        // Timed-out reads are private too, even during another lookup.
+                        continue;
+                    }
                     let private = payload.get("method").is_none() && Lifecycle::owns_request_id(&payload);
                     lifecycle.lock().await.provider(connection, &payload).await?;
                     if private { continue; }
@@ -490,12 +603,14 @@ async fn relay(
                     return Ok(());
                 }
             }
-            _ = async {
-                match recover_at {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending().await,
+            () = wait_until(config_deadline) => {
+                if let Some(pending) = pending_config.take()
+                    && upstream.send(pending.finish(None)).await.is_err()
+                {
+                    return Ok(());
                 }
-            } => {
+            }
+            () = wait_until(recover_at) => {
                 let request = {
                     let mut lifecycle = lifecycle.lock().await;
                     lifecycle.recover(connection).await?
