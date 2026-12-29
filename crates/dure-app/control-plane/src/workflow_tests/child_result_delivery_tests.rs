@@ -3069,16 +3069,16 @@ async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_
 }
 
 /// A Chat lead in a long turn, with linked children.
-pub(super) struct BusyLead {
+pub(crate) struct BusyLead {
     pub(super) lead: ChatConversation,
     pub(super) provider: Arc<RecordingCommands>,
     pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
-    pub(super) runs: Vec<AgentSpawnJournalReceiptV1>,
+    pub(crate) runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 
 impl BusyLead {
-    pub(super) async fn start(state: &ServiceState, names: &[&str]) -> Self {
+    pub(crate) async fn start(state: &ServiceState, names: &[&str]) -> Self {
         let (mut lead, provider) = chat_coordinator(state).await;
         let lead_id = lead.binding.agent_id.clone();
         let repository = register_child_project(state).await;
@@ -3128,7 +3128,7 @@ impl BusyLead {
         }
     }
 
-    pub(super) fn report(
+    pub(crate) fn report(
         &self,
         state: &ServiceState,
         child: usize,
@@ -3146,7 +3146,7 @@ impl BusyLead {
         );
     }
 
-    async fn end_turn(&mut self, state: &ServiceState) {
+    pub(crate) async fn end_turn(&mut self, state: &ServiceState) {
         let completed = self.lead.lifecycle(
             "lead-completed-1",
             AgentTimelineLifecycleStateV1::TurnCompleted,

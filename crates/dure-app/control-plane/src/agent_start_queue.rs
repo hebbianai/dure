@@ -745,6 +745,7 @@ impl QueuedStartHost for QueueHost<'_> {
         hand_off: &'a da::QueuedHandOffV1,
         idempotency_key: &'a str,
         agent_id: &'a da::AgentIdV1,
+        since_launch: Duration,
     ) -> QueueFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
             let reporters: BTreeSet<_> = hand_off.reporters.iter().cloned().collect();
@@ -755,7 +756,10 @@ impl QueuedStartHost for QueueHost<'_> {
                 agent_id,
                 &hand_off.summary,
                 reporters,
-                &hand_off.workers,
+                crate::agent_manager::HandOffWorkers::Queued {
+                    workers: &hand_off.workers,
+                    since_launch,
+                },
             )
             .await
             .map(|_| ())

@@ -256,8 +256,12 @@ impl crate::SqliteDomainStore {
         crate::agent_unfinished::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
         for statement in [
+            // A queued start still needs its reservation to complete the
+            // hand-off and record each worker's move after the caller leaves.
             "DELETE FROM agent_hand_offs WHERE agent_id =
-             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM agent_start_queue
+                             WHERE idempotency_key = agent_hand_offs.request_key)",
             "DELETE FROM agent_context_actions WHERE agent_id =
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM agents_following_checks WHERE agent_id =

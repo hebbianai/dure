@@ -1179,6 +1179,7 @@ pub trait QueuedStartHost: Sync {
         hand_off: &'a QueuedHandOffV1,
         idempotency_key: &'a str,
         agent_id: &'a AgentIdV1,
+        since_launch: Duration,
     ) -> QueueFuture<'a, Result<(), Self::Error>>;
 
     fn launch_scheduled_occurrence<'a>(
@@ -1831,7 +1832,7 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         record_wait(host, &item, &reason, now).await;
         return Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)));
     }
-    match execute_queued_start(host, &item, true).await {
+    match execute_queued_start(host, &item, true, now).await {
         Ok(QueuedStartOutcome::Launched {
             payload,
             agent_id,
@@ -2014,6 +2015,7 @@ async fn finish_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     receipt: &AgentSpawnJournalReceiptV1,
+    observed_at_ms: i64,
 ) -> Result<(), H::Error> {
     // Keep the queue row until the worker receipts are durable. A restart
     // can then complete any remaining moves from the same launch receipt.
@@ -2022,8 +2024,14 @@ async fn finish_start<H: QueuedStartHost>(
             || (hand_off.workers.is_empty()
                 && receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain))
     {
-        host.complete_queued_hand_off(hand_off, &item.idempotency_key, &receipt.plan.agent_id)
-            .await?;
+        let since_launch = observed_at_ms.saturating_sub(receipt.updated_at_ms).max(0);
+        host.complete_queued_hand_off(
+            hand_off,
+            &item.idempotency_key,
+            &receipt.plan.agent_id,
+            Duration::from_millis(since_launch as u64),
+        )
+        .await?;
     }
     host.store()
         .finish_queued_agent_start(item, receipt)
@@ -2052,7 +2060,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
         return false;
     };
     if leaves_queue(&existing, host.config().folder_waiting_code) {
-        let _ = finish_start(host, listed, &existing).await;
+        let _ = finish_start(host, listed, &existing, observed_at_ms).await;
         return true;
     }
     if existing.state != AgentSpawnJournalStateV1::Failed {
@@ -2228,7 +2236,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             }
             continue;
         }
-        match execute_queued_start(host, &item, false).await {
+        match execute_queued_start(host, &item, false, observed_at_ms).await {
             Ok(QueuedStartOutcome::Launched {
                 agent_id,
                 is_terminal,
@@ -2337,6 +2345,7 @@ async fn resolve_attempt_key<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     manual_start_now: bool,
+    observed_at_ms: i64,
 ) -> Result<AttemptKeyResolution, H::Error> {
     let dynamic = item.request.is_dynamic_account_or_provider();
     let max = if dynamic || manual_start_now {
@@ -2355,7 +2364,7 @@ async fn resolve_attempt_key<H: QueuedStartHost>(
             return Ok(AttemptKeyResolution::UseKey(key));
         };
         if leaves_queue(&receipt, host.config().folder_waiting_code) {
-            finish_start(host, item, &receipt).await?;
+            finish_start(host, item, &receipt, observed_at_ms).await?;
             return Ok(AttemptKeyResolution::AlreadyLaunched(
                 receipt.plan.agent_id,
                 receipt.operation_id,
@@ -2383,6 +2392,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     manual_start_now: bool,
+    observed_at_ms: i64,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
     if item.request.schedule {
         let outcome = host
@@ -2398,7 +2408,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
         }
         return Ok(outcome);
     }
-    let attempt_key = match resolve_attempt_key(host, item, manual_start_now)
+    let attempt_key = match resolve_attempt_key(host, item, manual_start_now, observed_at_ms)
         .await
         .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
     {
@@ -2441,7 +2451,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
             code: queued_receipt_failure_code(&applied_receipt),
         });
     }
-    let _ = finish_start(host, item, &applied_receipt).await;
+    let _ = finish_start(host, item, &applied_receipt, observed_at_ms).await;
     if applied_receipt.state == AgentSpawnJournalStateV1::RetryRequired {
         return Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied });
     }

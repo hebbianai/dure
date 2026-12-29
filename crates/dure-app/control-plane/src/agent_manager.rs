@@ -560,6 +560,14 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
     Ok(answer)
 }
 
+pub(crate) enum HandOffWorkers<'a> {
+    Direct(&'a BTreeSet<AgentIdV1>),
+    Queued {
+        workers: &'a BTreeSet<AgentIdV1>,
+        since_launch: Duration,
+    },
+}
+
 /// The recipient has already taken the work. Each worker has its own
 /// transaction so a refusal leaves its siblings and their receipts intact.
 pub(crate) async fn hand_off_workers(
@@ -567,13 +575,27 @@ pub(crate) async fn hand_off_workers(
     from: &AgentIdV1,
     key: &str,
     to: &AgentIdV1,
-    workers: &BTreeSet<AgentIdV1>,
+    workers: HandOffWorkers<'_>,
     answer: &mut Value,
 ) -> Result<(), BackendDispatchError> {
+    // Share the wait across all workers. The queue can try a pending
+    // steer again on its next pass without delaying other starts.
+    let (workers, wait, retry_pending) = match workers {
+        HandOffWorkers::Direct(ids) => (ids, MOVE_WAIT, false),
+        HandOffWorkers::Queued {
+            workers,
+            since_launch,
+        } => (
+            workers,
+            Duration::from_millis(200),
+            since_launch < Duration::from_secs(10 * 60),
+        ),
+    };
     if workers.is_empty() {
         return Ok(());
     }
-    let deadline = Instant::now() + MOVE_WAIT;
+    let deadline = Instant::now() + wait;
+    let mut pending = None;
     let mut moved = 0;
     let choice = AgentManagerChoiceV1::Agent(to.clone());
     let mut failed = Vec::new();
@@ -608,17 +630,26 @@ pub(crate) async fn hand_off_workers(
             Ok(plan.quiet)
         })
         .await;
-        if let Ok(not_told) = attempt {
-            quiet.extend(not_told);
-            moved += 1;
-            state.agent_manager_changes.announce(worker);
-        } else {
-            failed.push(worker);
+        match attempt {
+            Ok(not_told) => {
+                quiet.extend(not_told);
+                moved += 1;
+                state.agent_manager_changes.announce(worker);
+            }
+            Err(error) => {
+                if retry_pending && error.code == "agent_manager_steer_pending" {
+                    pending = Some(error);
+                }
+                failed.push(worker);
+            }
         }
     }
     if moved > 0 {
         answer["workers"] = json!(moved);
         state.agent_runtime_changes.announce(from);
+    }
+    if let Some(error) = pending {
+        return Err(error);
     }
     if !failed.is_empty() {
         answer["failedWorkers"] = json!(failed);

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     agent_inbox::Handed,
-    agent_manager::manager_of,
+    agent_manager::{HandOffWorkers, manager_of},
     agent_runtime_projection::{AgentRuntimeObservedV1, read_from},
     agent_spawn_support::store_error,
     caller_agent_claim::CallerAgentClaimV1,
@@ -235,7 +235,7 @@ pub(crate) async fn complete_for_recipient(
     to: &AgentIdV1,
     summary: &str,
     mut pending: BTreeSet<AgentIdV1>,
-    workers: &BTreeSet<AgentIdV1>,
+    workers: HandOffWorkers<'_>,
 ) -> Result<Value, BackendDispatchError> {
     let won = state
         .store
@@ -398,7 +398,7 @@ pub(crate) async fn apply(
                 &agent,
                 key,
                 &id,
-                &r.workers,
+                HandOffWorkers::Direct(&r.workers),
                 &mut answer,
             )
             .await?;
@@ -427,8 +427,16 @@ pub(crate) async fn apply(
             json!({"state":if r.finish.is_none() && !r.claimed && r.reuse.is_none() {"start"}else{"pending"},"key":key}),
         );
     };
-    let mut answer =
-        complete_for_recipient(state, &agent, key, &to, summary, r.reporters, &r.workers).await?;
+    let mut answer = complete_for_recipient(
+        state,
+        &agent,
+        key,
+        &to,
+        summary,
+        r.reporters,
+        HandOffWorkers::Direct(&r.workers),
+    )
+    .await?;
     answer["name"] = json!(name(state, &to).await?);
     Ok(answer)
 }

@@ -3494,6 +3494,8 @@ async fn queued_hand_off(with_workers: bool) {
     assert_eq!(replayed["replay"], true);
 }
 
+mod hand_off;
+
 #[tokio::test]
 async fn scheduled_run_waits_for_short_memory_while_manual_run_now_starts_immediately() {
     use dure_app::{ScheduleIdV1, ScheduleLaunchStateV1, SchedulePutRequestV1};
