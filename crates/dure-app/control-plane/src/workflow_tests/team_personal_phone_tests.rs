@@ -362,6 +362,7 @@ pub(super) async fn personal_request(phone: &Phone, document: Value) -> Personal
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn two_phones_open_one_first_conversation_and_send_the_first_message() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;

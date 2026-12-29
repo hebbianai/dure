@@ -11,9 +11,7 @@ async fn parent_agent_crosses_the_preview_wire_and_is_listed_with_the_run() {
         &state.projects_catalog_path,
         "parent-agent-project".into(),
         "Parent agent fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -142,9 +140,7 @@ async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
         &state.projects_catalog_path,
         "run-parents-project".into(),
         "Run parents fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()

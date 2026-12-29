@@ -88,6 +88,7 @@ struct Seen {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn the_agent_is_given_no_deleted_message_from_any_place_that_keeps_one() {
     let mut wrong = Vec::new();
     let mut found = BTreeSet::new();

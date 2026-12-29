@@ -4,6 +4,7 @@
 //! provider's resume launch and the Hmux create as its single writer, and that
 //! a conversation another session holds is refused without touching it.
 
+use super::project_move_tests::link_directory;
 use super::*;
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
@@ -40,9 +41,7 @@ async fn register_resume_project(state: &ServiceState) -> TempDir {
         &state.projects_catalog_path,
         PROJECT_ID.into(),
         "Conversation resume fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_string_lossy()
             .into_owned(),
@@ -147,7 +146,7 @@ async fn spawn_resumes_an_exact_conversation_in_a_new_terminal_agent() {
 async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = register_resume_project(&state).await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     let checkout =
         crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project_root)
             .await;
@@ -241,12 +240,11 @@ pub(super) struct ClaudeProject {
 impl ClaudeProject {
     pub(super) async fn new(home: &Path, state: &mut ServiceState) -> Self {
         let repository = register_resume_project(state).await;
-        let root = repository.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(repository.path()).unwrap();
         fs::create_dir_all(root.join("packages/app")).unwrap();
         // Its launch adds to a settings file.
         let settings = home.join("managed-claude-settings.json");
-        fs::write(&settings, "{}").unwrap();
-        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        crate::fixture_files::write_private(&settings, "{}");
         state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
             "claude",
             home.join("codex-fixture").to_str().unwrap(),
@@ -258,14 +256,12 @@ impl ClaudeProject {
         let accounts = home.join("accounts");
         let account = accounts.join("claude-work");
         let shared = home.join(".claude/projects");
-        for folder in [&account, &shared] {
-            fs::create_dir_all(folder).unwrap();
-        }
+        fs::create_dir_all(&shared).unwrap();
         for folder in [&accounts, &account] {
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+            dure_private_files::create_private_folders(folder).unwrap();
         }
         let projects = account.join("projects");
-        std::os::unix::fs::symlink(shared.canonicalize().unwrap(), &projects).unwrap();
+        link_directory(dunce::canonicalize(shared).unwrap(), &projects).unwrap();
         let registered = state
             .credential_profiles
             .register(
@@ -315,6 +311,7 @@ fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
 /// The start finds the folder once at preview and names it when asked, while
 /// the Agent's workspace stays the checkout.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     let (root, mut state, launcher, _) = fixture(succeeding(2)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
@@ -359,6 +356,7 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
 /// directory even when the subfolder disappears or appears between tries, so
 /// Hmux reconciles to the running session instead of stopping it (#2062).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_folder_is_gone() {
     let (root, mut state, launcher, _) = fixture(vec![
         LaunchOutcome::Fail("hmux_managed_create_pending"),
@@ -416,12 +414,13 @@ async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_fol
 /// Claude finds a conversation by its ID from the root too, so a start that
 /// can't use the recorded folder is neither refused nor put anywhere else.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     let (root, mut state, launcher, _) = fixture(succeeding(7)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
     let app = project.root.join("packages/app");
     let elsewhere = tempfile::tempdir().unwrap();
-    let elsewhere = elsewhere.path().canonicalize().unwrap();
+    let elsewhere = dunce::canonicalize(elsewhere.path()).unwrap();
     let starts_at = async |expected: &Path, request: Value| {
         let (_, applied) = preview_and_apply_request(&state, &request).await;
         assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
@@ -435,11 +434,16 @@ async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     project.started_in(&app);
     fs::remove_dir(&app).unwrap();
     starts_at(&project.root, project.request("gone")).await;
-    std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+    link_directory(&elsewhere, &app).unwrap();
     starts_at(&project.root, project.request("link-outside")).await;
-    fs::remove_file(&app).unwrap();
+    // On Windows a link to a folder goes as a folder does.
+    if cfg!(windows) {
+        fs::remove_dir(&app).unwrap();
+    } else {
+        fs::remove_file(&app).unwrap();
+    }
     fs::create_dir(project.root.join("other")).unwrap();
-    std::os::unix::fs::symlink(project.root.join("other"), &app).unwrap();
+    link_directory(project.root.join("other"), &app).unwrap();
     starts_at(&project.root, project.request("link-inside")).await;
 
     let checkout =

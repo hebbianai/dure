@@ -101,13 +101,7 @@ impl Accounts {
             },
             None,
         ));
-        let home = state
-            .descriptor
-            .database_path
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap();
+        let home = dunce::canonicalize(state.descriptor.database_path.parent().unwrap()).unwrap();
         let mut profiles = Vec::new();
         for (name, conversations) in [("work", vec![CONVERSATION, OTHER]), ("home", vec![])] {
             let folder = format!("antigravity-{name}");
