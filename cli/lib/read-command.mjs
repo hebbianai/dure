@@ -64,7 +64,13 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry, 
       entryLimit: opts.all ? null : opts.lines || 20,
     });
     identity = { agentId: transcript.binding.agentId, expectedInteractionSessionId: transcript.binding.interactionSessionId };
-    return { text: formatBackendAgentTranscript(transcript, { json: opts.json }), notice: "" };
+    return {
+      text: formatBackendAgentTranscript(transcript, {
+        json: opts.json,
+        backendId: backend?.profile?.id,
+      }),
+      notice: "",
+    };
   };
 }
 

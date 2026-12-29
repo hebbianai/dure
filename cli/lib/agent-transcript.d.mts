@@ -1,3 +1,5 @@
+import type { LostAnswer } from "./contracts/agent-session-exit.mjs";
+
 export const AGENT_TRANSCRIPT_ENTRY_LIMITS: readonly [20, 50];
 /** The most messages one provider read may hold to be projected. */
 export const AGENT_TRANSCRIPT_MAX_ENTRIES: 10_000;
@@ -163,6 +165,21 @@ export type AgentTranscriptEntryV1 =
   | {
       id: string;
       createdAtMs: number;
+      /** Dure's local client lost contact with a Codex Cloud turn; the cloud
+       * turn itself may still be running. */
+      kind: "cloud_contact_lost";
+      code: "cloud_client_lost";
+      cause: string;
+      resumable: boolean;
+      followed: boolean;
+      /** Outcome of Dure's automatic follow-up when `followed` is true; absent
+       * while still pending or when not followed. */
+      lostAnswer?: LostAnswer;
+      text: string;
+    }
+  | {
+      id: string;
+      createdAtMs: number;
       kind: "error";
       code: string;
       text: string;
@@ -203,5 +220,5 @@ export function agentTranscriptFromProvider(input: {
 
 export function formatAgentTranscript(
   transcript: AgentTranscriptV1,
-  options?: { json?: boolean },
+  options?: { json?: boolean; backendId?: string },
 ): string;
