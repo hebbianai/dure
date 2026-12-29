@@ -41,24 +41,25 @@ export function useProviderMoveLogins(
 } {
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
-	// An older backend moves Chats alone, and says so.
-	const [movesTerminals, setMovesTerminals] = useState<string>();
+	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
+	// An older backend moves Chats alone, or terminals one way, and says so.
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; moves: boolean }>();
 	useEffect(() => {
-		if (!terminal || profileId === undefined) return;
+		if (!terminal || profileId === undefined || !target) return;
 		let shown = true;
-		void backendMovesTerminals(profileId).then((moves) => {
-			if (shown) setMovesTerminals(moves ? profileId : undefined);
+		void backendMovesTerminals(profileId, target).then((moves) => {
+			if (shown) setAnswered({ profileId, target, moves });
 		});
 		return () => {
 			shown = false;
 		};
-	}, [terminal, profileId]);
+	}, [terminal, profileId, target]);
+	const movesTerminal = answered?.moves === true && answered.profileId === profileId && answered.target === target;
 	const provider =
-		(!terminal || (profileId !== undefined && movesTerminals === profileId)) &&
-		permissionMode !== undefined &&
+		(!terminal || movesTerminal) &&
 		!own.backend?.loading &&
 		!own.backend?.failed
-			? providerMoveTarget(agent.provider, permissionMode)
+			? target
 			: undefined;
 	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
 	return {

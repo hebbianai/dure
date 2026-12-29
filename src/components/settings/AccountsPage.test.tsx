@@ -1685,7 +1685,7 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		expect(within(rows[7]).getByRole("button", { name: /Sign in/ })).toBeTruthy();
 		expect(rows[9].textContent).toMatch(/5-hour limit.*resets in 5 min/i);
 		expect(rows[8].textContent).toMatch(/weekly limit.*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i);
-		const goose = screen.getByText(PROVIDERS.goose.label).closest("section")!;
+		const goose = screen.getByText(PROVIDERS.goose.label, { selector: "section span" }).closest("section")!;
 		expect(goose.querySelector('[data-slot^="account-usage-"]')).toBeNull();
 		expect(goose.textContent).not.toContain(t("usage.account.notCheckedYet"));
 		expect(useStore.getState().activeAccounts).toEqual({claude:"slot-2"});

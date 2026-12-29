@@ -20,6 +20,12 @@ export type GoOnLists = Pick<
 	"goOnWith" | "terminalsGoOnWith"
 >;
 
+/** Whether Dure moves `from`'s agents to another provider by itself. Back to
+ * Claude they go by a person's press alone so far. */
+export function goesOnByItself(from: Provider): boolean {
+	return from === "claude";
+}
+
 /** Which of `GoOnLists` an agent goes by. */
 export type GoOnList = keyof GoOnLists;
 

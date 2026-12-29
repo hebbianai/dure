@@ -28,6 +28,7 @@ mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_start_queue;
 mod agent_timeline;
+mod agent_unfinished;
 pub mod app_sign_in;
 mod backend_observation;
 mod browser_profile;
@@ -155,6 +156,7 @@ pub use agent_spawn::{
 };
 pub use agent_start_queue::*;
 pub use agent_timeline::*;
+pub use agent_unfinished::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,
