@@ -1703,6 +1703,9 @@ impl TerminalReplay {
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && (self.sender_editor_pending()
+                || (self.gemini_resume.is_some()
+                    && self.is_gemini()
+                    && self.startup_editor_pending())
                 || (!target.is_fresh()
                     && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))))
         {
@@ -1837,29 +1840,6 @@ impl TerminalReplay {
                 identity.source == ProviderConversationIdentitySource::LaunchRequest
                     && identity.provider_id == AgentProvider::Gemini.as_str()
             })
-    }
-
-    /// Whether a prompt to the conversation the launch named may go in though
-    /// the provider has reported nothing since it started. Some report only
-    /// with their first turn, which the prompt is to begin, so waiting for
-    /// that report never ends. The program's own status then has to say that
-    /// it rests at its prompt: one that says nothing may show a sign-in or a
-    /// question to trust its folder. An Enter that answered such a question
-    /// counts as work until its lease ends. Once the agent may be in another
-    /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A resumed Cline can start without
-    /// hooks. Its one process-observed brief also needs the empty editor
-    /// checked above, the named process and the normal runtime admission.
-    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        if target.is_fresh() {
-            return target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
-                && !self.launch_conversation_in_doubt
-                && self.current_agent_provider() == Some(AgentProvider::Cline)
-                && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
-                    runtime.source == AgentRuntimeStateSource::ProcessLifecycle
-                });
-        }
-        self.rests_before_its_first_report()
     }
 
     /// Whether the program says that it rests at its prompt while the provider
