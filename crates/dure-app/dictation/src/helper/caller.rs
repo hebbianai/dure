@@ -6,7 +6,7 @@ use dure_code_signature::AuditToken;
 
 /// The released app: Developer ID, this team, this one program.
 #[cfg(not(feature = "development-caller"))]
-const DURE: &str = dure_code_signature::released!("io.hebbian.ade");
+const DURE: &str = dure_code_signature::released_app!();
 
 #[cfg(not(feature = "development-caller"))]
 pub fn is_dure(token: &AuditToken) -> bool {
