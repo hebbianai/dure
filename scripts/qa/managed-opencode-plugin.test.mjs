@@ -15,12 +15,19 @@ const fence = managedFence(environment);
 const root = "ses_root";
 const child = "ses_child";
 
-function activity() {
+function reporter() {
   const state = createOpenCodeActivity();
   nextOpenCodeReport(state, fence, false, "request-start");
   return (type, properties = {}) => {
     const completed = applyOpenCodeEvent(state, { type, properties });
-    const report = nextOpenCodeReport(state, fence, completed, "request-event")?.report;
+    return nextOpenCodeReport(state, fence, completed, "request-event")?.report;
+  };
+}
+
+function activity() {
+  const send = reporter();
+  return (type, properties) => {
+    const report = send(type, properties);
     return report && [report.activity, report.attention, report.turn_completed];
   };
 }
@@ -102,6 +109,64 @@ test("a turn a provider refused at the account's limit names the limit", () => {
   assert.equal(send("session.error", { sessionID: root, error: apiError(429) }).turn_failure, "rate_limit");
   assert.equal(send("session.error", { sessionID: root, error: apiError(500) }).turn_failure, "provider_error");
   assert.equal(send("session.error", { sessionID: root, error: apiError(500) }), undefined, "the same failure again");
+});
+
+// Reduced session.status and session.error events from Linux PTYs. Both
+// programs sent session.error with isRetryable still true after five retries.
+const { retries, quota, billing, rate, unauthorized, freeTier, routerLimit } = JSON.parse(
+  fs.readFileSync(new URL("./fixtures/opencode-limit-events.json", import.meta.url), "utf8"),
+);
+for (const [program, retry] of Object.entries(retries)) {
+  test(`${program} reports a terminal quota once and clears it on the next turn`, () => {
+    const send = reporter();
+    const apiError = (statusCode, responseBody) => ({ name: "APIError", data: { statusCode, responseBody } });
+    for (const [error, reason] of [
+      [quota, "usage_limit"], [rate, "rate_limit"], [unauthorized, undefined],
+      [apiError(429, '{"error":{"message":"insufficient_quota"}}'), "rate_limit"],
+      [apiError(429, "billing_error"), "rate_limit"], [apiError(429, "null"), "rate_limit"],
+      [apiError(401, quota.data.responseBody), undefined], [apiError(500, billing.data.responseBody), "provider_error"],
+      [billing, "usage_limit"],
+    ]) {
+      const working = send(...status("busy"));
+      assert.equal(working.activity, "working");
+      assert.equal(working.turn_failure, undefined);
+      const failed = send("session.error", { sessionID: root, error });
+      assert.equal(failed.attention, "error");
+      assert.equal(failed.turn_failure, reason);
+      assert.equal(send(...status("idle")), undefined);
+      assert.equal(send("message.updated", { info: { sessionID: root, error } }), undefined);
+      assert.equal(send(...status("idle")), undefined);
+    }
+
+    const working = send(...status("busy"));
+    assert.equal(working.turn_failure, undefined);
+    assert.equal(send("session.status", { sessionID: root, status: retry }), undefined);
+    assert.equal(send(...status("busy")), undefined);
+    const text = quota.data.message;
+    for (const part of [{ type: "text", text }, { type: "tool", state: { status: "completed", output: text } }]) {
+      assert.equal(send("message.part.updated", { part: { sessionID: root, ...part } }), undefined);
+    }
+    const success = send(...status("idle"));
+    assert.equal(success.turn_completed, true);
+    assert.equal(success.turn_failure, undefined);
+  });
+}
+
+test("OpenCode reports a free tier limit only when the retries have ended", () => {
+  const send = reporter();
+  send(...status("busy"));
+  assert.equal(send("session.status", { sessionID: root, status: freeTier.retry }), undefined);
+  assert.equal(send(...status("busy")), undefined);
+  const failed = send("session.error", { sessionID: root, error: freeTier.error });
+  assert.equal(failed.turn_failure, "usage_limit");
+  assert.equal(send(...status("idle")), undefined);
+});
+
+// Kilo's custom router also uses quota_exceeded for an ordinary HTTP 429.
+test("a Kilo router refusal without a plan or credit class stays a rate limit", () => {
+  const send = reporter();
+  send(...status("busy"));
+  assert.equal(send("session.error", { sessionID: root, error: routerLimit }).turn_failure, "rate_limit");
 });
 
 test("subagents run inside their parent's turn but their prompts still count", () => {

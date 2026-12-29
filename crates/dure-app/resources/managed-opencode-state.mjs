@@ -24,6 +24,21 @@ export function createOpenCodeActivity() {
   };
 }
 
+// A retry status can quote the same refusal. Only a terminal APIError
+// carries the provider response, and only its structured class refines a 429.
+function apiErrorReason(data) {
+  const reason = httpStatusReason(data?.statusCode);
+  if (reason !== "rate_limit" || typeof data.responseBody !== "string") return reason;
+  try {
+    const error = JSON.parse(data.responseBody)?.error;
+    if (error?.code === "insufficient_quota" || error?.type === "insufficient_quota"
+      || error?.type === "billing_error" || error?.type === "FreeUsageLimitError") return "usage_limit";
+  } catch {
+    // A gateway may return plain text or HTML. Keep the HTTP reason.
+  }
+  return reason;
+}
+
 /** Folds one event. Returns whether it finished the agent's last open turn. */
 export function applyOpenCodeEvent(state, event) {
   const properties = event?.properties ?? {};
@@ -60,12 +75,9 @@ export function applyOpenCodeEvent(state, event) {
       if (properties.error?.name === "MessageAbortedError") state.aborted = true;
       else {
         state.failed = true;
-        // OpenCode names no limit error of its own: a provider's refusal is
-        // an APIError with its HTTP status. A failed sign-in gets nothing, as
-        // in `httpStatusReason`; any other error is a provider error, which
-        // replaces an earlier error's limit.
+        // Replace any earlier limit, including on a failed sign-in.
         const name = properties.error?.name;
-        state.failure = name === "APIError" ? httpStatusReason(properties.error.data?.statusCode)
+        state.failure = name === "APIError" ? apiErrorReason(properties.error.data)
           : name === "ProviderAuthError" ? undefined : "provider_error";
       }
       return false;
