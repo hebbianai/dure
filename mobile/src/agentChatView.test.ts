@@ -1295,12 +1295,35 @@ describe("the chat of a chat-owned agent", () => {
     ]);
   });
 
+  it.each(["alert", "Send"])("explains a reply that was not sent and restores its text after %s", async (from) => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), {
+      text: "Next", clientId: "saved", interactionSessionId: "first", uncertain: from === "Send",
+    });
+    const act = vi.fn<AgentChatViewOptions["act"]>().mockResolvedValue({ state: "refused", code: "rejected" });
+    const { container } = open({ replyKey, act });
+    await flush();
+    const note = container.querySelector<HTMLElement>(".chat__note")!;
+    if (from === "Send") {
+      expect(note.textContent).toBe(t("agentChat.uncertain"));
+      container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+      await flush();
+      expect(act).toHaveBeenCalledTimes(1);
+    } else expect(act).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Next");
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe(t("chat.returned.notSent"));
+  });
+
   it("explains a replacement confirmed in the background before sending into the current Chat", async () => {
     localStorage.clear();
     putBack(localStorage, "computer", agentBox("agent"), { text: "Next", conversationChanged: true });
     const { container, options } = open({ replyKey: { hubId: "computer", agentId: "agent" } });
     await flush();
-    expect(container.textContent).toContain(t("agentChat.refused.conversationChanged"));
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Next");
+    expect(container.querySelector<HTMLElement>(".chat__note")?.hidden).toBe(false);
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
     expect(options.act).not.toHaveBeenCalled();
     container.querySelector<HTMLButtonElement>(".chat__send")!.click();
     await flush();
@@ -1322,6 +1345,7 @@ describe("the chat of a chat-owned agent", () => {
     button.click();
     await flush();
     expect(input.value).toBe("A change");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("agentChat.uncertain"));
     button.click();
     await flush();
     expect(act.mock.calls).toEqual([
@@ -1349,7 +1373,9 @@ describe("the chat of a chat-owned agent", () => {
     for (const [action] of act.mock.calls) {
       expect(action).toMatchObject({ text: "Next", actionId: "saved", expectedInteractionSessionId: "old" });
     }
-    expect(container.textContent).toContain(t("agentChat.refused.conversationChanged"));
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Next");
+    expect(container.querySelector<HTMLElement>(".chat__note")?.hidden).toBe(false);
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
     await submit();
     expect(act).toHaveBeenLastCalledWith({ kind: "send", text: "Next", actionId: "press-1" });
     expect(keptDraft(localStorage, "computer", agentBox("agent"))).toBeUndefined();

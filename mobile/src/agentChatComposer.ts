@@ -11,7 +11,7 @@ interface Composer {
   canSend(text: string): boolean;
   paintComposer(): void;
   actionId(): string;
-  explain(key: "agentChat.uncertain" | "agentChat.refused.conversationChanged"): void;
+  explain(key: "agentChat.uncertain" | "chat.returned.identityChanged" | "chat.returned.notSent"): void;
   submit(text: string, retry?: Unsent): Promise<{ result?: AgentChatActionAnswer; giveBack: boolean } | undefined>;
   settled(): void;
 }
@@ -29,8 +29,9 @@ export function bindAgentComposer(view: Composer) {
     if (returned) {
       if (input.value) box?.write({ ...draft, text: input.value });
       input.value = returned.edited ?? returned.text;
-      if (returned.conversationChanged) view.explain("agentChat.refused.conversationChanged");
+      if (returned.conversationChanged) view.explain("chat.returned.identityChanged");
       else if (returned.uncertain) view.explain("agentChat.uncertain");
+      else view.explain("chat.returned.notSent");
     } else if (!input.value) input.value = draft.text;
     view.paintComposer();
   }

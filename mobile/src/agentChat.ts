@@ -586,7 +586,7 @@ export interface AgentChatNotice {
 
 const REFUSAL_TEXT: Record<string, string> = {
   agent_not_found: "agentChat.refused.agentNotFound",
-  conversation_changed: "agentChat.refused.conversationChanged",
+  conversation_changed: "chat.returned.identityChanged",
   invalid_request: "agentChat.refused.invalid",
   turn_changed: "agentChat.refused.turnChanged",
   not_running: "agentChat.refused.notRunning",
