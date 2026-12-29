@@ -63,7 +63,7 @@ describe("provider launch defaults CLI contract", () => {
 
   it("shows which saved bypass will fall back to provider rules without rewriting it", async () => {
     const bypass = { permissionMode: "bypass_approvals" };
-    const document = { ...current, defaults: { droid: bypass, opencode: bypass, kiro: bypass } };
+    const document = { ...current, defaults: { droid: bypass, opencode: bypass, kiro: bypass, cline: bypass } };
     const report = await collectProviderLaunchDefaults({
       action: "get", backend: { profile: profile("local", "local") },
       requestBackend: async () => response({ schemaVersion: 1, document }),
@@ -72,7 +72,7 @@ describe("provider launch defaults CLI contract", () => {
     expect(report.permissionNotices).toEqual({ droid: "Droid has no bypass_approvals mode." });
     expect(formatProviderLaunchDefaults(report).split("\n")).toEqual(expect.arrayContaining([
       "droid\tbypass_approvals\tDroid has no bypass_approvals mode.",
-      "opencode\tbypass_approvals", "kiro\tbypass_approvals",
+      "opencode\tbypass_approvals", "kiro\tbypass_approvals", "cline\tbypass_approvals",
     ]));
   });
 

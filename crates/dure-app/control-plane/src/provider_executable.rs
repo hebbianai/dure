@@ -219,6 +219,58 @@ pub(crate) fn apply_provider_environment(
     command.envs(environment.values());
 }
 
+/// The phone has no access to the program the computer will run. Offer
+/// terminal approval controls only when that program advertises them.
+pub(super) async fn terminal_approval_available(provider: &dure_app::ProviderIdV1) -> bool {
+    let Some(plan) = dure_provider_adapter::native_provider_preflight_plan(provider) else {
+        return false;
+    };
+    let Ok(path) = resolve_provider_executable(&plan.executable) else {
+        return false;
+    };
+    let Some(probe) = approval_help(&path) else {
+        return false;
+    };
+    run_async_detailed(
+        &probe,
+        Duration::from_secs(5),
+        128 * 1024,
+        tokio::time::sleep,
+    )
+    .await
+    .ok()
+    .and_then(|output| approval_support(provider, output))
+        == Some(true)
+}
+
+pub(super) fn approval_help(path: &Path) -> Option<CommandSpec> {
+    let search = person_launch::search_path();
+    let (program, script) = starting(path, search.as_deref()).ok()?;
+    let mut command = CommandSpec::new(program);
+    command
+        .args(script)
+        .arg("--help")
+        .clear_env()
+        .env("NO_COLOR", "1");
+    if let Some(search) = search {
+        command.env("PATH", search);
+    }
+    Some(command)
+}
+
+pub(super) fn approval_support(
+    provider: &dure_app::ProviderIdV1,
+    output: hebbian_bounded_process::CommandOutput,
+) -> Option<bool> {
+    if !output.status.success() || output.exceeded_limit {
+        return None;
+    }
+    dure_provider_adapter::terminal_approval_support(
+        provider,
+        std::str::from_utf8(&output.stdout).ok()?,
+    )
+}
+
 /// How long one version probe answers readers that only describe the host.
 const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
 pub(super) const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";

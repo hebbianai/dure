@@ -40,6 +40,12 @@ export function permissionRefusal(provider, override, action = "start") {
   return null;
 }
 
+export function terminalApprovalLines(provider) {
+  const option = policyFor(provider)?.terminalApprovalOption;
+  return option
+    ? [`${nameFor(provider)} shows approval questions only in its terminal. Versions without ${option} use their own rules.`] : [];
+}
+
 export function permissionNotice(provider, override) {
   const policy = policyFor(provider);
   const name = nameFor(provider);

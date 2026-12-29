@@ -14,6 +14,18 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
         .map(|provider| (provider, ProviderPermissionModeV1::Default, None, None))
         .chain([
             (
+                "cline",
+                ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+            ),
+            (
+                "oh-my-pi",
+                ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+            ),
+            (
                 "codex",
                 ProviderPermissionModeV1::AutoEdit,
                 Some("gpt-6-astra"),
@@ -42,7 +54,12 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
         let provider = ProviderIdV1::new(provider).unwrap();
         let model = model.map(|model| AgentSpawnModelSelectionV1::parse(model).unwrap());
         let effort = effort.map(|effort| AgentSpawnEffortSelectionV1::parse(effort).unwrap());
-        for conversation in [None, Some(CONVERSATION)] {
+        let moved =
+            matches!(provider.as_str(), "cline" | "oh-my-pi").then_some((Some(CONVERSATION), true));
+        for (conversation, account_moved) in [(None, false), (Some(CONVERSATION), false)]
+            .into_iter()
+            .chain(moved)
+        {
             if provider.as_str() == "continue" && conversation.is_some() {
                 assert!(
                     registry
@@ -65,7 +82,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
                     effort: effort.as_ref(),
                     provider_conversation_ref: conversation,
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                    account_moved: false,
+                    account_moved,
                     launch_features: &BTreeSet::new(),
                 })
                 .unwrap()
@@ -568,13 +585,14 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         resume_arguments: Some(vec!["DURE_APP_CHANNEL".into()]),
         first_run_prompts: Vec::new(),
     };
-    super::launch::bind_session_channel(&Channel, &mut plan).unwrap();
+    let provider = ProviderIdV1::new("claude").unwrap();
+    super::launch::bind_session_channel(&provider, &Channel, &mut plan).unwrap();
     dure_app::WorkflowSessionLaunchRequestV1 {
         runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
         launch_idempotency_key: "test-launch".into(),
         session_id: "test-session".into(),
         workspace_id: "test-workspace".into(),
-        provider_id: ProviderIdV1::new("claude").unwrap(),
+        provider_id: provider,
         provider_conversation_ref: None,
         permission_mode: ProviderPermissionModeV1::Default,
         provider_executable: plan.launch.executable.clone(),

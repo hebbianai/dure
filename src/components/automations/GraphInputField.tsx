@@ -1,4 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
+import { terminalApprovalHint } from "@/lib/agents/providerPermissions";
 import { FormField } from "@/components/common/FormField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -71,7 +72,9 @@ export function GraphInputField({
 					? t("automations.graph.directoryHelp")
 					: field === "script"
 						? t("automations.graph.scriptHelp")
-						: undefined
+						: field === "permissionMode" && node.inputs.providerId?.kind === "literal"
+							? terminalApprovalHint(String(node.inputs.providerId.value))
+							: undefined
 			}
 		>
 			{spec.acceptsOutput && (

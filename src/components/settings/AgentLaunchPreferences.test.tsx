@@ -285,6 +285,20 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
 });
 
+it("shows the Cline bypass saved before the switch was available", ({ onTestFinished }) => {
+	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
+	onTestFinished(() => { useStore.setState({ installedAgents, uiPrefs }); });
+	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	applyProviderLaunchDefaultsProjection({
+		document: { ...document, defaults: { cline: { permissionMode: "bypass_approvals" } } },
+		backend: { id: "local", generation: "generation-1" },
+		readerVersion: 1,
+	}, "local");
+	render(<AgentLaunchPreferences />);
+	const name = t("settings.general.providerSkipPermissions", { label: "Cline" });
+	expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("true");
+});
+
 it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ onTestFinished }) => {
 	const lang = currentLang();
 	const { installedAgents, uiPrefs } = useStore.getState();

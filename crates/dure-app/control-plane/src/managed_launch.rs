@@ -72,7 +72,7 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         hebbian_bounded_process::person_launch::search_path().as_deref(),
     )?;
     let mut command = Command::new(program);
-    command.args(script).args(launch.arguments);
+    command.args(script).args(approval_arguments(launch)?);
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
     }
@@ -84,4 +84,48 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         command.env("PATH", path);
     }
     Ok(command)
+}
+
+/// Windows launches the program directly, including when replaying a recipe.
+/// Check the executable, since other programs share the same bypass spelling.
+fn approval_arguments<'a>(launch: &WindowsLaunch<'a>) -> io::Result<&'a [String]> {
+    let path = Path::new(launch.program);
+    let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+        return Ok(launch.arguments);
+    };
+    let Some(provider) = dure_provider_adapter::reviewed_native_provider_ids()
+        .filter(|id| dure_provider_adapter::terminal_approval_option(id).is_some())
+        .filter_map(|id| dure_app::ProviderIdV1::new(id).ok())
+        .find(|id| {
+            dure_provider_adapter::native_provider_preflight_plan(id)
+                .is_some_and(|plan| name.eq_ignore_ascii_case(&plan.executable))
+        })
+    else {
+        return Ok(launch.arguments);
+    };
+    let option = dure_provider_adapter::terminal_approval_option(provider.as_str()).unwrap();
+    if launch
+        .arguments
+        .first()
+        .and_then(|arg| arg.split_once('='))
+        .map(|(key, _)| key)
+        != Some(option)
+    {
+        return Ok(launch.arguments);
+    }
+    match crate::provider_executable::approval_help(path)
+        .and_then(|probe| {
+            hebbian_bounded_process::run(&probe, std::time::Duration::from_secs(5), 128 * 1024).ok()
+        })
+        .and_then(|output| crate::provider_executable::approval_support(&provider, output))
+    {
+        Some(true) => Ok(launch.arguments),
+        Some(false) => {
+            eprintln!("This Oh My Pi has no {option}. It uses its own approval rules.");
+            Ok(&launch.arguments[1..])
+        }
+        None => Err(io::Error::other(
+            "Could not check Oh My Pi's approval options.",
+        )),
+    }
 }

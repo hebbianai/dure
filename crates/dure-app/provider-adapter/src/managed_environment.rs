@@ -47,6 +47,45 @@ const WRAPPER_NAME: &str = "dure-managed-environment";
 /// to PATH.
 const COMMAND_PATH_SCRIPT: &str =
     "if [ -n \"$1\" ]; then PATH=\"$1:${PATH:-}\"; export PATH; fi; shift; exec \"$@\"";
+// Keep the check in the recorded command. A restart may run a different
+// installation, including on an SSH host. Only the first option belongs to
+// this check. The prompt and conversation ID must remain opaque.
+const APPROVAL_CHECK: &str = r#"option=$1
+program=$2
+shift 2
+case "${1-}" in
+  "$option="*)
+    help=$(NO_COLOR=1 "$program" --help </dev/null) || {
+      echo "Could not check Oh My Pi's approval options." >&2
+      exit 1
+    }
+    support=unknown
+    while read -r first second rest; do
+      case "$first" in -?,) first=$second ;; esac
+      case "${first%%=*}" in
+        "$option") support=yes; break ;;
+        --resume) support=legacy ;;
+      esac
+    done <<HELP
+$help
+HELP
+    case "$support" in
+      yes) ;;
+      legacy)
+        echo "This Oh My Pi has no $option. It uses its own approval rules." >&2
+        shift ;;
+      *) echo "Could not read Oh My Pi's approval options." >&2; exit 1 ;;
+    esac ;;
+esac
+exec "$program" "$@""#;
+
+/// Prefix for the provider command on a Unix host, including a remote host.
+pub fn unix_approval_prefix(provider: &str) -> Vec<String> {
+    crate::terminal_approval_option(provider)
+        .map(|option| wrapper_layer(APPROVAL_CHECK.into(), option))
+        .unwrap_or_default()
+}
+
 /// The fixed end of the environment layer. Its `unset` list grows between
 /// releases, so a recorded launch is recognized by this tail alone.
 const ENVIRONMENT_SCRIPT_TAIL: &str = "; export DURE_APP_CHANNEL=\"$1\"; shift; exec \"$@\"";
@@ -94,6 +133,9 @@ pub fn managed_launch_program(command: &[String]) -> Option<&str> {
     if let Some((_, rest)) = strip_wrapper_layer(command, |script| {
         script.starts_with("unset ") && script.ends_with(ENVIRONMENT_SCRIPT_TAIL)
     }) {
+        command = rest;
+    }
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == APPROVAL_CHECK) {
         command = rest;
     }
     command.first().map(String::as_str)
@@ -385,5 +427,62 @@ mod tests {
         ]);
         assert_eq!(managed_launch_program(&foreign), Some("/bin/sh"));
         assert_eq!(managed_launch_program(&[]), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn approval_check_keeps_the_message_and_resume_target_out_of_the_probe() {
+    use crate::fixture_executable::write_fixture_executable;
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("an omp");
+    write_fixture_executable(
+        &program,
+        br#"#!/bin/sh
+if [ "$1" = --help ]; then
+  [ "$#" = 1 ] || exit 5
+  [ "$HELP" != failed ] || exit 6
+  if [ "$HELP" = broken ]; then echo 'could not read --resume options'; exit 0; fi
+  printf 'omp\n  --resume=<id>\n'
+  if [ "$HELP" = current ]; then printf '  --approval-mode=<value>\n'; fi
+  exit 0
+fi
+printf '%s\n' "$@"
+"#,
+    );
+    let mut prefix = unix_approval_prefix("oh-my-pi");
+    assert!(!prefix.is_empty());
+    assert!(unix_approval_prefix("cline").is_empty());
+    prefix.push(program.to_str().unwrap().into());
+    assert_eq!(managed_launch_program(&prefix), program.to_str());
+    for flag in ["--approval-mode=always-ask", "--approval-mode=yolo"] {
+        for args in [
+            ["--", "--approval-mode=yolo"],
+            ["--resume", "15c6e93bd08a03fc"],
+        ] {
+            let run = |help| {
+                Command::new(&prefix[0])
+                    .args(&prefix[1..])
+                    .arg(flag)
+                    .args(args)
+                    .env("HELP", help)
+                    .output()
+                    .unwrap()
+            };
+            let current = run("current");
+            assert!(current.status.success());
+            let rest = args.join("\n") + "\n";
+            assert_eq!(current.stdout, format!("{flag}\n{rest}").as_bytes());
+            let old = run("old");
+            assert!(old.status.success());
+            assert_eq!(old.stdout, rest.as_bytes());
+            assert!(String::from_utf8_lossy(&old.stderr).contains("own approval rules"));
+            for error in ["failed", "broken"] {
+                let failed = run(error);
+                assert!(!failed.status.success());
+                assert!(failed.stdout.is_empty());
+            }
+        }
     }
 }

@@ -35,10 +35,12 @@
     "skipArgument": "--dangerously-skip-permissions"
   },
   "cline": {
-    "commandApproval": "does_not_ask",
+    "commandApproval": "asks",
     "overrides": [
-      "require_approvals"
-    ]
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--auto-approve=true"
   },
   "codebuff": {
     "commandApproval": "unknown",
@@ -150,10 +152,13 @@
     ]
   },
   "oh-my-pi": {
-    "commandApproval": "does_not_ask",
+    "commandApproval": "asks",
     "overrides": [
-      "require_approvals"
-    ]
+      "require_approvals",
+      "bypass_approvals"
+    ],
+    "skipArgument": "--approval-mode=yolo",
+    "terminalApprovalOption": "--approval-mode"
   },
   "openclaude": {
     "commandApproval": "asks",

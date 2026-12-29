@@ -14,6 +14,7 @@ import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
+import { useStore } from "@/store";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
@@ -83,6 +84,18 @@ function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = 
 		checkout,
 	} as unknown as ReturnType<typeof useWorkNew>;
 }
+it("shows the inherited Cline bypass on the run line for its own computer", ({ onTestFinished }) => {
+	const { skipPermissions, providerLaunchDefaultsProfileId } = useStore.getState();
+	onTestFinished(() => { useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId }); });
+	useStore.setState({ skipPermissions: { cline: true }, providerLaunchDefaultsProfileId: "local" });
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "cline";
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	const button = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(button.textContent).toContain(t("agents.chat.permissionSkip"));
+	expect(state.choices.permission).toBe("inherit");
+});
+
 function line(...args: Parameters<typeof newState>) {
 	const state = newState(...args);
 	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);

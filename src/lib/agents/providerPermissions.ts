@@ -40,6 +40,15 @@ export function commandApprovalHint(provider: Provider): string | undefined {
 		: undefined;
 }
 
+export function terminalApprovalHint(provider: string): string | undefined {
+	const policy = launchPolicies.get(provider);
+	if (!policy || !("terminalApprovalOption" in policy)) return;
+	return t("agents.permission.terminalOnly", {
+		agent: PROVIDERS[provider as Provider].label,
+		option: policy.terminalApprovalOption,
+	});
+}
+
 export function providerAsksBeforeCommands(provider: string): boolean {
 	return launchPolicies.get(provider)?.commandApproval === "asks";
 }
@@ -110,7 +119,7 @@ export function launchPermissionDescription(
 		case "inherit":
 			return t("agents.permission.inheritHint");
 		case "require_approvals":
-			return commandApprovalHint(provider) ?? t("agents.permission.standardHint");
+			return terminalApprovalHint(provider) ?? commandApprovalHint(provider) ?? t("agents.permission.standardHint");
 		case "auto_edit":
 			return t("agents.permission.autoEditHint");
 		case "bypass_approvals":

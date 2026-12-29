@@ -18,7 +18,8 @@
     "skip_permissions"
   ],
   "cline": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "codebuff": [
     "default"
@@ -75,7 +76,8 @@
     "default"
   ],
   "oh-my-pi": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "openclaude": [
     "default"

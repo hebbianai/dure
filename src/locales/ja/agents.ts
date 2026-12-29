@@ -240,6 +240,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveRecoveryFailed": "移動を確認できませんでした。両方のウィンドウを開いたまま再試行してください。",
 	"agents.permission.inheritHint": "このプロバイダーに保存された起動権限を使用します。",
 	"agents.permission.withoutAsking": "{agent} の設定を変更していない限り、{agent} は確認せずにコマンドを実行します。",
+	"agents.permission.terminalOnly": "{agent} の承認リクエストはそのターミナルにのみ表示されます。{option} がないバージョンは独自のルールに従います。",
 	"agents.permission.standardHint": "プロバイダーの通常の権限設定を使用します。",
 	"agents.permission.autoEditHint": "編集を自動承認し、その他の操作はプロバイダーの権限ルールに従います。",
 	"agents.permission.bypassHint": "エージェントは確認なしでファイルを編集し、コマンドを実行します。サンドボックスの外で実行されることもあります。",

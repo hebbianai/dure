@@ -1,3 +1,4 @@
+import { useInheritedBypass } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
@@ -74,6 +75,7 @@ export function WorkNewRunLine({
 	const localSignIn = useSignInDialog();
 	const { choices, change, hosts, accountChoices, models, efforts, providers } =
 		state;
+	const inheritsBypass = useInheritedBypass(choices.provider, state.profile);
 	const providerLabel = PROVIDERS[choices.provider].label;
 	const catalogStatus = providerCatalogStatusText({
 		provider: choices.provider,
@@ -173,7 +175,7 @@ export function WorkNewRunLine({
 		modelLabel: modelOption,
 		effort: choices.effort,
 		effortLabel: effortOption,
-		permission: choices.permission,
+		permission: inheritsBypass && choices.permission === "inherit" ? "bypass_approvals" : choices.permission,
 	});
 	return (
 		<>
@@ -429,9 +431,9 @@ export function WorkNewRunLine({
 									...providerLaunchPermissionOverrides(choices.provider),
 								].map((value) => ({
 									value,
-									label: launchPermissionLabel(
-										value as LaunchPermissionSelection,
-									),
+									label: value === "inherit" && inheritsBypass
+										? `${launchPermissionLabel("inherit")} · ${launchPermissionLabel("bypass_approvals")}`
+										: launchPermissionLabel(value as LaunchPermissionSelection),
 									description: launchPermissionDescription(
 										value as LaunchPermissionSelection,
 										choices.provider,

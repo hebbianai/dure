@@ -10,6 +10,72 @@ use hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
 
 use crate::{EffortArgument, NativeProviderAdapter, ResumeArgument, adapter, selection_options};
 
+/// Add the missing switch to an older exact restart recipe. Only accept
+/// the executable and fixed startup words immediately before the selection.
+/// In particular, never replace a choice already in the recorded command.
+pub fn resume_with_recorded_approvals(
+    provider: &str,
+    mode: hmux_runtime_contract::PermissionMode,
+    command: &[String],
+) -> Option<Vec<String>> {
+    let entry = adapter(&ProviderIdV1::new(provider).ok()?)?;
+    let ([default], Some(skip), None, ResumeArgument::Adjacent([resume])) = (
+        entry.default_arguments,
+        entry.skip_permissions_argument,
+        entry.auto_edit_arguments,
+        entry.resume,
+    ) else {
+        return None;
+    };
+    // Both postures name the same option and differ only in its value.
+    if default.split_once('=')?.0 != skip.split_once('=')?.0 {
+        return None;
+    }
+    let flag = match mode {
+        hmux_runtime_contract::PermissionMode::Default => *default,
+        hmux_runtime_contract::PermissionMode::BypassApprovals => skip,
+    };
+    let guard = crate::managed_environment::unix_approval_prefix(provider);
+    match resume_at(command, resume)? {
+        ResumeAt::Argument(at) => {
+            let mut end = at;
+            while end >= 2 && selects(entry, &command[end - 2], &command[end - 1]) {
+                end -= 2;
+            }
+            let program = end.checked_sub(entry.startup_arguments.len() + 1)?;
+            if command[program + 1..end] != *entry.startup_arguments
+                || std::path::Path::new(&command[program]).file_stem()? != entry.executable
+            {
+                return None;
+            }
+            let mut updated = command.to_vec();
+            updated.insert(end, flag.to_owned());
+            #[cfg(unix)]
+            updated.splice(program..program, guard);
+            Some(updated)
+        }
+        ResumeAt::Line { shell, script, at } => {
+            let (launch, _) = split_trailing_selection(entry, &script[..at]);
+            let start = std::iter::once(entry.executable)
+                .chain(entry.startup_arguments.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let prefix = launch.strip_suffix(&start)?;
+            if !prefix.ends_with(' ') {
+                return None;
+            }
+            let mut line = prefix.to_string();
+            if !guard.is_empty() {
+                line.push_str(&shell_words::join(guard));
+                line.push(' ');
+            }
+            let mut updated = shell.to_vec();
+            updated.push(format!("{line}{start} {flag}{}", &script[launch.len()..]));
+            Some(updated)
+        }
+    }
+}
+
 /// The recorded resume `command` on `model` and `effort`, otherwise as
 /// recorded; one that is not given keeps what `command` says. A backend
 /// records the provider's arguments one by one, the app as one shell line.
@@ -213,6 +279,29 @@ mod tests {
                 .map(|effort| AgentSpawnEffortSelectionV1::parse(effort).unwrap())
                 .as_ref(),
         )
+    }
+
+    #[test]
+    fn a_desktop_restart_gains_the_missing_switch_once_and_keeps_its_selection() {
+        use hmux_runtime_contract::PermissionMode;
+        for (provider, prefix, resume, flag) in [
+            ("cline", "cline --tui", "--id", "--auto-approve=false"),
+            ("oh-my-pi", "omp", "--resume", "--approval-mode=always-ask"),
+        ] {
+            let old = vec![
+                "sh".into(),
+                "-lc".into(),
+                format!("exec {prefix} --model m {resume} {PLACEHOLDER}"),
+            ];
+            let update = |args: &[String]| {
+                resume_with_recorded_approvals(provider, PermissionMode::Default, args)
+            };
+            let current = update(&old).unwrap();
+            assert!(
+                current[2].ends_with(&format!("{prefix} {flag} --model m {resume} {PLACEHOLDER}"))
+            );
+            assert_eq!(update(&current), None);
+        }
     }
 
     #[test]

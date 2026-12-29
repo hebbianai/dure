@@ -77,6 +77,9 @@ fn launch_permissions() -> Value {
             "overrides": native_provider_launch_overrides(&provider),
             "commandApproval": native_provider_command_approval(&provider),
         });
+        if let Some(option) = dure_provider_adapter::terminal_approval_option(id) {
+            policy["terminalApprovalOption"] = Value::String(option.to_owned());
+        }
         if let Ok(arguments) = native_provider_permission_arguments(
             &provider,
             &ProviderPermissionModeV1::SkipPermissions,

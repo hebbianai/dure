@@ -1,3 +1,4 @@
+import { terminalApprovalLines } from "./permission-override.mjs";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import { AppControlClientError, isAppConnectionError, requestAppControl } from "./app-control-client.mjs";
@@ -580,6 +581,8 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
     report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
+    ...(presentation?.state !== "opened" && report.receipt?.state === "succeeded"
+      ? terminalApprovalLines(report.receipt.plan.request.providerId) : []),
     registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
       (!presentation || presentation.state === "headless"

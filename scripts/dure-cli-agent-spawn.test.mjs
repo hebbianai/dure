@@ -468,6 +468,21 @@ describe("agent spawn query contract", () => {
       expect(formatAgentRun(local)).toContain(`Works in your checkout, ${path}. For its own: --worktree.`);
     });
 
+    it("points to terminal approvals for a run without a pane", () => {
+      const value = succeededNativeReceipt();
+      const message = "Oh My Pi shows approval questions only in its terminal.";
+      value.plan.request.providerId = "oh-my-pi";
+      for (const state of ["background", "headless"]) {
+        const output = formatAgentRun(applied(value), { presentation: { state } });
+        expect(output).toContain(message);
+        expect(output).toContain("Versions without --approval-mode use their own rules.");
+      }
+      const presentation = { state: "opened", pane: { spaceId: "s", panelId: "p" } };
+      expect(formatAgentRun(applied(value), { presentation })).not.toContain(message);
+      value.plan.request.providerId = "cline";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain("only in its terminal");
+    });
+
     it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
       const value = succeededNativeReceipt();
       expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([

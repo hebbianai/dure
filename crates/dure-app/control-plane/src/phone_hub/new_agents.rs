@@ -204,7 +204,15 @@ async fn offer(
             .provider_launch_defaults()
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-        let permissions = dure_provider_adapter::native_provider_launch_overrides(&provider);
+        let mut permissions = dure_provider_adapter::native_provider_launch_overrides(&provider);
+        let mut approval = dure_provider_adapter::native_provider_command_approval(&provider);
+        if dure_provider_adapter::terminal_approval_option(provider.as_str()).is_some()
+            && !crate::provider_executable::terminal_approval_available(&provider).await
+        {
+            approval = "unknown";
+            permissions
+                .retain(|mode| *mode == ProviderLaunchPermissionOverrideV1::RequireApprovals);
+        }
         let saved = ProviderLaunchPermissionOverrideV1::from_concrete(
             &defaults.resolve_permission_mode(&provider, None),
         );
@@ -217,9 +225,7 @@ async fn offer(
             result["defaults"]["permissionOverride"] = json!(mode);
         }
         result["permissions"] = json!(permissions);
-        result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
-            &provider
-        ));
+        result["commandApproval"] = json!(approval);
         let registered = state
             .store
             .provider_credential_profiles(&provider)

@@ -709,6 +709,27 @@ describe("AutomationEditor", () => {
 		});
 	});
 
+	it("shows an inherited Cline bypass without turning it into an override", async () => {
+		const { client } = fixture();
+		const schedule: AutomationSchedule = {
+			...providerDefault,
+			runTemplate: { ...providerDefault.runTemplate, providerId: "cline", permissionMode: undefined },
+		};
+		const { skipPermissions, providerLaunchDefaultsProfileId } = useStore.getState();
+		try {
+			useStore.setState({ skipPermissions: { ...skipPermissions, cline: true }, providerLaunchDefaultsProfileId: authority.profileId });
+			render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+			fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+			const mode = await screen.findByLabelText(t("automations.permissions"));
+			expect(mode.textContent).toContain(t("automations.defaultPermissions"));
+			expect(mode.textContent).toContain(t("agents.chat.permissionSkip"));
+			chooseSelectValue(mode, "default");
+			expect(mode.textContent).toContain(t("automations.requireApprovals"));
+		} finally {
+			useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId });
+		}
+	});
+
 	it("shows a saved Goose bypass until the user replaces it", async () => {
 		const { client } = fixture();
 		const schedule: AutomationSchedule = {

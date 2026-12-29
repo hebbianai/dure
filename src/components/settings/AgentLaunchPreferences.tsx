@@ -1,4 +1,4 @@
-import { commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { terminalApprovalHint, commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -111,7 +111,7 @@ export function LaunchPermissions() {
 					<div key={p}>
 						<SettingRow
 							title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}
-							desc={skipPermissions[p] ? undefined : commandApprovalHint(p)}
+							desc={terminalApprovalHint(p) ?? (skipPermissions[p] ? undefined : commandApprovalHint(p))}
 						>
 							<Switch
 								checked={!!skipPermissions[p]}

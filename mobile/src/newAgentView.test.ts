@@ -100,6 +100,16 @@ describe("phone New", () => {
 		expect(root.textContent).not.toContain(t("new.permission.bypass_approvals"));
 	});
 
+	it("shows a saved Cline bypass in the permissions row", async () => {
+		const offer = { ...newOffer, providers: [{ providerId: "cline", label: "Cline" }],
+			defaults: { providerId: "cline", permissionOverride: "bypass_approvals" as const },
+			permissions: ["require_approvals" as const, "bypass_approvals" as const] };
+		const { root } = setup({ offer: async () => answered(offer) });
+		await settle();
+		runLine(root).click();
+		expect(root.textContent).toContain(t("new.permission.bypass_approvals"));
+	});
+
 	it("does not inherit a saved bypass when the selected mode is no longer offered", async () => {
 		keepNew(localStorage, {
 			version: 1,

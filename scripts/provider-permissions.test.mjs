@@ -3,7 +3,7 @@ import { PROVIDER_IDS, PROVIDERS } from "../cli/lib/contracts/provider-catalog.m
 import { PERMISSION_OVERRIDE_MODES, permissionRefusal } from "../cli/lib/permission-override.mjs";
 import { permissionProblem } from "../cli/lib/run-usage.mjs";
 import { runChoices } from "../mobile/src/newAgentChoices.ts";
-import { commandApprovalHint, providerLaunchPermissionOverrides, supportsNativeBypass, supportsSkipPermissions } from "../src/lib/agents/providerPermissions.ts";
+import { commandApprovalHint, launchPermissionDescription, providerLaunchPermissionOverrides, supportsNativeBypass, supportsSkipPermissions } from "../src/lib/agents/providerPermissions.ts";
 import { providerCapabilities } from "../src/lib/settings/providerCapabilities.ts";
 import modes from "../src/contracts/generated/providerPermissionModes.json" with { type: "json" };
 import permissions from "../cli/lib/provider-permissions.json" with { type: "json" };
@@ -12,6 +12,12 @@ describe("permission choices projected from the adapter", () => {
   // The phone reads its language from the device's saved preferences.
   beforeAll(() => vi.stubGlobal("localStorage", { getItem: () => null }));
   afterAll(() => vi.unstubAllGlobals());
+
+  it("explains older terminal approvals without hiding the bypass warning", () => {
+    expect(launchPermissionDescription("require_approvals", "oh-my-pi")).toContain("--approval-mode");
+    expect(launchPermissionDescription("bypass_approvals", "oh-my-pi"))
+      .toBe(launchPermissionDescription("bypass_approvals", "cline"));
+  });
 
   it("requires a review for each new catalog entry", () => {
     expect(Object.keys(permissions).sort()).toEqual([...PROVIDER_IDS].sort());
@@ -23,10 +29,10 @@ describe("permission choices projected from the adapter", () => {
     const overrides = Object.keys(PERMISSION_OVERRIDE_MODES).filter((key) => supported.includes(PERMISSION_OVERRIDE_MODES[key]));
     const policy = permissions[provider];
     const commandApproval = policy.commandApproval;
-    const runsWithoutAsking = ["cline", "goose", "hermes", "kilocode", "oh-my-pi", "opencode", "pi"].includes(provider);
+    const runsWithoutAsking = ["goose", "hermes", "kilocode", "opencode", "pi"].includes(provider);
     expect(commandApproval === "does_not_ask").toBe(runsWithoutAsking);
     expect(commandApproval === "asks").toBe([
-      "antigravity", "charm", "claude", "continue", "copilot", "cursor", "droid", "gemini", "grok", "kimi", "openclaude", "qwen-code",
+      "antigravity", "charm", "claude", "cline", "continue", "copilot", "cursor", "droid", "gemini", "grok", "kimi", "oh-my-pi", "openclaude", "qwen-code",
     ].includes(provider));
     expect(["asks", "does_not_ask", "unknown"]).toContain(policy.commandApproval);
     expect(policy.overrides).toEqual(overrides);

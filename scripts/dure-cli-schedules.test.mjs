@@ -184,6 +184,15 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure schedule", () => {
+  it("points to terminal approvals when scheduling a new agent", () => {
+    const schedule = { scheduleId: "weekly", enabled: true, runTemplate: { providerId: "oh-my-pi", projectId: "repo" } };
+    const session = { sessionId: "running", workspaceId: "here", providerId: "oh-my-pi" };
+    const occurrence = { idempotencyKey: "run", launchState: "started", runtime: { session } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.run_once", occurrence }))
+      .toContain("Oh My Pi shows approval questions only in its terminal.");
+    expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule }))
+      .toContain("Oh My Pi shows approval questions only in its terminal.");
+  });
   it("advertises the opt-in progress fields to a current schedule reader", () => {
     const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
     expect(manifest.identity.capabilities).toContain("schedule.progress_v1");

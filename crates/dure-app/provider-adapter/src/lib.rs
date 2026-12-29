@@ -20,6 +20,7 @@ mod recorded_resume;
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
     native_provider_resume_command_selection, native_provider_resume_command_with_selection,
+    resume_with_recorded_approvals,
 };
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
@@ -529,14 +530,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cline",
         executable: "cline",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
-        default_arguments: &[],
+        default_arguments: &["--auto-approve=false"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto-approve=true"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
@@ -653,13 +654,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
         executable: "omp",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
-        default_arguments: &[],
+        default_arguments: &["--approval-mode=always-ask"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--approval-mode=yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -757,6 +758,39 @@ pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str
     adapter(provider)
         .map_or(CommandApproval::Unknown, |entry| entry.command_approval)
         .as_str()
+}
+
+/// Oh My Pi presents approval only in its terminal. Older releases also
+/// consume the value of an unknown option as the first message. Check for
+/// the option advertised by the actual program before giving it the switch.
+pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+    if provider != "oh-my-pi" {
+        return None;
+    }
+    let entry = adapter(&ProviderIdV1::new(provider).ok()?)?;
+    Some(entry.default_arguments.first()?.split_once('=')?.0)
+}
+
+/// Does the help for this installation actually offer the approval switch?
+/// A failed or unrecognizable probe is not evidence of an older program.
+pub fn terminal_approval_support(provider: &ProviderIdV1, help: &str) -> Option<bool> {
+    let option = terminal_approval_option(provider.as_str())?;
+    let advertised = |flag: &str| {
+        help.lines().any(|line| {
+            let mut words = line.split_whitespace();
+            let first = words.next();
+            let field = match first {
+                Some(short) if short.ends_with(',') => words.next(),
+                other => other,
+            };
+            field.and_then(|word| word.split('=').next()) == Some(flag)
+        })
+    };
+    if advertised(option) {
+        Some(true)
+    } else {
+        advertised("--resume").then_some(false)
+    }
 }
 
 /// The modes each provider's accepted plans support.

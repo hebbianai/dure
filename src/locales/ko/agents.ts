@@ -239,6 +239,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveRecoveryFailed": "이동을 확인하지 못했습니다. 두 창을 열어 둔 채 다시 시도하세요.",
 	"agents.permission.inheritHint": "이 프로바이더에 저장된 실행 권한 설정을 따릅니다.",
 	"agents.permission.withoutAsking": "{agent}에서 따로 바꾸지 않았다면 묻지 않고 명령을 실행합니다.",
+	"agents.permission.terminalOnly": "{agent}의 승인 요청은 해당 터미널에만 표시됩니다. {option} 옵션이 없는 버전은 자체 규칙을 따릅니다.",
 	"agents.permission.standardHint": "프로바이더의 일반 권한 설정을 사용합니다.",
 	"agents.permission.autoEditHint": "편집을 자동 승인하며, 다른 작업은 프로바이더의 권한 규칙을 따릅니다.",
 	"agents.permission.bypassHint": "에이전트가 묻지 않고 파일을 수정하고 명령을 실행하며 샌드박스 밖에서도 작업할 수 있습니다.",

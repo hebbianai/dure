@@ -196,6 +196,34 @@ fn continue_does_not_fabricate_an_exact_resume_command() {
 }
 
 #[test]
+fn cline_keeps_the_chosen_approval_mode_in_the_restart_recipe() {
+    let provider = ProviderIdV1::new("cline").unwrap();
+    for (mode, flag) in [
+        (ProviderPermissionModeV1::Default, "--auto-approve=false"),
+        (
+            ProviderPermissionModeV1::SkipPermissions,
+            "--auto-approve=true",
+        ),
+    ] {
+        let plan = dure_provider_adapter::native_provider_session_launch_plan(
+            &provider,
+            &mode,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+            "__DURE_CONVERSATION__",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.launch.arguments, ["--tui", flag]);
+        assert_eq!(
+            plan.resume_arguments.unwrap(),
+            ["--tui", flag, "--id", "__DURE_CONVERSATION__"]
+        );
+    }
+}
+
+#[test]
 fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     let provider = ProviderIdV1::new("cline").unwrap();
     let plan = native_provider_launch_plan_with_initial_prompt(
@@ -208,7 +236,15 @@ fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(plan.arguments, ["--tui", "--", "\ndescribe the image"]);
+    assert_eq!(
+        plan.arguments,
+        [
+            "--tui",
+            "--auto-approve=false",
+            "--",
+            "\ndescribe the image"
+        ]
+    );
 }
 
 /// Qualify the actual launch argv against installed CLI parsers without starting
@@ -433,7 +469,7 @@ fn cline_only_takes_the_brief_on_the_command_line_when_fresh() {
     };
     assert_eq!(
         resume(None).unwrap().unwrap().arguments,
-        ["--tui", "--id", "conversation-1"]
+        ["--tui", "--auto-approve=false", "--id", "conversation-1"]
     );
     assert_eq!(
         resume(Some("follow up")).unwrap_err().as_str(),
@@ -597,7 +633,7 @@ fn claude_initial_prompt_never_rides_the_command_line() {
 }
 
 #[test]
-fn oh_my_pi_resumes_only_complete_ids() {
+fn oh_my_pi_asks_before_writes_and_resumes_only_complete_ids() {
     let provider = ProviderIdV1::new("oh-my-pi").unwrap();
     let launch = |conversation| {
         native_provider_launch_plan_with_initial_prompt(
@@ -609,13 +645,21 @@ fn oh_my_pi_resumes_only_complete_ids() {
             None,
         )
     };
+    let flag = "--approval-mode=always-ask";
+    assert_eq!(
+        launch(NativeProviderConversationReference::Fresh)
+            .unwrap()
+            .unwrap()
+            .arguments,
+        [flag]
+    );
     let id = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
     assert_eq!(
         launch(NativeProviderConversationReference::Exact(id))
             .unwrap()
             .unwrap()
             .arguments,
-        ["--resume", id]
+        [flag, "--resume", id]
     );
     for partial in [&id[..8], "session.jsonl"] {
         assert_eq!(
@@ -625,6 +669,26 @@ fn oh_my_pi_resumes_only_complete_ids() {
             "conversation_resume_identity_invalid"
         );
     }
+}
+
+#[test]
+fn oh_my_pi_keeps_skipped_approvals_on_start_and_restart() {
+    let plan = dure_provider_adapter::native_provider_session_launch_plan(
+        &ProviderIdV1::new("oh-my-pi").unwrap(),
+        &ProviderPermissionModeV1::SkipPermissions,
+        None,
+        None,
+        NativeProviderConversationReference::Fresh,
+        "__DURE_CONVERSATION__",
+    )
+    .unwrap()
+    .unwrap();
+    let flag = "--approval-mode=yolo";
+    assert_eq!(plan.launch.arguments, [flag]);
+    assert_eq!(
+        plan.resume_arguments.unwrap(),
+        [flag, "--resume", "__DURE_CONVERSATION__"]
+    );
 }
 
 #[test]
@@ -647,7 +711,10 @@ fn oh_my_pi_only_frames_the_two_help_switches() {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(plan.arguments, ["--", argument]);
+        assert_eq!(
+            plan.arguments,
+            ["--approval-mode=always-ask", "--", argument]
+        );
     }
 }
 
@@ -736,4 +803,19 @@ fn oh_my_pi_accepts_a_complete_legacy_snowflake_but_not_a_prefix_or_path() {
             "conversation_resume_identity_invalid"
         );
     }
+}
+
+#[test]
+fn an_older_oh_my_pi_offer_promises_only_provider_rules() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    let old = "omp\n  -r, --resume=<value>    Resume a session";
+    let supported = format!("{old}\n     --approval-mode=<value>   Override for this session");
+    let offer = |help: &str| dure_provider_adapter::terminal_approval_support(&provider, help);
+    assert_eq!(offer(old), Some(false));
+    assert_eq!(offer(&supported), Some(true));
+    assert_eq!(offer("couldn't load --approval-mode"), None);
+    assert_eq!(
+        offer("  --approval-mode-legacy\n  --resume=<value>"),
+        Some(false)
+    );
 }
