@@ -11,6 +11,7 @@ import {
   MACOS_HMUX_JOB,
   MACOS_TARGET,
   readMacosArtifactReceipt,
+  stageMacosHmuxSidecars,
   stageMacosRelease,
   supplyMacosBackend,
   supplyMacosHmux,
@@ -171,7 +172,7 @@ function buildBackendFixture(
         write(path.join(releaseDir, "dure-control-plane"), "bin control-plane", 0o755);
         write(path.join(releaseDir, "dure-claude-process-relay"), "bin claude-relay", 0o755);
       }
-      if (args.includes("dure-git-checkout-helper")) {
+      if (args.includes("dure-session-runtime")) {
         write(path.join(releaseDir, "dure-git-checkout-helper"), "bin checkout-helper", 0o755);
       }
       if (args.includes(HELPER_PROGRAM)) {
@@ -252,13 +253,13 @@ describe("supplyMacosHmux", () => {
 });
 
 describe("supplyMacosBackend", () => {
-  test("builds unsigned release binaries from crates/dure-app including dictation helper", () => {
+  test("builds dure-control-plane and dure-session-runtime in one Cargo invocation plus dictation helper", () => {
     const { parent, root, commit } = repository({ dictationHelper: true });
     const output = path.join(parent, "macos-backend");
     const calls = [];
     buildBackendFixture(root, output, { calls });
 
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(2);
     for (const call of calls) {
       expect(call.command).toBe("cargo");
       expect(call.args).toContain("--release");
@@ -267,7 +268,18 @@ describe("supplyMacosBackend", () => {
       expect(call.identity).toBeNull();
       expect(call.deploymentTarget).toBe("11.0");
     }
-    const dictationCall = calls[2];
+    expect(calls[0].args).toEqual([
+      "build",
+      "--release",
+      "--locked",
+      "--manifest-path",
+      "crates/dure-app/Cargo.toml",
+      "--package",
+      "dure-control-plane",
+      "--package",
+      "dure-session-runtime",
+    ]);
+    const dictationCall = calls[1];
     expect(dictationCall.args).toEqual(
       expect.arrayContaining(["--package", "dure-dictation", "--bin", HELPER_PROGRAM, "--features", "helper-program"]),
     );
@@ -291,7 +303,10 @@ describe("supplyMacosBackend", () => {
     const calls = [];
     buildBackendFixture(root, output, { dictationHelper: false, includeLinuxSshPrograms: true, calls });
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual(
+      expect.arrayContaining(["--package", "dure-control-plane", "--package", "dure-session-runtime"]),
+    );
     const receipt = readMacosArtifactReceipt(root, output, "macos-backend");
     expect(receipt.dictationHelper).toBe(false);
     expect(receipt.includeLinuxSshPrograms).toBe(true);
@@ -406,6 +421,37 @@ describe("stageMacosRelease", () => {
       ...(hostTools ? { DURE_HOST_TOOLS_ARCHIVES: hostToolsArchives } : {}),
     };
 
+    const fetched = [];
+    const takeArtifact = async ({ name, directory }) => {
+      fetched.push(name);
+      const source = name.startsWith("macos-hmux-") ? hmuxSource : backendSource;
+      fs.cpSync(source, directory, { recursive: true });
+      // Strip execute bits to mimic artifact download losing file modes.
+      for (const entry of fs.readdirSync(directory, { recursive: true })) {
+        const full = path.join(directory, String(entry));
+        if (fs.statSync(full).isFile()) fs.chmodSync(full, 0o644);
+      }
+      return directory;
+    };
+
+    const runSidecars = (overrides = {}) =>
+      stageMacosHmuxSidecars({
+        root,
+        environment: {
+          PATH: process.env.PATH,
+          DURE_MACOS_HMUX_ARTIFACT: environment.DURE_MACOS_HMUX_ARTIFACT,
+          DURE_MACOS_ASSEMBLY_DIR: assemblyDir,
+          GH_TOKEN: environment.GH_TOKEN,
+        },
+        platform: "darwin",
+        arch: "arm64",
+        execute: (command, args, options) => executed.push({ command, args, env: options?.env }),
+        takeArtifact,
+        verifyRuntime: vi.fn(),
+        verifyFingerprint: () => FINGERPRINT,
+        ...overrides,
+      });
+
     const runStage = (overrides = {}) =>
       stageMacosRelease({
         root,
@@ -418,16 +464,7 @@ describe("stageMacosRelease", () => {
         verifyStatic: vi.fn(),
         verifyFingerprint: () => FINGERPRINT,
         sign: (files, identity) => signed.push({ files: files.map((file) => path.relative(root, file)), identity }),
-        takeArtifact: async ({ name, directory }) => {
-          const source = name.startsWith("macos-hmux-") ? hmuxSource : backendSource;
-          fs.cpSync(source, directory, { recursive: true });
-          // Strip execute bits to mimic artifact download losing file modes.
-          for (const entry of fs.readdirSync(directory, { recursive: true })) {
-            const full = path.join(directory, String(entry));
-            if (fs.statSync(full).isFile()) fs.chmodSync(full, 0o644);
-          }
-          return directory;
-        },
+        takeArtifact,
         takeLinuxSupply: async ({ directory }) => {
           fs.mkdirSync(directory, { recursive: true });
           return directory;
@@ -456,11 +493,13 @@ describe("stageMacosRelease", () => {
       linuxSupplyDir,
       hostToolsArchives,
       environment,
+      fetched,
       signed,
       executed,
       linuxStages,
       helperStages,
       packedTools,
+      runSidecars,
       runStage,
     };
   }
@@ -602,9 +641,115 @@ describe("stageMacosRelease", () => {
     expect(takeArtifact).not.toHaveBeenCalled();
   });
 
+  test("two-phase stageMacosHmuxSidecars -> stageMacosRelease reuses unpacked macos-hmux, re-verifies receipts, and keeps one fingerprint", async () => {
+    const harness = stageHarness({ includeLinuxSupply: true, hostTools: true, dictationHelper: true });
+    const verifyRuntimePhase1 = vi.fn();
+    const verifyRuntimePhase2 = vi.fn();
+
+    const phase1 = await harness.runSidecars({ verifyRuntime: verifyRuntimePhase1 });
+    expect(phase1).toEqual({ sourceCommit: harness.commit, fingerprint: FINGERPRINT });
+    expect(harness.fetched).toEqual(["macos-hmux-v0.3.96"]);
+    expect(verifyRuntimePhase1).toHaveBeenCalledWith(
+      harness.root,
+      path.join(harness.root, "src-tauri/binaries", `hmux-runtime-${MACOS_TARGET}`),
+    );
+    for (const name of ["hmux-runtime", "hmux"]) {
+      const staged = path.join(harness.root, "src-tauri/binaries", `${name}-${MACOS_TARGET}`);
+      expect(fs.readFileSync(staged, "utf8")).toBe(`sidecar ${name}`);
+      expect(fs.statSync(staged).mode & 0o777).toBe(0o755);
+    }
+    expect(
+      JSON.parse(fs.readFileSync(path.join(harness.assemblyDir, "sidecar-stage.json"), "utf8")),
+    ).toEqual({ schemaVersion: 1, sourceCommit: harness.commit, fingerprint: FINGERPRINT });
+
+    // Phase 2 fetches only macos-backend (reusing unpacked macos-hmux) and
+    // verifies the already-staged sidecars without rewriting them.
+    const phase2 = await harness.runStage({ verifyRuntime: verifyRuntimePhase2 });
+    expect(harness.fetched).toEqual(["macos-hmux-v0.3.96", "macos-backend-v0.3.96"]);
+    expect(verifyRuntimePhase2).not.toHaveBeenCalled();
+    expect(phase2).toEqual({
+      sourceCommit: harness.commit,
+      fingerprint: FINGERPRINT,
+      dictationHelper: true,
+      linuxSource: "supply",
+    });
+    expect(harness.signed).toHaveLength(2);
+    expect(harness.packedTools).toEqual([{ root: harness.root, archives: harness.hostToolsArchives }]);
+  });
+
+  test("two-phase stageMacosRelease fails closed on unpacked macos-hmux tampering, staged sidecar mutation, or fingerprint/commit drift", async () => {
+    // 1. Tampering with unpacked macos-hmux between phases fails receipt re-verification.
+    {
+      const harness = stageHarness();
+      await harness.runSidecars();
+      fs.appendFileSync(
+        path.join(harness.assemblyDir, "macos-hmux/hmux-remote", MACOS_TARGET, "bin/hmux"),
+        "tampered",
+      );
+      await expect(harness.runStage()).rejects.toThrow("macos-hmux artifact digest changed");
+    }
+
+    // 2. Modifying a staged sidecar in src-tauri/binaries between phases fails closed.
+    {
+      const harness = stageHarness();
+      await harness.runSidecars();
+      fs.writeFileSync(
+        path.join(harness.root, "src-tauri/binaries", `hmux-runtime-${MACOS_TARGET}`),
+        "mutated",
+      );
+      await expect(harness.runStage()).rejects.toThrow(
+        `staged sidecar hmux-runtime-${MACOS_TARGET} differs from verified macos-hmux receipt`,
+      );
+    }
+
+    // 3. Fingerprint drift between phase 1 and phase 2 fails closed.
+    {
+      const harness = stageHarness();
+      await harness.runSidecars();
+      await expect(
+        harness.runStage({ verifyFingerprint: () => `git-object-v1:${"b".repeat(40)}` }),
+      ).rejects.toThrow("backend runtime fingerprint drifted after sidecar staging");
+    }
+
+    // 4. Commit mismatch in sidecar-stage.json fails closed before fetching anything.
+    {
+      const harness = stageHarness();
+      await harness.runSidecars();
+      fs.writeFileSync(
+        path.join(harness.assemblyDir, "sidecar-stage.json"),
+        JSON.stringify({ schemaVersion: 1, sourceCommit: "0".repeat(40), fingerprint: FINGERPRINT }),
+      );
+      const takeArtifact = vi.fn();
+      await expect(harness.runStage({ takeArtifact })).rejects.toThrow("sidecar-stage.json was staged for");
+      expect(takeArtifact).not.toHaveBeenCalled();
+    }
+
+    // 5. sidecar-stage.json without unpacked macos-hmux fails closed.
+    {
+      const harness = stageHarness();
+      fs.mkdirSync(harness.assemblyDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harness.assemblyDir, "sidecar-stage.json"),
+        JSON.stringify({ schemaVersion: 1, sourceCommit: harness.commit, fingerprint: FINGERPRINT }),
+      );
+      const takeArtifact = vi.fn();
+      await expect(harness.runStage({ takeArtifact })).rejects.toThrow(
+        "sidecar-stage.json exists without unpacked macos-hmux",
+      );
+      expect(takeArtifact).not.toHaveBeenCalled();
+    }
+  });
+
   test("refuses invalid CLI invocations", () => {
     const script = path.resolve("scripts/macos-release-assembly.mjs");
-    for (const args of [[], ["supply-hmux"], ["supply-backend"], ["stage", "extra"], ["unknown"]]) {
+    for (const args of [
+      [],
+      ["supply-hmux"],
+      ["supply-backend"],
+      ["stage-hmux-sidecars", "extra"],
+      ["stage", "extra"],
+      ["unknown"],
+    ]) {
       const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
       expect(result.status, args.join(" ")).toBe(1);
       expect(result.stderr).toMatch(/^usage: macos-release-assembly\.mjs /);

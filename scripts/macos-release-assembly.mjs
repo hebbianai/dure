@@ -13,13 +13,22 @@
 //                                    dure-dictation-microphone (+ Linux
 //                                    checkout helpers when
 //                                    DURE_INCLUDE_LINUX_SSH_PROGRAMS=true)
-//   stage                            inside the protected `build` job: fetches
-//                                    this run's macos-hmux, macos-backend (and
-//                                    linux-supply when enabled), checks every
-//                                    receipt and SHA-256 digest, stages and
-//                                    signs every executable with
-//                                    APPLE_SIGNING_IDENTITY, and prepares the
-//                                    checkout for frontend + Tauri bundling.
+//   stage-hmux-sidecars              inside `build` before frontend/Rust
+//                                    compilation and before importing signing
+//                                    secrets: fetches macos-hmux, verifies its
+//                                    receipt, stages the sidecars, and records
+//                                    the backend runtime fingerprint in
+//                                    sidecar-stage.json so `dist/` and `dure`
+//                                    compile once with the real fingerprint.
+//   stage                            inside the protected signing step of
+//                                    `build`: reuses verified macos-hmux (or
+//                                    fetches it if absent), concurrently
+//                                    fetches macos-backend (and linux-supply
+//                                    when enabled), verifies every receipt and
+//                                    SHA-256 digest, stages and signs every
+//                                    executable with APPLE_SIGNING_IDENTITY,
+//                                    and asserts the runtime fingerprint did
+//                                    not drift before `tauri bundle`.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -61,6 +70,7 @@ const BACKEND_BINARIES = Object.freeze([
 ]);
 const CHECKOUT_HELPER_DIR = "remote-git-checkout-helper";
 const RECEIPT = "receipt.json";
+const SIDECAR_STAGE_RECORD = "sidecar-stage.json";
 const DEFAULT_MACOS_DEPLOYMENT_TARGET = "11.0";
 
 const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -261,6 +271,10 @@ export function supplyMacosBackend({
     : path.join(root, "crates/dure-app/target");
   const releaseDir = path.join(targetRoot, "release");
 
+  // Build dure-control-plane, dure-claude-process-relay, and macOS
+  // dure-git-checkout-helper in one Cargo invocation so shared crates
+  // (sqlx, tokio, dure-app-sqlite, dure-session-runtime, hmux-client) compile
+  // once with unified features (#5257, #5256).
   execute(
     "cargo",
     [
@@ -271,21 +285,8 @@ export function supplyMacosBackend({
       "crates/dure-app/Cargo.toml",
       "--package",
       "dure-control-plane",
-    ],
-    { cwd: root, env: buildEnv },
-  );
-  execute(
-    "cargo",
-    [
-      "build",
-      "--release",
-      "--locked",
-      "--manifest-path",
-      "crates/dure-app/Cargo.toml",
       "--package",
       "dure-session-runtime",
-      "--bin",
-      "dure-git-checkout-helper",
     ],
     { cwd: root, env: buildEnv },
   );
@@ -513,12 +514,96 @@ function stagePrebuiltDictationHelper({ root, binary, identity, execute }) {
   }
 }
 
+function placeMacosHmuxSidecars({ root, hmuxDir, environment, execute, verifyRuntime }) {
+  const guardScript = path.join(root, "scripts/guard-hmux-app-stage.mjs");
+  if (fs.existsSync(guardScript)) {
+    execute(process.execPath, [guardScript], { cwd: root, env: environment });
+  }
+  const binariesDir = path.join(root, "src-tauri/binaries");
+  fs.mkdirSync(binariesDir, { recursive: true });
+  for (const name of SIDECARS) {
+    const source = path.join(hmuxDir, "sidecars", MACOS_TARGET, name);
+    const destination = path.join(binariesDir, `${name}-${MACOS_TARGET}`);
+    const temporary = path.join(binariesDir, `.${name}-${MACOS_TARGET}.${process.pid}`);
+    fs.copyFileSync(source, temporary);
+    fs.chmodSync(temporary, 0o755);
+    fs.renameSync(temporary, destination);
+  }
+  verifyRuntime(root, path.join(binariesDir, `hmux-runtime-${MACOS_TARGET}`));
+}
+
 /**
- * Fetches this run's prebuilt `macos-hmux`, `macos-backend` (and optional
+ * Phase 1 inside `build` (before frontend/Rust compilation and before signing
+ * credentials enter the job): fetches this run's `macos-hmux` artifact,
+ * verifies its receipt and SHA-256 digests, stages `src-tauri/binaries/`,
+ * verifies `hmux-runtime` execution, and records `sidecar-stage.json` so
+ * `dist/` and `dure` compile once with the real backend runtime fingerprint.
+ */
+export async function stageMacosHmuxSidecars({
+  root = process.cwd(),
+  environment = process.env,
+  platform = process.platform,
+  arch = process.arch,
+  execute = run,
+  takeArtifact = takeMacosArtifact,
+  verifyFingerprint = computeBackendRuntimeFingerprint,
+  verifyRuntime = verifyProductRuntime,
+} = {}) {
+  requireAppleSiliconMac(platform, arch, "macOS Hmux sidecar staging");
+  const hmuxArtifact = environment.DURE_MACOS_HMUX_ARTIFACT;
+  const assemblyDir = environment.DURE_MACOS_ASSEMBLY_DIR;
+  if (!hmuxArtifact || !assemblyDir || !path.isAbsolute(assemblyDir)) {
+    throw new Error("DURE_MACOS_HMUX_ARTIFACT and an absolute DURE_MACOS_ASSEMBLY_DIR are required");
+  }
+  const sourceCommit = cleanCommit(root);
+  fs.mkdirSync(assemblyDir, { recursive: true });
+  const hmuxDir = path.join(assemblyDir, "macos-hmux");
+
+  await takeArtifact({
+    name: hmuxArtifact,
+    archiveFile: "macos-hmux.tar.gz",
+    jobName: MACOS_HMUX_JOB,
+    directory: hmuxDir,
+    environment,
+  });
+
+  readMacosArtifactReceipt(root, hmuxDir, "macos-hmux");
+  placeMacosHmuxSidecars({ root, hmuxDir, environment, execute, verifyRuntime });
+  const fingerprint = verifyFingerprint(root);
+  fs.writeFileSync(
+    path.join(assemblyDir, SIDECAR_STAGE_RECORD),
+    `${JSON.stringify({ schemaVersion: 1, sourceCommit, fingerprint }, null, 2)}\n`,
+  );
+  return { sourceCommit, fingerprint };
+}
+
+function readSidecarStageRecord(assemblyDir, sourceCommit) {
+  const recordPath = path.join(assemblyDir, SIDECAR_STAGE_RECORD);
+  if (!fs.existsSync(recordPath)) return null;
+  const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+  if (
+    record?.schemaVersion !== 1 ||
+    !/^[0-9a-f]{40}$/.test(record.sourceCommit ?? "") ||
+    typeof record.fingerprint !== "string" ||
+    !record.fingerprint.startsWith("git-object-v1:")
+  ) {
+    throw new Error(`${SIDECAR_STAGE_RECORD} is invalid`);
+  }
+  if (record.sourceCommit !== sourceCommit) {
+    throw new Error(
+      `${SIDECAR_STAGE_RECORD} was staged for ${record.sourceCommit}, not ${sourceCommit}`,
+    );
+  }
+  return record;
+}
+
+/**
+ * Fetches this run's prebuilt `macos-hmux` (reusing the unpacked directory
+ * from `stage-hmux-sidecars` when present), `macos-backend` (and optional
  * `linux-supply`) artifacts concurrently, checks every receipt and SHA-256
  * digest, stages and signs all macOS executables inside the protected `build`
- * job, and packs published host tools when the source carries
- * `src-tauri/tauri.host-tools.conf.json`.
+ * job, packs published host tools when `src-tauri/tauri.host-tools.conf.json`
+ * is present, and verifies the backend runtime fingerprint did not drift.
  */
 export async function stageMacosRelease({
   root = process.cwd(),
@@ -565,17 +650,15 @@ export async function stageMacosRelease({
   fs.mkdirSync(assemblyDir, { recursive: true });
   const hmuxDir = path.join(assemblyDir, "macos-hmux");
   const backendDir = path.join(assemblyDir, "macos-backend");
+  const sidecarStage = readSidecarStageRecord(assemblyDir, sourceCommit);
+  const reuseHmux = fs.existsSync(path.join(hmuxDir, RECEIPT));
+  if (sidecarStage && !reuseHmux) {
+    throw new Error(`${SIDECAR_STAGE_RECORD} exists without unpacked macos-hmux`);
+  }
 
-  // Fetch every upstream build artifact concurrently so a failure in any
-  // upstream job surfaces immediately rather than waiting behind another.
+  // Fetch every remaining upstream build artifact concurrently so a failure in
+  // any upstream job surfaces immediately rather than waiting behind another.
   const fetches = [
-    takeArtifact({
-      name: hmuxArtifact,
-      archiveFile: "macos-hmux.tar.gz",
-      jobName: MACOS_HMUX_JOB,
-      directory: hmuxDir,
-      environment,
-    }),
     takeArtifact({
       name: backendArtifact,
       archiveFile: "macos-backend.tar.gz",
@@ -584,6 +667,17 @@ export async function stageMacosRelease({
       environment,
     }),
   ];
+  if (!reuseHmux) {
+    fetches.push(
+      takeArtifact({
+        name: hmuxArtifact,
+        archiveFile: "macos-hmux.tar.gz",
+        jobName: MACOS_HMUX_JOB,
+        directory: hmuxDir,
+        environment,
+      }),
+    );
+  }
   if (linuxSupplyArtifact) {
     fetches.push(
       takeLinuxSupply({
@@ -617,23 +711,22 @@ export async function stageMacosRelease({
     );
   }
 
-  // 1. Stage macOS Hmux sidecars (unsigned here; install-dure-cli signs its
-  //    owned copy inside dure-cli and tauri.macos-package.conf.json links to it).
-  const guardScript = path.join(root, "scripts/guard-hmux-app-stage.mjs");
-  if (fs.existsSync(guardScript)) {
-    execute(process.execPath, [guardScript], { cwd: root, env: environment });
+  // 1. Verify or stage macOS Hmux sidecars (unsigned here; install-dure-cli
+  //    signs its owned copy inside dure-cli and tauri.macos-package.conf.json
+  //    links to it). When phase 1 already staged them before `dure` compiled,
+  //    confirm the exact staged bytes still match the verified receipt.
+  if (sidecarStage) {
+    const binariesDir = path.join(root, "src-tauri/binaries");
+    for (const name of SIDECARS) {
+      const staged = path.join(binariesDir, `${name}-${MACOS_TARGET}`);
+      const expectedDigest = hmuxReceipt.files[`sidecars/${MACOS_TARGET}/${name}`];
+      if (!fs.existsSync(staged) || digest(staged) !== expectedDigest) {
+        throw new Error(`staged sidecar ${name}-${MACOS_TARGET} differs from verified macos-hmux receipt`);
+      }
+    }
+  } else {
+    placeMacosHmuxSidecars({ root, hmuxDir, environment, execute, verifyRuntime });
   }
-  const binariesDir = path.join(root, "src-tauri/binaries");
-  fs.mkdirSync(binariesDir, { recursive: true });
-  for (const name of SIDECARS) {
-    const source = path.join(hmuxDir, "sidecars", MACOS_TARGET, name);
-    const destination = path.join(binariesDir, `${name}-${MACOS_TARGET}`);
-    const temporary = path.join(binariesDir, `.${name}-${MACOS_TARGET}.${process.pid}`);
-    fs.copyFileSync(source, temporary);
-    fs.chmodSync(temporary, 0o755);
-    fs.renameSync(temporary, destination);
-  }
-  verifyRuntime(root, path.join(binariesDir, `hmux-runtime-${MACOS_TARGET}`));
 
   // 2. Stage and sign macOS SSH host Hmux runtime tree.
   const macosRemoteTree = path.join(root, "src-tauri/resources/hmux-remote", MACOS_TARGET);
@@ -697,9 +790,15 @@ export async function stageMacosRelease({
     await packTools({ root, archives: environment.DURE_HOST_TOOLS_ARCHIVES });
   }
 
-  // 8. Prove the staged hmux-runtime produces a valid backend runtime fingerprint
-  //    before frontend bundling and Tauri packaging embed it.
+  // 8. Prove the staged hmux-runtime produces a valid backend runtime
+  //    fingerprint, and confirm it still matches what `dist/` and `dure`
+  //    compiled against when phase 1 staged the sidecars earlier.
   const fingerprint = verifyFingerprint(root);
+  if (sidecarStage && fingerprint !== sidecarStage.fingerprint) {
+    throw new Error(
+      `backend runtime fingerprint drifted after sidecar staging: compiled with ${sidecarStage.fingerprint}, now ${fingerprint}`,
+    );
+  }
   return {
     sourceCommit,
     fingerprint,
@@ -715,6 +814,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(supplyMacosHmux({ output: path.resolve(directory) }));
     } else if (command === "supply-backend" && directory && extra.length === 0) {
       console.log(supplyMacosBackend({ output: path.resolve(directory) }));
+    } else if (command === "stage-hmux-sidecars" && !directory && extra.length === 0) {
+      const result = await stageMacosHmuxSidecars();
+      console.log(
+        `Staged macOS Hmux sidecars for ${result.sourceCommit} (fingerprint=${result.fingerprint})`,
+      );
     } else if (command === "stage" && !directory && extra.length === 0) {
       const result = await stageMacosRelease();
       console.log(
@@ -722,7 +826,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       );
     } else {
       throw new Error(
-        "usage: macos-release-assembly.mjs supply-hmux <new-output-directory> | supply-backend <new-output-directory> | stage",
+        "usage: macos-release-assembly.mjs supply-hmux <new-output-directory> | supply-backend <new-output-directory> | stage-hmux-sidecars | stage",
       );
     }
   } catch (error) {

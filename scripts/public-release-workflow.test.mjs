@@ -325,12 +325,13 @@ test("the build imports the certificate from the protected helper, and removes i
     run: "sh ../scripts/manage-hosted-signing-keychain.sh prepare",
   });
   const index = (name) => steps.findIndex((step) => step.name === name);
-  // Dependency install scripts and third-party Rust pre-compilation run before
-  // the identity exists. Between the import and the build runs only the
-  // protected provisioning check, which signs a throwaway probe with the
-  // identity (#1441).
-  expect(index("Precompile frontend and desktop app")).toBeGreaterThan(index("Install pinned dependencies"));
-  expect(steps.indexOf(certificate)).toBeGreaterThan(index("Precompile frontend and desktop app"));
+  // Dependency install scripts, sidecar staging, and third-party Rust
+  // compilation run before the identity exists. Between the import and the
+  // signing/bundling step runs only the protected provisioning check, which
+  // signs a throwaway probe with the identity (#1441).
+  expect(index("Stage macOS Hmux sidecars")).toBeGreaterThan(index("Install pinned dependencies"));
+  expect(index("Compile frontend and desktop app")).toBeGreaterThan(index("Stage macOS Hmux sidecars"));
+  expect(steps.indexOf(certificate)).toBeGreaterThan(index("Compile frontend and desktop app"));
   expect(steps.indexOf(certificate)).toBe(index("Check the provisioning profile") - 1);
   expect(index("Check the provisioning profile")).toBe(index("Build signed and notarized beta") - 1);
   const removal = steps[index("Remove the job keychain")];
@@ -371,7 +372,7 @@ test("the build imports the certificate from the protected helper, and removes i
     });
     expect(jobSteps.indexOf(corepack), name).toBeLessThan(
       jobSteps.findIndex((step) =>
-        step.name === "Precompile frontend and desktop app" || step.run === "corepack pnpm verify:release",
+        step.name === "Compile frontend and desktop app" || step.run === "corepack pnpm verify:release",
       ),
     );
   }
@@ -475,13 +476,22 @@ test("keeps the selection and signed assets for the promotion and recovery windo
 });
 
 test("only the protected build step receives signing credentials and offers the Beta interface", () => {
+  const compile = workflow.jobs.build.steps.find(
+    (step) => step.name === "Compile frontend and desktop app",
+  );
+  expect(compile.run).toContain(
+    'node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle',
+  );
+  expect(compile.run).toContain(
+    'set --\npackage=src-tauri/tauri.macos-package.conf.json\nif [ -f "$package" ]; then set -- --config "$package"; fi\n',
+  );
   const build = workflow.jobs.build.steps.find(
     (step) => step.name === "Build signed and notarized beta",
   );
   expect(build.env).not.toHaveProperty("VITE_DURE_INTERFACE_MODE_POLICY");
   expect(build.run).toContain("node ../scripts/check-macos-signing.mjs");
   expect(build.run).toContain(
-    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json \"$@\" --bundles app",
+    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri bundle --config src-tauri/tauri.beta.conf.json \"$@\" --bundles app",
   );
   expect(build.run).toContain(
     'set --\npackage=src-tauri/tauri.macos-package.conf.json\nif [ -f "$package" ]; then set -- --config "$package"; fi\n'.replace(/^(?=.)/gm, "  "),
@@ -519,10 +529,35 @@ test("only the protected build step receives signing credentials and offers the 
 });
 
 test("the signed build runs under the protected guard that keeps it out of background QoS", () => {
+  const compile = workflow.jobs.build.steps.find(
+    (step) => step.name === "Compile frontend and desktop app",
+  );
+  const compileLines = compile.run.split("\n").filter((line) => /tauri build/.test(line));
+  expect(compileLines).toHaveLength(1);
+  expect(compileLines[0].trim()).toMatch(/^node \.\.\/scripts\/run-with-foreground-priority\.mjs /);
+  const compileArgv = execFileSync(
+    "bash",
+    [
+      "--noprofile",
+      "--norc",
+      "-c",
+      `set -- --config package.json; set -- ${compileLines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`,
+    ],
+    { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" },
+  ).trim().split("\n");
+  expect(parseForegroundPriorityCommand(compileArgv)).toEqual({
+    label: "release app build",
+    command: "node",
+    args: [
+      "scripts/run-with-build-storage.mjs", "full", "--",
+      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--no-bundle",
+    ],
+  });
+
   const build = workflow.jobs.build.steps.find(
     (step) => step.name === "Build signed and notarized beta",
   );
-  const lines = build.run.split("\n").filter((line) => /tauri build/.test(line));
+  const lines = build.run.split("\n").filter((line) => /tauri (?:build|bundle)/.test(line));
   expect(lines).toHaveLength(1);
   // The guard comes from protected main, like every orchestration helper.
   expect(lines[0].trim()).toMatch(/^node \.\.\/scripts\/run-with-foreground-priority\.mjs /);
@@ -536,7 +571,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
     command: "node",
     args: [
       "scripts/run-with-build-storage.mjs", "full", "--",
-      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--bundles", "app",
+      "corepack", "pnpm", "tauri", "bundle", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--bundles", "app",
     ],
   });
 });
@@ -684,7 +719,7 @@ test("the DMG is packaged from the signed app with layout retries, a plain fallb
   expect(steps[dmg].if).toBeUndefined();
   // The packager never rebuilds, re-signs or re-notarizes the app, so it gets
   // neither the bundler nor the updater key nor notarization credentials.
-  expect(JSON.stringify(steps[dmg])).not.toMatch(/tauri build|TAURI_SIGNING|APPLE_ID|APPLE_PASSWORD|APPLE_API/);
+  expect(JSON.stringify(steps[dmg])).not.toMatch(/tauri (?:build|bundle)|TAURI_SIGNING|APPLE_ID|APPLE_PASSWORD|APPLE_API/);
   expect(logs.uses).toMatch(/^actions\/upload-artifact@/);
   expect(logs.if).toBe("always()");
   expect(logs.with).toMatchObject({
@@ -762,16 +797,32 @@ test("parallel macOS workspace jobs run alongside build without signing secrets 
   expect(hmuxUpload?.with).toMatchObject({ path: "${{ runner.temp }}/macos-hmux.tar.gz", overwrite: true });
   expect(backendUpload?.with).toMatchObject({ path: "${{ runner.temp }}/macos-backend.tar.gz", overwrite: true });
 
-  // `build` pre-compiles src-tauri before importing the signing certificate,
-  // then stages and signs the prebuilt binaries inside the protected step.
-  const precompile = build.steps.find((step) => step.name === "Precompile frontend and desktop app");
-  expect(precompile).toBeDefined();
-  expect(JSON.stringify(precompile)).not.toContain("secrets.");
-  expect(precompile.run).toContain("node scripts/stage-mobile-runtime.mjs");
-  expect(precompile.run).toContain("corepack pnpm typecheck");
-  expect(precompile.run).toContain("corepack pnpm build:frontend");
-  expect(precompile.run).toContain("--no-bundle");
-  expect(precompile.run).toContain('"beforeBuildCommand":""');
+  // `build` stages unsigned Hmux sidecars first, compiles dist/ and `dure`
+  // ONCE before importing signing secrets (with the real backend runtime
+  // fingerprint), and then stages/signs backend artifacts and runs `tauri
+  // bundle` with zero Cargo invocation inside the protected step.
+  const stageSidecars = build.steps.find((step) => step.name === "Stage macOS Hmux sidecars");
+  expect(stageSidecars).toBeDefined();
+  expect(JSON.stringify(stageSidecars)).not.toContain("secrets.");
+  expect(stageSidecars.env).toEqual({
+    DURE_MACOS_HMUX_ARTIFACT: "macos-hmux-${{ needs.version.outputs.tag }}",
+    DURE_MACOS_ASSEMBLY_DIR: "${{ runner.temp }}/macos-assembly",
+    GH_TOKEN: "${{ github.token }}",
+  });
+  expect(stageSidecars.run).toContain("node ../scripts/macos-release-assembly.mjs stage-hmux-sidecars");
+
+  const compile = build.steps.find((step) => step.name === "Compile frontend and desktop app");
+  expect(compile).toBeDefined();
+  expect(compile.env).toEqual({
+    DURE_TELEMETRY_KEY: "${{ vars.DURE_TELEMETRY_KEY }}",
+  });
+  expect(JSON.stringify(compile)).not.toMatch(/secrets\.|GH_TOKEN|github\.token/);
+  expect(compile.run).toContain("node scripts/stage-mobile-runtime.mjs");
+  expect(compile.run).toContain("corepack pnpm typecheck");
+  expect(compile.run).toContain("corepack pnpm build:frontend");
+  expect(compile.run).toContain("--no-bundle");
+  expect(compile.run).toContain('"beforeBuildCommand":""');
+  expect(compile.run).not.toContain('"bundle":{"active":false');
 
   const signedBuild = build.steps.find((step) => step.name === "Build signed and notarized beta");
   expect(signedBuild.env).toMatchObject({
@@ -782,13 +833,13 @@ test("parallel macOS workspace jobs run alongside build without signing secrets 
   });
   const stageIndex = signedBuild.run.indexOf("node ../scripts/macos-release-assembly.mjs stage");
   const unsetTokenIndex = signedBuild.run.indexOf("unset GH_TOKEN");
-  const rebuildFrontendIndex = signedBuild.run.indexOf("corepack pnpm build:frontend");
-  const tauriBuildIndex = signedBuild.run.indexOf("corepack pnpm tauri build");
+  const tauriBundleIndex = signedBuild.run.indexOf("corepack pnpm tauri bundle");
   expect(stageIndex).toBeGreaterThan(-1);
   expect(unsetTokenIndex).toBeGreaterThan(stageIndex);
-  expect(rebuildFrontendIndex).toBeGreaterThan(unsetTokenIndex);
-  expect(tauriBuildIndex).toBeGreaterThan(rebuildFrontendIndex);
-  expect(signedBuild.run).toContain('"beforeBuildCommand":""');
+  expect(tauriBundleIndex).toBeGreaterThan(unsetTokenIndex);
+  expect(signedBuild.run).not.toContain("pnpm build:frontend");
+  expect(signedBuild.run).not.toContain("tauri build");
+  expect(signedBuild.run).not.toContain("beforeBuildCommand");
 });
 
 test("a release with Linux packages ships one build of the Linux SSH host programs in both apps", () => {
@@ -880,7 +931,7 @@ test("compiled dependencies pass from one release run of main to the next, never
       "release-dependencies-macos-app",
       "src-tauri",
       "hmux crates/dure-app",
-      "Precompile frontend and desktop app",
+      "Compile frontend and desktop app",
       "release-assets-${{ needs.version.outputs.tag }}",
     ],
   ]) {
@@ -1007,7 +1058,7 @@ test("only the protected Linux signing step receives the updater key, and nothin
     'node ../scripts/linux-release-packages.mjs sign "$RUNNER_TEMP/linux-packages" "$RUNNER_TEMP/release-linux-assets"',
   );
   // It signs prebuilt packages only: no compiler, bundler or Apple credential.
-  expect(JSON.stringify(job)).not.toMatch(/tauri build|cargo |APPLE_|GH_TOKEN|github\.token/);
+  expect(JSON.stringify(job)).not.toMatch(/tauri (?:build|bundle)|cargo |APPLE_|GH_TOKEN|github\.token/);
   const install = job.steps.find((step) => step.name === "Install the pinned Tauri CLI");
   expect(install.run).toBe("corepack pnpm install --frozen-lockfile --ignore-scripts");
   const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
@@ -1145,7 +1196,8 @@ test("only the main executable gets the keychain entitlement, and only once the 
     PROFILE: "${{ steps.provisioning.outputs.profile }}",
   });
   const notarization = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"];
-  const tauri = build.run.indexOf("tauri build");
+  const tauri = build.run.indexOf("tauri bundle");
+  expect(tauri).toBeGreaterThan(-1);
   const subshell = build.run.lastIndexOf("(\n", tauri);
   const withheld = build.run.slice(subshell, tauri);
   expect(withheld).toContain('if [ "$ENTITLED" = true ]; then');

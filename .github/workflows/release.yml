@@ -656,12 +656,21 @@ jobs:
         run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
-      # Compile src-tauri in parallel with macos-hmux and macos-backend, before
-      # the signing certificate is imported into the job keychain (#5257). Every
-      # third-party crate and build script compiles here; the bundling step
-      # below reuses them and only links the final `dure` crate once the staged
-      # hmux-runtime and frontend runtime fingerprint are in place.
-      - name: Precompile frontend and desktop app
+      # Take this run's unsigned macOS Hmux sidecars first so Vite and
+      # src-tauri/build.rs embed the real final backend runtime fingerprint
+      # once, with no second compile of `dure` during bundling (#5257).
+      - name: Stage macOS Hmux sidecars
+        env:
+          DURE_MACOS_HMUX_ARTIFACT: macos-hmux-${{ needs.version.outputs.tag }}
+          DURE_MACOS_ASSEMBLY_DIR: ${{ runner.temp }}/macos-assembly
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(uname -m)" = arm64
+          node ../scripts/macos-release-assembly.mjs stage-hmux-sidecars
+      # Compile the frontend and `dure` once in parallel with `macos-backend`,
+      # before the signing certificate is imported into the job keychain (#5257).
+      # Bundling below uses `tauri bundle` and never invokes Cargo again.
+      - name: Compile frontend and desktop app
         env:
           DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
         run: |
@@ -670,7 +679,11 @@ jobs:
           node scripts/stage-mobile-runtime.mjs
           corepack pnpm typecheck
           corepack pnpm build:frontend
-          node ../scripts/run-with-foreground-priority.mjs --label "release app precompile" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --config '{"build":{"beforeBuildCommand":""},"bundle":{"active":false,"externalBin":[]}}' --no-bundle
+          set --
+          package=src-tauri/tauri.macos-package.conf.json
+          if [ -f "$package" ]; then set -- --config "$package"; fi
+          set -- "$@" --config '{"build":{"beforeBuildCommand":""}}'
+          node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle
       # A disposable hosted runner has no signing identity: import it into a
       # keychain owned by this job, from the protected workflow checkout. Only
       # this step sees the certificate.
@@ -736,16 +749,14 @@ jobs:
           fi
           node ../scripts/macos-release-assembly.mjs stage
           unset GH_TOKEN
-          # Rebuild the frontend now that the real hmux-runtime sidecar is
-          # staged so Vite and src-tauri/build.rs embed the exact same backend
-          # runtime fingerprint.
-          corepack pnpm build:frontend
           # Only the app and the updater archive: the DMG comes from the next
           # step, so a Finder failure never discards this signed, notarized app.
-          # The protected guard lifts an external background-QoS demotion from
-          # the build's process tree every 30 s and records a nice/QoS timeline
-          # in the step summary (#836). An entitled app is signed once more
-          # below, so Tauri only signs it and keeps no notarization credentials.
+          # Bundling reuses the already-compiled `src-tauri/target/release/dure`
+          # with zero Cargo invocation (#5257). The protected guard lifts an
+          # external background-QoS demotion from the build's process tree every
+          # 30 s and records a nice/QoS timeline in the step summary (#836). An
+          # entitled app is signed once more below, so Tauri only signs it and
+          # keeps no notarization credentials.
           (
             if [ "$ENTITLED" = true ]; then
               unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
@@ -758,8 +769,7 @@ jobs:
             if [ -f "$tools" ]; then
               set -- "$@" --config "$tools"
             fi
-            set -- "$@" --config '{"build":{"beforeBuildCommand":""}}'
-            node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --bundles app
+            node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri bundle --config src-tauri/tauri.beta.conf.json "$@" --bundles app
           )
           # Tauri signs every target with one entitlements file, and the Hmux
           # sidecars it would reach are copied out of the bundle, where no
