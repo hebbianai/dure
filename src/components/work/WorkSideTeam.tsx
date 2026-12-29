@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { WholeWords } from "@/components/ui/whole-words";
@@ -56,7 +57,7 @@ const NUMBER_CHIP_CLASS =
  * an agent that manages others, grouped into Waits for you, In progress, and
  * a folded Finished section at the end. */
 export function WorkSideTeam({ agent }: { agent: Agent }) {
-	const { waiting, inProgress, finished } = useWorkSideTeam(agent.id);
+	const { waiting, inProgress, finished } = useWorkSideTeam(agent);
 	const select = useWorkConversationStore((state) => state.select);
 	const [finishedOpen, setFinishedOpen] = useState(false);
 	const nowMs = Date.now();
@@ -157,6 +158,7 @@ function TeamRow({
 	onSelect(key: string): void;
 }) {
 	const when = formatJobTime(row, nowMs);
+	const { selectKey } = row;
 	const agentsLabel =
 		row.agentTitles.length > 0 ? listOf(row.agentTitles) : undefined;
 	const showIssueNumber =
@@ -170,29 +172,34 @@ function TeamRow({
 	const subtitle = row.subtitle ?? (row.unconfirmed ? t("work.conversations.deliveryUnconfirmed") : undefined);
 
 	return (
-		<li className="relative rounded-md transition-colors hover:bg-glass-tint-hover">
-			<button
+		<li className={cn("relative rounded-md", selectKey && "transition-colors hover:bg-glass-tint-hover")}>
+			{selectKey && <button
 				type="button"
 				aria-label={row.title}
-				onClick={() => onSelect(row.selectKey)}
+				onClick={() => onSelect(selectKey)}
 				className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-			/>
+			/>}
 			<div className="pointer-events-none relative flex min-w-0 items-start gap-2.5 px-2 py-2">
-				<AgentActivityGlyph
+				{row.provider ? <AgentActivityGlyph
 					size={14}
 					provider={row.provider}
 					activity={row.glyphState}
 					className="mt-0.5 h-4 items-center"
-				/>
+				/> : <span className="w-3.5 shrink-0" />}
 				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<div className="flex min-w-0 items-baseline gap-2">
 						<span
 							className={cn(
-								"min-w-0 flex-1 truncate text-xs text-foreground",
+								"min-w-0 flex-1 text-xs text-foreground",
+								row.progress ? "[overflow-wrap:anywhere]" : "truncate",
 								row.waits ? "font-medium" : "font-normal",
 							)}
 						>
-							{row.title}
+							{!selectKey && row.issueUrl ? (
+								<ExternalTextLink href={row.issueUrl} textOnly className="pointer-events-auto">
+									{row.title}
+								</ExternalTextLink>
+							) : row.title}
 						</span>
 						{when && (
 							<span className="shrink-0 text-meta text-muted-foreground tabular-nums">
@@ -200,6 +207,9 @@ function TeamRow({
 							</span>
 						)}
 					</div>
+					{row.progress && (
+						<p className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{row.progress}</p>
+					)}
 					{subtitle && (
 						<p
 							className={cn(

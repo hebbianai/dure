@@ -17,8 +17,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -34,7 +36,10 @@ import { teamAcrossComputers } from "./work-side.fixture-servers";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "work";
-setLang("en");
+const lang = scene.endsWith("-ko") ? "ko" : "en";
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
@@ -396,6 +401,8 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene.startsWith("team");
+const progressScene = scene.startsWith("team-progress");
+const solo = scene === "team-solo";
 const acrossComputers = teamAcrossComputers(scene, {
 	project,
 	lead: leadAgent,
@@ -527,7 +534,7 @@ useStore.setState({
 			},
 		},
 	},
-	agents: [
+	agents: solo ? [leadAgent] : progressScene ? [leadAgent, benchRunner] : [
 		leadAgent,
 		tokenMigration,
 		loginFix,
@@ -636,6 +643,7 @@ useAgentAttention.setState({
 const shownAgent = isTeam ? (acrossComputers?.agents[0] ?? leadAgent) : loginFix;
 const conversationId = isTeam ? "dm-dure-lead" : "dm-login-fix";
 const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
+const teamQuestion = progressScene || solo ? "Who is working on #5212?" : "Who checks the help page?";
 
 const SEEDED: FakeOrganization = {
 	workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
@@ -662,7 +670,9 @@ const SEEDED: FakeOrganization = {
 							seq: 1,
 							author: principalId,
 							createdAtMs: NOW - 5 * 60_000,
-							body: "The login work is split in three. login-fix does the error itself, token-migration the old tokens, docs-site the help page.",
+							body: progressScene || solo
+								? "I finished the analysis for #5212. The refresh step uses the old token."
+								: "The login work is split in three. login-fix does the error itself, token-migration the old tokens, docs-site the help page.",
 							mentions: [],
 							clientId: "cid-1",
 							replies: 0,
@@ -675,7 +685,7 @@ const SEEDED: FakeOrganization = {
 							seq: 2,
 							author: "prn-me",
 							createdAtMs: NOW - 2 * 60_000,
-							body: "Who checks the help page?",
+							body: teamQuestion,
 							mentions: [],
 							clientId: "cid-2",
 							replies: 0,
@@ -756,7 +766,7 @@ const ROW: WorkRow = {
 			seq: 2,
 			atMs: NOW - 60_000,
 			author: "prn-me",
-			text: isTeam ? "Who checks the help page?" : "Start fresh. Keep the notice short and clear.",
+			text: isTeam ? teamQuestion : "Start fresh. Keep the notice short and clear.",
 			files: 0,
 		},
 		unread: 0,
@@ -765,6 +775,18 @@ const ROW: WorkRow = {
 		notSent: false,
 	},
 };
+
+if (progressScene || solo) {
+	const states: WorkClaimProgressV1["state"][] = solo ? ["no_worker"] :
+		["no_worker", "waiting_for_room", "running", "in_review", "merged", "released", "unknown"];
+	useAgentUnfinished.getState().applyProgress("local", states.map((state, index) => ({
+		repository: "/Users/dev/dure/.git", issue: state === "running" ? "418" : String(5212 + index),
+		lead: shownAgent.id, claimedAtMs: NOW + index, state,
+		owner: state === "running" ? benchRunner.id : null,
+		evidence: state === "released" ? [{ kind: "release", tag: "v0.3.99" }] : [],
+	})));
+	useWorkSideStore.getState().setWidth(ROW.key, scene.endsWith("-narrow") ? 320 : 460);
+}
 
 if (scene === "file-preview") {
 	useWorkSideStore.getState().openFilePreview(ROW.key, {
@@ -863,3 +885,14 @@ function WorkSideFixture() {
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<WorkSideFixture />);
+
+// Show the release as well as the open jobs. The normal Team scene stays folded.
+if (root && progressScene) {
+	const observer = new MutationObserver(() => {
+		const toggle = root.querySelector<HTMLButtonElement>('[data-slot="work-side-team"] button[aria-expanded="false"]');
+		if (!toggle) return;
+		observer.disconnect();
+		toggle.click();
+	});
+	observer.observe(root, { childList: true, subtree: true });
+}

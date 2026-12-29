@@ -3,13 +3,32 @@
 // disappears), grouped into Waits for you, In progress, and Finished.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { PullRequestReview } from "@/lib/ipc/dureRunLaunch";
-import type { WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
+import { t } from "@/lib/i18n";
+import type { WorkClaimProgressV1, WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import {
+	claimIssueUrl,
 	parseClaimIssueNumber,
 	type TeamBranchPullRequest,
 } from "@/lib/work/workTeamGithub";
-import type { Provider } from "@/types";
+import type { Project, Provider } from "@/types";
+
+type TeamClaim = WorkClaimRecordV1 & { readonly profile?: string };
+
+function progressLabel(item: WorkClaimProgressV1): string {
+	switch (item.state) {
+		case "no_worker": return t("work.side.team.noWorker");
+		case "waiting_for_room": return t("work.side.team.waitingToStart");
+		case "running": return t("work.side.team.running");
+		case "in_review": return t("work.side.team.inReview");
+		case "merged": return t("work.side.team.merged");
+		case "released": {
+			const release = item.evidence.find((entry) => entry.kind === "release");
+			if (release) return t("work.side.team.released", { tag: release.tag });
+		}
+	}
+	return t("work.side.team.stateUnknown");
+}
 
 /** Finished jobs and ended agents drop out of the Team list after seven days;
  * nothing is deleted, and search still finds them. */
@@ -59,6 +78,7 @@ interface TeamJobPullRequest {
 
 export interface TeamJobRow {
 	readonly key: string;
+	readonly progress?: string;
 	/** The job's primary headline: GitHub issue title, `#N`, claim note, or the
 	 * agent's own title when it has no claim. */
 	readonly title: string;
@@ -80,7 +100,7 @@ export interface TeamJobRow {
 	/** Pull requests whose head branch matches a claim's branch on this job. */
 	readonly pullRequests: readonly TeamJobPullRequest[];
 	/** Representative provider and display state for the 14px glyph. */
-	readonly provider: Provider;
+	readonly provider?: Provider;
 	readonly glyphState?: AgentDisplayState;
 	readonly waits: boolean;
 	/** True when any agent on the job is actively working right now. */
@@ -88,7 +108,7 @@ export interface TeamJobRow {
 	/** Most recent timestamp for display and sorting. */
 	readonly atMs?: number;
 	/** Conversation key opened when this job row is clicked. */
-	readonly selectKey: string;
+	readonly selectKey?: string;
 	readonly bucket: "waiting" | "inProgress" | "finished";
 }
 
@@ -135,16 +155,17 @@ export function matchClaimToAgent<A extends Pick<TeamAgentFact, "sessionId" | "w
 /** Matches each claim record to at most one agent in `agents`. If an agent has
  * multiple claims, the most recently updated claim wins. */
 export function matchClaimsByAgent(
-	claims: readonly WorkClaimRecordV1[],
+	claims: readonly TeamClaim[],
 	agents: readonly TeamAgentFact[],
 ): ReadonlyMap<string, WorkClaimRecordV1> {
 	const matched = new Map<string, WorkClaimRecordV1>();
 	for (const record of claims) {
-		const agent = matchClaimToAgent(record.claim, agents);
+		const candidates = record.profile ? agents.filter((agent) => agent.profile === record.profile) : agents;
+		const agent = matchClaimToAgent(record.claim, candidates);
 		if (!agent) continue;
-		const previous = matched.get(agent.id);
+		const previous = matched.get(agent.selectKey);
 		if (!previous || record.updatedAtMs >= previous.updatedAtMs) {
-			matched.set(agent.id, record);
+			matched.set(agent.selectKey, record);
 		}
 	}
 	return matched;
@@ -175,7 +196,7 @@ export function collectTeamGithubTargets(
 
 	for (const agent of agents) {
 		if (!agent.localRepoPath) continue;
-		const record = claimsByAgent.get(agent.id);
+		const record = claimsByAgent.get(agent.selectKey);
 		if (!record) continue;
 		const number = parseClaimIssueNumber(record.claim.issue);
 		if (number !== undefined) {
@@ -212,6 +233,7 @@ export function collectTeamGithubTargets(
 
 interface JobGroup {
 	readonly key: string;
+	readonly progress?: WorkClaimProgressV1;
 	readonly issueNumber?: number;
 	readonly rawIssue?: string;
 	readonly entries: { readonly agent: TeamAgentFact; readonly record?: WorkClaimRecordV1 }[];
@@ -304,13 +326,15 @@ function jobPlaces(agents: readonly TeamAgentFact[]): TeamJobPlace[] {
 export function buildWorkTeamJobs({
 	agents,
 	claims,
+	progress,
 	github,
 	failedChecks,
 	reviews,
 	nowMs,
 }: {
 	agents: readonly TeamAgentFact[];
-	claims: readonly WorkClaimRecordV1[];
+	claims: readonly TeamClaim[];
+	progress?: { profile: string; items: readonly WorkClaimProgressV1[]; project?: Project };
 	github: TeamGithubLookup;
 	failedChecks?: ReadonlySet<string>;
 	reviews?: ReadonlyMap<string, PullRequestReview>;
@@ -318,16 +342,43 @@ export function buildWorkTeamJobs({
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
 	const groups = new Map<string, JobGroup>();
+	const byWorker = new Map<string, Set<JobGroup>>();
+	for (const item of progress?.items ?? []) {
+		const issue = normalizedIssueKey(item.issue);
+		if (!issue) continue;
+		const key = `issue:${item.repository}\0${issue.key}`;
+		const group: JobGroup = {
+			key, issueNumber: issue.number, rawIssue: issue.raw, progress: item, entries: [],
+		};
+		groups.set(key, group);
+		// Even when work_claim.list has no session or worktree to join on,
+		// progress names the agents whose Runs belong to this issue.
+		const attach = (id: string) => {
+			if (id === item.lead) return;
+			const jobs = byWorker.get(id) ?? new Set();
+			jobs.add(group);
+			byWorker.set(id, jobs);
+		};
+		if (item.owner) attach(item.owner);
+		for (const entry of item.evidence) if ("agentId" in entry) attach(entry.agentId);
+	}
 
 	for (const agent of agents) {
-		const record = claimsByAgent.get(agent.id);
+		const record = claimsByAgent.get(agent.selectKey);
 		const issue = normalizedIssueKey(record?.claim.issue);
 		const key =
 			record && issue
 				? `issue:${record.claim.repository}\0${issue.key}`
 				: record
 					? `claim:${record.claim.repository}\0${record.claim.holder}`
-					: `agent:${agent.id}`;
+					: `agent:${agent.selectKey}`;
+		const assigned = agent.profile === progress?.profile && byWorker.get(agent.id);
+		if (assigned) {
+			for (const job of assigned) {
+				job.entries.push({ agent, record: job.key === key ? record : undefined });
+			}
+			if (!issue || [...assigned].some((job) => job.key === key)) continue;
+		}
 		const existing = groups.get(key);
 		if (existing) {
 			existing.entries.push({ agent, record });
@@ -346,6 +397,7 @@ export function buildWorkTeamJobs({
 	const finished: TeamJobRow[] = [];
 
 	for (const group of groups.values()) {
+		const claim = group.progress;
 		const groupAgents = group.entries.map((entry) => entry.agent);
 		const hasClaim = group.entries.some((entry) => entry.record !== undefined);
 		const primary = representativeAgent(groupAgents);
@@ -389,17 +441,15 @@ export function buildWorkTeamJobs({
 			}
 		}
 
-		// Never guessed: only a closed issue, or an ended agent with no active claim,
-		// marks a job as finished. A merged PR or resting agent does not. Nor is a
-		// job finished while an agent of it waits and nobody knows whether it has
-		// the person's message (#4301): its row in Work's list waits on top too.
-		// A stopped agent's row there keeps its place, and so does its job here.
-		const isFinished =
-			!groupAgents.some((agent) => agent.unconfirmed && agent.waits) &&
-			(issueSummary?.closed === true || (!hasClaim && allEnded));
+		// A lead's claimed issue stays open through merge. Only jobs outside
+		// that snapshot use issue closure and the agent's own status (#4301).
+		const isFinished = claim
+			? claim.state === "released"
+			: !groupAgents.some((agent) => agent.unconfirmed && agent.waits) &&
+				(issueSummary?.closed === true || (!hasClaim && allEnded));
 
 		if (
-			isFinished &&
+			!claim && isFinished &&
 			atMs !== undefined &&
 			nowMs - atMs > TEAM_FINISHED_RETENTION_MS
 		) {
@@ -419,7 +469,7 @@ export function buildWorkTeamJobs({
 				title = issueSummary.title;
 			} else {
 				title = group.rawIssue;
-				if (!waits && !primary.unconfirmed && claimNote) subtitle = claimNote;
+				if (!waits && !primary?.unconfirmed && claimNote) subtitle = claimNote;
 			}
 		} else if (claimNote) {
 			title = claimNote;
@@ -432,32 +482,33 @@ export function buildWorkTeamJobs({
 			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
 			if (waitingWords) subtitle = waitingWords;
 		}
-		const unconfirmed = !subtitle && primary.unconfirmed === true;
+		const unconfirmed = !subtitle && primary?.unconfirmed === true;
 
 		const bucket: TeamJobRow["bucket"] = isFinished
 			? "finished"
-			: waits
+			: waits && !claim
 				? "waiting"
 				: "inProgress";
 
 		const row: TeamJobRow = {
 			key: group.key,
 			title,
+			...(claim && { progress: progressLabel(claim) }),
 			...(subtitle ? { subtitle } : {}),
 			...(unconfirmed ? { unconfirmed: true as const } : {}),
 			...(group.issueNumber === undefined
 				? {}
 				: { issueNumber: group.issueNumber }),
-			...(issueSummary?.url ? { issueUrl: issueSummary.url } : {}),
+			issueUrl: issueSummary?.url ?? (claim && claimIssueUrl(claim, progress?.project, github.issue)),
 			agentTitles: showAgentLine ? groupAgents.map((agent) => agent.title) : [],
 			runsOn: jobPlaces(groupAgents),
 			pullRequests,
-			provider: primary.provider,
-			glyphState: glyphStateOf(groupAgents, waits),
+			provider: primary?.provider,
+			glyphState: primary && glyphStateOf(groupAgents, waits),
 			waits,
 			working,
 			...(atMs === undefined ? {} : { atMs }),
-			selectKey: primary.selectKey,
+			selectKey: primary?.selectKey,
 			bucket,
 		};
 

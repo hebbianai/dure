@@ -104,8 +104,9 @@ export function messageLang(text: string): string | undefined {
 }
 
 /** `items` as a sentence lists them in the language shown: "a and b". */
-export function listOf(items: readonly string[]): string {
-	return new Intl.ListFormat(currentLang(), { type: "conjunction" }).format(items);
+export function listOf(items: readonly string[], { serialComma = true } = {}): string {
+	const locale = current === "en" && !serialComma ? "en-GB" : current;
+	return new Intl.ListFormat(locale, { type: "conjunction" }).format(items);
 }
 
 /** Whole sentences one after another, as the language shown writes them: a

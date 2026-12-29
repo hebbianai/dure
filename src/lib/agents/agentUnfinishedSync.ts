@@ -17,14 +17,22 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { liveDirectAgentId } from "@/lib/team/recentConversations";
 import { useStore } from "@/store";
+import { readWorkClaimProgress, workClaimProgressUnsupported } from "@/lib/ipc/dureWorkClaims";
+import { useWindowSidebarStore, windowMainView } from "@/lib/sidebar/windowSidebarStore";
 
 /** How long a backend rests after a transport failure before retrying. */
 export const UNFINISHED_RETRY_MS = 60_000;
+const PROGRESS_REFRESH_MS = 5 * 60_000;
 
 export interface AgentUnfinishedBackends {
 	read: typeof readAgentUnfinished;
+	progress?: typeof readWorkClaimProgress;
 	/** Follows each backend's unfinished-change feed; returns the stop. */
-	watch(listener: AgentChangeListener): () => void;
+	watch(
+		listener: AgentChangeListener,
+		opened: (profile: string) => void,
+		withdrawn: (profile: string) => void,
+	): () => void;
 	/** Optional direct-conversation rows source (for unlisted remote/headless agents). */
 	directRows?(): readonly DirectConversation[];
 	subscribeDirect?(listener: () => void): () => void;
@@ -54,9 +62,10 @@ function collectProfileTargets(
 
 const DEFAULT_BACKENDS: AgentUnfinishedBackends = {
 	read: readAgentUnfinished,
+	progress: readWorkClaimProgress,
 	directRows: () => directConversations().getState().rows,
 	subscribeDirect: (listener) => directConversations().subscribe(listener),
-	watch: (listener) =>
+	watch: (listener, opened, withdraw) =>
 		installBackendProfileFeedWatch({
 			profiles: (state) => {
 				const profiles = new Set<string>();
@@ -79,8 +88,8 @@ const DEFAULT_BACKENDS: AgentUnfinishedBackends = {
 					profileId,
 					event.kind === "changed" ? event.agentIds : undefined,
 				),
-			opened: (profileId) => listener(profileId),
-			withdraw: () => undefined,
+			opened,
+			withdraw,
 		}),
 };
 
@@ -102,6 +111,35 @@ export function installAgentUnfinishedSync(
 	const open = new Set<string>();
 	/** Agent IDs invalidated while a list request for their profile was in flight. */
 	const dirtyWhileOpen = new Map<string, Set<string> | "all">();
+	// A missed change invalidates the whole profile, even when the feed
+	// names only a worker. Reuse the unfinished retry tick for the fallback.
+	const nextProgress = new Map<string, number>();
+	const readingProgress = new Set<string>();
+	const subscribed = new Set<string>();
+
+	const readProgress = async (profile: string) => {
+		if (!backends.progress || readingProgress.has(profile) ||
+			(nextProgress.get(profile) ?? 0) > Date.now()) return;
+		readingProgress.add(profile);
+		nextProgress.set(profile, Date.now() + PROGRESS_REFRESH_MS);
+		try {
+			const { items, complete } = await backends.progress(profile);
+			// A change or a withdrawn profile during the read invalidates
+			// the answer. An incomplete empty read couldn't read the claims.
+			if (!disposed && nextProgress.has(profile) && (complete || items.length)) {
+				useAgentUnfinished.getState().applyProgress(profile, items);
+			}
+		} catch (error) {
+			if (!disposed && nextProgress.has(profile) && workClaimProgressUnsupported(error)) {
+				nextProgress.set(profile, Infinity);
+				useAgentUnfinished.getState().applyProgress(profile, []);
+			}
+			// A transport failure says nothing about the last known claims.
+		} finally {
+			readingProgress.delete(profile);
+			if (!nextProgress.has(profile)) step();
+		}
+	};
 
 	const targets = () =>
 		collectProfileTargets(backends.directRows ? backends.directRows() : []);
@@ -164,7 +202,19 @@ export function installAgentUnfinishedSync(
 		if (disposed) return;
 		const byProfile = targets();
 		prune(byProfile);
+		for (const profile of nextProgress.keys()) {
+			if (!byProfile.has(profile)) nextProgress.delete(profile);
+		}
+		// A change while hidden already invalidated the next read, but
+		// the old snapshot must still go when the profile leaves.
+		const store = useAgentUnfinished.getState();
+		for (const profile of store.progress.keys()) {
+			if (!byProfile.has(profile)) store.applyProgress(profile, []);
+		}
+		const workVisible = windowMainView() === "work" &&
+			(typeof document === "undefined" || document.visibilityState !== "hidden");
 		for (const [profileId, ids] of byProfile) {
+			if (workVisible) void readProgress(profileId);
 			if (
 				unsupported.has(profileId) ||
 				resting.has(profileId) ||
@@ -187,7 +237,7 @@ export function installAgentUnfinishedSync(
 		if (state.agents !== previous.agents) step();
 	});
 	const unsubscribeDirect = backends.subscribeDirect?.(() => step());
-	const stopWatching = backends.watch((profileId, agentIds) => {
+	const changed: AgentChangeListener = (profileId, agentIds) => {
 		unsupported.delete(profileId);
 		resting.delete(profileId);
 		if (open.has(profileId)) {
@@ -209,7 +259,23 @@ export function installAgentUnfinishedSync(
 			refused.delete(key);
 		}
 		step();
+	};
+	const stopWatching = backends.watch((profileId, agentIds) => {
+		nextProgress.delete(profileId);
+		changed(profileId, agentIds);
+	}, (profileId) => {
+		subscribed.add(profileId);
+		changed(profileId);
+	}, (profileId) => {
+		if (subscribed.delete(profileId)) nextProgress.delete(profileId);
 	});
+	const stopSidebar = useWindowSidebarStore.subscribe((state, previous) => {
+		if (state.tab !== previous.tab && state.tab === "work") {
+			nextProgress.clear();
+			step();
+		}
+	});
+	if (typeof document !== "undefined") document.addEventListener("visibilitychange", step);
 	const timer = setInterval(() => {
 		resting.clear();
 		step();
@@ -220,6 +286,8 @@ export function installAgentUnfinishedSync(
 		unsubscribeStore();
 		unsubscribeDirect?.();
 		stopWatching();
+		stopSidebar();
+		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", step);
 		clearInterval(timer);
 	};
 }

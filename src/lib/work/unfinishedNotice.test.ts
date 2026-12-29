@@ -4,6 +4,7 @@ import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	agentNowAllowsUnfinished,
+	claimNotice,
 	branchWrapParts,
 	displayStateAllowsUnfinished,
 	rowNowAllowsUnfinished,
@@ -26,6 +27,28 @@ describe("unfinishedNotice", () => {
 	beforeAll(async () => {
 		await ensureLangLoaded("en");
 		setLang("en");
+	});
+
+	it("keeps list punctuation with its issue when a line wraps after a link", () => {
+		const claims = ["8", "9", "10"].map((issue) => ({
+			repository: "/repo/.git", issue, lead: "lead", owner: null, state: "no_worker",
+			claimedAtMs: 1, evidence: [],
+		} as const));
+		const notice = claimNotice(claims);
+		expect(notice?.parts[0]).toMatchObject({ label: "#8", punctuation: "," });
+		expect(notice?.parts[1].before).toBe(" ");
+	});
+
+	it("uses the specific reason only when all unstaffed issues share it", () => {
+		const claim = {
+			repository: "/repo/.git", issue: "9", lead: "lead", owner: null, state: "no_worker",
+			claimedAtMs: 1, evidence: [{ kind: "queued_start", interrupted: true }],
+		} as const;
+		expect(claimNotice([claim, { ...claim, issue: "12" }])?.text)
+			.toBe("The starts for #9 and #12 were interrupted");
+		expect(claimNotice([claim, { ...claim, issue: "12", evidence: [] }])?.text)
+			.toBe("Nobody is working on #9 and #12 yet");
+		expect(claimNotice([{ ...claim, state: "unknown" }])).toBeUndefined();
 	});
 
 	it("formats stopped and ended rows with singular and plural worktree facts", () => {

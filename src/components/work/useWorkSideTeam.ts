@@ -8,8 +8,10 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useWorkAgentProject } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { useLeadProgress } from "@/lib/agents/agentUnfinishedStore";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
@@ -76,9 +78,12 @@ export function useTeamUnmanagedServerAgents(
 /** Reads the lead agent's direct managed agents, their backend work claims
  * (`work_claim.list`), and cached desktop `gh` issue/PR metadata, returning
  * the Team tab's grouped job rows. */
-export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
+export function useWorkSideTeam(lead: Agent): TeamJobsView {
 	const relations = useAgentRelations();
-	const managedIds = relations.managedBy(leadAgentId);
+	const managedIds = relations.managedBy(lead.id);
+	const profile = backendProfileOf(lead);
+	const items = useLeadProgress(profile, lead.id);
+	const project = useWorkAgentProject(lead);
 	const titles = useAgentRowTitles(managedIds);
 	const places = useAgentsOnServers(managedIds);
 	const needsPerson = useNeedsPerson();
@@ -152,7 +157,8 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, [profileKey, managedIds.length, reads]);
 
 	const allClaims = useMemo(
-		() => Object.values(claimsByProfile).flat(),
+		() => Object.entries(claimsByProfile).flatMap(([profile, claims]) =>
+			claims.map((record) => ({ ...record, profile }))),
 		[claimsByProfile],
 	);
 
@@ -306,6 +312,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return buildWorkTeamJobs({
 			agents: agentFacts,
 			claims: allClaims,
+			progress: items && { profile, items, project },
 			...runFacts,
 			github: {
 				issue: (repoPath, number) =>
@@ -315,5 +322,5 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			},
 			nowMs: Date.now(),
 		});
-	}, [agentFacts, allClaims, githubVersion, dayStart, runFacts]);
+	}, [agentFacts, allClaims, githubVersion, dayStart, runFacts, profile, items, project]);
 }

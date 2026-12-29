@@ -29,7 +29,7 @@ import { useWorkResume } from "@/components/work/useWorkResume";
 import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentUnfinishedItem } from "@/lib/agents/agentUnfinishedStore";
+import { hasUnstaffedWork, useAgentUnfinishedItem, useLeadProgress } from "@/lib/agents/agentUnfinishedStore";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
@@ -295,6 +295,7 @@ export function TeamAgentNow({
 		? agentManagerBackendProfileId(partnerApp)
 		: profile;
 	const unfinishedEntry = useAgentUnfinishedItem(unfinishedProfile, partnerAgentId);
+	const claims = useLeadProgress(unfinishedProfile, partnerAgentId);
 	const canShowUnfinished = agentNowAllowsUnfinished(now, {
 		departed,
 		displayState: partnerApp ? partnerDisplayState : undefined,
@@ -302,7 +303,7 @@ export function TeamAgentNow({
 		restingAfterFailure: partnerRestingAfterFailure,
 	});
 	const unfinishedBar =
-		canShowUnfinished && unfinishedEntry && unfinishedProfile && partnerAgentId ? (
+		canShowUnfinished && (unfinishedEntry || hasUnstaffedWork(claims)) && unfinishedProfile && partnerAgentId ? (
 			<WorkUnfinishedBar profile={unfinishedProfile} agentId={partnerAgentId} />
 		) : undefined;
 	if (now === undefined) return unfinishedBar ?? null;

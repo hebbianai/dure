@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
+import { unfinishedAgents, useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentRemovalRegistrationIdentity, sameAgentRemovalTarget } from "@/lib/agents/agentRemovalRegistration";
 import { agentTitle } from "@/lib/agents/agentTitle";
@@ -132,7 +132,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		useCallback((notify) => watchWorkTurns(reads, notify), [reads]),
 		workTurnVerdicts,
 	);
-	const unfinished = useAgentUnfinished((state) => state.items);
+	const unfinished = useAgentUnfinished(useShallow(unfinishedAgents));
 	const finish = useMemo(
 		() => ({ nowMs, turns: confirmedTurns(reads, completed), unfinished }),
 		[nowMs, reads, completed, unfinished],
@@ -177,7 +177,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		const facts = {
 			nowMs,
 			turns: confirmedTurns(wanted, workTurnVerdicts(), completed),
-			unfinished: useAgentUnfinished.getState().items,
+			unfinished: unfinishedAgents(useAgentUnfinished.getState()),
 		};
 		const finished = isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
 		return finished ? { read: wanted.get(row.key) } : undefined;

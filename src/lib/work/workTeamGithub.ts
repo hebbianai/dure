@@ -10,6 +10,9 @@ import {
 	type ForgeReviewRow,
 } from "@/lib/ipc/diffReview";
 import { type GitHubIssueSummary, ghIssueSummaries } from "@/lib/ipc/github";
+import { pathKey } from "@/lib/files/paths";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
+import type { Project } from "@/types";
 
 export const TEAM_GITHUB_REFRESH_MS = 5 * 60_000;
 
@@ -65,6 +68,29 @@ export function parseClaimIssueNumber(
 		return num > 0 ? num : undefined;
 	}
 	return undefined;
+}
+
+/** A claim names the common Git directory. Only use the lead's project
+ * origin when it actually names that repository, including over SSH. */
+export function claimIssueUrl(
+	claim: Pick<WorkClaimProgressV1, "issue" | "repository">,
+	project?: Pick<Project, "path" | "repositoryKey" | "kind">,
+	peekIssue?: WorkTeamGithubCache["peekIssue"],
+): string | undefined {
+	const number = parseClaimIssueNumber(claim.issue);
+	if (!number || !Number.isSafeInteger(number)) return;
+	const issue = claim.issue.trim();
+	const explicit = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+(?:[/?#].*)?$/i.exec(issue)
+		?? /^([^/]+\/[^/]+)#\d+$/.exec(issue);
+	const repository = pathKey(claim.repository).replace(/\/\.git$/, "");
+	const checkout = project && pathKey(project.path) === repository ? project : undefined;
+	if (!explicit && !/^#?\d+$/.test(issue)) return;
+	const key = checkout?.repositoryKey ?? claim.repository;
+	const slug = explicit?.[1] ?? /^github\.com\/(.+)$/i.exec(key)?.[1];
+	if (slug && /^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(slug)) {
+		return `https://github.com/${slug}/issues/${number}`;
+	}
+	if (checkout?.kind === "local" && !explicit) return peekIssue?.(checkout.path, number)?.url;
 }
 
 interface CacheEntry<T> {

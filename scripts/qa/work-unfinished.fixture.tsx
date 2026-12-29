@@ -16,6 +16,7 @@ import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
 import {
 	createFakeTeamHost,
 	type FakeOrganization,
@@ -42,7 +43,9 @@ const ALL_TALKS = [
 		name: "auth-refresh",
 		provider: "codex" as const,
 		minutes: 75,
-		body: "Updated the token refresh path. Running the integration tests next.",
+		body: base.startsWith("claim")
+			? "I finished the analysis. The refresh step uses the old token."
+			: "Updated the token refresh path. Running the integration tests next.",
 	},
 	{
 		name: "worktree-cleanup",
@@ -288,6 +291,20 @@ useAgentUnfinished
 
 const selectedAgent =
 	base === "stopped" ? "agent-worktree-cleanup" : agents[0].id;
+if (base.startsWith("claim")) {
+	const count = base === "claim-long" ? 12 : base === "claim-three" ? 3 : 1;
+	const evidence: WorkClaimProgressV1["evidence"] = base === "claim-interrupted"
+		? [{ kind: "queued_start", interrupted: true }]
+		: base === "claim-ended"
+			? [{ kind: "run", agentId: "worker", status: "ended" }]
+			: [{ kind: "run", agentId: selectedAgent, status: "resting" }];
+	useAgentUnfinished.getState().applyProgress(LOCAL_BACKEND_PROFILE,
+		Array.from({ length: count }, (_, i) => ({
+			repository: "/repo/.git", issue: `hebbianai/dure#${5212 + i}`,
+			lead: selectedAgent, owner: null, state: "no_worker", claimedAtMs: NOW + i, evidence,
+		})),
+	);
+}
 useWorkConversationStore.setState({
 	selected: `local\n${selectedAgent}`,
 	opening: null,
@@ -301,7 +318,10 @@ createRoot(document.getElementById("root")!).render(
 			{!narrow && (
 				<WorkConversationList className="w-64 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />
 			)}
-			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
+			<main
+				className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}
+				style={base === "claim-long" ? { maxWidth: 400 } : undefined}
+			>
 				<WorkMain />
 			</main>
 		</div>
