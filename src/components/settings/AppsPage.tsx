@@ -10,7 +10,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { listOf, t } from "@/lib/i18n";
-import { localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const DESKTOP_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -55,22 +55,26 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 }) {
 	const { id, name, address, needsSignIn, temporary, removing, unsaved } = connection;
 	const issues = connection.service === "issues";
+	const custom = connection.service === "custom";
+	const host = custom ? parseCustomAppAddress(address)?.host : undefined;
 	const recovering = unsaved || removing;
 	const options = mailProjectOptions(connection.projects, projects);
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
 	const selected = granted.map(option => option.label);
-	const expired = issues && needsSignIn;
+	const expired = (issues || custom) && needsSignIn;
 	const shown = selected.length > 2
 		? [...selected.slice(0, 2), t("settings.issues.more", { count: selected.length - 2 })]
 		: selected;
-	const disconnect = issues
+	const disconnect = custom ? t("settings.custom.disconnect", { host: host ?? address }) : issues
 		? t("settings.issues.disconnect", { name })
 		: `${selected.length ? t("settings.mail.disconnectProjects", { projects: listOf(selected) }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
-			<SettingRow title={name} desc={issues ? issuesHost : name !== address && address}>
+			<SettingRow title={name} desc={custom
+				? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
+				: issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
 						{t("settings.mail.disconnect")}
@@ -86,7 +90,8 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 				</div>
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
-					question={grant ? t(issues ? "settings.issues.grant" : "settings.mail.grant", { project: grant.label, address }) : disconnect}
+					question={grant ? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+						{ project: grant.label, address: host ?? address }) : disconnect}
 					confirmVariant={grant ? "default" : "destructive"}
 					confirmLabel={t(grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
@@ -104,7 +109,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					)}
 					{needsSignIn && (
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-status-warn">{issues && shown.length
+							<span className="text-status-warn">{custom ? t("settings.custom.ended") : issues && shown.length
 								? t("settings.issues.endedProjects", { projects: listOf(shown) })
 								: t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
 							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
@@ -159,6 +164,9 @@ export function AppsPage() {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [missing, setMissing] = useState<AppConnection>();
+	const [address, setAddress] = useState("");
+	const parsed = parseCustomAppAddress(address);
+	const [customError, setCustomError] = useState<string>();
 	const [adding, setAdding] = useState(false);
 	const [confirm, ask] = useState<Confirmation>();
 	useEffect(() => {
@@ -167,6 +175,7 @@ export function AppsPage() {
 			if (!current) return;
 			ask(undefined);
 			setError(undefined);
+			setCustomError(undefined);
 			setProjectError(false);
 			setApps(undefined);
 			setProjects(undefined);
@@ -216,17 +225,20 @@ export function AppsPage() {
 		if (revision !== latest.current) return;
 		const current = "id" in action ? connections?.find(connection => connection.id === action.id) : undefined;
 		setBusy(true);
+		setCustomError(undefined);
 		setMissing(undefined);
 		setError(undefined);
 		try {
-			const list = await mailConnections(action);
+			const list = await (action.command === "custom_connect" ? customConnect(action.address) : mailConnections(action));
 			if (!list) return;
+			if (action.command === "custom_connect") setAddress("");
 			if (list.missingSignIn) setMissing(current);
 			if (revision === latest.current) setApps(list);
 			setAdding(false);
 			ask(undefined);
 		} catch (failure) {
-			setError(mailError(failure));
+			if (action.command === "custom_connect" || current?.service === "custom") setCustomError(mailError(failure));
+			else setError(mailError(failure));
 		} finally {
 			setBusy(false);
 		}
@@ -256,7 +268,7 @@ export function AppsPage() {
 	return (
 		<div data-section="apps" className="flex flex-col gap-5">
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
-			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
+			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(missing.service === "custom" ? "settings.custom.missingSignIn" : missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
 			<ErrorText>{error && t(error)}</ErrorText>
 			{projectError && <ErrorText>{t("settings.mail.projectsFailed")}</ErrorText>}
 			{(!connections && error || projectError) && (
@@ -281,6 +293,25 @@ export function AppsPage() {
 			)}
 			{mail?.map(row)}
 			{hasMail && issues && <><hr />{issues}</>}
+			{connections && (
+				<section className="flex min-w-0 flex-col gap-3 border-t pt-5 [overflow-wrap:anywhere]" aria-label={t("settings.custom.title")}>
+					<PageTitle title={t("settings.custom.title")} />
+					<p className="text-sm text-muted-foreground">{t("settings.custom.description")}</p>
+					<FormField label={t("settings.custom.address")} className="min-w-0">
+						<Input type="url" autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp"
+							value={address} disabled={busy} onChange={e => { setAddress(e.target.value); setCustomError(undefined); }} />
+					</FormField>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="min-w-0 text-sm font-medium" dir="ltr" aria-live="polite">{parsed?.host}</span>
+						<Button size="sm" variant="outline" disabled={busy || !parsed} onClick={() => {
+							ask(undefined);
+							if (parsed) void change({ command: "custom_connect", address: parsed.address });
+						}}>{t("settings.issues.connect")}</Button>
+					</div>
+					<ErrorText>{customError ? t(customError) : address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>
+					{connections.filter(connection => connection.service === "custom").map(row)}
+				</section>
+			)}
 			{Boolean(connections?.length) && projects && projects.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.mail.noLocal", { page: t("work.title") })}</p>}
 		</div>
 	);

@@ -6,8 +6,8 @@ pub(super) use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project,
 };
 use dure_app::app_sign_in::relay::{
-    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, ISSUES_CAPABILITY,
-    REGISTER,
+    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
+    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER,
 };
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
@@ -161,13 +161,21 @@ fn for_catalog(
     mut grants: Vec<Grant>,
     rows: &[(Project, String)],
     issues: bool,
+    custom: bool,
 ) -> Option<Snapshot> {
     for grant in &mut grants {
         grant
             .projects
             .retain(|project| rows.iter().any(|(current, _)| current == project));
     }
-    grants.retain(|grant| !grant.projects.is_empty() && (issues || grant.service.is_mail()));
+    grants.retain(|grant| {
+        !grant.projects.is_empty()
+            && match grant.service {
+                Service::Mail => true,
+                Service::Issues => issues,
+                Service::Custom => custom,
+            }
+    });
     (!grants.is_empty()).then_some(Snapshot {
         schema_version: 1,
         grants,
@@ -195,26 +203,42 @@ async fn register(
         .capabilities
         .iter()
         .any(|cap| cap == ISSUES_CAPABILITY);
-    let snapshot = for_catalog(grants, &rows, issues)?;
-    let required: &[&str] = if snapshot.grants.iter().any(|g| g.service == Service::Issues) {
-        &[CAPABILITY, ISSUES_CAPABILITY]
-    } else {
-        &[CAPABILITY]
-    };
+    let custom = selected
+        .profile
+        .expected
+        .capabilities
+        .iter()
+        .any(|cap| cap == CUSTOM_CAPABILITY);
+    let snapshot = for_catalog(grants, &rows, issues, custom)?;
+    let mut required = vec![CAPABILITY];
+    for (service, capability) in [
+        (Service::Issues, ISSUES_CAPABILITY),
+        (Service::Custom, CUSTOM_CAPABILITY),
+    ] {
+        if snapshot.grants.iter().any(|g| g.service == service) {
+            required.push(capability);
+        }
+    }
     let scope_id = &rows.first()?.0.scope_id;
     let program = backend_program()?;
     let id = request_id().ok()?;
     let body = serde_json::to_value(&snapshot).ok()?;
-    let request =
-        serialize_request_alone_in_scope(&selected, &id, REGISTER, &body, required, Some(scope_id))
-            .ok()?;
+    let request = serialize_request_alone_in_scope(
+        &selected,
+        &id,
+        REGISTER,
+        &body,
+        &required,
+        Some(scope_id),
+    )
+    .ok()?;
     let mut stream = LocalStream::connect(path).await.ok()?;
     verify_local_backend_peer(&stream).ok()?;
     let peer = program.prove(&stream, path)?;
     stream.write_all(&request.0).await.ok()?;
     let mut reader = BufReader::new(stream);
     let line = read_bounded_line(&mut reader).await.ok()?;
-    let hello = parse_response(&line, &id, &selected, required).ok()?;
+    let hello = parse_response(&line, &id, &selected, &required).ok()?;
     if hello.result["schemaVersion"] != 1 || program.prove(reader.get_ref(), path)? != peer {
         return None;
     }
@@ -232,7 +256,7 @@ async fn serve(
     let peer = program.prove(stream.get_ref(), path)?;
     loop {
         let line = WipedBytes(read_bounded_line(&mut stream).await.ok()?);
-        if line.0.len() > 8193
+        if line.0.len() > MAX_QUERY_BYTES + 1
             || program.prove(stream.get_ref(), path)? != peer
             || !profile.same_connection_identity(&local()?)
         {
@@ -289,6 +313,7 @@ mod tests {
         vec![Grant {
             service: Service::Mail,
             account: "Private".into(),
+            address: None,
             connection_id: ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap(),
             projects: [chosen()].into(),
         }]
@@ -301,19 +326,34 @@ mod tests {
             rows.push(Grant {
                 service: Service::Issues,
                 account: "studio".into(),
+                address: None,
                 connection_id: ConnectionIdV1::parse("f123456789abcdef0123456789abcdef").unwrap(),
                 projects: [chosen()].into(),
             });
             rows
         };
         let rows = [(chosen(), "Studio".into())];
-        let old = for_catalog(mixed(), &rows, false).unwrap();
+        let mut all = mixed();
+        let mut custom = grants().pop().unwrap();
+        custom.service = Service::Custom;
+        custom.address = Some("https://docs.example/mcp".into());
+        all.push(custom);
+        let older = for_catalog(all, &rows, true, false).unwrap();
+        assert_eq!(older.grants.len(), 2);
+        assert!(older.grants.iter().all(|g| g.service != Service::Custom));
+        let old = for_catalog(mixed(), &rows, false, false).unwrap();
         assert_eq!(old.grants.len(), 1);
         assert!(old.grants[0].service.is_mail());
         assert!(serde_json::to_value(old).unwrap()["grants"][0]
             .get("service")
             .is_none());
-        assert_eq!(for_catalog(mixed(), &rows, true).unwrap().grants.len(), 2);
+        assert_eq!(
+            for_catalog(mixed(), &rows, true, false)
+                .unwrap()
+                .grants
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -358,12 +398,12 @@ mod tests {
             scope_id: "second".into(),
             ..chosen.clone()
         };
-        assert!(for_catalog(grants(), &catalog(other), false).is_none());
+        assert!(for_catalog(grants(), &catalog(other), false, false).is_none());
         let moved = Project {
             root_id: "new".into(),
             ..chosen.clone()
         };
-        assert!(for_catalog(grants(), &catalog(moved), false).is_none());
-        assert!(for_catalog(grants(), &catalog(chosen.clone()), false).is_some());
+        assert!(for_catalog(grants(), &catalog(moved), false, false).is_none());
+        assert!(for_catalog(grants(), &catalog(chosen.clone()), false, false).is_some());
     }
 }

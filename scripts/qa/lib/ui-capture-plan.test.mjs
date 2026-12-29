@@ -271,3 +271,14 @@ it("shows project readers and Team reviews at both widths", () => {
     }
   }
 });
+
+it("covers Add by address at both widths in English and Korean", () => {
+  for (const fixture of ["apps-custom", "apps-custom-narrow"]) {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+    for (const state of ["custom-preview", "custom-granted", "custom-refused"]) {
+      for (const scene of [state, state + "-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  }
+});

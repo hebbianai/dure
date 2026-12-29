@@ -424,3 +424,36 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
     assert_eq!(book.store.tokens.borrow().len(), 1);
     assert!(Accounts::open(book.store).unwrap().find(&id).is_err());
 }
+
+#[test]
+fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
+    let mut book = Accounts::open(Fixture::default()).unwrap();
+    let address = "https://docs.example/mcp";
+    book.connect(Service::Custom, None, Some("Docs".into()), auth(address))
+        .unwrap();
+    let id = book.rows()[0].id.clone();
+    assert!(book.rows()[0].projects.is_empty());
+    assert_eq!(
+        book.connect(Service::Custom, None, None, auth(address)),
+        Err("duplicate")
+    );
+    book.edit(&id, |a| {
+        a.projects.insert(project("studio"));
+    })
+    .unwrap();
+    assert!(book
+        .for_read(&id, Service::Issues, &project("studio"))
+        .is_err());
+    book.renew(&id, auth(address)).unwrap();
+    book.edit(&id, |a| a.needs_sign_in = true).unwrap();
+    book.connect(Service::Custom, Some(&id), None, auth(address))
+        .unwrap();
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(book.find(&id).is_err());
+    assert!(book.rows()[0].projects.is_empty());
+    let id = book.rows()[0].id.clone();
+    book.begin_removal(&id).unwrap();
+    book.persist_restriction(&id).unwrap();
+    book.finish_removal(&id).unwrap();
+    assert!(book.store.tokens.borrow().is_empty());
+}

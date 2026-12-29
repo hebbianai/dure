@@ -17,17 +17,20 @@ const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", pr
 const issuesHost = "mcp.example.com";
 const tracker = { ...work, service: "issues", id: "c".repeat(32), name: "Orchard", address: "Orchard",
 	projects: scene === "tracker" ? [] : [garden], needsSignIn: scene === "expired", renewalPending: scene === "renewal" };
+const custom = { ...work, id: "d".repeat(32), service: "custom", name: "Library",
+	address: "https://docs.example.org:8443/mcp", projects: [garden] };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
 		issuesHost,
-		connections: scene === "setup" ? [] : scene === "connect" ? [work] :
+		connections: scene === "custom-granted" ? [work, custom] : scene.startsWith("custom-") ? [work] : scene === "setup" ? [] : scene === "connect" ? [work] :
 			["tracker", "expired", "renewal"].includes(scene) ? [work, tracker] : [
 			work,
 			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" || scene === "recovery" },
 		],
 	};
+	if (command === "custom_connect" && scene === "custom-refused") throw "custom_no_self_registration";
 	if (command === "mail_disconnect" && scene === "recovery") return { issuesHost, connections: [work], missingSignIn: true };
 	if (command === "mail_projects") return {
 		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
@@ -53,6 +56,27 @@ if (scene === "disconnect" || scene === "grant" || scene === "recovery") {
 		} else if (button && button.getAttribute("aria-expanded") === "false") {
 			button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 		}
+	});
+	observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+}
+
+if (scene.startsWith("custom-")) {
+	const observer = new MutationObserver(() => {
+		const input = document.querySelector<HTMLInputElement>('input[type="url"]');
+		const section = input?.closest("section");
+		if (!input || !section) return;
+		if (scene === "custom-granted") {
+			if (!section.textContent?.includes("Garden")) return;
+		} else if (!input.value) {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, custom.address);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+			return;
+		} else if (scene === "custom-refused" && !section.querySelector('[role="alert"]')) {
+			section.querySelector<HTMLButtonElement>("button:enabled")?.click();
+			return;
+		}
+		observer.disconnect();
+		section.scrollIntoView({ block: "center" });
 	});
 	observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 }

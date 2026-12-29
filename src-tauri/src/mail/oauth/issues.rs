@@ -1,12 +1,12 @@
 //! The tracker is a public desktop client. Only a fresh browser flow can
 //! change accounts. A refresh is tied to the saved resource and client.
 use super::{
-    bounded, json_response, post_form, private_client, response, Authorized, Browser, Error, Secret,
+    bounded, json_response, now, post_form, private_client, response, Authorized, Browser, Error,
+    Secret,
 };
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 mod reads;
@@ -45,7 +45,7 @@ pub(in crate::mail) fn connect_issues(app: &tauri::AppHandle) -> Result<Authoriz
     let flow = Browser::open()?;
     let client = api.register(&flow.redirect)?;
     let url = api.authorization_url(&flow, &client)?;
-    let code = flow.authorize(app, url, Some(&api.issuer))?;
+    let code = flow.authorize(app, url, Some((&api.issuer, true)))?;
     drop(flow.server);
     api.authorize(client, &flow.redirect, &flow.verifier, &code)
 }
@@ -68,13 +68,6 @@ pub(in crate::mail) fn revoke_issues(bytes: &[u8]) -> Result<bool, Error> {
         Err(Error::Reconnect) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-fn now() -> Result<u64, Error> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| Error::Unavailable)
 }
 
 impl Tracker {

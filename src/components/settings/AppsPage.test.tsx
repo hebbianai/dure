@@ -66,7 +66,7 @@ describe("Apps › Mail", () => {
 		press("settings.mail.chooseFile");
 		await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 		expect(action).toHaveBeenCalledWith("mail_connect", { name: null });
-		fireEvent.change(screen.getByRole("textbox"), { target: { value: " Work " } });
+		fireEvent.change(screen.getByRole("textbox", { name: t("settings.mail.name") }), { target: { value: " Work " } });
 		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
 		press("settings.mail.chooseFile");
 		await screen.findByText(t("settings.apps.none"));
@@ -283,16 +283,16 @@ describe("Apps › Issue tracker", () => {
 		show();
 		await screen.findByText(t("settings.issues.browser", { host: issuesHost }));
 		action.mockResolvedValueOnce(null);
-		press("settings.issues.connect");
+		fireEvent.click(within(screen.getByRole("region", { name: t("settings.issues.title") })).getByRole("button", { name: t("settings.issues.connect") }));
 		await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 		expect(screen.queryByText(tracker.name)).toBeNull();
 		expect(action).toHaveBeenCalledWith("issues_connect", {});
 		action.mockResolvedValueOnce({ issuesHost, connections: [mail, { ...tracker, projects: [] }] });
-		press("settings.issues.connect");
+		fireEvent.click(within(screen.getByRole("region", { name: t("settings.issues.title") })).getByRole("button", { name: t("settings.issues.connect") }));
 		const row = within(await screen.findByRole("region", { name: tracker.name }));
 		expect(row.getByText(t("settings.apps.none"))).toBeTruthy();
 		expect(row.getByText(issuesHost)).toBeTruthy();
-		expect(screen.queryByText(t("settings.issues.connect"))).toBeNull();
+		expect(within(screen.getByRole("region", { name: t("settings.issues.title") })).queryByText(t("settings.issues.connect"))).toBeNull();
 		fireEvent.keyDown(row.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
 		fireEvent.click(await screen.findByRole("menuitem", { name: "Garden" }));
 		const confirm = await row.findByRole("alertdialog");
@@ -354,4 +354,67 @@ describe("Apps › Issue tracker", () => {
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		expect(screen.queryByText(t("settings.issues.connect"))).toBeNull();
 	});
+});
+
+describe("Apps › Add by address", () => {
+	const custom = { ...mail, service: "custom", id: "d".repeat(32), name: "Documents", address: "https://docs.example/mcp", projects: [] };
+	it("shows the host before connecting and requires separate confirmation for project access", async () => {
+		show();
+		const section = within(await screen.findByRole("region", { name: t("settings.custom.title") }));
+		const input = section.getByRole("textbox");
+		const connect = section.getByRole("button", { name: t("settings.issues.connect") }) as HTMLButtonElement;
+		expect(connect.disabled).toBe(true);
+		fireEvent.change(input, { target: { value: "https://localhost/mcp" } });
+		expect(connect.disabled).toBe(true);
+		fireEvent.change(input, { target: { value: " https://Docs.Example/mcp " } });
+		expect(section.getByText("docs.example")).toBeTruthy();
+		expect(action).not.toHaveBeenCalled();
+		action.mockResolvedValueOnce({ connections: [mail, custom] });
+		fireEvent.click(connect);
+		const row = within(await section.findByRole("region", { name: custom.name }));
+		expect(row.getByText("docs.example")).toBeTruthy();
+		expect(row.getByText(t("settings.custom.readOnly"))).toBeTruthy();
+		expect(row.getByText(t("settings.apps.none"))).toBeTruthy();
+		expect(action).toHaveBeenCalledWith("custom_connect", { address: custom.address });
+		fireEvent.keyDown(row.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Garden" }));
+		const confirm = await row.findByRole("alertdialog");
+		expect(confirm.textContent).toContain("docs.example");
+		expect(action).toHaveBeenCalledTimes(1);
+		action.mockResolvedValueOnce({ connections: [mail, { ...custom, projects: [garden] }] });
+		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.mail.add") }));
+		await row.findByText("Garden");
+		expect(action).toHaveBeenLastCalledWith("mail_project", { id: custom.id, project: garden, allow: true });
+	});
+
+	it.each([["custom_no_self_registration", "settings.custom.registration"], ["custom_no_read_only_tools", "settings.custom.noTools"]])(
+		"shows one refusal and no pending connection for %s", async (code, key) => {
+			show();
+			const section = within(await screen.findByRole("region", { name: t("settings.custom.title") }));
+			fireEvent.change(section.getByRole("textbox"), { target: { value: custom.address } });
+			action.mockRejectedValueOnce(code);
+			fireEvent.click(section.getByRole("button", { name: t("settings.issues.connect") }));
+			expect((await section.findByRole("alert")).textContent).toBe(t(key));
+			expect(section.queryByText(t("settings.mail.add"))).toBeNull();
+		});
+});
+
+it("keeps expired custom services private through reconnect and disconnect", async () => {
+	const custom = { ...mail, service: "custom", name: "Library", address: "https://library.example/mcp", needsSignIn: true };
+	invoke.mockResolvedValueOnce({ connections: [custom] });
+	show();
+	await screen.findByText(t("settings.custom.ended"));
+	expect(screen.queryByText("Studio")).toBeNull();
+	expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+	const renewed = { ...custom, id: "e".repeat(32), projects: [], needsSignIn: false };
+	action.mockResolvedValueOnce({ connections: [renewed] });
+	press("agents.signIn.again");
+	await screen.findByText(t("settings.apps.none"));
+	expect(action).toHaveBeenCalledWith("mail_reconnect", { id: custom.id });
+	press("settings.mail.disconnect");
+	expect(screen.getByRole("alertdialog").textContent).toContain("library.example");
+	action.mockResolvedValueOnce({ connections: [] });
+	press("settings.mail.disconnect");
+	await waitFor(() => expect(screen.queryByText(custom.name)).toBeNull());
+	expect(action).toHaveBeenLastCalledWith("mail_disconnect", { id: renewed.id });
 });

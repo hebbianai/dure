@@ -23,7 +23,7 @@ export interface MailProject {
 }
 
 export interface AppConnection {
-	readonly service: "mail" | "issues";
+	readonly service: "mail" | "issues" | "custom";
 	readonly renewalPending: boolean;
 	readonly id: string;
 	readonly name: string;
@@ -33,6 +33,32 @@ export interface AppConnection {
 	readonly temporary: boolean;
 	readonly removing: boolean;
 	readonly unsaved: boolean;
+}
+
+// DNS checks and the pinned connection stay native. Keep the preview in
+// sync with parse_custom_address, including URL's IDNA and port handling.
+export function parseCustomAppAddress(raw: string) {
+	const value = raw.trim();
+	const authority = value.slice(8).split(/[/?#]/, 1)[0];
+	if (!/^https:\/\//i.test(value) || !authority || authority.includes("@") ||
+		value.includes("#") || value.includes("\\") || /\p{Cc}/u.test(value) ||
+		new TextEncoder().encode(value).length > 512) return null;
+	try {
+		const url = new URL(value);
+		const host = url.hostname.replace(/\.+$/, "");
+		if (url.username || url.password || url.port === "0" || host.length > 253 ||
+			/(^|\.)(localhost|internal|local)$/.test(host) || /^[\d.]+$/.test(host) ||
+			host.split(".").some(label => !/^[a-z0-9-]{1,63}$/.test(label) || label.startsWith("-") || label.endsWith("-"))) return null;
+		url.hostname = host;
+		if (url.href.length > 512) return null;
+		return { address: url.href, host: url.host };
+	} catch {
+		return null;
+	}
+}
+
+export function customConnect(address: string) {
+	return mailConnections({ command: "custom_connect", address });
 }
 
 function invalid(): never {
@@ -48,9 +74,10 @@ function readProject(value: unknown): MailProject {
 
 function readConnection(value: unknown): AppConnection {
 	const { service = "mail", renewalPending = false, id, name, address, projects, needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
-	if ((service !== "mail" && service !== "issues") || typeof renewalPending !== "boolean" ||
+	if ((service !== "mail" && service !== "issues" && service !== "custom") || typeof renewalPending !== "boolean" ||
 		typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
+		(service === "custom" && parseCustomAppAddress(address)?.address !== address) ||
 		!Array.isArray(projects) ||
 		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean" || typeof unsaved !== "boolean") invalid();
 	return { service, renewalPending, id, name, address, projects: projects.map(readProject), needsSignIn, temporary, removing, unsaved };
@@ -58,18 +85,20 @@ function readConnection(value: unknown): AppConnection {
 
 export type AppAction =
 	| { command: "mail_connections" | "issues_connect" }
+	| { command: "custom_connect"; address: string }
 	| { command: "mail_connect"; name: string | null }
 	| { command: "mail_reconnect" | "mail_disconnect" | "mail_retry"; id: string }
 	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
 export async function mailConnections({ command, ...args }: AppAction) {
 	const response = await invoke<unknown>(command, args);
-	if (response === null && (command === "mail_connect" || command === "mail_reconnect" || command === "issues_connect")) return null;
+	if (response === null && (command === "mail_connect" || command === "mail_reconnect" || command === "issues_connect" || command === "custom_connect")) return null;
 	const { connections, issuesHost, missingSignIn = false } = asRecord(response) ?? {};
 	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean") invalid();
 	if (issuesHost !== undefined && (typeof issuesHost !== "string" || !issuesHost.trim())) invalid();
 	const rows = connections.map(readConnection);
 	const issues = rows.filter(row => row.service === "issues");
+	if (rows.filter(row => row.service === "custom").length > 16) invalid();
 	if (issues.length > 1 || (issues.length && !issuesHost)) invalid();
 	return { connections: rows, issuesHost, missingSignIn };
 }
@@ -110,6 +139,9 @@ export function mailProjectOptions(grants: readonly MailProject[], local: Awaite
 // Never display native diagnostics, which could include sign-in data.
 export function mailError(failure: unknown): string {
 	switch (failure) {
+		case "custom_invalid_address": return "settings.custom.invalid";
+		case "custom_no_self_registration": return "settings.custom.registration";
+		case "custom_no_read_only_tools": return "settings.custom.noTools";
 		case "invalid_client": return "settings.mail.invalid";
 		case "wrong_account": return "settings.mail.wrong";
 		case "duplicate": return "settings.apps.duplicate";

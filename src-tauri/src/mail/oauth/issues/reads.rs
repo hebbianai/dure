@@ -1,15 +1,12 @@
 //! A request opens its own MCP session. The server receives no local
 //! capabilities. No server instructions or tool catalog reach the agent.
-use super::super::reads::{rpc_result, tool_data};
+use super::super::{reads::tool_data, session::Session};
 use super::{Error, Saved, Tracker};
 use dure_app::app_sign_in::relay::{
     issues_fit, valid_issue_id, valid_search, ActionV1 as Action, IssueV1 as Issue, MAX_THREADS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-
-const PROTOCOL: &str = "2025-11-25";
-const SESSION: &str = "Mcp-Session-Id";
 
 pub(in crate::mail) fn read_issues(bytes: &[u8], action: &Action) -> Result<Vec<Issue>, Error> {
     let api = Tracker::open()?;
@@ -77,57 +74,8 @@ impl Tracker {
         name: &str,
         arguments: Value,
     ) -> Result<T, Error> {
-        let request = || {
-            self.http
-                .post(self.resource())
-                .bearer_auth(token)
-                .header("Accept", "application/json, text/event-stream")
-        };
-        let init = request()
-            .json(&json!({
-                "jsonrpc":"2.0","id":1,"method":"initialize","params":{
-                    "protocolVersion":PROTOCOL, "capabilities":{},
-                    "clientInfo":{"name":"Dure","version":env!("CARGO_PKG_VERSION")},
-                }
-            }))
-            .send()
-            .map_err(|_| Error::Unavailable)?;
-        let mut session = init.headers().get(SESSION).cloned();
-        if let Some(id) = &mut session {
-            if id.is_empty() || id.len() > 1024 || !id.as_bytes().iter().all(u8::is_ascii_graphic) {
-                return Err(Error::Unavailable);
-            }
-            id.set_sensitive(true);
-        }
-        let hello = rpc_result(init, 1)?;
-        let version = hello["protocolVersion"]
-            .as_str()
-            .ok_or(Error::Unavailable)?;
-        if !matches!(version, PROTOCOL | "2025-06-18" | "2025-03-26")
-            || !hello["capabilities"]["tools"].is_object()
-        {
-            return Err(Error::Unavailable);
-        }
-        let post = |body: Value| {
-            let mut builder = request().header("MCP-Protocol-Version", version);
-            if let Some(id) = &session {
-                builder = builder.header(SESSION, id);
-            }
-            builder.json(&body).send().map_err(|_| Error::Unavailable)
-        };
-        let ready = post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        if ready.status() != 202 {
-            return Err(if ready.status() == 401 {
-                Error::Reconnect
-            } else {
-                Error::Unavailable
-            });
-        }
-        let reply = post(json!({
-            "jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":name,"arguments":arguments}
-        }))?;
-        tool_data(rpc_result(reply, 2)?)
+        let mut session = Session::open(|| Ok(self.http.post(self.resource()).bearer_auth(token)))?;
+        tool_data(session.request("tools/call", json!({"name":name,"arguments":arguments}))?)
     }
 }
 

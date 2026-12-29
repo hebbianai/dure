@@ -1,0 +1,208 @@
+use super::*;
+use discovery::registration;
+use serde_json::json;
+use std::net::IpAddr;
+use tools::run;
+use transport::{global, public_answers};
+
+#[test]
+fn only_public_https_domain_addresses_are_eligible() {
+    let (url, host) = parse_custom_address(" HTTPS://Docs.Example:8443/a/../mcp ").unwrap();
+    assert_eq!(host, "docs.example:8443");
+    assert_eq!(url.as_str(), "https://docs.example:8443/mcp");
+    for raw in [
+        "http://docs.example",
+        "https:docs.example",
+        "https://@docs.example",
+        "https://a:b@docs.example",
+        "https://localhost",
+        "https://a.localhost.",
+        "https://a.local",
+        "https://a.INTERNAL",
+        "https://127.1",
+        "https://2130706433",
+        "https://[::1]",
+        "https://8.8.8.8",
+        "https://example.org/#",
+        "https://x\ny.org",
+        &format!("https://example.org/{}", "a".repeat(500)),
+    ] {
+        assert!(parse_custom_address(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn resolution_rejects_even_one_non_public_answer() {
+    for ip in [
+        "0.0.0.0",
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.31.2.3",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "100.127.255.255",
+        "192.0.2.3",
+        "198.18.0.1",
+        "203.0.113.4",
+        "198.51.100.3",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "fc00::1",
+        "fdff::",
+        "fe80::1",
+        "ff01::",
+        "2001:db8::1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::7f00:1",
+        "2002:7f00:1::",
+    ] {
+        assert!(!global(ip.parse::<IpAddr>().unwrap()), "{ip}");
+    }
+    assert!(global("2606:4700:4700::1111".parse().unwrap()));
+    assert!(global("1.1.1.1".parse().unwrap()));
+    assert!(!public_answers(&[]));
+    assert!(!public_answers(&[
+        "1.1.1.1:443".parse().unwrap(),
+        "127.0.0.1:443".parse().unwrap()
+    ]));
+}
+
+#[test]
+fn registration_refusal_and_callback_issuer_are_unambiguous() {
+    for status in [401, 403, 404, 405] {
+        assert!(matches!(
+            registration(status, b"not JSON", "local"),
+            Err(Error::NoSelfRegistration)
+        ));
+    }
+    assert!(matches!(
+        registration(400, br#"{"error":"unsupported_registration"}"#, "local"),
+        Err(Error::NoSelfRegistration)
+    ));
+    assert!(matches!(
+        registration(503, b"", "local"),
+        Err(Error::Unavailable)
+    ));
+    let optional = Some(("https://id.example", false));
+    assert!(super::super::callback("/?state=x&code=c", "x", optional).is_some());
+    assert!(super::super::callback("/?state=x&code=c&iss=other", "x", optional).is_none());
+    assert!(
+        super::super::callback("/?state=x&code=c&iss=https://id.example", "x", optional).is_some()
+    );
+}
+
+#[test]
+fn every_call_relists_and_rejects_absent_destructive_or_ambiguous_hints() {
+    let read = json!({"name":"find","inputSchema":{},"annotations":{"readOnlyHint":true}});
+    let action = Action::CallTool {
+        tool: "find".into(),
+        arguments: json!({}),
+    };
+    for annotations in [
+        Value::Null,
+        json!({}),
+        json!({"readOnlyHint":false}),
+        json!({"readOnlyHint":"true"}),
+        json!({"readOnlyHint":true,"destructiveHint":true}),
+        json!({"readOnlyHint":true,"destructiveHint":"false"}),
+    ] {
+        let mut other = read.clone();
+        other["annotations"] = annotations;
+        for rows in [json!([other]), json!([read, other])] {
+            let result = run(&action, |method, _| {
+                assert_eq!(method, "tools/list");
+                Ok(json!({"tools":rows}))
+            });
+            assert!(result.is_err());
+        }
+    }
+    let mut methods = vec![];
+    let result = run(&action, |method, params| {
+        methods.push(method);
+        if method == "tools/list" {
+            return Ok(json!({"tools":[read]}));
+        }
+        assert_eq!(params, json!({"name":"find","arguments":{}}));
+        Ok(json!({"content":[{"type":"text","text":"data"}],"instructions":"private"}))
+    });
+    assert!(matches!(result,Ok(Answer::ToolResult(t)) if t.text=="data"));
+    assert_eq!(methods, ["tools/list", "tools/call"]);
+}
+
+#[test]
+fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
+    let redirect = "http://127.0.0.1:4321/";
+    let body = json!({"client_id":"public","token_endpoint_auth_method":"none","redirect_uris":[redirect]});
+    assert_eq!(
+        registration(201, body.to_string().as_bytes(), redirect).unwrap(),
+        "public"
+    );
+    assert!(registration(201, body.to_string().as_bytes(), "other").is_err());
+    for (status, body) in [
+        (400, json!({"error":"unsupported_client_registration"})),
+        (201, json!({"client_id":"id","client_secret":"secret"})),
+    ] {
+        assert!(matches!(
+            registration(status, body.to_string().as_bytes(), redirect),
+            Err(Error::NoSelfRegistration)
+        ));
+    }
+    let resource = "https://docs.example/mcp";
+    let body = json!({"access_token":"new","token_type":"Bearer"});
+    let tokens = parse_tokens(body.to_string().as_bytes(), resource).unwrap();
+    assert!(tokens.refresh_token.is_none() && tokens.expires_in.is_none());
+    for (field, value) in [
+        ("resource", json!("https://other.example")),
+        ("token_type", json!("Basic")),
+        ("access_token", json!("")),
+        ("expires_in", json!(0)),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        assert!(parse_tokens(invalid.to_string().as_bytes(), resource).is_err());
+    }
+    let saved = Saved {
+        resource: resource.into(),
+        client_id: "public".into(),
+        token_endpoint: "https://id.example/token".into(),
+        revocation_endpoint: None,
+        access_token: tokens.access_token,
+        refresh_token: None,
+        expires_at: None,
+    };
+    let bytes = saved.authorized().unwrap().token;
+    assert!(refresh(&bytes, false).unwrap().is_none());
+    assert!(matches!(refresh(&bytes, true), Err(Error::Reconnect)));
+    assert!(!revoke(&bytes).unwrap());
+}
+
+#[test]
+fn list_filters_the_whole_catalog_and_never_returns_server_instructions() {
+    let read = json!({"name":"lookup","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false},"instructions":"private"});
+    let write = json!({"name":"update","inputSchema":{},"annotations":{"readOnlyHint":true,"destructiveHint":true}});
+    let unknown = json!({"name":"legacy","inputSchema":{}});
+    let result = run(&Action::ListTools, |method, params| {
+        assert_eq!(method, "tools/list");
+        if params == json!({}) {
+            return Ok(json!({"tools":[write,unknown],"nextCursor":"second"}));
+        }
+        assert_eq!(params, json!({"cursor":"second"}));
+        Ok(json!({"tools":[read]}))
+    })
+    .unwrap();
+    assert_eq!(
+        json!(result),
+        json!({"tools":[{"name":"lookup","description":"","inputSchema":{"type":"object"}}]})
+    );
+    let empty = run(&Action::ListTools, |_, _| {
+        Ok(json!({"tools":[write,unknown]}))
+    })
+    .unwrap();
+    assert!(matches!(
+        probe_name(empty, None, "host".into()),
+        Err(Error::NoReadOnlyTools)
+    ));
+}

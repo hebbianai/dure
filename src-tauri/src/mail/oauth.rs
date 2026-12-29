@@ -8,13 +8,15 @@ use reqwest::Url;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use zeroize::{Zeroize, Zeroizing};
 
+pub(super) mod custom;
 mod issues;
 mod reads;
+mod session;
 pub(super) use issues::{connect_issues, read_issues, refresh_issues, revoke_issues, ISSUES_HOST};
 pub(super) use reads::{get_thread, search_threads};
 
@@ -25,6 +27,9 @@ const MAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.messages.readonl
 pub(super) enum Error {
     Cancelled,
     InvalidClient,
+    InvalidAddress,
+    NoSelfRegistration,
+    NoReadOnlyTools,
     Timeout,
     SignIn,
     WrongAccount,
@@ -193,13 +198,20 @@ impl Browser {
         &self,
         app: &tauri::AppHandle,
         url: Url,
-        issuer: Option<&str>,
+        issuer: Option<(&str, bool)>,
     ) -> Result<Zeroizing<String>, Error> {
         app.opener()
             .open_url(url.as_str(), None::<&str>)
             .map_err(|_| Error::Unavailable)?;
         receive_code(&self.server, &self.state, issuer)
     }
+}
+
+fn now() -> Result<u64, Error> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| Error::Unavailable)
 }
 
 fn random_string() -> Result<String, Error> {
@@ -211,7 +223,7 @@ fn random_string() -> Result<String, Error> {
 fn receive_code(
     server: &tiny_http::Server,
     state: &str,
-    issuer: Option<&str>,
+    issuer: Option<(&str, bool)>,
 ) -> Result<Zeroizing<String>, Error> {
     let end = Instant::now() + Duration::from_secs(300);
     let host = server.server_addr().to_string();
@@ -249,19 +261,21 @@ fn receive_code(
 fn callback(
     path: &str,
     state: &str,
-    issuer: Option<&str>,
+    issuer: Option<(&str, bool)>,
 ) -> Option<Result<Zeroizing<String>, Error>> {
     if !path.starts_with("/?") || path.len() > 8192 {
         return None;
     }
     let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let mut matched = false;
-    let mut issuer_matched = issuer.is_none();
+    let mut issuer_matched = false;
     let mut code = None;
     let mut denied = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
-            "iss" if !issuer_matched && Some(value.as_ref()) == issuer => issuer_matched = true,
+            "iss" if !issuer_matched && issuer.is_some_and(|(expected, _)| value == expected) => {
+                issuer_matched = true
+            }
             "iss" if issuer.is_some() => return None,
             "state" if !matched && value == state => matched = true,
             "code" if code.is_none() && !value.is_empty() => {
@@ -272,7 +286,7 @@ fn callback(
             _ => {}
         }
     }
-    (matched && issuer_matched).then(|| {
+    (matched && (issuer_matched || !matches!(issuer, Some((_, true))))).then(|| {
         if denied {
             Err(Error::Cancelled)
         } else {
@@ -313,14 +327,16 @@ fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, 
 }
 
 fn private_client() -> Result<Client, Error> {
+    private_builder().build().map_err(|_| Error::Unavailable)
+}
+
+fn private_builder() -> reqwest::blocking::ClientBuilder {
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| Error::Unavailable)
 }
 
 // Use URL's form encoder, then POST the encoded fields in the body only.
@@ -329,7 +345,9 @@ fn post_form(
     endpoint: &str,
     fields: &[(&str, &str)],
 ) -> Result<RequestBuilder, Error> {
-    let form = Url::parse_with_params(endpoint, fields).map_err(|_| Error::Unavailable)?;
+    let mut form = Url::parse(endpoint).map_err(|_| Error::Unavailable)?;
+    form.set_query(None);
+    form.query_pairs_mut().extend_pairs(fields);
     Ok(http
         .post(endpoint)
         .header("Content-Type", "application/x-www-form-urlencoded")

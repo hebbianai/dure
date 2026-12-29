@@ -119,7 +119,7 @@ fn browser_is_bound_to_one_issuer_and_one_read_only_resource() {
     assert!(!url.as_str().contains(flow.verifier.as_str()));
     let ok = format!("/?state=expected&code=c&iss={}", api.issuer);
     assert_eq!(
-        *callback(&ok, "expected", Some(&api.issuer))
+        *callback(&ok, "expected", Some((&api.issuer, true)))
             .unwrap()
             .unwrap(),
         "c"
@@ -129,7 +129,7 @@ fn browser_is_bound_to_one_issuer_and_one_read_only_resource() {
         "/?state=expected&code=c&iss=other",
         &format!("{ok}&iss=other"),
     ] {
-        assert!(callback(invalid, "expected", Some(&api.issuer)).is_none());
+        assert!(callback(invalid, "expected", Some((&api.issuer, true))).is_none());
     }
 }
 

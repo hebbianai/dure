@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
-// One tracker connection. Never exchange the same refresh token twice or
+// Never exchange the same refresh token twice or
 // revoke its predecessor while the replacement is being saved.
 static RENEWAL: Mutex<()> = Mutex::new(());
 
@@ -83,6 +83,7 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
                 service: a.service,
                 connection_id: a.id.clone(),
                 account: a.label(),
+                address: (a.service == Service::Custom).then(|| a.address.clone()),
                 projects: a.projects.clone(),
             })
             .collect())
@@ -99,7 +100,9 @@ fn read(app: &AppHandle, query: Query) -> Answer {
     let prepare = |force| {
         let _guard = match service {
             Service::Mail => None,
-            Service::Issues => Some(RENEWAL.lock().map_err(|_| oauth::Error::Unavailable)?),
+            Service::Issues | Service::Custom => {
+                Some(RENEWAL.lock().map_err(|_| oauth::Error::Unavailable)?)
+            }
         };
         let (before, token) = access(
             app,
@@ -118,10 +121,12 @@ fn read(app: &AppHandle, query: Query) -> Answer {
             oauth::Error::Unavailable
         })?;
         revision = Some(before);
-        if service.is_mail() {
-            return Ok(token);
-        }
-        let Some(fresh) = oauth::refresh_issues(&token, force)? else {
+        let renewed = match service {
+            Service::Mail => return Ok(token),
+            Service::Issues => oauth::refresh_issues(&token, force)?,
+            Service::Custom => oauth::custom::refresh(&token, force)?,
+        };
+        let Some(fresh) = renewed else {
             return Ok(token);
         };
         // A concurrent project change cancels this request but the rotated
@@ -149,6 +154,9 @@ fn read(app: &AppHandle, query: Query) -> Answer {
         |token: zeroize::Zeroizing<Vec<u8>>| match &query.action {
             Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
             Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
+            action @ (Action::ListTools | Action::CallTool { .. }) => {
+                oauth::custom::read(&token, action)
+            }
             action => oauth::read_issues(&token, action).map(Answer::Issues),
         },
     );
@@ -166,7 +174,7 @@ fn with_token<T>(
     mut call: impl FnMut(T) -> std::result::Result<Answer, oauth::Error>,
 ) -> std::result::Result<Answer, oauth::Error> {
     match call(prepare(false)?) {
-        Err(oauth::Error::Reconnect) if service == Service::Issues => call(prepare(true)?),
+        Err(oauth::Error::Reconnect) if !service.is_mail() => call(prepare(true)?),
         other => other,
     }
 }
@@ -201,6 +209,9 @@ fn finish(
 
 fn reason(error: oauth::Error) -> &'static str {
     match error {
+        oauth::Error::InvalidAddress => "custom_invalid_address",
+        oauth::Error::NoSelfRegistration => "custom_no_self_registration",
+        oauth::Error::NoReadOnlyTools => "custom_no_read_only_tools",
         oauth::Error::Cancelled => "cancelled",
         oauth::Error::InvalidClient => "invalid_client",
         oauth::Error::TooLong => "too_long",
@@ -314,6 +325,47 @@ pub(crate) async fn issues_connect(app: AppHandle, webview: Webview) -> Result<V
 }
 
 #[tauri::command]
+pub(crate) async fn custom_connect(
+    app: AppHandle,
+    webview: Webview,
+    address: String,
+) -> Result<Value> {
+    settings(app, webview, move |app| sign_in_custom(app, &address, None)).await
+}
+
+fn sign_in_custom(app: &AppHandle, raw: &str, previous: Option<&ConnectionIdV1>) -> Result<()> {
+    let (address, host) = oauth::custom::parse_custom_address(raw).map_err(reason)?;
+    if let Some(id) = previous {
+        let _guard = RENEWAL.lock().map_err(|_| STORAGE)?;
+        let token = with_accounts(app, |book| {
+            let row = book.find(id)?;
+            if row.service != Service::Custom
+                || !row.needs_sign_in
+                || row.removing
+                || row.address != address.as_str()
+            {
+                return Err("unavailable");
+            }
+            book.token(id)
+        })?;
+        oauth::custom::revoke(&token).map_err(reason)?;
+    } else {
+        with_accounts(app, |book| {
+            book.check_new(Service::Custom, address.as_str())
+        })?;
+    }
+    let (auth, name) = oauth::custom::connect(app, address, host).map_err(reason)?;
+    let issued = auth.token.clone();
+    let result = with_accounts(app, |book| {
+        book.connect(Service::Custom, previous, Some(name), auth)
+    });
+    if result.is_err() {
+        let _ = oauth::custom::revoke(&issued);
+    }
+    result
+}
+
+#[tauri::command]
 pub(crate) async fn mail_projects(webview: Webview) -> Result<Value> {
     if !mail_supported(webview) {
         return Err("unavailable");
@@ -349,9 +401,7 @@ pub(crate) async fn mail_project(
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
             let row = book.find(&id)?;
-            if row.removing
-                || row.unsaved
-                || (allow && row.service == Service::Issues && row.needs_sign_in)
+            if row.removing || row.unsaved || (allow && !row.service.is_mail() && row.needs_sign_in)
             {
                 return Err(STORAGE);
             }
@@ -380,23 +430,22 @@ pub(crate) async fn mail_reconnect(
     id: ConnectionIdV1,
 ) -> Result<Value> {
     settings(app, webview, move |app| {
-        let token = with_accounts(app, |book| {
+        let target = with_accounts(app, |book| {
             let row = book.find(&id)?;
             if row.removing || row.unsaved {
                 return Err(STORAGE);
             }
-            if row.service == Service::Issues {
-                return if row.needs_sign_in {
-                    Ok(None)
-                } else {
-                    Err("duplicate")
-                };
+            if !row.service.is_mail() && !row.needs_sign_in {
+                return Err("duplicate");
             }
-            book.token(&id).map(Some)
+            Ok((row.service, row.address.clone()))
         })?;
-        let Some(token) = token else {
-            return sign_in_issues(app, Some(&id));
-        };
+        match target {
+            (Service::Issues, _) => return sign_in_issues(app, Some(&id)),
+            (Service::Custom, address) => return sign_in_custom(app, &address, Some(&id)),
+            (Service::Mail, _) => {}
+        }
+        let token = with_accounts(app, |book| book.token(&id))?;
         let auth = oauth::reconnect(app, &token).map_err(reason)?;
         with_accounts(app, |book| {
             book.connect(Service::Mail, Some(&id), None, auth)
@@ -436,7 +485,7 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
     };
     let _guard = match service {
         Service::Mail => None,
-        Service::Issues => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
+        Service::Issues | Service::Custom => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
     };
     let ready = with_accounts(app, |book| {
         book.save_renewal(id)?;
@@ -454,6 +503,7 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
         Some(bytes) => match service {
             Service::Mail => oauth::revoke(&bytes).map(|()| true),
             Service::Issues => oauth::revoke_issues(&bytes),
+            Service::Custom => oauth::custom::revoke(&bytes),
         },
     };
     let Ok(confirmed) = confirmed else {
@@ -489,6 +539,8 @@ fn a_tracker_unauthorized_response_gets_one_renewal_but_an_exchange_failure_gets
     for (service, exchange_fails, expected) in [
         (Service::Issues, false, 2),
         (Service::Issues, true, 1),
+        (Service::Custom, false, 2),
+        (Service::Custom, true, 1),
         (Service::Mail, false, 1),
     ] {
         let mut exchanges = 0;

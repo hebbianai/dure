@@ -389,7 +389,7 @@ describe("connected apps over the MCP bridge", () => {
     expect(tools[0]).toMatchObject({
       name: "apps", inputSchema: {
         additionalProperties: false, required: ["action"],
-        properties: { action: { enum: ["list", "search", "read", "search_issues", "get_issue"] } },
+        properties: { action: { enum: ["list", "search", "read", "search_issues", "get_issue", "list_tools", "call_tool"] } },
       },
     });
     expect(JSON.stringify(tools)).not.toContain(account.connectionId);
@@ -423,6 +423,47 @@ describe("connected apps over the MCP bridge", () => {
       expect(seen[index].expected.requiredCapabilities).toEqual([capabilities[index]]);
       expect(seen[index].body).toEqual({ schemaVersion: 1, session, ...args });
     });
+  });
+
+  it("keeps custom tools behind a static, capability-gated apps bridge", async () => {
+    const capability = "apps.custom.v1";
+    const { profile, env } = setup([...capabilities, capability]);
+    const { connectionId } = account;
+    const custom = { ...account, service: "custom", id: connectionId, name: account.account, address: "https://docs.example/mcp" };
+    const tools = [{ name: "find.doc", description: text, inputSchema: { type: "object" } }];
+    const result = { schemaVersion: 1, ...account, connections: [custom], tools, toolResult: { text, token: "private" } };
+    const respond = vi.fn(() => ({ ...backendReply(profile.expected), result }));
+    const args = { connectionId, tool: "find.doc", arguments: { q: "art" } };
+    await withLocalBackend(profile, respond, async () => {
+      const listed = await handleMcpRequest({ jsonrpc: "2.0", method: "tools/list" }, env);
+      const apps = listed.tools.filter(({ name }) => name === "apps");
+      expect(apps).toHaveLength(1);
+      expect(apps[0].annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+      expect(JSON.stringify(listed)).not.toContain(custom.address);
+      expect(JSON.stringify(listed)).not.toContain(args.tool);
+      for (const extra of [{ arguments: null }, { arguments: [] }, { arguments: { q: "é".repeat(3072) } },
+        { tool: "x/y" }, { address: custom.address }, { session }]) {
+        await expect(handleMcpRequest(call("call_tool", { ...args, ...extra }), env)).rejects.toThrow();
+      }
+      expect(respond).not.toHaveBeenCalled();
+      expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual({ connections: [custom] });
+      expect((await handleMcpRequest(call("list_tools", { connectionId }), env)).structuredContent)
+        .toEqual({ ...account, untrustedData: { tools } });
+      expect((await handleMcpRequest(call("call_tool", args), env)).structuredContent)
+        .toEqual({ ...account, untrustedData: { text } });
+      expect(respond.mock.calls.map(([r]) => [r.operation, r.expected.requiredCapabilities, r.body])).toEqual([
+        ["apps.list", [capability, "apps.list.v1"], { schemaVersion: 1, session }],
+        ["apps.list_tools", [capability], { schemaVersion: 1, session, connectionId }],
+        ["apps.call_tool", [capability], { schemaVersion: 1, session, ...args }],
+      ]);
+      result.toolResult.text = "x".repeat(256 * 1024 + 1);
+      await expect(handleMcpRequest(call("call_tool", args), env)).rejects.toThrow(/^App is unavailable. Try again.$/u);
+      result.tools = Array(65).fill(tools[0]);
+      await expect(handleMcpRequest(call("list_tools", { connectionId }), env)).rejects.toThrow("unavailable");
+      result.connections = Array(17).fill(custom);
+      await expect(handleMcpRequest(call("list"), env)).rejects.toThrow("unavailable");
+    });
+    await expect(handleMcpRequest(call("call_tool", args), setup().env)).rejects.toThrow("unavailable");
   });
 
   it("lists three connections on demand and keeps only attributed issue data", async () => {

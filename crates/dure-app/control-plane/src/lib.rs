@@ -5685,7 +5685,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     .await;
                                 }
                                 if mail {
-                                    return apps::read(&dispatch_state, peer.as_ref(), &request)
+                                    return apps::read(&dispatch_state, peer.as_ref(), request)
                                         .await;
                                 }
                                 if let Some(body) = secret_body {

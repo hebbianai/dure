@@ -1,0 +1,231 @@
+//! A public OAuth client for one person-supplied MCP resource. Only the
+//! credential item retains the discovered endpoints and tokens.
+use super::{bounded, now, post_form, Authorized, Browser, Error, Secret, Url};
+use dure_app::app_sign_in::relay::{ActionV1 as Action, AnswerV1 as Answer};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use transport::{endpoint, pinned, resolve};
+use zeroize::Zeroizing;
+
+mod discovery;
+mod tools;
+mod transport;
+pub(in crate::mail) use transport::parse_custom_address;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    resource: String,
+    client_id: String,
+    token_endpoint: String,
+    revocation_endpoint: Option<String>,
+    access_token: Secret,
+    refresh_token: Option<Secret>,
+    expires_at: Option<u64>,
+}
+
+impl Saved {
+    fn load(bytes: &[u8]) -> Result<Self, Error> {
+        serde_json::from_slice(bytes).map_err(|_| Error::Reconnect)
+    }
+
+    fn authorized(&self) -> Result<Authorized, Error> {
+        Ok(Authorized {
+            email: self.resource.clone(),
+            token: Zeroizing::new(serde_json::to_vec(self).map_err(|_| Error::SignIn)?),
+        })
+    }
+
+    fn revoke(&self) -> Result<bool, Error> {
+        let Some(raw) = &self.revocation_endpoint else {
+            return Ok(false);
+        };
+        let url = endpoint(raw)?;
+        // Revoking a refresh grant need not invalidate its access token.
+        for (token, hint) in self
+            .refresh_token
+            .iter()
+            .map(|r| (r, "refresh_token"))
+            .chain([(&self.access_token, "access_token")])
+        {
+            let reply = post_form(
+                &pinned(&url)?,
+                url.as_str(),
+                &[
+                    ("client_id", &self.client_id),
+                    ("token", &token.0),
+                    ("token_type_hint", hint),
+                ],
+            )?
+            .send()
+            .map_err(|_| Error::Unavailable)?;
+            if !reply.status().is_success()
+                && !(reply.status() == 400
+                    && serde_json::from_slice::<Value>(&bounded(reply, 8192)?)
+                        .is_ok_and(|v| v["error"] == "invalid_token"))
+            {
+                return Err(Error::Unavailable);
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    token_type: String,
+    access_token: Secret,
+    refresh_token: Option<Secret>,
+    expires_in: Option<u64>,
+    resource: Option<Value>,
+}
+
+fn exchange(
+    url: &Url,
+    client: &str,
+    resource: &str,
+    grant: &[(&str, &str)],
+) -> Result<Tokens, Error> {
+    let mut fields = vec![("client_id", client), ("resource", resource)];
+    fields.extend_from_slice(grant);
+    let reply = post_form(&pinned(url)?, url.as_str(), &fields)?
+        .send()
+        .map_err(|_| Error::Unavailable)?;
+    let status = reply.status();
+    let body = bounded(reply, 32768)?;
+    if !status.is_success() {
+        if status == 401
+            || (status == 400
+                && serde_json::from_slice::<Value>(&body).is_ok_and(|v| {
+                    matches!(
+                        v["error"].as_str(),
+                        Some("invalid_grant" | "invalid_client" | "invalid_token")
+                    )
+                }))
+        {
+            return Err(Error::Reconnect);
+        }
+        return Err(Error::Unavailable);
+    }
+    parse_tokens(&body, resource)
+}
+
+fn parse_tokens(body: &[u8], resource: &str) -> Result<Tokens, Error> {
+    let tokens: Tokens = serde_json::from_slice(body).map_err(|_| Error::SignIn)?;
+    if !tokens.token_type.eq_ignore_ascii_case("bearer")
+        || tokens.access_token.0.trim().is_empty()
+        || tokens.access_token.0.contains(char::is_control)
+        || tokens.expires_in == Some(0)
+        || tokens
+            .refresh_token
+            .as_ref()
+            .is_some_and(|t| t.0.trim().is_empty())
+        || tokens
+            .resource
+            .as_ref()
+            .is_some_and(|r| r != resource && r != &serde_json::json!([resource]))
+    {
+        return Err(Error::SignIn);
+    }
+    Ok(tokens)
+}
+
+pub(in crate::mail) fn connect(
+    app: &tauri::AppHandle,
+    resource: Url,
+    host: String,
+) -> Result<(Authorized, String), Error> {
+    let server = discovery::discover(&resource)?;
+    let flow = Browser::open()?;
+    let client = discovery::register(&server.registration, &flow.redirect)?;
+    let url = flow.url(
+        server.browser.as_str(),
+        &client,
+        &[("resource", resource.as_str())],
+    )?;
+    resolve(&url)?;
+    let code = flow.authorize(app, url, Some((&server.issuer, server.require_issuer)))?;
+    drop(flow.server);
+    let issued = now()?;
+    let tokens = exchange(
+        &server.token,
+        &client,
+        resource.as_str(),
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &flow.verifier),
+            ("redirect_uri", &flow.redirect),
+        ],
+    )?;
+    let saved = Saved {
+        resource: resource.to_string(),
+        client_id: client,
+        token_endpoint: server.token.to_string(),
+        revocation_endpoint: server.revocation.map(|url| url.to_string()),
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: tokens
+            .expires_in
+            .map(|seconds| issued.saturating_add(seconds)),
+    };
+    let probe = tools::session(&saved, &Action::ListTools).and_then(|(answer, name)| {
+        let name = probe_name(answer, name, host)?;
+        Ok((saved.authorized()?, name))
+    });
+    probe.inspect_err(|_| {
+        let _ = saved.revoke();
+    })
+}
+
+fn probe_name(answer: Answer, name: Option<String>, host: String) -> Result<String, Error> {
+    match answer {
+        Answer::Tools(tools) if !tools.is_empty() => Ok(name.unwrap_or(host)),
+        Answer::Tools(_) => Err(Error::NoReadOnlyTools),
+        _ => Err(Error::Unavailable),
+    }
+}
+
+pub(in crate::mail) fn refresh(bytes: &[u8], force: bool) -> Result<Option<Authorized>, Error> {
+    let mut saved = Saved::load(bytes)?;
+    let issued = now()?;
+    if !force
+        && saved.expires_at.is_none_or(|expires| {
+            expires > issued + 60 || (saved.refresh_token.is_none() && expires > issued)
+        })
+    {
+        return Ok(None);
+    }
+    let previous = saved.refresh_token.as_ref().ok_or(Error::Reconnect)?;
+    let tokens = exchange(
+        &endpoint(&saved.token_endpoint)?,
+        &saved.client_id,
+        &saved.resource,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &previous.0),
+        ],
+    )?;
+    saved.access_token = tokens.access_token;
+    saved.refresh_token = tokens.refresh_token.or(saved.refresh_token);
+    saved.expires_at = tokens
+        .expires_in
+        .map(|seconds| issued.saturating_add(seconds));
+    saved.authorized().map(Some)
+}
+
+pub(in crate::mail) fn read(bytes: &[u8], action: &Action) -> Result<Answer, Error> {
+    let saved = Saved::load(bytes)?;
+    tools::session(&saved, action).map(|(answer, _)| answer)
+}
+
+pub(in crate::mail) fn revoke(bytes: &[u8]) -> Result<bool, Error> {
+    match Saved::load(bytes) {
+        Ok(saved) => saved.revoke(),
+        Err(Error::Reconnect) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests;

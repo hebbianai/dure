@@ -9,15 +9,20 @@ use std::collections::BTreeSet;
 pub const REGISTER: &str = "apps.relay";
 pub const CAPABILITY: &str = "apps.relay.v1";
 pub const ISSUES_CAPABILITY: &str = "apps.issues.v1";
+pub const CUSTOM_CAPABILITY: &str = "apps.custom.v1";
+pub const MAX_CUSTOM_ACCOUNTS: usize = 16;
+pub const MAX_CUSTOM_TOOLS: usize = 64;
+pub const MAX_QUERY_BYTES: usize = 8192;
 pub const MAX_MAIL_ACCOUNTS: usize = 64;
 pub const MAX_ISSUE_ACCOUNTS: usize = 1;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ServiceV1 {
     #[default]
     Mail,
     Issues,
+    Custom,
 }
 
 impl ServiceV1 {
@@ -45,6 +50,8 @@ pub struct GrantV1 {
     pub service: ServiceV1,
     pub connection_id: ConnectionIdV1,
     pub account: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     pub projects: BTreeSet<ProjectV1>,
 }
 
@@ -70,11 +77,17 @@ pub enum ActionV1 {
     Search(String),
     GetIssue(String),
     SearchIssues(String),
+    ListTools,
+    CallTool {
+        tool: String,
+        arguments: serde_json::Value,
+    },
 }
 
 impl ActionV1 {
     pub fn service(&self) -> ServiceV1 {
         match self {
+            Self::ListTools | Self::CallTool { .. } => ServiceV1::Custom,
             Self::Read(_) | Self::Search(_) => ServiceV1::Mail,
             Self::GetIssue(_) | Self::SearchIssues(_) => ServiceV1::Issues,
         }
@@ -166,4 +179,108 @@ pub enum AnswerV1 {
     Messages(Vec<MessageV1>),
     Threads(Vec<ThreadV1>),
     Issues(Vec<IssueV1>),
+    Tools(Vec<CustomToolV1>),
+    ToolResult(CustomToolResultV1),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomToolV1 {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomToolResultV1 {
+    pub text: String,
+}
+
+pub fn valid_tool_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+// Count encoded bytes, including escapes, without copying private arguments.
+fn fits(value: &impl Serialize, mut remaining: usize) -> bool {
+    struct Budget<'a>(&'a mut usize);
+    impl std::io::Write for Budget<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            *self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(&mut remaining), value).is_ok()
+}
+
+pub fn valid_tool_arguments(arguments: &serde_json::Value) -> bool {
+    arguments.is_object() && fits(arguments, 6 * 1024)
+}
+
+pub fn tools_fit(tools: &[CustomToolV1]) -> bool {
+    let mut names = BTreeSet::new();
+    tools.len() <= MAX_CUSTOM_TOOLS
+        && tools.iter().all(|tool| {
+            valid_tool_name(&tool.name) && names.insert(&tool.name) && tool.input_schema.is_object()
+        })
+        && fits(&tools, MAX_MESSAGE_BYTES)
+}
+
+pub fn tool_result_fit(result: &CustomToolResultV1) -> bool {
+    result.text.len() <= MAX_MESSAGE_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_calls_are_bounded_and_cannot_supply_authority() {
+        assert!(valid_tool_name("docs.search_v1-2"));
+        for name in ["", "a/b", "https://example.org", "a b", &"a".repeat(129)] {
+            assert!(!valid_tool_name(name));
+        }
+        assert!(valid_tool_arguments(&json!({"q":"é".repeat(3068)})));
+        assert!(!valid_tool_arguments(&json!({"q":"é".repeat(3069)})));
+        assert!(!valid_tool_arguments(&json!([])));
+        assert!(
+            serde_json::from_value::<ActionV1>(json!({
+                "callTool":{"tool":"read","arguments":{},"project":"other"}
+            }))
+            .is_err()
+        );
+        let mut tools = vec![CustomToolV1 {
+            name: "lookup".into(),
+            description: "".into(),
+            input_schema: json!({"type":"object"}),
+        }];
+        assert!(tools_fit(&tools));
+        tools[0].description = "x".repeat(MAX_MESSAGE_BYTES);
+        assert!(!tools_fit(&tools));
+        let many = (0..=MAX_CUSTOM_TOOLS)
+            .map(|i| CustomToolV1 {
+                name: i.to_string(),
+                description: String::new(),
+                input_schema: json!({}),
+            })
+            .collect::<Vec<_>>();
+        assert!(tools_fit(&many[..MAX_CUSTOM_TOOLS]));
+        assert!(!tools_fit(&many));
+        let mut result = CustomToolResultV1 {
+            text: "a".repeat(MAX_MESSAGE_BYTES),
+        };
+        assert!(tool_result_fit(&result));
+        result.text.push('!');
+        assert!(!tool_result_fit(&result));
+    }
 }
