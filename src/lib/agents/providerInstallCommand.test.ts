@@ -399,7 +399,7 @@ describe("providerInstallCommand", () => {
 it("offers no installer after shutdown even with a stale visible list", () => {
 	expect(INSTALLABLE_PROVIDER_IDS).not.toContain("codebuff");
 	expect(missingProviderInstallCommands(["codebuff"], [], "linux")).toEqual([]);
-	expect(offeredProviderInstallCommand("codebuff", "linux")).toBeUndefined();
+	expect(providerInstallCommand("codebuff", "linux")).toBeUndefined();
 });
 
 it("withdraws existing installers when another provider shuts down", () => {
