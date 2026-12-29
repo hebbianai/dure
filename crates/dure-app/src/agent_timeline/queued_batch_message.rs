@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use super::{
-    AgentTimelineItemBodyV1, AgentTimelineRoleV1, MAX_AGENT_TIMELINE_JSON_BYTES_V1,
+    AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, MAX_AGENT_TIMELINE_JSON_BYTES_V1,
     MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
 };
 
@@ -119,7 +119,7 @@ pub fn queued_batch_prefix_count(messages: &[QueuedBatchMessage<'_>], max_bytes:
         candidate.push_str(&intro);
         candidate.push_str(&entries);
         let json_fits = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineRoleV1::User,
+            role: AgentTimelineMessageRoleV1::User,
             markdown: candidate,
         })
         .is_ok_and(|bytes| bytes.len() <= MAX_AGENT_TIMELINE_JSON_BYTES_V1);
