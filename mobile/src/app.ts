@@ -6,8 +6,8 @@ import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { showRemoval } from "./workFailedStart";
 import { showQueueDetail } from "./workQueueView";
-import { projectWork, type WorkSearch, workItems } from "./workList";
-import { createIncomingBanner } from "./incomingBanner";
+import { projectWork, type WorkSearch } from "./workList";
+import { createIncomingBanner, incomingOpen } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import type { SwipeAction } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
@@ -23,7 +23,6 @@ import {
   type HubSessions,
   type UnifiedRow,
   type UnifiedSource,
-  flattenRows,
   hubKnowing,
   routesForRow,
   currentRowKey,
@@ -812,12 +811,14 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); }, queue: { report, error: (banner) => setState({ banner }), showFolderQuestion: (hubId, operationId) => void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && toList(state.screen) }) } });
-  const homeListing = home.current, workQueue = home.queue;
-  const currentItems = () => workItems(projectWork(homeListing()).list);
-  /** A message from another conversation, over the one open (`incomingBanner.ts`). */
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; incoming.heard(); if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); }, queue: { report, error: (banner) => setState({ banner }), showFolderQuestion: (hubId, operationId) => void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && toList(state.screen) }) } });
+  const { current: homeListing, queue: workQueue, items: currentItems, listedRows } = home;
+  const alone = () => listBeside() ? undefined : shownConversation(state.screen);
+  /** A message or request from another agent, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: currentItems,
-    open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
+    open: () => incomingOpen(state.screen), over: alone,
+    answers: () => ({ approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers() }),
+    openTalk: (talk) => openTalk(talk), openSession: actionsOpenSession });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
@@ -845,6 +846,7 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
+    if (listed || "homeApprovals" in next) incoming.heard();
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
       state.rowInfo = readInfoContext(state.rowInfo, listedRows(), chatContextCommands.read, (rowInfo) => {
         if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });
@@ -1026,7 +1028,8 @@ export function startApp(root: HTMLElement): () => void {
     const backWaiting = isHome
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
-    if (!visible) return;
+    // The catalog keeps the banner and count current over a terminal without rebuilding its stage.
+    if (!visible || (state.screen.kind === "terminal" && !listBeside())) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
     // Home whose conversation behind came or went with this listing (they arrive
@@ -1041,7 +1044,8 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || !!workQueue?.openDetailModel() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
+    home: () => homeVisible() || !!workQueue?.openDetailModel() || alone() !== undefined ||
+      ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); }, hubAnswered: (sessions, errors, force) => workQueue?.observe(Object.values(sessions), errors, force),
@@ -1988,12 +1992,6 @@ export function startApp(root: HTMLElement): () => void {
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: SwipeAction) => toList(to) ? afterSlide(back) : undefined;
-
-  /** Every session on the home list, as the list derives them, remembered listings folded in:
-   * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
-  function listedRows() {
-    return flattenRows(homeListing());
-  }
 
   /** Resolve the pressed row and its actions together from the latest listing. */
   function rowMenu(open: RowMenu): HTMLElement | undefined {

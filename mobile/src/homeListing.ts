@@ -7,7 +7,7 @@
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
 import type { WorkListChoices } from "@/lib/work/workSections";
-import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
+import { type HubSessions, flattenRows, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
@@ -32,7 +32,7 @@ import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 import { createWorkMessageSearch } from "./workMessageSearch";
-import { workRowState } from "./workList";
+import { projectWork, workItems, workRowState } from "./workList";
 import type { Notice } from "./toast";
 import { workQueueCommands } from "./workQueueCommands";
 import { createWorkQueueController } from "./workQueueController";
@@ -307,6 +307,10 @@ export function createHomeListing(
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
+		items: () => workItems(projectWork(current()).list),
+		/** Every session on the home list, remembered listings folded in:
+		 * a menu over a machine that stopped answering must still find its row. */
+		listedRows: () => flattenRows(current()),
 		/** This phone's answers to waiting chat-owned agent requests (`homeChatRequests.ts`). */
 		chatAnswers: () => chatRequests?.answers() ?? {},
 		/** Answers a waiting chat-owned agent's request in place (#2471). */

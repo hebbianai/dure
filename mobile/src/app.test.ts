@@ -6278,6 +6278,27 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".session__title")?.textContent).toBe("질문");
   });
 
+  it("shows a new Work approval over a terminal, skips the open agent's other session and opens the waiting row on tap", async () => {
+    hubRows = [hubRow()];
+    const agent = (session_id: string, agentId: string, displayState: "working" | "blocked"): HubProbeSession => ({
+      ...remoteSession(), session_id, session_name: agentId, provider_id: "claude", box_id: "this-laptop", box_label: "Laptop",
+      presentation: { kind: "agent", agentId, displayState, activityAt: Date.now() },
+    });
+    hubCatalogSessions = [agent("reading", "atlas", "working"), agent("waiting", "birch", "working")];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="reading"]').click();
+    await settle();
+    expect(root.querySelector(".session__title")?.textContent).toBe("atlas");
+    const stage = pick(root, ".session__stage");
+    hubCatalogSessions = [agent("waiting", "birch", "blocked"), agent("replacement", "atlas", "blocked")];
+    await vi.waitFor(() => expect(root.querySelector(".incoming__name")?.textContent).toBe("birch"), { timeout: 4_000 });
+    expect(root.querySelector(".session__stage")).toBe(stage);
+    expect(root.querySelector(".list-back__count")?.textContent).toBe("2");
+    pick(root, ".incoming__open").click();
+    await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("birch"));
+    expect(root.querySelector(".incoming")).toBeNull();
+  });
+
   it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
     // Earlier app cases reload modules; spy on the instances this app will use.
     const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
