@@ -5463,6 +5463,19 @@ describe("Closed Agents", () => {
       return f;
     }
 
+    it("checks only backend support for a requested approval restart", async () => {
+      const f = runningFixture({ providerId: "oh-my-pi", permissionMode: "skip_permissions" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "oh-my-pi";
+      const capability = "agent_spawn.command_approval.v1";
+      const options = { confirmRestart: true };
+      expect((await resume(f, "require_approvals", options)).error.message).toContain("is older");
+      expect(transitions(f)).toHaveLength(0);
+      f.backend.profile.expected = { capabilities: [capability] };
+      expect((await resume(f, "require_approvals", options)).ok).toBe(true);
+      expect(operations(f)).not.toContain(capability);
+      expect(transitions(f)).toHaveLength(1);
+    });
+
     it("previews and removes OpenCode bypass with a provider-rules notice", async () => {
       const f = runningFixture({ providerId: "opencode", permissionMode: "skip_permissions" });
       f.entry.providerId = f.runtime.projectionContext.agent.providerId = "opencode";

@@ -59,8 +59,9 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	const personal = new Map<ConversationKey, PersonalUnread>();
 	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
 		for (const listed of conversations.values()) {
+			if (workspace.personal === true && listed.conversation.kind !== "dm") continue;
 			const unread = unreadForPerson(listed, nowMs);
-			if (workspace.personal !== true || listed.conversation.kind !== "dm") {
+			if (workspace.personal !== true) {
 				channels += unread;
 				continue;
 			}
@@ -120,8 +121,9 @@ export function nextCountChange(
 	nowMs: number,
 ): number | undefined {
 	let next: number | undefined;
-	for (const workspace of state.workspaces.values()) {
-		for (const { notifications } of workspace.listed.values()) {
+	for (const { workspace, listed } of state.workspaces.values()) {
+		for (const { conversation, notifications } of listed.values()) {
+			if (workspace.personal === true && conversation.kind !== "dm") continue;
 			const until = notifications?.mutedUntilMs;
 			if (
 				until !== undefined &&

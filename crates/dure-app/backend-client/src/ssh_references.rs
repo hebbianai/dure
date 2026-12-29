@@ -466,14 +466,19 @@ fn parse_catalog(source: &[u8]) -> Result<BTreeMap<String, Entry>, DureBackendTr
 
 /// An owner-only catalog beside the profiles, or `None` where there is none.
 pub(crate) fn read_catalog(path: &Path) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
-    read_catalog_with_hook(path, || {})
+    let read = read_catalog_with_hook(path, || {});
+    // On Windows another of Dure's programs may have closed the file meanwhile.
+    if cfg!(windows) && read.is_err() {
+        return read_catalog_with_hook(path, || {});
+    }
+    read
 }
 
 pub(crate) fn read_catalog_with_hook(
     path: &Path,
     after_open: impl FnOnce(),
 ) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
-    let path_before = match KeptEntry::kept_at(path) {
+    let path_before = match KeptEntry::closed_at(path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unavailable()),

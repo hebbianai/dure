@@ -146,6 +146,10 @@ vi.mock("@/lib/ipc", () => ({
 	usageRecent: mocks.usageRecent,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.tell }));
+vi.mock("@/lib/agents/providerMove", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/providerMove")>()),
+	backendMovesAgent: async () => true,
+}));
 vi.mock("@/lib/ipc/providerCatalog", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/providerCatalog")>()),
 	readProviderCatalog: async () => ({
@@ -2260,6 +2264,41 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         expect(recover).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
         pane.unmount();
     });
+
+	it("names the next login of another provider once the first one's folder is taken (#2857)", async () => {
+		mocks.accounts = [
+			{ id: "acc-a", provider: "codex", name: "personal", dir: "/accounts/codex-personal" },
+			{ id: "acc-c", provider: "claude", name: "Claude work", dir: "/accounts/claude-work" },
+			{ id: "acc-d", provider: "claude", name: "Claude home", dir: "/accounts/claude-home" },
+		];
+		const read = (credentialId: string, usedPercent: number) => ({
+			credentialId,
+			usage: {
+				capturedAtMs: Date.now(),
+				source: "check",
+				fiveHour: { usedPercent, resetsAtMs: null },
+				weekly: { usedPercent, resetsAtMs: null },
+			},
+		});
+		mocks.usageRecent.mockResolvedValue({
+			claude: {},
+			codex: {},
+			codexAccounts: [],
+			codexLogins: [read("acc-a", 100)],
+			claudeLogins: [read("acc-c", 10), read("acc-d", 50)],
+		});
+		const move = switchCredentialMock().mockRejectedValueOnce(
+			new AccountSwitchFailure("account_switch_folder_in_use", "Claude work's folder is taken."),
+		);
+		renderPinned(move, "agent-next-login");
+		type GoOn = { provider: string; account?: string; run(): Promise<void> | void };
+		const goOnWith = () => (mocks.chatProps?.recovery as { goOnWith?: GoOn } | undefined)?.goOnWith;
+		await waitFor(() => expect(goOnWith()).toMatchObject({ provider: "claude" }));
+		expect(goOnWith()).not.toHaveProperty("account");
+		await act(async () => { await Promise.resolve(goOnWith()?.run()).catch(() => undefined); });
+		await waitFor(() => expect(goOnWith()).toMatchObject({ provider: "claude", account: "Claude home" }));
+		expect(move).toHaveBeenCalledTimes(1);
+	});
 
 	it("says a limit of one model from the provider's own words, where no reading tells (#4493)", async () => {
 		const failedRow = failedTurnPage.latestFailure.itemId;

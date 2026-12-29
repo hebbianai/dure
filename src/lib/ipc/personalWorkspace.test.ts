@@ -56,13 +56,12 @@ describe("the personal workspace over the app's local link", () => {
 		await personalCalls.command({ do: "mark_read", conversation: "cnv-ops", seq: 1 });
 		await personalCalls.watch(undefined, 100);
 		await personalCalls.watch("k1", 100);
-		await personalCalls.agents({ agents: ["ag-lead"], principals: [] });
+		expect(personalCalls).not.toHaveProperty("agents");
 		expect(mocks.invoke.mock.calls).toEqual([
 			["hub_personal", { backend: HERE, operation: "query", body: { query: { read: "hello" } } }],
 			["hub_personal", { backend: HERE, operation: "command", body: { command: { do: "mark_read", conversation: "cnv-ops", seq: 1 } } }],
 			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100 } }],
 			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100, cursor: "k1" } }],
-			["hub_personal", { backend: HERE, operation: "agents", body: { agents: ["ag-lead"], principals: [] } }],
 		]);
 	});
 });

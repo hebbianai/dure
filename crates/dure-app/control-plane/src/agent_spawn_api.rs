@@ -1686,6 +1686,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_choices_need_no_installed_executable_during_preview() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("unchecked");
+        intent.provider_id = ProviderIdV1::new("oh-my-pi").unwrap();
+        fixture.preview(intent.clone(), 2).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+        intent.idempotency_key = "requires-proof".into();
+        fixture.preview(intent.clone(), 3).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::BypassApprovals);
+        intent.idempotency_key = "saved-bypass".into();
+        fixture.preview(intent, 4).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn unsupported_saved_bypass_uses_provider_rules_but_an_explicit_bypass_fails() {
         let fixture = ReplayFixture::new().await;
         let mut intent = request("droid-default");

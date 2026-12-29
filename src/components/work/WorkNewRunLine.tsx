@@ -1,3 +1,4 @@
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
@@ -77,6 +78,7 @@ export function WorkNewRunLine({
 	const localSignIn = useSignInDialog();
 	const { choices, change, hosts, accountChoices, models, efforts, providers } =
 		state;
+	const { inheritsBypass, supported } = useLaunchPermissions(state.profile, choices.provider);
 	const providerLabel = PROVIDERS[choices.provider].label;
 	const catalogStatus = providerCatalogStatusText({
 		provider: choices.provider,
@@ -165,12 +167,15 @@ export function WorkNewRunLine({
 	const remotePermission = hasRemoteBackend
 		? state.backendPermission?.state
 		: undefined;
+	const inheritsBypassHere = !remotePermission && inheritsBypass;
 	const inheritOption: RunChoiceOption = (() => {
 		if (!remotePermission) {
 			return {
 				value: "inherit",
-				label: launchPermissionLabel("inherit"),
-				description: launchPermissionDescription("inherit", choices.provider),
+				label: inheritsBypassHere
+					? `${launchPermissionLabel("inherit")} · ${launchPermissionLabel("bypass_approvals")}`
+					: launchPermissionLabel("inherit"),
+				description: launchPermissionDescription("inherit", choices.provider, supported),
 			};
 		}
 		const inherited = remotePermissionSummary("inherit", remotePermission, host);
@@ -213,7 +218,7 @@ export function WorkNewRunLine({
 		modelLabel: modelOption,
 		effort: choices.effort,
 		effortLabel: effortOption,
-		permission: choices.permission,
+		permission: inheritsBypassHere && choices.permission === "inherit" ? "bypass_approvals" : choices.permission,
 		remotePermission,
 	});
 	return (
@@ -478,6 +483,7 @@ export function WorkNewRunLine({
 											description: launchPermissionDescription(
 												value,
 												choices.provider,
+												supported,
 											),
 											...(value === "bypass_approvals"
 												? { tone: "danger" as const }

@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { chosenAtFirst, localAgents, offeredInOrder } from "@/lib/team/personalAgents";
+// @vitest-environment jsdom
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
+import { localAgents, onLocalAgentNames } from "@/lib/team/personalAgents";
+import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 const PROJECTS = [
@@ -22,25 +26,18 @@ const agent = (id: string, name: string, extra: Parameters<typeof agentFixture>[
 /** No terminal titled, and none of its directories known. */
 const UNTITLED = { sessionTitle: {}, sessionCwd: {} };
 
-/** Who manages whom, as the app's relation facts would say: each manager's
- * agents. */
-const managing = (managers: Record<string, readonly string[]> = {}) => ({
-	managedBy: (id: string) => managers[id] ?? [],
-});
-
 describe("this computer's agents for the personal workspace", () => {
 	it("are those of this computer's projects: one on a server runs on that server's backend", () => {
 		const found = localAgents({
 			agents: [agent("a-here", "here"), agent("a-there", "there", { projectId: "p-server" })],
 			projects: PROJECTS,
 			agentActivity: {},
-			relations: managing(),
 			...UNTITLED,
 		});
 		expect(found.map((each) => each.id)).toEqual(["a-here"]);
 	});
 
-	it("carry their live state, whether they run, and whether other agents have them as their manager", () => {
+	it("carry their name, provider and current state", () => {
 		const [lead, worker, idle] = localAgents({
 			agents: [
 				agent("a-lead", "lead", { displayName: "Release lead" }),
@@ -49,7 +46,6 @@ describe("this computer's agents for the personal workspace", () => {
 			],
 			projects: PROJECTS,
 			agentActivity: { "a-lead": "connecting", "a-worker": "waiting", "a-idle": "exited" },
-			relations: managing({ "a-lead": ["a-worker"] }),
 			...UNTITLED,
 		});
 		expect(lead).toEqual({
@@ -58,41 +54,9 @@ describe("this computer's agents for the personal workspace", () => {
 			handle: "Release lead",
 			provider: "claude",
 			state: "working",
-			running: true,
-			lead: true,
 		});
-		expect(worker).toMatchObject({ state: "waiting", running: true, lead: false });
-		// Started by a person, and nobody's manager: no lead.
-		expect(idle).toMatchObject({ state: "offline", running: false, lead: false });
-	});
-
-	it("come with the leads that run now first, chosen already, then the others that run, then the rest", () => {
-		const found = localAgents({
-			agents: [
-				agent("a-old", "zed"),
-				agent("a-worker", "bee", { runParent: { agentId: "a-lead" } }),
-				agent("a-stopped-lead", "ant"),
-				agent("a-lead", "yak"),
-				agent("a-second", "cat"),
-			],
-			projects: PROJECTS,
-			agentActivity: { "a-worker": "working", "a-lead": "waiting", "a-second": "working" },
-			relations: managing({ "a-lead": ["a-worker"], "a-stopped-lead": ["a-old"] }),
-			...UNTITLED,
-		});
-		expect(offeredInOrder(found).map((each) => each.name)).toEqual(["yak", "bee", "cat", "ant", "zed"]);
-		expect([...chosenAtFirst(found)]).toEqual(["a-lead"]);
-	});
-
-	it("come with nobody chosen when no lead runs", () => {
-		const found = localAgents({
-			agents: [agent("a-one", "one"), agent("a-two", "two")],
-			projects: PROJECTS,
-			agentActivity: { "a-one": "working", "a-two": "waiting" },
-			relations: managing(),
-			...UNTITLED,
-		});
-		expect(chosenAtFirst(found).size).toBe(0);
+		expect(worker.state).toBe("waiting");
+		expect(idle.state).toBe("offline");
 	});
 
 	it("are named as their panes name them, and keep the handle of the name the app gave them", () => {
@@ -105,7 +69,6 @@ describe("this computer's agents for the personal workspace", () => {
 			],
 			projects: PROJECTS,
 			agentActivity: {},
-			relations: managing(),
 			sessionTitle: {
 				"session-a-titled": "Fix the phone login",
 				"session-a-renamed": "Something it works on",
@@ -123,5 +86,61 @@ describe("this computer's agents for the personal workspace", () => {
 			// Nothing titled yet: its worktree's name, which is the one Dure made up.
 			["codex-7", "codex-7"],
 		]);
+	});
+});
+
+const { agentActivity: held, agents, projects, sessionTitle, sessionCwd } = useStore.getState();
+
+afterEach(() => {
+	vi.useRealTimers();
+	useStore.setState({ agentActivity: held, agents, projects, sessionTitle, sessionCwd });
+});
+
+describe("this computer's agents named otherwise", () => {
+	it("is told a while after a title names one of them otherwise, and not for anything else", () => {
+		useStore.setState({
+			projects: [{ id: "p-here", name: "here", path: "~/dev/here", kind: "local", isRepo: true }],
+			agents: [
+				agentFixture({
+					id: "ag-named-here",
+					name: "claude-resume-2",
+					projectId: "p-here",
+					sessionId: "session-named-here",
+					worktreePath: "/repo/.worktrees/claude-resume-2",
+				}),
+			],
+			sessionTitle: {},
+			sessionCwd: {},
+		});
+		vi.useFakeTimers();
+		const changed = vi.fn();
+		const stop = onLocalAgentNames(changed, 300);
+		useStore.setState({ agentActivity: { "ag-named-here": "working" } });
+		useStore.setState({ sessionTitle: { "session-other": "Another pane" } });
+		vi.advanceTimersByTime(1_000);
+		expect(changed).not.toHaveBeenCalled();
+		// Titles that come one after another are told once.
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login" } });
+		vi.advanceTimersByTime(200);
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login twice" } });
+		vi.advanceTimersByTime(99);
+		expect(changed).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(changed).toHaveBeenCalledTimes(1);
+		// A title that comes back before it is read changed nothing.
+		useStore.setState({ sessionTitle: { "session-named-here": "Something else" } });
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login twice" } });
+		vi.advanceTimersByTime(300);
+		expect(changed).toHaveBeenCalledTimes(1);
+		// A provider's conversation title, kept outside the store, comes
+		// before the terminal's.
+		publishConversationTitle("ag-named-here", "Phone login done");
+		vi.advanceTimersByTime(300);
+		expect(changed).toHaveBeenCalledTimes(2);
+		useStore.setState({ sessionTitle: { "session-named-here": "Later" } });
+		publishConversationTitle("ag-named-here", "Later still");
+		stop();
+		vi.advanceTimersByTime(1_000);
+		expect(changed).toHaveBeenCalledTimes(2);
 	});
 });

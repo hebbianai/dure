@@ -548,6 +548,7 @@ function GraphEditorReady({
 							</div>
 							{node ? (
 								<GraphInspector
+									profileId={authority.profileId}
 									key={node.nodeId}
 									node={node}
 									definition={draft.definition}
