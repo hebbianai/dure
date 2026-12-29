@@ -831,8 +831,8 @@ pub(crate) async fn unread_handovers(
     if provider_command(binding.provider_id.as_str(), input) {
         return Ok(Vec::new());
     }
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT sequence, body_json FROM agent_timeline_rows \
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
            AND turn_id IS NULL AND body_type = 'notice' \
            AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
@@ -843,14 +843,18 @@ pub(crate) async fn unread_handovers(
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_unread_handovers", error))?;
-    let Some((oldest, _)) = rows.last() else {
+    if rows.is_empty() {
         return Ok(Vec::new());
-    };
-    let read_until = read_until_on(&mut connection, &binding, *oldest).await?;
-    let mut unread = Vec::new();
-    for (_, row) in rows
+    }
+    let moves: Vec<(i64, &str)> = rows
         .iter()
-        .take_while(|(sequence, _)| *sequence > read_until)
+        .map(|(sequence, provider, _)| (*sequence, provider.as_str()))
+        .collect();
+    let read_until = read_until_on(&mut connection, &binding, &moves).await?;
+    let mut unread = Vec::new();
+    for (_, _, row) in rows
+        .iter()
+        .take_while(|(sequence, ..)| *sequence > read_until)
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
             serde_json::from_str(row).map_err(|error| serialization("resting handover", error))?
@@ -861,16 +865,19 @@ pub(crate) async fn unread_handovers(
     Ok(unread)
 }
 
-/// Where the newest turn after `since` began whose provider read what it was
-/// given; `since` without one. A turn doesn't count whose provider's process
+/// Where the newest turn began whose provider read what it was given, after
+/// the oldest of `moves`; a place before them all without one. `moves` are
+/// where each resting move stands and the provider it went to, newest first,
+/// as a turn ran on the provider of its own time. A turn doesn't count whose provider's process
 /// ended without reading its message, whatever became of that message since,
 /// nor one that a command began: neither was given a handover that was read.
 async fn read_until_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-    since: i64,
+    moves: &[(i64, &str)],
 ) -> Result<i64, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
+    let since = moves.last().map_or(0, |(sequence, _)| *sequence);
     let mut before = i64::MAX;
     loop {
         let started: Option<(i64, String)> = sqlx::query_as(
@@ -897,10 +904,12 @@ async fn read_until_on(
         };
         let message = AgentClientMessageIdV1::new(message)
             .map_err(|error| corrupt_identifier("client_message_id", error))?;
+        let ran_on = moves.iter().find(|(moved, _)| *moved < sequence);
         let command = turn_effect_on(connection, session, &message)
             .await?
-            .is_some_and(|effect| {
-                provider_command(binding.provider_id.as_str(), &effect.intent.input)
+            .zip(ran_on)
+            .is_some_and(|(effect, (_, provider))| {
+                provider_command(provider, &effect.intent.input)
             });
         if !command && !ended_unread_on(connection, binding, sequence, &message).await? {
             return Ok(sequence);

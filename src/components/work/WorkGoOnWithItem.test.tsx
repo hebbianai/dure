@@ -98,7 +98,7 @@ beforeEach(() => {
 	calls.registry.mockReturnValue(undefined);
 	calls.moves.mockResolvedValue(true);
 	calls.move.mockResolvedValue({ kind: "completed", conversationId: null });
-	useStore.setState({ accounts });
+	useStore.setState({ accounts, agents: [chat], projects: [], sshHosts: [] });
 });
 afterEach(() => {
 	cleanup();
@@ -159,6 +159,18 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		fireEvent.click(login);
 		await new Promise((done) => setTimeout(done, 0));
 		expect(calls.move).not.toHaveBeenCalled();
+	});
+
+	it("names the server whose Dure is too old", async () => {
+		const remote = agentFixture({
+			...chat,
+			interactionProfile: { ...chat.interactionProfile, backendProfileId: "build-box" } as never,
+		});
+		useStore.setState({ agents: [remote] });
+		calls.moves.mockResolvedValue(false);
+		titleMenu(remote);
+		fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
+		expect(await screen.findByText(t("agents.move.updateServerFirst", { provider: "Codex", host: "build-box" }))).toBeTruthy();
 	});
 
 	it("names the recovery group that keeps the agent off a login", async () => {

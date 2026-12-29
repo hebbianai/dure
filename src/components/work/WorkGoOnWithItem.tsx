@@ -1,7 +1,7 @@
 import { AccountRowLabel, useAccountRowLimit } from "@/components/agents/AccountRowLabel";
 import { useProviderMoveLogins } from "@/components/agents/chat/useProviderMove";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
+import { useAgentServerElsewhere } from "@/components/agents/useAgentRowFacts";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import {
 	ContextMenuItem,
@@ -40,7 +40,7 @@ function ChatGoOnWithItem({ agent, dropdown }: { agent: Agent; dropdown: boolean
 	const { launch, project, accounts, busy } = useWorkLaunchSelection(agent);
 	const own = useAgentAccountChoices(agent, { accounts, project }, true);
 	const current = own.current(agentCredentialReferenceId(agent));
-	const host = useAgentServerName(agent.id);
+	const host = useAgentServerElsewhere(agent.id);
 	const { shown } = useProviderMoveLogins(agent, {
 		accounts,
 		project,

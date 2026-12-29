@@ -632,6 +632,19 @@ async fn a_resting_handover_waits_for_a_message_claude_reads() {
     assert_eq!(unread("/compact").await.len(), 0);
     assert_eq!(unread("/tmp/export.csv is empty").await.len(), 2);
     assert_eq!(unread("Add the totals.").await.len(), 2);
+
+    // On the next provider the command is still one that Claude Code was
+    // given alone.
+    let to_codex = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    agent_runtime_transition_apply::apply(state, "move-to-codex-again", to_codex)
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(unread("Add the totals.").await.len(), 3);
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either

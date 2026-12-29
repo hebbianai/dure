@@ -983,7 +983,6 @@ async fn load_or_admit(
     if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &source_authority
         && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli
         && target_provider.is_none()
-        && provider_conversation_ref.as_option().is_none()
     {
         Box::pin(refuse_unread_handover(state, binding)).await?;
     }
