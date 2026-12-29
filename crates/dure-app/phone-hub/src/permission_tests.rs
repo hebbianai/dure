@@ -408,7 +408,11 @@ impl AgentMutes for Sides {
 
 /// This box's backend, which holds pull request following for `own` (`agent_follow_pr.rs`).
 impl PullRequestFollows for Sides {
-    fn statuses(&self, _: &[&str], _: Duration) -> HashMap<String, bool> {
+    fn statuses(
+        &self,
+        _: &[&str],
+        _: Duration,
+    ) -> HashMap<String, crate::agent_follow_pr::PullRequestStatus> {
         HashMap::new()
     }
 

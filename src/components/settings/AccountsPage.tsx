@@ -14,6 +14,7 @@ import { RecoveryRule } from "./AccountRecoverySettings";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { AccountUsageSummary } from "./AccountUse";
 import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
+import { GEMINI_PROVIDER } from "@/lib/agents/geminiExtension";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -113,7 +114,7 @@ export function AccountsPage({
 		: [];
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
 	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
-	const cli = useProviderDetails(providers, !!embedded && local);
+	const cli = useProviderDetails(providers, !!embedded && local, rule.backendId);
 	const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set());
 	const onIdentity = useMemo(
 		() => (id: string, out: boolean) =>
@@ -198,10 +199,13 @@ export function AccountsPage({
 		cli.status(p).key === "unusable" ||
 		accounts.some((a) => a.provider === p);
 	const installed = embedded ? providers.filter(listed) : providers;
-	const visible = local ? installed : rule.supportedProviders;
+	const listedProviders = local ? installed : rule.supportedProviders;
+	const showGemini = cli.geminiMissing || (opened === GEMINI_PROVIDER && cli.geminiInstalled);
+	const visible: readonly Provider[] = showGemini && !listedProviders.includes(GEMINI_PROVIDER)
+		? [...listedProviders, GEMINI_PROVIDER] : listedProviders;
 	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
 	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
-	const remaining = providers.filter((p) => !listed(p));
+	const remaining = providers.filter((p) => !listed(p) && !(showGemini && p === GEMINI_PROVIDER));
 	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
 	const initial =
 		target?.provider ??
@@ -367,6 +371,7 @@ export function AccountsPage({
 						</span>
 					}
 				>
+					{provider === GEMINI_PROVIDER && cli.geminiExtension}
 					{local && manageable && (
 						<div data-part="next" role="radiogroup" aria-label={t("settings.agents.next")} className="flex flex-col">
 							<span className="text-xs text-muted-foreground">{t("settings.agents.next")}</span>

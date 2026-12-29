@@ -52,6 +52,7 @@ import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
 import {
 	canGoOnFromFailedTurn,
 	canResendFailedTurn,
+	failedTurnHeldDeleted,
 	unconfirmedToSendAgain,
 } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
@@ -301,6 +302,7 @@ export function AgentChatTranscript({
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
 				resend={canResend ? resend : undefined}
+				heldDeleted={failedTurnHeldDeleted(session)}
 				goOn={goOn}
 				boxed={boxesFailedTurn}
 				sendAgainFor={available.size ? new Set(available.keys()) : undefined}

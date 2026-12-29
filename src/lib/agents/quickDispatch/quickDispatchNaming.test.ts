@@ -55,6 +55,14 @@ describe("repoClaimedAgentNames", () => {
 		]);
 	});
 
+	it("claims a worktree's directory on a Windows share", () => {
+		const windows = {
+			branches: [],
+			worktrees: [{ path: "//server/share/app/.worktrees/fix-2", branch: "codex/fix-2", isMain: false }],
+		};
+		expect(repoClaimedAgentNames(windows, "\\\\server\\share\\app")).toEqual(["fix-2"]);
+	});
+
 	it("skips the name a deleted agent left behind in the repository", () => {
 		// 2026-09-11: prompt "Fix" re-picked an agent/fix-N branch that still
 		// existed and the spawn saga refused it as workspace_identity_conflict.

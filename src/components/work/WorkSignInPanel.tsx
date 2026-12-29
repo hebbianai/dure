@@ -91,7 +91,7 @@ export function SignInTerminalFooter({
 			)}
 		>
 			{failed ? (
-				<ErrorText className="min-w-0 flex-1">
+				failed.exitCode !== 0 && <ErrorText className="min-w-0 flex-1">
 					{failed.exitCode !== null
 						? t("agents.signIn.terminal.exitedWithCode", { code: failed.exitCode })
 						: t("agents.signIn.terminal.exitedFailed")}
@@ -103,7 +103,7 @@ export function SignInTerminalFooter({
 						: t("agents.signIn.terminal.closesWhenFinished")}
 				</p>
 			)}
-			<div className="flex shrink-0 items-center gap-2">
+			<div className="ml-auto flex shrink-0 items-center gap-2">
 				{failed ? (
 					<>
 						<Button type="button" variant={secondaryVariant} size="sm" onClick={onClose}>

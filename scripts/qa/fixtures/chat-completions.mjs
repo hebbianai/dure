@@ -98,7 +98,10 @@ export async function checkChatCompletions({ providerId, version, configure, arg
   const server = chatCompletionServer(providerId, ({ messages }) => {
     const user = messages.findLast((message) => message.role === "user");
     const prompt = user && content(user).split("\n<turn-context>")[0];
-    // Goose starts with --text= and both programs can ask for titles.
+    if (providerId === "goose") {
+      assert(!prompt?.startsWith("<turn-context>"), "Goose sent a turn without a message");
+    }
+    // Both programs can ask for titles independently of a submitted turn.
     if (!prompt || prompt.startsWith("<turn-context>") || /Generate a short title|You name chat sessions/u.test(content(messages[0]))) {
       return { content: "Title" };
     }
@@ -265,9 +268,10 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
     }, "running " + evidence.providerId + " agent before first input");
     const state = async () => (await show()).agentRuntimeState;
     const hermes = evidence.providerId === "hermes";
+    const initialStatus = hermes || evidence.providerId === "goose" ? "idle" : "done";
     const initial = await waitFor(async () => {
       const current = await state();
-      return current?.activity === "waiting" && (drawn || current.program_status?.state === (hermes ? "idle" : "done")) && current;
+      return current?.activity === "waiting" && (drawn || current.program_status?.state === initialStatus) && current;
     }, "empty launch settled");
     assert.equal(Number(initial.turn_completed_count ?? 0), 0, "empty launch counted as a turn");
     const finishTurn = async (name, expected) => {

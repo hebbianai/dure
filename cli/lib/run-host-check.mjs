@@ -14,6 +14,10 @@ const SANDBOX_CAUSES = Object.freeze({
 /** What each warning means, and which Runs can have it. A cause only a newer
  * CLI can explain is left out. */
 const HOST_WARNINGS = Object.freeze({
+  gemini_extension_missing: {
+    concerns: ({ providerId }) => providerId === "gemini",
+    message: () => "Dure doesn't see this Gemini agent's turns or approvals yet. The person installs Dure's extension from the agent's line in Work.",
+  },
   codex_sandbox_unavailable: {
     concerns: ({ providerId }) => providerId === "codex",
     message: ({ host, cause }) => `Codex can't start its sandbox on ${host}` +

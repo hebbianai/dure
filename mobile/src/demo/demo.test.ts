@@ -92,6 +92,16 @@ describe("demo backend", () => {
     expect(after.ahead).toBe((before.ahead ?? 0) + 1);
   });
 
+  it("shows one agent with failed pull request checks above its switch", async () => {
+    const { sessions } = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
+    const failed = sessions.filter((row) => row.presentation?.pullRequest?.checksFailed);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].presentation).toMatchObject({
+      agentSettings: expect.arrayContaining(["follow_pull_request"]),
+      pullRequest: { state: "open", number: 42, url: expect.stringMatching(/^https:\/\//) },
+    });
+  });
+
   /** Each setting the row menu offers is one the demo computer applies. */
   it("keeps an agent on its account and mutes it, as the row menu asks", async () => {
     const set = (setting: Record<string, unknown>) =>

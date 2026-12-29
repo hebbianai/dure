@@ -2,6 +2,7 @@ import {
 	type ProvisionedAgentWorktree,
 	provisionAgentWorktree,
 } from "@/lib/agents/agentWorktreeProvision";
+import { pathKey } from "@/lib/files/paths";
 import {
 	listDir,
 	provisionWorktree,
@@ -258,7 +259,7 @@ function requireWorktreeIdentity(
 	intent: SpawnWorktreeIntent,
 	worktree: ProvisionedAgentWorktree,
 ): ProvisionedAgentWorktree {
-	if (worktree.path === intent.path && worktree.branch === intent.branch) {
+	if (pathKey(worktree.path) === pathKey(intent.path) && worktree.branch === intent.branch) {
 		return worktree;
 	}
 	throw new SagaStepError(
