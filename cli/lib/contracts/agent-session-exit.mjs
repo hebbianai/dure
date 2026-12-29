@@ -20,6 +20,57 @@ export function cloudContactLost(body) {
   return { reason: status.reason, cause: status.cause, causeCode, resumable: status.resumable === true, followed: status.followed === true };
 }
 
+/** English shared by the desktop catalog and the standalone CLI for a lost
+ * Codex Cloud client. */
+export const cloudContactLostEnglish = Object.freeze({
+  said: "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.",
+  restarted: "Dure restarted while the turn was running.",
+  unrecorded: "Dure could not record the output of Codex CLI.",
+  unconfirmed: "Codex Cloud did not confirm the turn.",
+  check: "Check the thread in Codex before asking again.",
+  followed: "Dure will try to get its answer.",
+  answered: "Dure got its answer.",
+  startNew: "Dure can't continue this thread. Start a new agent to go on.",
+});
+
+/** What became of Dure's question for the answer of the lost turn `lost`,
+ * read from the rows after it: the input whose ID names that row
+ * (`CODEX_CLOUD_ANSWER_INPUT_PREFIX` in dure-app), also under the second ID
+ * Dure queues input again with. The desktop chat and `dure read` /
+ * `dure transcript` read the rule from here. */
+export function lostAnswer(journal, lost) {
+  if (!cloudContactLost(lost?.item?.body)?.followed) return undefined;
+  const at = Array.isArray(journal) ? journal.indexOf(lost) : -1;
+  if (at < 0) return undefined;
+  const id = `cloud-answer-${lost.item.itemId}`;
+  let asked = false;
+  let turn = null;
+  let became;
+  for (let index = at + 1; index < journal.length; index += 1) {
+    const { item } = journal[index];
+    const { body } = item;
+    const starts = body.type === "lifecycle" && body.state === "turn_started";
+    if (item.clientMessageId !== id && item.clientMessageId !== `${id}-queued`) {
+      // Another turn began, and nobody asks after that.
+      if (starts && !asked) return "missed";
+      if (turn === null || item.turnId !== turn) continue;
+    }
+    if (body.type === "queued_input") {
+      asked = true;
+      became = body.state === "canceled" ? "missed" : undefined;
+    } else if (starts) {
+      asked = true;
+      turn = item.turnId ?? null;
+      became = undefined;
+    } else if (body.type === "lifecycle") {
+      if (body.state === "turn_completed") became = "arrived";
+      else if (body.state === "turn_failed" || body.state === "turn_canceled" || cloudContactLost(body))
+        became = "missed";
+    }
+  }
+  return became;
+}
+
 /** How a provider session ended, as its `session_exited` timeline row
  * recorded it: `exit 143`, `signal SIGKILL`, or the driver's reason (for
  * example `sdk_stream_failed:result_without_turn`). Null for a clean exit,

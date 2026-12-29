@@ -471,21 +471,351 @@ describe("agent transcript policy", () => {
     expect(printed).not.toContain("## Assistant");
   });
 
-  it("shows a lost Codex Cloud client without saying the chat ended", async () => {
+  it("shows a lost Codex Cloud client calmly instead of as an error or ended session", async () => {
     const cause = "Dure restarted while the turn was running.";
-    const reason = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. " + cause + " Check the thread in Codex before asking again.";
+    const reason =
+      `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${cause} Check the thread in Codex before asking again.`;
     const transcript = await collectAgentTranscript({
       agentId: "agent-1",
       providerId: "codex",
       interactionSessionId: "interaction-1",
       entryLimit: null,
       readPage: async () => page([
-        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true }) }),
+        turnRow(1, "turn-1", "prompt-1", {
+          type: "lifecycle",
+          state: "session_exited",
+          detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true }),
+        }),
         turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
       ]),
     });
-    expect(transcript.entries).toMatchObject([{ kind: "error", text: reason }]);
-    expect(formatAgentTranscript(transcript)).not.toContain("Session ended");
+    expect(transcript.entries).toMatchObject([{
+      kind: "cloud_contact_lost",
+      code: "cloud_client_lost",
+      cause,
+      resumable: true,
+      followed: false,
+      text: reason,
+    }]);
+    expect(transcript.entries[0]).not.toHaveProperty("lostAnswer");
+    const rendered = formatAgentTranscript(transcript);
+    expect(rendered).toContain("## Cloud contact lost (turn may still be running)");
+    expect(rendered).toContain(`    ${cause}`);
+    expect(rendered).toContain("Check the thread in Codex before asking again.");
+    expect(rendered).toContain("`dure runs show agent-1`");
+    expect(rendered).not.toContain("## Error");
+    expect(rendered).not.toContain("Session ended");
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries).toMatchObject([{
+      kind: "cloud_contact_lost",
+      code: "cloud_client_lost",
+      cause,
+      resumable: true,
+      followed: false,
+      text: reason,
+    }]);
+  });
+
+  it("distinguishes an active followed cloud disconnect from a real turn failure", async () => {
+    const cause = "Codex CLI ended with exit status: 1.";
+    const reason =
+      `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${cause}`;
+    const lost = turnRow(1, "turn-1", "prompt-1", {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true, followed: true }),
+    });
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        lost,
+        turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
+        turnRow(3, null, `cloud-answer-${lost.item.itemId}`, { type: "queued_input", state: "queued" }),
+      ]),
+    });
+    expect(transcript.entries).toMatchObject([{
+      kind: "cloud_contact_lost",
+      code: "cloud_client_lost",
+      cause,
+      resumable: true,
+      followed: true,
+      text: reason,
+    }]);
+    expect(transcript.entries[0]).not.toHaveProperty("lostAnswer");
+    const rendered = formatAgentTranscript(transcript);
+    expect(rendered).toContain("## Cloud contact lost (turn may still be running)");
+    expect(rendered).toContain(`    ${cause}`);
+    expect(rendered).toContain("Dure will try to get its answer.");
+    expect(rendered).toContain("`dure wait agent-1`");
+    expect(rendered).toContain("`dure runs show agent-1`");
+    expect(rendered).toContain("thread in Codex");
+    expect(rendered).not.toContain("## Error");
+
+    // A real provider/cloud failure row still renders as an error.
+    const failed = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "error", code: "cloud_turn_failed", message: "The cloud task failed." }),
+      ]),
+    });
+    expect(failed.entries).toMatchObject([{ kind: "error", code: "cloud_turn_failed", text: "The cloud task failed." }]);
+    expect(formatAgentTranscript(failed)).toContain("## Error · cloud_turn_failed\n\nThe cloud task failed.");
+  });
+
+  it("reflects recovered, missed, and non-resumable cloud disconnects across pages", async () => {
+    const cause = "Dure restarted while the turn was running.";
+    const reason =
+      `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${cause}`;
+    const lost = turnRow(1, "turn-1", "prompt-1", {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true, followed: true }),
+    });
+    const followId = `cloud-answer-${lost.item.itemId}`;
+    const ready = turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null });
+
+    // Answer arrived on a newer page than the disconnect.
+    const readArrived = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page(
+          [
+            turnRow(3, "turn-2", followId, { type: "lifecycle", state: "turn_started", detail: null }),
+            turnRow(4, "turn-2", followId, { type: "message", role: "assistant", markdown: "Done." }),
+            turnRow(5, "turn-2", followId, { type: "lifecycle", state: "turn_completed", detail: null }),
+          ],
+          { hasMore: true },
+        ),
+      )
+      .mockResolvedValueOnce(page([lost, ready], { finalSequence: 1 }));
+    const arrived = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: readArrived,
+    });
+    expect(arrived.entries[0]).toMatchObject({ kind: "cloud_contact_lost", code: "cloud_client_lost", lostAnswer: "arrived" });
+    const arrivedText = formatAgentTranscript(arrived);
+    expect(arrivedText).toContain("## Cloud contact lost\n\nDure lost contact");
+    expect(arrivedText).toContain("Dure got its answer.");
+    expect(arrivedText).not.toContain("turn may still be running");
+
+    // Follow-up was canceled (missed): fall back to checking Codex and dure runs show.
+    const missed = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        lost,
+        ready,
+        turnRow(3, null, followId, { type: "queued_input", state: "queued" }),
+        turnRow(4, null, followId, { type: "queued_input", state: "canceled" }),
+      ]),
+    });
+    expect(missed.entries[0]).toMatchObject({ kind: "cloud_contact_lost", code: "cloud_client_lost", lostAnswer: "missed" });
+    const missedText = formatAgentTranscript(missed);
+    expect(missedText).toContain("## Cloud contact lost (turn may still be running)");
+    expect(missedText).toContain("Check the thread in Codex before asking again.");
+    expect(missedText).toContain("`dure runs show agent-1`");
+    expect(missedText).not.toContain("Dure will try to get its answer.");
+
+    // Non-resumable disconnect without a cloud thread ID.
+    const unconfirmed = "Codex Cloud did not confirm the turn.";
+    const unresumable = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", {
+          type: "lifecycle",
+          state: "session_exited",
+          detail: JSON.stringify({
+            kind: "codex_cloud_contact_lost",
+            reason: `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${unconfirmed} Dure can't continue this thread. Start a new agent to go on.`,
+            cause: unconfirmed,
+            resumable: false,
+          }),
+        }),
+      ]),
+    });
+    const unresumableText = formatAgentTranscript(unresumable);
+    expect(unresumableText).toContain("## Cloud contact lost (turn may still be running)");
+    expect(unresumableText).toContain(`    ${unconfirmed}`);
+    expect(unresumableText).toContain("Dure can't continue this thread. Start a new agent to go on.");
+    expect(unresumableText).toContain("`dure runs show agent-1`");
+    expect(unresumableText).not.toContain("## Error");
+  });
+
+  it("handles finite entryLimit pagination, multiple disconnects, edge-case causes, turnId undefined, and --backend formatting", async () => {
+    const cause = "Codex CLI ended:\n```boom```";
+    const reason =
+      `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${cause}`;
+    const detail = (overrides = {}) =>
+      JSON.stringify({
+        kind: "codex_cloud_contact_lost",
+        reason,
+        cause,
+        resumable: true,
+        followed: true,
+        ...overrides,
+      });
+
+    // Finite entryLimit across pages: disconnect on older page, completion on newer page.
+    const olderLost = turnRow(1, "turn-1", "prompt-1", {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: detail(),
+    });
+    const olderFollowId = `cloud-answer-${olderLost.item.itemId}`;
+    const pagedLimit = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: 2,
+      readPage: vi
+        .fn()
+        .mockResolvedValueOnce(
+          page(
+            [
+              turnRow(3, "turn-2", `${olderFollowId}-queued`, { type: "lifecycle", state: "turn_started", detail: null }),
+              turnRow(4, "turn-2", `${olderFollowId}-queued`, { type: "message", role: "assistant", markdown: "Recovered." }),
+              turnRow(5, "turn-2", `${olderFollowId}-queued`, { type: "lifecycle", state: "turn_completed", detail: null }),
+            ],
+            { hasMore: true },
+          ),
+        )
+        .mockResolvedValueOnce(
+          page(
+            [
+              olderLost,
+              turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
+            ],
+            { finalSequence: 1 },
+          ),
+        ),
+    });
+    expect(pagedLimit.entries).toMatchObject([
+      { kind: "cloud_contact_lost", code: "cloud_client_lost", lostAnswer: "arrived" },
+      { kind: "message", role: "assistant", text: "Recovered." },
+    ]);
+    const pagedText = formatAgentTranscript(pagedLimit);
+    expect(pagedText).toContain("    Codex CLI ended:\n    ```boom```");
+    expect(pagedText).toContain("Dure got its answer.");
+
+    // Multiple disconnects: first follow-up itself loses contact (missed), second is unfollowed,
+    // third is a newer active followed turn; plus follow-up with undefined turnId does not match unrelated rows.
+    const firstLost = turnRow(1, "turn-1", "prompt-1", {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: detail(),
+    });
+    const firstFollowId = `cloud-answer-${firstLost.item.itemId}`;
+    const secondLost = turnRow(3, "turn-2", firstFollowId, {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: detail({ followed: false, cause: "   " }),
+    });
+    const thirdLost = turnRow(5, "turn-3", "prompt-3", {
+      type: "lifecycle",
+      state: "session_exited",
+      detail: detail({ cause: "Timeout." }),
+    });
+    const thirdFollowId = `cloud-answer-${thirdLost.item.itemId}`;
+    const undefTurnStart = turnRow(6, undefined, thirdFollowId, {
+      type: "lifecycle",
+      state: "turn_started",
+      detail: null,
+    });
+    const unrelatedUndef = turnRow(7, undefined, "other-prompt", {
+      type: "lifecycle",
+      state: "turn_completed",
+      detail: null,
+    });
+    const multi = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        firstLost,
+        turnRow(2, "turn-2", firstFollowId, { type: "lifecycle", state: "turn_started", detail: null }),
+        secondLost,
+        turnRow(4, "turn-2", firstFollowId, { type: "lifecycle", state: "session_ready", detail: null }),
+        thirdLost,
+        undefTurnStart,
+        unrelatedUndef,
+      ]),
+    });
+    expect(multi.entries).toMatchObject([
+      { kind: "cloud_contact_lost", lostAnswer: "missed" },
+      { kind: "cloud_contact_lost", followed: false },
+      { kind: "cloud_contact_lost", followed: true },
+    ]);
+    expect(multi.entries[2]).not.toHaveProperty("lostAnswer");
+
+    // Empty/whitespace cause omits the indented block.
+    const emptyCauseText = formatAgentTranscript({
+      ...multi,
+      entries: [multi.entries[1]],
+    });
+    expect(emptyCauseText).not.toContain("\n\n    ");
+
+    // Superseded follow-up and failed/canceled follow-up transitions.
+    for (const after of [
+      [turnRow(2, "turn-2", "later-user", { type: "lifecycle", state: "turn_started", detail: null })],
+      [
+        turnRow(2, "turn-2", firstFollowId, { type: "lifecycle", state: "turn_started", detail: null }),
+        turnRow(3, "turn-2", firstFollowId, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+      ],
+      [
+        turnRow(2, "turn-2", firstFollowId, { type: "lifecycle", state: "turn_started", detail: null }),
+        turnRow(3, "turn-2", firstFollowId, { type: "lifecycle", state: "turn_canceled", detail: null }),
+      ],
+    ]) {
+      const result = await collectAgentTranscript({
+        agentId: "agent-1",
+        providerId: "codex",
+        interactionSessionId: "interaction-1",
+        entryLimit: null,
+        readPage: async () => page([firstLost, ...after]),
+      });
+      expect(result.entries[0]).toMatchObject({ kind: "cloud_contact_lost", lostAnswer: "missed" });
+    }
+
+    // --backend formatting for remote vs local vs invalid agentId.
+    const activeOnly = { ...multi, entries: [multi.entries[2]] };
+    const remoteText = formatAgentTranscript(activeOnly, { backendId: "remote-build" });
+    expect(remoteText).toContain("`dure wait agent-1 --backend remote-build`");
+    expect(remoteText).toContain("`dure runs show agent-1 --backend remote-build`");
+    expect(JSON.parse(formatAgentTranscript(activeOnly, { json: true, backendId: "remote-build" }))).not.toHaveProperty("backendId");
+
+    const localText = formatAgentTranscript(activeOnly, { backendId: "local" });
+    expect(localText).toContain("`dure wait agent-1`");
+    expect(localText).not.toContain("--backend");
+
+    for (const invalidAgentId of ["", "   ", "--help", "bad`id"]) {
+      const fallback = formatAgentTranscript(
+        {
+          ...activeOnly,
+          binding: { ...activeOnly.binding, agentId: invalidAgentId },
+        },
+        { backendId: "remote-build" },
+      );
+      const section = fallback.slice(fallback.indexOf("## Cloud contact lost"));
+      expect(section).toContain("`dure wait`");
+      expect(section).toContain("`dure runs show`");
+      expect(section).not.toContain("--backend");
+      expect(section).not.toContain("--help");
+      expect(section).not.toContain("bad`id");
+    }
   });
 
   it("keeps a process exit status even when the row names a prompt", async () => {

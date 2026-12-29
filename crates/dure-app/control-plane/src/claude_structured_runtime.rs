@@ -65,6 +65,8 @@ mod journal;
 mod managed_create_recovery_tests;
 mod open;
 #[cfg(test)]
+mod provider_move_tests;
+#[cfg(test)]
 mod recovery_tests;
 mod resume;
 mod retirement;
@@ -548,12 +550,24 @@ where
         else {
             return Ok(None);
         };
+        if binding.provider_id.as_str() != CLAUDE_PROVIDER_ID {
+            return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
+        }
+        self.context_of(binding, target_workspace).await.map(Some)
+    }
+
+    /// The context of `binding`, whichever provider it runs: a move from
+    /// another provider starts from that one's (#2857), and until the move
+    /// commits, the Agent's own row still names that provider.
+    async fn context_of(
+        &self,
+        binding: AgentInteractionBindingV1,
+        target_workspace: Option<&dure_app::WorkspaceRecordV1>,
+    ) -> Result<ClaudeRuntimeContext, ClaudeStructuredRuntimeErrorV1> {
         binding
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
-        if binding.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1
-            || binding.provider_id.as_str() != CLAUDE_PROVIDER_ID
-        {
+        if binding.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
         let agent = self
@@ -562,7 +576,7 @@ where
             .await
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
-        if agent.agent_id != binding.agent_id || agent.provider_id != binding.provider_id {
+        if agent.agent_id != binding.agent_id {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
         let workspace = self
@@ -579,11 +593,28 @@ where
         if !cwd.is_absolute() {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
-        Ok(Some(ClaudeRuntimeContext {
+        Ok(ClaudeRuntimeContext {
             binding,
             workspace_id: workspace.workspace_id.as_str().to_owned(),
             cwd,
-        }))
+        })
+    }
+
+    /// The context a replacement of `source` starts from, whose Chat may still
+    /// be another provider's.
+    async fn replacement_context(
+        &self,
+        source: &AgentInteractionBindingV1,
+    ) -> Result<ClaudeRuntimeContext, ClaudeStructuredRuntimeErrorV1> {
+        let current = self
+            .conversation_service
+            .binding(&source.interaction_session_id)
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
+            .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+        let mut context = self.context_of(current, None).await?;
+        context.cwd = exact_directory(&context.cwd)?;
+        Ok(context)
     }
 
     async fn prepare_launch(
@@ -1926,12 +1957,9 @@ where
             .execution_profile
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
-        let context = self
-            .runtime_context(&source_binding.interaction_session_id)
-            .await?
-            .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+        let context = self.replacement_context(source_binding).await?;
         if source_binding.agent_id != request.agent_id
-            || source_binding.provider_id.as_str() != CLAUDE_PROVIDER_ID
+            || source_binding.provider_id != transition.intent.source.provider_id
             || source_binding.provider_conversation_ref.as_deref()
                 != transition.intent.provider_conversation_ref.as_option()
         {
@@ -2458,7 +2486,7 @@ where
                     && binding.provider_id.as_str() == CLAUDE_PROVIDER_ID
                     && transition
                         .intent
-                        .provider_conversation_ref
+                        .target_conversation_plan()
                         .as_option()
                         .is_none_or(|expected| {
                             binding.provider_conversation_ref.as_deref() == Some(expected)
@@ -2477,6 +2505,10 @@ where
     /// A target that resumes another conversation than the binding's, such as
     /// the one a Terminal's `/clear` started, writes to its own timeline epoch
     /// ([`AgentInteractionBindingV1::replacement_timeline_epoch`]).
+    ///
+    /// A source on another provider (#2857) has no journal here: that
+    /// provider's runtime stopped it, which the transition records, and the
+    /// target takes over no Query.
     async fn replace_stopped_target(
         &self,
         context: &ClaudeRuntimeContext,
@@ -2485,10 +2517,17 @@ where
         operation_id: &OperationIdV1,
         target_context: &ClaudeRuntimeContext,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
-        if source.agent_id != request.agent_id || source.provider_id.as_str() != CLAUDE_PROVIDER_ID
-        {
+        if source.agent_id != request.agent_id {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
+        let target_provider_id = if source.provider_id.as_str() == CLAUDE_PROVIDER_ID {
+            None
+        } else {
+            Some(
+                ProviderIdV1::new(CLAUDE_PROVIDER_ID)
+                    .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?,
+            )
+        };
         let target_runtime = replacement_runtime_for_operation(
             &source.interaction_session_id,
             &source.runtime,
@@ -2498,17 +2537,35 @@ where
             .binding_revision
             .checked_add(1)
             .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
-        let source_runtime = self
-            .read_runtime(source, &context.workspace_id, &context.cwd)?
-            .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-        if source_runtime.journal.state() != ClaudeRuntimeLaunchStateV1::Stopped {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-        }
+        let source_runtime = if target_provider_id.is_some() {
+            None
+        } else {
+            let runtime = self
+                .read_runtime(source, &context.workspace_id, &context.cwd)?
+                .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+            if runtime.journal.state() != ClaudeRuntimeLaunchStateV1::Stopped {
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
+            Some(runtime)
+        };
         let mut expected = source.clone();
+        if let Some(provider) = &target_provider_id {
+            expected.provider_id = provider.clone();
+            expected.provider_conversation_ref = request.provider_conversation_ref.clone();
+        }
         expected.execution_profile = request.execution_profile.clone();
         expected.runtime = target_runtime.clone();
         expected.binding_revision = target_revision;
         let target_identity = runtime_query_identity(&self.configuration, &expected)?;
+        let accepts_predecessor = |predecessor: Option<&ClaudeDch1QueryIdentity>| {
+            source_runtime
+                .as_ref()
+                .map_or(predecessor.is_none(), |source| {
+                    source
+                        .journal
+                        .accepts_existing_target_predecessor(&target_identity, predecessor)
+                })
+        };
         if is_exact_replacement_target(
             &context.binding,
             source,
@@ -2523,10 +2580,7 @@ where
                     &target_context.cwd,
                 )?
                 .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-            if !source_runtime.journal.accepts_existing_target_predecessor(
-                &target_identity,
-                target.journal.provider_predecessor(),
-            ) {
+            if !accepts_predecessor(target.journal.provider_predecessor()) {
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }
             return Ok(context.binding.clone());
@@ -2537,20 +2591,18 @@ where
         let replaced_at_ms = now_ms()?.max(source.updated_at_ms);
         expected.updated_at_ms = replaced_at_ms;
         match self.read_runtime(&expected, &target_context.workspace_id, &target_context.cwd)? {
-            Some(target)
-                if source_runtime.journal.accepts_existing_target_predecessor(
-                    &target_identity,
-                    target.journal.provider_predecessor(),
-                ) => {}
+            Some(target) if accepts_predecessor(target.journal.provider_predecessor()) => {}
             Some(_) => return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict),
             None => {
+                let predecessor = match &source_runtime {
+                    Some(source) => source.journal.provider_predecessor_for_new_target()?,
+                    None => None,
+                };
                 self.create_runtime(
                     &expected,
                     &target_context.workspace_id,
                     &target_context.cwd,
-                    source_runtime
-                        .journal
-                        .provider_predecessor_for_new_target()?,
+                    predecessor,
                 )?;
             }
         }
@@ -2564,7 +2616,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
-            target_provider_id: None,
+            target_provider_id,
         };
         let replaced = self
             .conversation_service
@@ -2936,6 +2988,7 @@ fn replacement_dispatch(
         .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
     let launch = transition.intent.effective_launch_selection();
     if !transition.permits_target_effects()
+        || transition.intent.target_provider_id().as_str() != CLAUDE_PROVIDER_ID
         || transition.intent.source.agent_id != request.agent_id
         || transition.intent.target_interaction_profile
             != AgentInteractionProfileV1::StructuredProtocol
@@ -3541,7 +3594,7 @@ fn is_exact_replacement_target(
     candidate.schema_version == failed.schema_version
         && candidate.interaction_session_id == failed.interaction_session_id
         && candidate.agent_id == failed.agent_id
-        && candidate.provider_id == failed.provider_id
+        && candidate.provider_id.as_str() == CLAUDE_PROVIDER_ID
         && candidate.execution_profile == request.execution_profile
         && replacement_target_conversation_matches(
             request.provider_conversation_ref.as_deref(),
@@ -3552,6 +3605,9 @@ fn is_exact_replacement_target(
         && &candidate.runtime == target_runtime
         && (if request.provider_conversation_ref.is_none()
             && failed.provider_conversation_ref.is_some()
+            // An Agent that comes from another provider goes on in its own
+            // timeline (#2857).
+            && candidate.provider_id == failed.provider_id
         {
             failed.new_timeline_epoch(target_runtime, "")
         } else {

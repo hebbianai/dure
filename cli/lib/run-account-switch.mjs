@@ -678,6 +678,18 @@ export async function collectRunAccountSwitch({
     return { ...declined, ok: false, state: "refused", execution: "refused", error: { ...report.error,
       message: `The backend did not find ${run.agentId}'s session ended, so nothing was stopped or switched.` } };
   }
+  // A project's allowed account set is enforced on every CLI switch (--anyway
+  // included); only the person in the Dure app can widen or change it.
+  if (report.error?.remoteCode === "project_accounts_not_allowed") {
+    return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
+      message: `${accountLabel ?? account} is not in this project's allowed account set` +
+        `${anyway ? " (--anyway cannot bypass a project's account set)" : ""}. ` +
+        "Only the person in the Dure app can widen a project's allowed accounts. Nothing was stopped or switched." } };
+  }
+  if (report.error?.remoteCode === "project_accounts_unreadable") {
+    return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
+      message: "Dure could not read this project's allowed account set, so nothing was stopped or switched. Try again once the record is readable." } };
+  }
   // Refused before anything stopped: an account can't share its
   // conversations now, or the backend knows of one this command did not.
   if (isSharingRefusal(report.error?.remoteCode)) {

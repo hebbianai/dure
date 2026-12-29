@@ -1669,6 +1669,10 @@ fn exact_codex_rollout_input_authority(
     }
 }
 
+/// Opening the file is the slow part where a virus scanner looks at it first.
+/// Another program's lock has the shorter limit of its own.
+const DATABASE_OPENS_WITHIN: Duration = Duration::from_secs(2);
+
 async fn exact_codex_input_authority(
     root: &Path,
     state_database: &Path,
@@ -1681,7 +1685,7 @@ async fn exact_codex_input_authority(
         .busy_timeout(Duration::from_millis(100));
     let Ok(pool) = SqlitePoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_millis(250))
+        .acquire_timeout(DATABASE_OPENS_WITHIN)
         .connect_with(options)
         .await
     else {
@@ -2439,7 +2443,7 @@ async fn collect_opencode_database(path: &Path, output: &mut Vec<Candidate>) {
         .busy_timeout(Duration::from_millis(100));
     let Ok(pool) = SqlitePoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_millis(250))
+        .acquire_timeout(DATABASE_OPENS_WITHIN)
         .connect_with(options)
         .await
     else {

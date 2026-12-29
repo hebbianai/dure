@@ -20,10 +20,12 @@ import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkImportSessionDialogHost } from "@/components/work/WorkImportSessionDialog";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
+import { installWaitingReviews } from "@/lib/agents/waitingReviews";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { installWorkStartQueueRuntime } from "@/lib/work/workStartQueueRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
@@ -113,6 +115,7 @@ function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
   // 나중에 생기고, 그 상태의 연결 오류는 원인 불명으로 보인다 (bd 5hc).
   useEffect(() => (isMainWindow() ? startBackendCompatibilityWatch() : undefined), []);
+  useEffect(() => (isMainWindow() ? installWaitingReviews() : undefined), []);
 }
 
 function usePreviousBackend() {
@@ -343,6 +346,8 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
+  // New-agent starts waiting in line on each backend (#4858).
+  useEffect(() => installWorkStartQueueRuntime(), []);
   // How far the person has read each agent's results, shared with the phone
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.

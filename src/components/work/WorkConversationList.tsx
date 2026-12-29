@@ -16,6 +16,8 @@ import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
+import { WorkWaitingQueueBand } from "@/components/work/WorkWaitingQueueBand";
+import { useWorkStartQueueSshHosts } from "@/components/work/useWorkStartQueueAccounts";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useBackendStarting, useBackendStartTold } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -32,6 +34,15 @@ import {
 } from "@/lib/work/workListViewOptions";
 import { useWorkListViewStore } from "@/lib/work/workListViewStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import {
+	queuedEntryServerName,
+	queueMatchesSearch,
+	type QueuedWorkEntry,
+} from "@/lib/work/workStartQueue";
+import {
+	allQueuedWorkEntries,
+	useWorkStartQueueStore,
+} from "@/lib/work/workStartQueueStore";
 import { groupDropChange, rowChoices } from "@/lib/work/workSections";
 
 /** The Work screen's left sidebar list (#2651): waiting items first, then
@@ -42,7 +53,17 @@ import { groupDropChange, rowChoices } from "@/lib/work/workSections";
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
+	const query = useWorkConversationStore((state) => state.query);
 	const all = useWorkConversationStore((state) => state.all);
+	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
+	const selectedQueueKey = useWorkStartQueueStore((state) => state.selectedKey);
+	const queueCollapsed = useWorkStartQueueStore((state) => state.collapsed);
+	const pendingRestores = useWorkStartQueueStore(
+		(state) => state.pendingRestores,
+	);
+	const toggleQueueCollapsed = useWorkStartQueueStore(
+		(state) => state.toggleCollapsed,
+	);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
 	const leaveMatch = useWorkConversationStore((state) => state.leaveMatch);
@@ -84,12 +105,39 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const handleSelectRow = useCallback(
 		(row: WorkRow) => {
 			useWorkNewStore.getState().close();
+			useWorkStartQueueStore.getState().clearSelection();
 			clearWorkReminder(row);
 			leaveMatch();
 			select(row.key);
 		},
 		[leaveMatch, select],
 	);
+
+	const sshHosts = useWorkStartQueueSshHosts();
+	const serverNameOf = useCallback(
+		(entry: QueuedWorkEntry) =>
+			queuedEntryServerName(
+				entry.profileId,
+				queueByProfile[entry.profileId]?.routeAuthority,
+				sshHosts,
+			),
+		[queueByProfile, sshHosts],
+	);
+	const queuedEntries = useMemo(
+		() => allQueuedWorkEntries(queueByProfile),
+		[queueByProfile],
+	);
+	const visibleQueuedEntries = useMemo(
+		() =>
+			found && query !== null
+				? queuedEntries.filter((entry) =>
+						queueMatchesSearch(entry, query, serverNameOf(entry)),
+					)
+				: queuedEntries,
+		[found, query, queuedEntries, serverNameOf],
+	);
+	const nowMs = Date.now();
+	const activeQueueSelectedKey = newOpen ? null : selectedQueueKey;
 
 	const isFilteredEmpty =
 		!found &&
@@ -105,8 +153,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const unread = startTold && here !== "ready" && here !== "old";
 	const failedHere = unread && !backendStarting && (here === "unreachable" || here === "busy") && here;
 	const hasHidden = !found && projected.hidden.length > 0;
+	const hasQueueBandContent =
+		visibleQueuedEntries.length > 0 || pendingRestores.length > 0;
 	const isTrulyEmpty =
-		!found && projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
+		!found &&
+		projected.visibleCount === 0 &&
+		!hasHidden &&
+		!isFilteredEmpty &&
+		!hasQueueBandContent;
 
 	// A row dropped on a group: into a section, or out of one on its own
 	// project's group. Connection/Pinned/Recents groups ignore drops.
@@ -150,7 +204,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 				compact={!view.showPreviews}
 				pinMark={!headedPinned}
 				markedUnread={rowChoices(row, list.choices).markedUnread}
-				selected={!newOpen && row.key === list.selected?.key}
+				selected={!newOpen && !selectedQueueKey && row.key === list.selected?.key}
 				onSelectRow={handleSelectRow}
 			/>
 		</li>
@@ -175,6 +229,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 		/>
 	);
 
+	const hasContentBelowQueue = Boolean(
+		projected.urgent.length > 0 ||
+			projected.pinnedGroup ||
+			projected.sectionGroups.length > 0 ||
+			projected.groupedBand ||
+			projected.recentsGroup ||
+			projected.finished.length > 0,
+	);
 	const hasContentBelowUrgent = Boolean(
 		projected.pinnedGroup ||
 			projected.sectionGroups.length > 0 ||
@@ -245,6 +307,17 @@ export function WorkConversationList({ className }: { className?: string }) {
 				>
 					{found ? (
 						<>
+							{visibleQueuedEntries.length > 0 && (
+								<WorkWaitingQueueBand
+									entries={visibleQueuedEntries}
+									selectedKey={activeQueueSelectedKey}
+									collapsed={false}
+									nowMs={nowMs}
+									lang={lang}
+									serverNameOf={serverNameOf}
+									onToggleCollapsed={toggleQueueCollapsed}
+								/>
+							)}
 							{found.length > 0 && (
 								<ul className="flex flex-col gap-px px-1.5">
 									{found.map((row) => renderRow(row))}
@@ -254,13 +327,28 @@ export function WorkConversationList({ className }: { className?: string }) {
 								every={list.every}
 								nameOf={nameOf}
 								projectOf={projectOf}
-								selected={newOpen ? undefined : list.selected?.key}
-								noAgents={found.length === 0}
+								selected={newOpen || selectedQueueKey ? undefined : list.selected?.key}
+								noAgents={found.length === 0 && visibleQueuedEntries.length === 0}
 								onSelectRow={handleSelectRow}
 							/>
 						</>
 					) : (
 						<>
+							{hasQueueBandContent && (
+								<WorkWaitingQueueBand
+									entries={visibleQueuedEntries}
+									pendingRestores={pendingRestores}
+									selectedKey={activeQueueSelectedKey}
+									collapsed={queueCollapsed}
+									nowMs={nowMs}
+									lang={lang}
+									serverNameOf={serverNameOf}
+									onToggleCollapsed={toggleQueueCollapsed}
+								/>
+							)}
+							{hasQueueBandContent && hasContentBelowQueue && (
+								<SidebarHairline />
+							)}
 							{projected.urgent.length > 0 && (
 								<ul className="flex flex-col gap-px px-1.5">
 									{projected.urgent.map((row) => renderRow(row, projected.under.has(row.key)))}

@@ -26,6 +26,7 @@ import {
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
+import { PERMISSION_OVERRIDE_MODES } from "../../../cli/lib/contracts/permission-resolution.mjs";
 import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -610,14 +611,9 @@ function parsePlan(
 		request?.executionProfile,
 	);
 	const expectedOverride = expected.request.permissionOverride ?? null;
-	const expectedPermissionMode =
-		expectedOverride === "require_approvals"
-			? "default"
-			: expectedOverride === "auto_edit"
-				? "auto_edit"
-				: expectedOverride === "bypass_approvals"
-					? "skip_permissions"
-					: undefined;
+	const expectedPermissionMode = expectedOverride
+		? PERMISSION_OVERRIDE_MODES[expectedOverride]
+		: undefined;
 	const requestKeys = [
 		"schemaVersion",
 		"idempotencyKey",

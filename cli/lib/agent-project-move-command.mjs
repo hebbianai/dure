@@ -43,9 +43,20 @@ const CANNOT_MOVE = {
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,
 };
-const cannotMoveReason = (failure, move) =>
-  CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.({ ...move,
-    ...moveBackgroundDetails(failure), commands: moveBackgroundCommands(failure) });
+const PROJECT_ACCOUNTS_CANNOT_MOVE = {
+  project_accounts_move_widens: ({ projectSelector }) =>
+    `Project ${projectSelector} allows accounts that the current project does not allow. Only the person in the Dure app can move an agent to a wider account set. ${NOTHING_MOVED}`,
+  project_accounts_not_allowed: ({ projectSelector }) =>
+    `This agent's current account is not allowed for project ${projectSelector}. Only the person in the Dure app can change a project's allowed accounts. ${NOTHING_MOVED}`,
+  project_accounts_unreadable: () =>
+    `Dure could not read the allowed account set for one of these projects. ${NOTHING_MOVED}`,
+};
+const cannotMoveReason = (failure, move) => {
+  const code = failure.remoteCode ?? failure.code;
+  return PROJECT_ACCOUNTS_CANNOT_MOVE[code]?.(move) ??
+    CANNOT_MOVE[agentProjectMoveRefusal(code)]?.({ ...move,
+      ...moveBackgroundDetails(failure), commands: moveBackgroundCommands(failure) });
+};
 
 /** A new preview of the same move, the next step after an answer that ends
  * its plan or names why it can't be made. */

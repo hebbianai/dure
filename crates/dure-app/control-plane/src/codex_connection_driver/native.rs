@@ -241,7 +241,6 @@ pub async fn run_from_arguments(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
     let options = Options::parse(args)?;
-    supported()?;
     let fence = fence()?;
     let request = ManagedAttachRequest::new(&fence.session_id, &fence.workspace_id)
         .map_err(|_| CodexConnectionDriverError::new("native_fence_invalid"))?;
@@ -259,34 +258,51 @@ pub async fn run_from_arguments(
     if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
         reporter = reporter.with_discovery_root(root);
     }
-    let mut directory = tempfile::Builder::new();
-    directory.prefix("dure-codex-");
     #[cfg(unix)]
-    directory.permissions(fs::Permissions::from_mode(0o700));
-    let directory = directory
+    let directory = tempfile::Builder::new()
+        .prefix("dure-codex-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|_| CodexConnectionDriverError::new("native_socket_directory_failed"))?;
+    #[cfg(windows)]
+    let directory = windows::SocketFolder::create()?;
+    #[cfg(unix)]
     let endpoint = directory.path().join("client.sock");
-    let upstream_path = directory.path().join("server.sock");
-    validate_socket_target(&endpoint)?;
-    validate_socket_target(&upstream_path)?;
-    let listener = bind_endpoint(&endpoint)?;
+    #[cfg(windows)]
+    let endpoint = directory.clients();
+    #[cfg(unix)]
+    let listener = {
+        validate_socket_target(&endpoint)?;
+        bind_endpoint(&endpoint)?
+    };
+    #[cfg(windows)]
+    let listener = directory.listen()?;
     let diagnostics = diagnostics::Diagnostics::open(directory.path()).ok();
-    let mut server = Command::new(&options.executable)
+    let mut server = codex(&options.executable)?;
+    server
         .arg("app-server")
         .args(options.server_arguments()?)
-        .arg("--listen")
-        .arg(format!("unix://{}", upstream_path.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    let (mut server, upstream_address) = {
+        let path = directory.path().join("server.sock");
+        validate_socket_target(&path)?;
+        let server = server
+            .arg("--listen")
+            .arg(format!("unix://{}", path.display()))
+            .spawn()
+            .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
+        (server, path)
+    };
+    #[cfg(windows)]
+    let (mut server, upstream_address) = directory.start_server(&mut server)?;
     let (tui_arguments, resume_permissions) = options.tui_arguments();
     let result = async {
-        let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES).await?;
-        let mut tui = Command::new(&options.executable)
+        let upstream = connect_upstream(&upstream_address, &mut server, MAX_MESSAGE_BYTES).await?;
+        let mut tui = codex(&options.executable)?
             .arg("--remote")
             .arg(format!("unix://{}", endpoint.display()))
             .args(&tui_arguments)
@@ -298,7 +314,7 @@ pub async fn run_from_arguments(
             .map_err(|_| CodexConnectionDriverError::new("native_tui_launch_failed"))?;
         let result = serve(
             listener,
-            upstream_path,
+            upstream_address,
             upstream,
             &mut server,
             &mut tui,
@@ -331,7 +347,7 @@ pub async fn run_from_arguments(
 
 pub(crate) async fn serve(
     listener: LocalListener,
-    upstream_path: PathBuf,
+    upstream_address: UpstreamAddress,
     upstream: Socket,
     server: &mut Child,
     tui: &mut Child,
@@ -352,19 +368,16 @@ pub(crate) async fn serve(
                     connection += 1;
                     let connection = connection;
                     let upstream = first_upstream.take();
-                    let upstream_path = upstream_path.clone();
+                    let upstream_address = upstream_address.clone();
                     let lifecycle = Arc::clone(&lifecycle);
                     connections.spawn(async move {
                         // A picker handshake must not block the existing TUI.
-                        let Ok(stream) = client.check().await else {
-                            return Ok(());
-                        };
-                        let Ok(downstream) = accept_async_with_config(stream, Some(websocket_configuration())).await else {
+                        let Some(downstream) = taken_client(client).await else {
                             return Ok(());
                         };
                         let upstream = match upstream {
                             Some(upstream) => upstream,
-                            None => open_upstream(&upstream_path).await?,
+                            None => open_upstream(&upstream_address).await?,
                         };
                         let result = relay(upstream, downstream, connection, &lifecycle).await;
                         lifecycle.lock().await.projection.disconnected(connection);

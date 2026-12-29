@@ -91,8 +91,8 @@ pub struct WorkClaimRecordV1 {
     pub updated_at_ms: i64,
 }
 
-/// Replaces the holder's claim in its repository. `dry_run` reports the
-/// overlaps the claim would have without recording it.
+/// Replaces the holder's claims unless an issue is given and the caller
+/// opts into keeping its other issues. A dry run only reports overlaps.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkClaimPutRequestV1 {
@@ -100,6 +100,8 @@ pub struct WorkClaimPutRequestV1 {
     pub claim: WorkClaimV1,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_other_issues: bool,
 }
 
 impl WorkClaimPutRequestV1 {
@@ -466,6 +468,7 @@ mod tests {
             schema_version: 1,
             claim,
             dry_run: false,
+            keep_other_issues: false,
         };
         assert!(request(claim("a")).validate().is_err());
         let mut valid = claim("a");

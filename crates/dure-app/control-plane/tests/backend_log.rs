@@ -2,16 +2,7 @@
 //! nothing waits for it. Its own test process, as a process has one log. And
 //! what a hub that never came to serve leaves in its own (#4458).
 
-// Shared with the library's tests; this binary only writes scripts.
-#[allow(dead_code)]
-#[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
-#[path = "../src/fixture_files.rs"]
-pub mod fixture_files;
-// This binary only starts hubs that never serve.
-#[allow(dead_code)]
-#[path = "support/served_hub.rs"]
-mod served_hub;
+include!("support/workflow.rs");
 
 use std::fs;
 #[cfg(unix)]

@@ -1,14 +1,13 @@
 use crate::codex_connection_driver_protocol::UPSTREAM_REFUSED_METHOD;
 use crate::driver::*;
+use crate::driver_fixture::driver_between;
 use crate::fixture_stream::accepted;
 use crate::private_driver_socket::enlarge_send_buffer;
 use dure_backend_client::local_stream::LocalStream;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::time::Duration;
-use tokio::process::Command;
 use tokio_tungstenite::accept_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -124,7 +123,11 @@ async fn request(socket: &mut Socket, id: u64, method: &str) -> Value {
 }
 
 async fn initialized_client(endpoint: &Path) -> Socket {
-    let mut socket = tokio::time::timeout(Duration::from_secs(5), open_upstream(endpoint))
+    let connected = async {
+        let stream = LocalStream::connect(endpoint).await.unwrap();
+        handshake_upstream(stream, MAX_MESSAGE_BYTES).await
+    };
+    let mut socket = tokio::time::timeout(Duration::from_secs(5), connected)
         .await
         .expect("the existing driver must accept the next client")
         .expect("an abandoned auxiliary client must not terminate the driver");
@@ -173,27 +176,7 @@ async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() 
                 .unwrap();
         }
     });
-    let mut child = Command::new("/bin/cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let options = DriverOptions {
-        endpoint: endpoint.clone(),
-        upstream: upstream_path,
-        executable: PathBuf::from("/bin/cat"),
-        arguments: Vec::new(),
-    };
-    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !endpoint.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (driver, input) = driver_between(upstream_path, &endpoint).await;
     let mut first = initialized_client(&endpoint).await;
     assert_eq!(request(&mut first, 2, "fixture/probe").await["calls"], 1);
 
@@ -271,27 +254,7 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
         }
         std::future::pending::<()>().await;
     });
-    let mut child = Command::new("/bin/cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let options = DriverOptions {
-        endpoint: endpoint.clone(),
-        upstream: upstream_path,
-        executable: PathBuf::from("/bin/cat"),
-        arguments: Vec::new(),
-    };
-    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !endpoint.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (driver, input) = driver_between(upstream_path, &endpoint).await;
     let initialized = async |endpoint: &Path| {
         let (client, incoming) = JsonRpcSocketClient::connect(endpoint, Default::default())
             .await
@@ -392,27 +355,7 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
                 .unwrap();
         }
     });
-    let mut child = Command::new("/bin/cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let options = DriverOptions {
-        endpoint: endpoint.clone(),
-        upstream: upstream_path,
-        executable: PathBuf::from("/bin/cat"),
-        arguments: Vec::new(),
-    };
-    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !endpoint.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (driver, input) = driver_between(upstream_path, &endpoint).await;
     let (client, mut incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
         .await
         .unwrap();
@@ -509,27 +452,7 @@ async fn a_large_message_under_the_limit_passes_through_the_driver_intact() {
                 .unwrap();
         }
     });
-    let mut child = Command::new("/bin/cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let options = DriverOptions {
-        endpoint: endpoint.clone(),
-        upstream: upstream_path,
-        executable: PathBuf::from("/bin/cat"),
-        arguments: Vec::new(),
-    };
-    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !endpoint.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (driver, input) = driver_between(upstream_path, &endpoint).await;
     let (client, incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
         .await
         .unwrap();

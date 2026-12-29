@@ -18,6 +18,8 @@ export interface PhoneToAllow extends PairedDevice {
 export interface OpenSettingsTarget {
   readonly server?: string;
   readonly provider?: Provider;
+  /** App project ID, before its folder is resolved to a Run project. */
+  readonly readerProject?: string;
 }
 
 /** Asks this window to open Settings on a page, the default one without a

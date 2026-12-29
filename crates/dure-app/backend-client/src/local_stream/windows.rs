@@ -1,5 +1,6 @@
 //! The named pipe behind [`LocalStream`](super::LocalStream), with the shape
-//! of tokio's Unix socket.
+//! of tokio's Unix socket. For a program that can't use a pipe there is
+//! [`socket`].
 //!
 //! A pipe has no half-close: the other end can count on reading the end only
 //! once this one is dropped. Shutting a stream down waits until the system has
@@ -26,6 +27,10 @@ use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 use tokio::sync::Mutex;
 
 use super::{PeerRefused, UncheckedStream};
+
+mod socket;
+
+use socket::{SocketListener, SocketStream};
 
 /// How long a client waits before it asks again for a pipe whose ends are all
 /// taken. The listener makes the next end as it accepts one.
@@ -61,6 +66,7 @@ pub struct LocalStream {
 enum End {
     Client(NamedPipeClient),
     Server(NamedPipeServer),
+    Socket(SocketStream),
 }
 
 impl LocalStream {
@@ -89,8 +95,10 @@ impl LocalStream {
         Self { end, first: None }
     }
 
-    pub(super) async fn wait_for_first_byte(&mut self) -> io::Result<()> {
-        if self.first.is_none() {
+    /// Waits until the client can be asked for: a pipe names it only once
+    /// something was read from it.
+    pub(super) async fn wait_until_named(&mut self) -> io::Result<()> {
+        if self.first.is_none() && !matches!(self.end, End::Socket(_)) {
             self.first = Some(self.read_u8().await?);
         }
         Ok(())
@@ -107,6 +115,7 @@ impl LocalStream {
         match &self.end {
             End::Client(end) => taken(verify_named_pipe_server_same_user(end.as_raw_handle())),
             End::Server(_) => Err(PeerRefused::OtherAccount),
+            End::Socket(socket) => socket.peer().map(drop),
         }
     }
 
@@ -114,16 +123,20 @@ impl LocalStream {
         match &self.end {
             End::Server(end) => taken(verify_named_pipe_same_user(end.as_raw_handle())),
             End::Client(_) => Err(PeerRefused::OtherAccount),
+            End::Socket(socket) => socket.peer().map(drop),
         }
     }
 }
 
 fn taken(peer: Result<KernelPeerCredential, PeerIdentityError>) -> Result<(), PeerRefused> {
-    match peer {
-        Ok(_) => Ok(()),
-        Err(PeerIdentityError::SecurityPostureMismatch) => Err(PeerRefused::OtherRights),
-        Err(PeerIdentityError::IdentityMismatch { .. }) => Err(PeerRefused::OtherAccount),
-        Err(_) => Err(PeerRefused::Unknown),
+    peer.map(drop).map_err(refused)
+}
+
+fn refused(error: PeerIdentityError) -> PeerRefused {
+    match error {
+        PeerIdentityError::SecurityPostureMismatch => PeerRefused::OtherRights,
+        PeerIdentityError::IdentityMismatch { .. } => PeerRefused::OtherAccount,
+        _ => PeerRefused::Unknown,
     }
 }
 
@@ -143,6 +156,7 @@ impl AsyncRead for LocalStream {
         match &mut stream.end {
             End::Client(end) => Pin::new(end).poll_read(context, buffer),
             End::Server(end) => Pin::new(end).poll_read(context, buffer),
+            End::Socket(socket) => Pin::new(&mut socket.stream).poll_read(context, buffer),
         }
     }
 }
@@ -156,6 +170,7 @@ impl AsyncWrite for LocalStream {
         match &mut self.get_mut().end {
             End::Client(end) => Pin::new(end).poll_write(context, bytes),
             End::Server(end) => Pin::new(end).poll_write(context, bytes),
+            End::Socket(socket) => Pin::new(&mut socket.stream).poll_write(context, bytes),
         }
     }
 
@@ -163,13 +178,18 @@ impl AsyncWrite for LocalStream {
         match &mut self.get_mut().end {
             End::Client(end) => Pin::new(end).poll_flush(context),
             End::Server(end) => Pin::new(end).poll_flush(context),
+            End::Socket(socket) => Pin::new(&mut socket.stream).poll_flush(context),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let stream = self.get_mut();
+        if let End::Socket(socket) = &mut stream.end {
+            return Pin::new(&mut socket.stream).poll_shutdown(context);
+        }
         // A write is taken before it is done, and flushing doesn't wait for
         // it. The next write does, also one of nothing.
-        self.poll_write(context, &[]).map_ok(|_| ())
+        Pin::new(stream).poll_write(context, &[]).map_ok(|_| ())
     }
 }
 
@@ -197,6 +217,8 @@ pub async fn other_end_left(stream: &LocalStream) -> bool {
     left(match &stream.end {
         End::Client(end) => end.as_handle(),
         End::Server(end) => end.as_handle(),
+        // A socket can't be looked into here; its next read tells.
+        End::Socket(_) => return false,
     })
 }
 
@@ -204,9 +226,15 @@ pub async fn other_end_left(stream: &LocalStream) -> bool {
 /// next client is made before the last one is handed out, so the name is never
 /// free in between.
 #[derive(Debug)]
-pub struct LocalListener {
-    address: PathBuf,
-    next: Mutex<NamedPipeServer>,
+pub struct LocalListener(Listener);
+
+#[derive(Debug)]
+enum Listener {
+    Pipe {
+        address: PathBuf,
+        next: Mutex<NamedPipeServer>,
+    },
+    Socket(SocketListener),
 }
 
 impl LocalListener {
@@ -216,10 +244,19 @@ impl LocalListener {
     /// `PermissionDenied` when something does, whoever it is.
     pub fn bind(address: impl AsRef<Path>) -> io::Result<Self> {
         let address = address.as_ref().to_path_buf();
-        Ok(Self {
+        Ok(Self(Listener::Pipe {
             next: Mutex::new(server_end(&address, true)?),
             address,
-        })
+        }))
+    }
+
+    /// Serves a socket at `path`, where nothing may be yet, for a program that
+    /// can't use a pipe. The folder has to keep other accounts out.
+    ///
+    /// # Errors
+    /// When something is there, or `path` is longer than 107 bytes.
+    pub fn bind_socket(path: impl AsRef<Path>) -> io::Result<Self> {
+        SocketListener::bind(path.as_ref()).map(|socket| Self(Listener::Socket(socket)))
     }
 
     /// The next client.
@@ -229,9 +266,13 @@ impl LocalListener {
     /// call takes it. One that left before it was accepted is handed out too,
     /// and reads as ended.
     pub async fn accept(&self) -> io::Result<UncheckedStream> {
-        let mut next = self.next.lock().await;
+        let (address, next) = match &self.0 {
+            Listener::Pipe { address, next } => (address, next),
+            Listener::Socket(socket) => return socket.accept().await.map(Into::into),
+        };
+        let mut next = next.lock().await;
         next.connect().await?;
-        let further = server_end(&self.address, false)?;
+        let further = server_end(address, false)?;
         let accepted = std::mem::replace(&mut *next, further);
         Ok(LocalStream::of(End::Server(accepted)).into())
     }

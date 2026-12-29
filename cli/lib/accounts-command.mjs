@@ -25,7 +25,7 @@ export const ACCOUNTS_HELP = `dure accounts — manage provider logins and show 
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--running] [--backend ID] [--json]
-  dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]
+  dure accounts usage [PROVIDER] [--account ID] [--hours N] [--compare] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
   dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
@@ -78,9 +78,18 @@ not running and omits the current holder's latest turn). Unknown times and
 models are null.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
-the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
-first by total tokens. Input excludes cached reads. --json also includes
+the last 24 hours, or --hours 1 to 720. Newer hosts group agents across
+logins. Each model shows the agent's share of recorded tokens on that
+model and the fraction due to forks. Raw token counts cannot predict plan
+consumption. --account shows one login. JSON includes the combined view in
+agents and the login detail in rows.
+Input excludes cached reads. --json also includes
 cache writes when reported, exact counts and the first and last call times.
+Where the logs distinguish them, each agent's total includes its own calls
+and those of its forks. Unknown origins stay in the total. A registered
+worker has its own row. --compare also shows the preceding span of the same
+length. In --json, breakdown holds itself, forks and unknown, and previous
+has its own rows, times and scan status.
 Calls from a conversation left with /clear and calls by a removed agent
 show as "Unknown agent". With --account, calls with an unknown login are
 left out and counted separately in unknownAccountCalls. Use --account
@@ -233,12 +242,13 @@ const ACTIONS = {
     failure: (_, backendId) => `Could not list accounts${backendId ? ` on backend ${backendId}` : ""}`,
   },
   usage: {
-    options: ["--account", "--hours", "--backend"], providerRequired: false, run: showUsage,
+    options: ["--account", "--hours", "--compare", "--backend"], providerRequired: false, run: showUsage,
     fields: (providerId, options) => {
       const hours = options["--hours"] ?? "24";
       if ((providerId && !["claude", "codex"].includes(providerId)) ||
           !/^[1-9]\d{0,2}$/u.test(hours) || Number(hours) > 720) throw new Error(ACCOUNTS_HELP);
-      return { hours: Number(hours), ...(options["--account"] !== undefined && accountField(providerId, options)) };
+      return { hours: Number(hours), compare: options["--compare"] === true,
+        ...(options["--account"] !== undefined && accountField(providerId, options)) };
     },
     failure: () => "Could not read usage by agent",
     guidance: usageGuidance,
@@ -292,7 +302,7 @@ export function parseAccountsCommand(args) {
       continue;
     }
     if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(ACCOUNTS_HELP);
-    options[flag] = flag === "--running" ? true : rest[++index];
+    options[flag] = flag === "--running" || flag === "--compare" ? true : rest[++index];
     if (options[flag] === undefined) throw new Error(missingOptionValue(flag, flag === "--account" ? "an account ID" : undefined));
   }
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
@@ -341,6 +351,14 @@ export async function runAccountsCommand(args, {
     return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
       homeDirectory, now, codeReader, onInterrupt, sleep, loadRegistry });
   } catch (error) {
-    return refuse(backendRequestFailure(error, backend?.profile));
+    const failure = backendRequestFailure(error, backend?.profile);
+    if (command.action === "usage" && failure.code === "backend_transport_remote_error") {
+      // Remote diagnostics can contain provider data.
+      const { code, remoteCode } = failure;
+      return refuse({ code, message: "The backend could not read usage.",
+        ...(["provider_account_not_found", "backend_operation_unsupported", "account_usage_read_failed"].includes(remoteCode) &&
+          { remoteCode }) });
+    }
+    return refuse(failure);
   }
 }

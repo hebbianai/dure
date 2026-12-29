@@ -1303,4 +1303,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "Equilibra velocidad y precisión en inglés, en coreano y al mezclar ambos idiomas.",
 	"settings.general.dictation.model.large.tradeoff": "Un 10–15 % más lento que Turbo. Es el más preciso en coreano y similar a Turbo en inglés y al mezclar idiomas.",
 	"settings.general.dictation.model.unknown.tradeoff": "Modelo local de voz a texto.",
+	"settings.agents.workingLimit.title": "Agentes trabajando a la vez",
+	"settings.agents.workingLimit.desc": "Los inicios por encima de este número esperan en cola hasta que termine un agente.",
+	"settings.agents.workingLimit.autoCount": "Automático ({count})",
+	"settings.agents.workingLimit.limit": "Límite",
+	"settings.agents.workingLimit.failed": "No se pudo guardar el límite de agentes en ejecución. Inténtalo de nuevo.",
 };

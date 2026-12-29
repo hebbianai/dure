@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FilePath } from "@/components/common/FilePath";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import { refreshWaitingReviews } from "@/lib/agents/waitingReviews";
 import { currentLang, t } from "@/lib/i18n";
 import { type ProjectReader, saveProjectReader } from "@/lib/ipc/dureProjects";
 import { errorMessage } from "@/lib/payloadGuards";
@@ -10,11 +11,20 @@ import type { readerChoices } from "@/lib/settings/readerChoices";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { useProjectReaders } from "./useProjectReaders";
 
-function ReaderRow({ name, initial, choices }: {
+function ReaderRow({ name, initial, choices, targeted }: {
+	targeted: boolean;
 	name: string;
 	initial: ProjectReader;
 	choices: ReturnType<typeof readerChoices>;
 }) {
+	const row = useRef<HTMLDivElement>(null);
+	// The project resolves after the dialog's initial scroll and focus.
+	useEffect(() => {
+		if (!targeted) return;
+		const trigger = row.current?.querySelector<HTMLButtonElement>('[role="combobox"]');
+		trigger?.scrollIntoView?.({ block: "center" });
+		trigger?.focus({ preventScroll: true });
+	}, [targeted]);
 	const [setting, setSetting] = useState(initial);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -24,6 +34,7 @@ function ReaderRow({ name, initial, choices }: {
 		setError(undefined);
 		try {
 			setSetting(await saveProjectReader(setting, id));
+			refreshWaitingReviews();
 		} catch (cause) {
 			setError(errorMessage(cause));
 		} finally {
@@ -31,7 +42,7 @@ function ReaderRow({ name, initial, choices }: {
 		}
 	};
 	return (
-		<div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+		<div ref={row} className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
 			<SettingRow title={name} align="center" wrapsNarrow>
 				<SelectField
 					aria-label={name}
@@ -72,17 +83,17 @@ function ReaderRow({ name, initial, choices }: {
 	);
 }
 
-export function ProjectReaderSection() {
+export function ProjectReaderSection({ readerProject }: { readerProject?: string }) {
 	const { projects, rows, choices } = useProjectReaders();
 	if (!rows.size) return null;
 	return (
 		<SettingsSection label={t("settings.agents.reader.title")} className="@container gap-4">
 			<p className="text-xs text-muted-foreground">{t("settings.agents.reader.about")}</p>
-			{projects.map(({ path, name }) => {
+			{projects.map(({ id, path, name }) => {
 				const row = rows.get(path);
 				if (!row) return null;
 				if (typeof row === "string") return <SettingRow key={path} title={name}><ErrorText>{row}</ErrorText></SettingRow>;
-				return <ReaderRow key={path} initial={row} name={name} choices={choices} />;
+				return <ReaderRow key={path} targeted={id === readerProject} initial={row} name={name} choices={choices} />;
 			})}
 			<p className="text-xs text-muted-foreground">{t("settings.agents.reader.outside")}</p>
 		</SettingsSection>
