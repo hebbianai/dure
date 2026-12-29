@@ -465,10 +465,23 @@ fn a_conversation_goes_on_with_the_model_and_level_of_its_latest_reply() {
     ];
     let path = write_log(&roots.antigravity_brain, id, &records);
     assert_eq!(settings(None), ran("gemini-4-carbon", "xhigh"));
-    // A reply from before Dure relaunched the conversation says nothing.
+    // A reply to a request from before the pick says nothing about it,
+    // even when a streaming RUNNING planner step sits between prompt and DONE.
+    let asked = crate::unix_ms("2026-12-28T02:01:00Z").unwrap();
     let replied = crate::unix_ms("2026-12-28T02:01:01Z").unwrap();
-    assert_eq!(settings(Some(replied)), ran("gemini-4-carbon", "xhigh"));
+    assert_eq!(settings(Some(asked)), ran("gemini-4-carbon", "xhigh"));
+    assert_eq!(settings(Some(replied)), Default::default());
     assert_eq!(settings(Some(replied + 1)), Default::default());
+    let streamed = vec![
+        prompt("2026-12-28T02:01:00Z"),
+        json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "RUNNING",
+            "created_at": "2026-12-28T02:01:01Z", "model": "gemini-4-carbon-xhigh"}),
+        reply("2026-12-28T02:01:02Z", "gemini-4-carbon-xhigh"),
+    ];
+    write_log(&roots.antigravity_brain, id, &streamed);
+    assert_eq!(settings(Some(asked)), ran("gemini-4-carbon", "xhigh"));
+    assert_eq!(settings(Some(replied)), Default::default());
+    write_log(&roots.antigravity_brain, id, &records);
     assert_eq!(
         read_session_model_roots(&roots, "antigravity", id, None),
         Ok(SessionModel::Recorded("gemini-4-carbon".into()))
