@@ -66,14 +66,27 @@ pub fn for_everyone(path: &Path) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     #[cfg(windows)]
-    {
-        let output = std::process::Command::new("icacls")
-            .arg(path)
-            .args(["/grant", "*S-1-1-0:R"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
+    grant_everyone(path, "R");
+}
+
+/// Opens `path` as far as Dure refuses what it could otherwise close: for
+/// others to read it, on Windows for them to change it.
+pub fn open_too_far(path: &Path) {
+    #[cfg(unix)]
+    for_everyone(path);
+    #[cfg(windows)]
+    grant_everyone(path, "M");
+}
+
+/// Gives every account `rights`, as `icacls` writes them, on `path`.
+#[cfg(windows)]
+pub fn grant_everyone(path: &Path, rights: &str) {
+    let output = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/grant", &format!("*S-1-1-0:{rights}")])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
 
 /// Writes the shared SSH reference catalog (`testdata/ssh-reference-catalog.json`,

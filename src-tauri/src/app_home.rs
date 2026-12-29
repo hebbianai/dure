@@ -67,6 +67,35 @@ pub(crate) fn ensure_app_root(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lets nobody else open what stands in the app root, off the main thread, as
+/// the backend does when it starts (`dure_private_files::close_entries`), and
+/// says which entry could not be closed.
+#[cfg(windows)]
+pub(crate) fn close_entries_in_background() {
+    let Ok((root, _)) = app_root_resolution() else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("close-app-root".into())
+        .spawn(
+            move || match dure_private_files::close_entries(&root, |_| true) {
+                Ok(closed) => {
+                    for (name, error) in closed.left {
+                        eprintln!(
+                            "[app root] {} stays open to other accounts: {error}",
+                            name.display()
+                        );
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("[app root] its entries stay as they are: {error}"),
+            },
+        );
+    if let Err(error) = spawned {
+        eprintln!("[app root] could not start the check of its entries: {error}");
+    }
+}
+
 /// The app root this account has when nothing overrides it: under the home
 /// directory the system records for the account, not under `$HOME`. A test
 /// root sets `HOME` as well as `DURE_HOME`, so only the account's own record

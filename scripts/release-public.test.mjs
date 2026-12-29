@@ -165,6 +165,8 @@ test("recovers only missing original assets, retains the failed run, and permits
 
 test.each([
   { jobConclusions: { draft: "failure", build: "failure" } },
+  { jobConclusions: { draft: "failure", "macos-hmux": "failure" } },
+  { jobConclusions: { draft: "failure", "macos-backend": "failure" } },
   { jobConclusions: { draft: "skipped" } },
   { actualVerification: "skipped" },
   { permissions: { "release-admin": "write" } },
@@ -178,6 +180,15 @@ test.each([
   const before = writes(value).length;
   expect(value.run(script, "recover-draft", "v0.2.29").status).toBe(1);
   expect(writes(value)).toHaveLength(before);
+});
+
+test("verification and publication still accept earlier releases that built macOS in one job", () => {
+  const value = fixture();
+  value.change({ parallelMacos: false });
+  success(stage(value));
+  success(value.run(script, "verify", "v0.2.29"));
+  success(value.run(script, "publish", "v0.2.29"));
+  expect(value.state().release.draft).toBe(false);
 });
 
 test("recovery requires clean tracked tooling and rejects a changed recovery receipt", () => {

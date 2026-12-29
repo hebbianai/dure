@@ -41,6 +41,7 @@ import {
   releaseSelectionRecord,
   releaseVersion,
   verifiedReleaseAssets,
+  verifyRequiredReleaseJobs,
 } from "./lib/public-release-contract.mjs";
 import {
   VERSION_FILES,
@@ -700,15 +701,7 @@ function promote() {
     jobs.total_count <= 100 && jobs.jobs.length === jobs.total_count,
     "release_job_observation_incomplete",
   );
-  for (const name of ["source", "candidate", "version", "build"]) {
-    const matches = jobs.jobs.filter((job) => job.name === name);
-    assert.equal(matches.length, 1, `release_job_missing: ${name}`);
-    assert.equal(
-      matches[0].conclusion,
-      "success",
-      `release_job_not_successful: ${name}`,
-    );
-  }
+  verifyRequiredReleaseJobs(jobs.jobs);
   const draftJobs = jobs.jobs.filter((job) => job.name === "draft");
   assert.equal(draftJobs.length, 1, "release_job_missing: draft");
   assert.equal(draftJobs[0].conclusion, failedDraft ? "failure" : "success",
