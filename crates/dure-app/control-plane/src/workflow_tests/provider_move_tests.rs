@@ -845,6 +845,16 @@ async fn stopped_at_a_limit_allowing(
         .await
         .unwrap()
         .unwrap();
+    // Its provider took the handover of the move that brought it here.
+    state
+        .store
+        .take_resting_handover(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            failed_at_ms,
+        )
+        .await
+        .unwrap();
     // Its provider still runs: recovery moves no Chat it can't see.
     state
         .agent_conversation_runtimes
