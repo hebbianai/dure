@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	agentDisplayState,
 	noticeKey,
@@ -79,7 +80,7 @@ describe("notice tables", () => {
 
 	it("reports hosting.personal_off without pointing to a retired switch and drops personal_switch_off", () => {
 		expect(noticeKey("hosting.personal_off")).toBe("team.notice.personalOffNoSwitch");
-		expect(noticeText({ reason: "hosting.personal_off" })).toBe(en["team.notice.personalOffNoSwitch"]);
+		expect(noticeText({ reason: "hosting.personal_off" })).toBe(t("team.notice.personalOffNoSwitch"));
 		expect(noticeKey("hosting.personal_switch_off")).toBe("team.notice.notDone");
 	});
 
