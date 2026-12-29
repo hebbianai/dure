@@ -93,6 +93,43 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+// A test can close a provider between a successful request and its replay.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CLOSED_PROVIDER: &'static str;
+}
+
+/// Refuse before resolving logins or recording a plan. Saved identities and
+/// completed receipts are still valid after their provider closes.
+pub(crate) fn require_active_provider(provider: &str) -> Result<(), BackendDispatchError> {
+    let message = dure_provider_adapter::provider_shutdown_message(provider);
+    #[cfg(test)]
+    let message = message.or_else(|| {
+        CLOSED_PROVIDER
+            .try_with(|id| *id == provider)
+            .unwrap_or(false)
+            .then_some("Provider closed during test")
+    });
+    if let Some(message) = message {
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_provider_unavailable")
+                .with_message(message)
+                .with_details(
+                    json!({"providerId": provider, "reasonCode": "provider_service_ended"}),
+                ),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn service_ended(error: &BackendDispatchError) -> bool {
+    error.code == "agent_spawn_provider_unavailable"
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details["reasonCode"] == "provider_service_ended")
+}
+
 /// Whether a preview refusal already carries a structured code, message, and
 /// disposition and should be returned directly instead of re-parsed through
 /// `agent_spawn_preview_failure`.
@@ -324,6 +361,9 @@ pub(crate) async fn preview_agent_spawn_at(
         .account_choice
         .is_some_and(account::Choice::may_change);
     let mut preselected_notice = None;
+    if existing.is_none() {
+        require_active_provider(request.provider_id.as_str())?;
+    }
     if existing.is_none() && effective_set.is_restricted() {
         let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
         if !may_change_account {

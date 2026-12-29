@@ -952,7 +952,10 @@ async fn introductions_and_runs_are_shared_by_the_profiles_of_one_account() {
         replace_catalog_profiles(
             &state.home,
             vec![
-                local_profile(&state.home.join("backend.sock")),
+                local_profile(&crate::fixture_stream::endpoint(
+                    &state.home,
+                    "backend.sock",
+                )),
                 remote_profile("remote-a", false),
                 other,
             ],

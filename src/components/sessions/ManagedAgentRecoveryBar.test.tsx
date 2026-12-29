@@ -167,6 +167,28 @@ afterEach(() => {
 });
 
 describe("ManagedAgentRecoveryBar", () => {
+	it("lets a live pane dismiss the shutdown notice during review without querying the provider", async () => {
+		const onDismissSelection = vi.fn();
+		useStore.setState({
+			agents: [{ ...agent, provider: "codebuff" }],
+			agentActivity: { [agent.id]: "waiting" },
+			hmuxSessionMetadata: {
+				[hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId)]: {
+					sessionId: binding.sessionId, workspaceId: binding.workspaceId, sessionClass: "managed",
+					lifecycle: "ready", health: "current_healthy", terminalEpoch: "terminal-old", outputSeq: "9", capabilities: [],
+				},
+			},
+		});
+		const props = { agentId: agent.id, panelId: "agent:agent-1", binding, onDismissSelection, onAvailabilityChange: vi.fn() };
+		const view = render(<ManagedAgentRecoveryBar {...props} forceConversationSelection />);
+		expect(await screen.findByText(/Codebuff/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+		expect(onDismissSelection).toHaveBeenCalledOnce();
+		view.rerender(<ManagedAgentRecoveryBar {...props} />);
+		expect(screen.queryByText(/Codebuff/)).toBeNull();
+		expect(mocks.listConversations).not.toHaveBeenCalled();
+	});
+
 	it("keeps a forced recovery selection across equivalent Agent and account projections", async () => {
 		mocks.listConversations.mockResolvedValue([
 			{ id: "conversation-choice", title: "Choice", mtime: 1 },
@@ -713,7 +735,7 @@ describe("ManagedAgentRecoveryBar", () => {
 	// Hub restart / failed census (#326): the census projects
 	// lifecycle=unavailable, health=stale_transport, inputAllowed=false for a
 	// Host it could not reach, with no claim about the Host process itself.
-	it("waits for an unreachable Host with Refresh instead of offering replacement", async () => {
+	it.each(["codex", "codebuff"] as const)("waits for an unreachable %s Host with Refresh instead of offering replacement", async (provider) => {
 		const key = hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId);
 		const unreachable = {
 			...useStore.getState().hmuxSessionMetadata[key],
@@ -723,6 +745,7 @@ describe("ManagedAgentRecoveryBar", () => {
 		};
 		useStore.setState({
 			agentActivity: { [agent.id]: "working" },
+			agents: [{ ...agent, provider }],
 			hmuxSessionMetadata: { [key]: unreachable },
 		});
 		publishHmuxPaneHealthObservation(paneHealthId, {

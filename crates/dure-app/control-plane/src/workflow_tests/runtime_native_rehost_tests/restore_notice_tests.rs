@@ -95,13 +95,7 @@ async fn claude_agent(scheduled: bool, deliveries: Vec<DeliveryOutcome>) -> Clau
         .join("accounts")
         .join(ACCOUNT_DIRECTORY)
         .join("projects/project-1");
-    fs::create_dir_all(&project).unwrap();
-    for directory in [
-        root.path().join("accounts"),
-        root.path().join("accounts").join(ACCOUNT_DIRECTORY),
-    ] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&project).unwrap();
     fs::write(
         project.join(format!("{CONVERSATION}.jsonl")),
         records(started, scheduled),

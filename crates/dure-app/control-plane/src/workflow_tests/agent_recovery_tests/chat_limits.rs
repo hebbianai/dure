@@ -48,12 +48,10 @@ impl Stopped {
                 let path = home.join("claude-usage-snapshots.json");
                 let read = json!({"credentialId": null, "capturedAt": now_ms / 1000 - 10,
                     "attemptedAt": now_ms / 1000 - 10, "error": null, "windows": windows});
-                fs::write(
+                crate::fixture_files::write_private(
                     &path,
                     json!({"schemaVersion": 1, "snapshots": [read]}).to_string(),
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                );
                 false
             },
             reported,
@@ -332,6 +330,7 @@ async fn a_chat_agent_another_failure_stopped_is_not_read_for_a_limit() {
 /// The limit of the account it left doesn't hold it, though the failed turn
 /// stays its last.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_moved_to_another_account_is_listed_no_more() {
     let resets_at_s = now_ms().unwrap() / 1000 + 3600;
     let (_root, state, _, agent_id) = recovery_pool_fixture(&["other"], &[], |_, home| {

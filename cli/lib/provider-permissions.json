@@ -40,12 +40,6 @@
       "require_approvals"
     ]
   },
-  "codebuff": {
-    "commandApproval": "unknown",
-    "overrides": [
-      "require_approvals"
-    ]
-  },
   "codex": {
     "commandApproval": "unknown",
     "overrides": [

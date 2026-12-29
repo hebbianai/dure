@@ -4524,6 +4524,27 @@ describe("dure run and spawn CLI", () => {
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
+  it.each([true, false])("can reuse a live agent after shutdown and keeps the reuse error schema (live %s)", async (live) => {
+    const root = temporaryRoot();
+    const agent = { id: "agent-old", name: "old", projectId: "project-1", provider: "codebuff",
+      sessionId: "managed-old", runtime: "hmux_managed_v1" };
+    const client = await installClientControlFixture(root, live ? { result: { ok: true, agent } }
+      : { error: { code: "agent_reuse_not_found", message: "No live agent" } });
+    try {
+      const result = await runCliAsync(root, ["spawn", "--reuse", "--project", "dure", "--name", "old",
+        "--provider", "codebuff", "--idempotency-key", "reuse-old", "--json", "review"]);
+      expect(client.requests).toMatchObject([{ url: "/agent/reuse", body: { provider: "codebuff", prompt: "review" } }]);
+      expect(result.status).toBe(live ? 0 : 2);
+      const report = JSON.parse(live ? result.stdout : result.stderr.trim().split("\n").at(-1));
+      expect(report.apiVersion).toBe("dure.agent-reuse/v1");
+      if (live) expect(report).toMatchObject({ state: "reused", agent });
+      else expect(report.error.code).toBe("agent_reuse_not_found");
+      expect(existsSync(join(root, "backend"))).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("preserves reuse as a client-only durable successor action", async () => {
     const root = temporaryRoot();
     const client = await installClientControlFixture(root, {

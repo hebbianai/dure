@@ -23,7 +23,7 @@ function prompt(body) {
   return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
 }
 
-export async function checkEditor({ provider, binary, version, args = [], configure, quietTool, directArgs = args, multilineLong = false, trustBrief }) {
+export async function checkEditor({ provider, binary, version, args = [], configure, quietTool, directArgs = args, multilineLong = false, trustBrief, dialog }) {
   const runtime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
   const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
   const executable = path.resolve(process.env[binary]);
@@ -61,6 +61,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
   const evidence = { providerId: provider, modelRequests: [] };
   let direct = false;
   const server = chatCompletionServer(provider, (body) => {
+    if (dialog) return dialog.reply(model, body);
     // Title generation is a separate request after the first answer.
     if (!body.tools?.length && (
       (provider === "command-code" && prompt(body).startsWith("Session description:"))
@@ -138,6 +139,34 @@ export async function checkEditor({ provider, binary, version, args = [], config
       const send = (text) => submitGuardedText(command, target, text);
       return { session, sessionId, fence, screen, hasEditor, target, show, stop, editor, idleEditor: editor, send };
     };
+    const verifyHeld = async (target, probe) => {
+      await assert.rejects(command(["command-input", ...target, "--text", probe, "--submit",
+        "--draft-guard-wait-ms", "0"]), (failure) => {
+        const { error } = JSON.parse(failure.stdout);
+        assert.equal(error.code, "hmux_input_draft_pending");
+        assert.equal(error.deliveryState, "not_written");
+        return true;
+      });
+    };
+    if (dialog) {
+      direct = true;
+      const { screen, show, target, stop } = await start("-dialog", [executable, ...args]);
+      try {
+        const enter = () => command(["send-keys", ...target, "--literal", "\r"]);
+        const elapsed = await dialog.check({
+          screen, show, enter, waitFor, model,
+          verifyHeld: () => verifyHeld(target, "DURE_MUST_NOT_ANSWER_DIALOG"),
+        });
+        assert(!failure, String(failure));
+        console.log(provider, version, "passed, dialog raised in", elapsed, "ms");
+      } catch (error) {
+        console.error(await screen().catch(String));
+        throw error;
+      } finally {
+        await stop();
+      }
+      return;
+    }
     const { session, sessionId, fence, screen, hasEditor, target } =
       await start("", ["python3", bridge, executable, ...args]);
     const atTrust = (rows) => rows.includes("Do you trust the files in this folder?")
@@ -164,13 +193,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
     if (trustBrief) {
       const probe = "DURE_MUST_NOT_ANSWER_TRUST";
       fs.writeFileSync(file("watch-input"), "");
-      await assert.rejects(command(["command-input", ...target, "--text", probe, "--submit",
-        "--draft-guard-wait-ms", "0"]), (failure) => {
-        const { error } = JSON.parse(failure.stdout);
-        assert.equal(error.code, "hmux_input_draft_pending");
-        assert.equal(error.deliveryState, "not_written");
-        return true;
-      });
+      await verifyHeld(target, probe);
       // Give a delayed Enter time to reach the bridge and the provider.
       await delay(1000);
       const visible = await screen();

@@ -134,6 +134,7 @@ fn fill_window(rested: &Rested, resets_at_ms: i64) {
 /// Two senders at once: one start, and the Agent has both Messages, each
 /// once, also when a sender that lost its answer asks again.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn two_messages_at_once_start_a_resting_agent_once_and_both_arrive() {
     let rested = rested("codex").await;
     let (first, second) = (rested.body("the first"), rested.body("the second"));
@@ -156,6 +157,7 @@ async fn two_messages_at_once_start_a_resting_agent_once_and_both_arrive() {
 /// A sender is told at once why its Message can't wake the Agent, and until
 /// when; nothing of the Message is kept.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_sender_is_told_at_once_what_keeps_an_agent_asleep() {
     let rested = rested("codex").await;
     let resets_at_ms = (now_ms().unwrap() / 1000 + 60 * 60) * 1000;
@@ -182,6 +184,7 @@ async fn a_sender_is_told_at_once_what_keeps_an_agent_asleep() {
 /// A sender that follows its Message asks for the start alone: a second one
 /// finds the Agent that the first woke.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_followed_message_wakes_a_resting_agent_for_its_sender() {
     let rested = rested("codex").await;
     let mut body = rested.body("");
@@ -216,6 +219,7 @@ async fn a_followed_message_starts_no_agent_without_an_inbox() {
 /// A Stop asked for meanwhile doesn't wait for that: it goes first, and the
 /// sender is told that its Message wasn't given.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_stop_does_not_wait_for_a_message_that_is_typed_again() {
     let mut rested = rested_with("codex", false).await;
     let refusing = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail("not_ready", false); 40]);
@@ -305,6 +309,7 @@ async fn no_message_wakes_an_agent_that_was_ended() {
 /// message from another computer, wakes it and is in its inbox at once. A
 /// sender that only looks wakes nothing, whichever way it looks.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
     let rested = rested("codex").await;
     let recipient = rested.recipient();
@@ -326,6 +331,7 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
 /// An Antigravity agent is woken like any other; whether its new process takes
 /// the Message yet is the Host's to say. Nothing wakes a Cursor agent.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
     let rested_agy = rested("antigravity").await;
     let refused = rested_agy
@@ -364,6 +370,7 @@ async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
 /// A child's result waits while its lead rests at a usage limit, and wakes the
 /// lead once the limit resets, without a restart of the backend.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
     use super::super::super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
     use crate::child_result_delivery::{ChildResultDeliveries, tick};
@@ -406,6 +413,7 @@ async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
 /// What the person writes in Work, from any app or phone however old, only
 /// asks the backend to post it. That wakes the Agent and reaches it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_message_written_in_work_wakes_a_resting_agent() {
     use crate::phone_hub::personal_route::{Route, pass};
     let (rested, _) = resting_with_message().await;
@@ -422,6 +430,7 @@ async fn a_message_written_in_work_wakes_a_resting_agent() {
 /// Its backend says that it rests and since when, on its own and in one list
 /// of all, until something wakes it (#3928).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     let rested = rested("codex").await;
     let state = &rested.state;
@@ -560,21 +569,25 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
     check_prompt_wake(true, true, false).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_wake_without_first_prompt_observation_keeps_inbox_recovery() {
     check_prompt_wake(false, true, false).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_wake_reports_the_first_prompt_written_at_once() {
     check_prompt_wake(true, false, false).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_second_typing_try_at_wake_reports_the_first_prompt_written() {
     check_prompt_wake(true, false, true).await;
 }
@@ -645,6 +658,7 @@ async fn check_prompt_wake(asks: bool, held: bool, retry: bool) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn pull_request_wakes_a_resting_terminal_with_or_without_an_inbox() {
     use crate::workflow_tests::terminal_inbox_tests::failed_checks;
     for has_inbox in [true, false] {
@@ -710,6 +724,7 @@ async fn resting_with_message() -> (Rested, dure_team::id::ResourceId) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn team_corrections_wake_a_resting_agent() {
     use super::super::super::team_personal_tests::command;
     use crate::phone_hub::personal_route::{Route, pass};
