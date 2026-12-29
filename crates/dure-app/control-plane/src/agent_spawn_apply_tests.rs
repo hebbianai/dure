@@ -4097,7 +4097,7 @@ fn a_refused_account_login_names_its_check() {
         error: ProviderCredentialProfileErrorV1::Unavailable,
         detail: Some("provider_account_login_exposed: This account's sign-in can be read by other users of this computer.".into()),
     };
-    let error = super::spawn_preparation_error(&exposed);
+    let error = exposed.spawn_preparation_error();
     assert!(
         error.starts_with("provider_account_login_exposed: "),
         "{error}"
@@ -4114,10 +4114,7 @@ fn a_refused_account_login_names_its_check() {
             "codex account codex-work could not be prepared for launch: {unwritable}"
         )),
     };
-    assert_eq!(
-        super::spawn_preparation_error(&unwritable_account),
-        unwritable
-    );
+    assert_eq!(unwritable_account.spawn_preparation_error(), unwritable);
     let other = ProviderCredentialLaunchFailureV1 {
         error: ProviderCredentialProfileErrorV1::Unavailable,
         detail: Some(
@@ -4125,7 +4122,7 @@ fn a_refused_account_login_names_its_check() {
         ),
     };
     assert_eq!(
-        super::spawn_preparation_error(&other),
+        other.spawn_preparation_error(),
         "provider_credential_profile_unavailable"
     );
 }

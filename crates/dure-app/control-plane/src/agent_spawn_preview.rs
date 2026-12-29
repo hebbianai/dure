@@ -651,7 +651,7 @@ async fn refuse_unusable_account(
         .credential_profiles
         .check_launch_links(&request.provider_id, &request.execution_profile)
         .await
-        .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+        .map_err(|failure| failure.spawn_preparation_error())?;
     // A terminal shows its provider's own sign-in; a Chat can't start without
     // one.
     if !agent_spawn_api::starts_as_chat(&state.agent_providers, request) {
