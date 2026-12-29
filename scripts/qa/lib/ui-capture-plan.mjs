@@ -567,8 +567,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-go-on-menu": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 760 },
-    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
-    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work or leaves the project's accounts",
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-wait", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work, or waits for its end, or leaves the project's accounts",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
@@ -630,6 +630,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "team-progress", "team-progress-narrow", "team-progress-ko", "team-solo", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+  },
+  "work-side-move": {
+    page: "scripts/qa/work-side.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["about-move", "about-move-failed"].flatMap((state) => [state, `${state}-ko`]),
+    about: "About for a working agent that goes on with another provider when its turn ends, and for one whose move wasn't made",
   },
   "chat-dictation": {
     page: "scripts/qa/chat-dictation.fixture.html",
