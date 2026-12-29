@@ -656,6 +656,26 @@ it("offers a move Dure couldn't tell of again, and a press that finds the agent 
 	expect(perform).toHaveBeenLastCalledWith("account-next");
 });
 
+it("offers a move that asks about the folder again, for a person who said no", async () => {
+	const asks = new AccountSwitchFailure(
+		"account_move_asks_folder",
+		"Choose Trust.",
+		new DureBackendRequestError("agent_spawn_waiting_for_folder_trust", "Waiting.", {
+			kind: "operation",
+			disposition: "retry_same",
+		}),
+	);
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(asks));
+	const hook = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({ failed: false });
+	await waitFor(() => expect(hook.result.current.providerMove).toMatchObject({ provider: "codex" }));
+	expect(hook.result.current.providerMove?.moving).toBeUndefined();
+});
+
 // A press that may still get there leaves its failure open, and its line,
 // only until the agent runs where it asked: then the move answered it, as its
 // receipt would have said (#2662). So does one that failed, once the person
@@ -663,6 +683,7 @@ it("offers a move Dure couldn't tell of again, and a press that finds the agent 
 it.each([
 	{ kind: "under way", code: "account_switch_under_way" },
 	{ kind: "not learnt of in time", code: "account_switch_unconfirmed" },
+	{ kind: "that asks about the folder", code: "account_move_asks_folder" },
 ])("answers the failure once a move $kind gets there by itself", async ({
 	code,
 }) => {

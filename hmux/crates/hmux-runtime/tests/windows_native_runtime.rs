@@ -84,6 +84,73 @@ fn process_observed_agent_prompt_fixture_provider() {
     }
 }
 
+/// Draws Codex 0.180.0's model migration menu without reporting OSC 7501
+/// `blocked`, keeps the existing model on `2` (then opens a prompt), and
+/// records an accidental Enter on option 1 (#5173).
+#[test]
+#[ignore = "launched as a ConPTY provider that shows Codex's model migration menu"]
+fn codex_model_migration_fixture_provider() {
+    use std::io::Read;
+
+    set_console_mode(STD_OUTPUT_HANDLE, |mode| {
+        mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
+    set_console_mode(STD_INPUT_HANDLE, |mode| {
+        mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)
+    });
+    let state = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV).unwrap();
+    let capture = std::path::Path::new(&state).join(AGENT_PROMPT_CAPTURE_FILE);
+    let record = |entry: &str| {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&capture)
+            .unwrap()
+            .write_all(format!("{entry}\n").as_bytes())
+            .unwrap();
+    };
+    {
+        let mut output = std::io::stdout().lock();
+        output
+            .write_all(
+                "\x1b[2J\x1b[H\r\n  Meet GPT-6 Sol\r\n\r\n  Our latest Sol is more intelligent.\r\n\r\n› 1. Try new model\r\n  2. Use existing model\r\n\r\n  enter/esc confirm · ctrl+c quit"
+                    .as_bytes(),
+            )
+            .unwrap();
+        output.flush().unwrap();
+    }
+    let mut answered = false;
+    let mut line = String::new();
+    for byte in std::io::stdin().lock().bytes() {
+        let byte = byte.unwrap();
+        if !answered {
+            if byte == b'2' {
+                answered = true;
+                record("KEPT_EXISTING_MODEL");
+                // Intentionally omit OSC 7501 `idle` to prove screen-only
+                // dismissal works even when Windows ConPTY drops OSC 7501.
+                let mut output = std::io::stdout().lock();
+                output
+                    .write_all("\x1b[2J\x1b[H\r\n› Ask Codex to do anything\r\n".as_bytes())
+                    .unwrap();
+                output.flush().unwrap();
+            } else if byte == b'\r' || byte == b'\n' {
+                record("SWITCHED_MODEL_WITHOUT_CONSENT");
+            }
+            continue;
+        }
+        match byte {
+            b'\r' | b'\n' => {
+                if !line.is_empty() {
+                    record(&line);
+                    line.clear();
+                }
+            }
+            byte => line.push(char::from(byte)),
+        }
+    }
+}
+
 /// Reports a dialog of its own open (OSC 7501 `blocked`), as Claude Code does
 /// at its folder-trust question, then writes plain text after it.
 #[test]
@@ -1343,6 +1410,118 @@ fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
         ),
     );
     fixture.stop("held-person");
+}
+
+/// Codex 0.180.0 opens a startup model migration menu on Windows without
+/// emitting OSC 7501 `blocked` (#5173). The Host must raise `input_required`
+/// and refuse `dure send` (normal and `--ignore-draft`) so nothing confirms
+/// option 1; once the person presses `2`, sends deliver cleanly without `2`
+/// sticking as a draft.
+#[test]
+fn a_codex_model_migration_menu_is_guarded_on_windows() {
+    let fixture = WindowsAgentPromptFixture::running(
+        "codex-migration",
+        "codex",
+        "codex_model_migration_fixture_provider",
+    );
+    wait_for_snapshot(fixture.created.session(), b"Use existing model", (24, 80));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let raised = loop {
+        let runtime = published_state(&fixture)
+            .expect("the Host publishes the state of the agent it launched");
+        if runtime.attention == hmux_client::AgentRuntimeAttention::InputRequired
+            || Instant::now() >= deadline
+        {
+            break runtime;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        raised.attention,
+        hmux_client::AgentRuntimeAttention::InputRequired
+    );
+    assert_eq!(
+        raised.input_reason,
+        Some(hmux_client::AgentInputReason::TerminalDialog)
+    );
+
+    let mut sender = TerminalSurfaceAttachment::from_connection(
+        fixture
+            .created
+            .session()
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .unwrap(),
+    )
+    .unwrap();
+    let refused = sender
+        .send_draft_guarded_command_input_confirmed(
+            "into migration".into(),
+            true,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .expect_err("draft-guarded send must refuse while migration menu is open");
+    assert_eq!(refused.code(), "hmux_input_draft_pending");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    let refused_over_draft = sender
+        .send_over_draft_command_input_confirmed(
+            "into migration".into(),
+            true,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .expect_err("--ignore-draft must still refuse while migration menu is open");
+    assert_eq!(refused_over_draft.code(), "hmux_input_draft_pending");
+    assert_eq!(refused_over_draft.delivery_state(), "not_written");
+
+    // Wait well past ANSWER_QUIET (250ms) so the Windows Host treats the quiet
+    // migration screen as settled, then answer `2` as the person.
+    std::thread::sleep(Duration::from_millis(800));
+    fixture.created.session().send_input(b"2".to_vec()).unwrap();
+    wait_for_snapshot(
+        fixture.created.session(),
+        b"Ask Codex to do anything",
+        (24, 80),
+    );
+
+    // Closing the migration screen clears `input_required` without sticking in
+    // `Working` (ControllerInput) even with no OSC 7501 `idle`.
+    let settled_deadline = Instant::now() + Duration::from_secs(3);
+    let settled = loop {
+        let runtime = published_state(&fixture).unwrap();
+        if runtime.attention == AgentRuntimeAttention::None || Instant::now() >= settled_deadline {
+            break runtime;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(settled.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(settled.attention, AgentRuntimeAttention::None);
+    assert_eq!(settled.input_reason, None);
+
+    let sent = sender
+        .send_draft_guarded_command_input_confirmed(
+            "after menu".into(),
+            true,
+            Duration::from_secs(10),
+            Duration::from_secs(15),
+        )
+        .expect("guarded send must deliver cleanly after answering 2");
+    assert!(sent.draft_guarded());
+    sender.detach().unwrap();
+
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["KEPT_EXISTING_MODEL", "after menu"]
+    );
+    fixture.stop("codex-migration");
 }
 
 /// Whether a program's own report of an open dialog (OSC 7501) gets through

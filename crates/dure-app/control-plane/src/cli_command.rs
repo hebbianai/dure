@@ -89,8 +89,8 @@ mod tests {
             std::fs::create_dir_all(&directory).unwrap();
             let (found, _) = cli_around(&directory).unwrap();
             assert_eq!(
-                found.canonicalize().unwrap(),
-                script.join("dure.mjs").canonicalize().unwrap()
+                dunce::canonicalize(&found).unwrap(),
+                dunce::canonicalize(script.join("dure.mjs")).unwrap()
             );
         }
     }

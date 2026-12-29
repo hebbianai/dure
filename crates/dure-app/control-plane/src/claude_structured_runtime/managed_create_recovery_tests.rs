@@ -88,7 +88,7 @@ async fn manager(root: &Path, runtime: &Path) -> ClaudeStructuredRuntimeManager<
             .unwrap(),
     );
     let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root);
     let host = Arc::new(
         ClaudeConversationHost::new(
             ClaudeSdkHostSupervisorConfiguration::new(
@@ -204,9 +204,9 @@ fn binding() -> AgentInteractionBindingV1 {
 #[tokio::test]
 async fn the_launch_journal_names_its_runtimes_relay_session_before_it_is_attached() {
     let root = crate::fixture_files::private_root();
-    let runtime = std::env::current_exe().unwrap();
+    let runtime = crate::fixture_programs::never_started(root.path());
     let manager = manager(root.path(), &runtime).await;
-    let workspace = root.path().canonicalize().unwrap();
+    let workspace = dunce::canonicalize(root.path()).unwrap();
     let binding = binding();
     assert_eq!(
         manager.recorded_relay_session(&binding),
@@ -260,7 +260,7 @@ async fn pending_prepared_stop_preserves_the_exact_journal_and_never_creates() {
         .unwrap();
     let runtime = fake_runtime(root.path());
     let manager = manager(root.path(), &runtime).await;
-    let workspace = root.path().canonicalize().unwrap();
+    let workspace = dunce::canonicalize(root.path()).unwrap();
     let binding = binding();
     let mut prepared = manager
         .create_runtime(&binding, "workspace-create-test", &workspace, None)
@@ -312,7 +312,7 @@ async fn prepared_stop_after_advance_response_loss_stops_the_exact_existing_succ
         &ManagedCreateReconcileBrokerResponse::Retired,
     );
     let manager = manager(root.path(), &runtime).await;
-    let workspace = root.path().canonicalize().unwrap();
+    let workspace = dunce::canonicalize(root.path()).unwrap();
     let workspace_id = "workspace-create-test";
     let binding = binding();
     let mut prepared = manager
@@ -499,7 +499,7 @@ async fn retired_direct_stop_crash_resumes_exact_cleanup_without_create_or_retar
         ),
     );
     let manager = manager(root.path(), &runtime).await;
-    let workspace = root.path().canonicalize().unwrap();
+    let workspace = dunce::canonicalize(root.path()).unwrap();
     let binding = binding();
     let mut prepared = manager
         .create_runtime(&binding, "workspace-create-test", &workspace, None)

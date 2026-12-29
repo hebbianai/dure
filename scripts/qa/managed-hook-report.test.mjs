@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -185,4 +185,108 @@ test("Pi's extension reports in order, and a refused report stops neither Pi nor
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Qwen Code gets an immutable Windows extension whose command runs without a shell", (t) => {
+  const variable = "DURE_QWEN_HOOK_PATH";
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed & windows ")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const resources = dirname(reporter);
+  const installer = join(root, "managed-qwen-extension.mjs");
+  copyFileSync(join(resources, "managed-qwen-extension.mjs"), installer);
+  copyFileSync(join(resources, "managed-hook-extension.mjs"), join(root, "managed-hook-extension.mjs"));
+  const preload = join(root, "windows.cjs");
+  writeFileSync(preload, "Object.defineProperty(process, 'platform', {value:'win32'}); delete process.getuid;"
+    + "if (process.env.TEST_PROFILE) require('node:os').homedir = () => process.env.TEST_PROFILE;");
+  const install = (environment = { QWEN_HOME: root }) => spawnSync(process.execPath, ["--require", preload, installer],
+    { env: { ...process.env, ...environment }, encoding: "utf8" });
+  const installed = install();
+  assert.equal(installed.status, 0, installed.stderr);
+  const hook = join(root, "managed-qwen-hook.mjs");
+  assert.equal(installed.stdout, hook);
+  const extensions = join(root, "extensions");
+  const directory = join(extensions, "dure-lifecycle-windows-v1");
+  const hooks = join(directory, "hooks", "hooks.json");
+  const original = readFileSync(hooks, "utf8");
+  assert.equal(install().status, 0);
+  assert.equal(readFileSync(hooks, "utf8"), original);
+  const { command, args, env: own } = JSON.parse(original).hooks.Stop[0].hooks[0];
+  assert.deepEqual(own, { NoDefaultCurrentDirectoryInExePath: "1" });
+  // Qwen Code takes the profile's folder on Windows, whatever HOME says.
+  const [profile, elsewhere] = ["profile", "elsewhere"].map((name) => join(root, name));
+  for (const folder of [profile, elsewhere]) mkdirSync(folder);
+  const plain = install({ QWEN_HOME: "", HOME: elsewhere, TEST_PROFILE: profile });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.deepEqual(readdirSync(profile), [".qwen"]);
+  assert.equal(command, "node.exe");
+  assert.equal(args[0], "-e");
+  writeFileSync(hook, "import fs from 'node:fs'; process.stdout.write(process.argv[1] + fs.readFileSync(0));");
+  for (const active of [false, true]) {
+    const env = { ...process.env };
+    if (active) env[variable] = hook;
+    else delete env[variable];
+    const result = spawnSync(process.execPath, args, { env, encoding: "utf8", input: "stdin" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, active ? hook + "stdin" : "{}");
+  }
+  const extra = join(directory, "foreign");
+  writeFileSync(extra, "keep");
+  assert.match(install().stderr, /unrecognized files/u);
+  assert.equal(readFileSync(extra, "utf8"), "keep");
+  rmSync(extra);
+  writeFileSync(hooks, "modified");
+  assert.match(install().stderr, /refusing to overwrite/u);
+  assert.equal(readFileSync(hooks, "utf8"), "modified");
+  rmSync(join(directory, "hooks"), { recursive: true });
+  const linked = join(root, "linked");
+  mkdirSync(linked);
+  writeFileSync(join(linked, "hooks.json"), original);
+  symlinkSync(linked, join(directory, "hooks"), "junction");
+  assert.notEqual(install().status, 0);
+});
+
+test("Windows reports work without getuid and never treats a helper process as Qwen", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "managed reports "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { normalizeQwenReport } = await import("../../crates/dure-app/resources/managed-qwen-hook.mjs");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const getuid = Object.getOwnPropertyDescriptor(process, "getuid");
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform);
+    if (getuid) Object.defineProperty(process, "getuid", getuid);
+  });
+  Object.defineProperty(process, "platform", { value: "win32" });
+  delete process.getuid;
+  const session = "905bbb07-fb59-4cde-b9ae-ed4af5368299";
+  const transcript = join(root, "main.jsonl");
+  writeFileSync(transcript, JSON.stringify({ sessionId: session, kind: "main" }) + "\n");
+  const event = (name) => ({ hook_event_name: name, session_id: session, transcript_path: transcript,
+    timestamp: "2026-09-17T10:00:00.000Z" });
+  mkdirSync(join(root, "sessions"));
+  writeFileSync(join(root, "sessions", process.ppid + ".json"), JSON.stringify({ pid: process.ppid, kind: "headless" }));
+  const qwen = (input) => normalizeQwenReport(input, { ...environment, QWEN_HOME: root });
+  assert.equal(qwen(event("UserPromptSubmit")).report.activity, "working");
+  const end = qwen({ ...event("Stop"), prompt_id: "prompt", last_assistant_message: "Done" });
+  assert.equal(end.report.turn_completed, true);
+  assert.equal(end.announcedByProcess, undefined);
+});
+
+test("two launches that publish the Windows extension at once both get it", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed twice ")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { prepareHookExtension } = await import("../../crates/dure-app/resources/managed-hook-extension.mjs");
+  const files = { "hooks/hooks.json": "{}" };
+  const extensions = join(root, "home", "extensions");
+  const rename = fs.renameSync;
+  t.after(() => { fs.renameSync = rename; });
+  let other = true;
+  fs.renameSync = (from, to) => {
+    if (other) rename(from, to);
+    throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+  };
+  prepareHookExtension(root, extensions, files);
+  assert.equal(readFileSync(join(extensions, "dure-lifecycle-v1/hooks/hooks.json"), "utf8"), "{}");
+  other = false;
+  assert.throws(() => prepareHookExtension(root, extensions, files, "another"), /not permitted/u);
 });

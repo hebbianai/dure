@@ -588,7 +588,7 @@ mod tests {
     impl Computer {
         fn new() -> Self {
             let base = tempfile::tempdir().unwrap();
-            let root = fs::canonicalize(base.path()).unwrap();
+            let root = dunce::canonicalize(base.path()).unwrap();
             for folder in ["home/dure", "home/project/out", "shared/mine"] {
                 fs::create_dir_all(root.join(folder)).unwrap();
             }
@@ -848,7 +848,7 @@ mod tests {
             let named = named.with_extension(depth(folder).to_string());
             fs::rename(mine.keep(), &named).unwrap();
             fs::write(named.join("chart.png"), "file").unwrap();
-            let in_full = fs::canonicalize(&named).unwrap();
+            let in_full = dunce::canonicalize(&named).unwrap();
             let opened = [&named, &in_full]
                 .map(|folder| open(&places, folder.join("chart.png").to_str().unwrap()));
             fs::remove_dir_all(&named).unwrap();

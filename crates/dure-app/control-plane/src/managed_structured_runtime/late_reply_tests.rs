@@ -470,50 +470,7 @@ async fn a_silent_idle_pi_releases_the_queue_for_a_replacement() {
 
 #[tokio::test]
 async fn attach_recovers_abandoned_effects_only() {
-    use dure_app::{AgentInputOriginV1, AgentQueuedTurnStore, AgentTimelineStore};
-    if let Ok(path) = std::env::var("DURE_EFFECT_TEST_DATABASE") {
-        let store = SqliteDomainStore::open(path).await.unwrap();
-        let binding =
-            serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
-        let start = conformance_support::turn_intent(&binding, "start", "Start");
-        store.record_agent_turn_intent(&start, None).await.unwrap();
-        let steer = |name| {
-            let mut msg = conformance_support::turn_intent(&binding, name, name);
-            msg.turn_id = start.turn_id.clone();
-            msg
-        };
-        store
-            .record_agent_background_steer_intent_from(&steer("background"), None)
-            .await
-            .unwrap();
-        store
-            .record_agent_steer_intent(&steer("sender"), None)
-            .await
-            .unwrap();
-        store
-            .record_agent_steer_intent(&steer("person"), Some(AgentInputOriginV1::Person))
-            .await
-            .unwrap();
-        let queued = conformance_support::turn_intent(&binding, "queued", "person");
-        store
-            .queue_agent_input(
-                &queued,
-                Some(AgentInputOriginV1::Person),
-                dure_app::AgentQueuedInputRouteV1::Sent,
-            )
-            .await
-            .unwrap();
-        store
-            .prepare_queued_agent_steer(
-                &binding.interaction_session_id,
-                &binding.runtime,
-                now_ms().unwrap(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        return;
-    }
+    use dure_app::AgentTimelineStore;
     let f = chat_fixture(Codex, None, None).await;
     crate::timeline_bridge_test_support::abandon_inputs(
         f.manager.store.database_path(),
