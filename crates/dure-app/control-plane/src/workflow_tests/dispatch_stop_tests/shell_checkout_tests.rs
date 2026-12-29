@@ -67,7 +67,7 @@ async fn ordinary_managed_shell_detached_close_finishes_its_admitted_cleanup_rea
 async fn ordinary_project_root_launches_shell_without_git_format_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     for (key, value) in [
         ("core.repositoryformatversion", "1"),
         ("extensions.dureUnsupportedRegistrationFixture", "true"),
@@ -177,7 +177,7 @@ async fn shell_lifetime_blocks_removal_until_close(observation: ShellObservation
         "local-shell-workspace",
         "local-shell",
         PermissionMode::Default,
-        seed.checkout.canonicalize().unwrap(),
+        dunce::canonicalize(&seed.checkout).unwrap(),
         vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -515,7 +515,11 @@ fn shell_checkout_identity(
     identity: &ManagedCreateReconcileRequest,
 ) -> SessionCheckoutIdentityV1 {
     SessionCheckoutIdentityV1 {
-        runtime_namespace: discovery.canonicalize().unwrap().to_str().unwrap().into(),
+        runtime_namespace: dunce::canonicalize(discovery)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
         owner: dure_app::SessionCheckoutOwnerV1::Managed {
             workspace_id: identity.workspace_id().into(),
             session_id: identity.session_id().into(),
@@ -582,7 +586,7 @@ async fn failed_shell_launch_does_not_strand_checkout_use(observation: FailedLau
         "local-shell-workspace",
         "local-shell",
         PermissionMode::Default,
-        seed.checkout.canonicalize().unwrap(),
+        dunce::canonicalize(&seed.checkout).unwrap(),
         vec![missing_program.to_str().unwrap().into()],
         24,
         80,

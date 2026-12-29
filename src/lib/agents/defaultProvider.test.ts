@@ -33,3 +33,7 @@ describe("resolveDefaultProvider", () => {
 		expect(resolveDefaultProvider("gemini", ["claude", "codex"], ["codex"])).toBe("codex");
 	});
 });
+
+it("treats a shutdown preference and stale installation as Auto", () => {
+	expect(resolveDefaultProvider("codebuff", ["codebuff", "codex"], ["codebuff"])).toBe("codex");
+});

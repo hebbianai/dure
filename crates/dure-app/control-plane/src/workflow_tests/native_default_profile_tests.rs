@@ -14,7 +14,7 @@ async fn native_default_without_selectors_refuses_private_environment() {
             agent_provider_id: ProviderIdV1::new("amp").unwrap(),
             provider_state_environment: ProviderStateEnvironment::new(BTreeMap::from([(
                 "CODEX_HOME".into(),
-                "/fixture/private-profile".into(),
+                crate::fixture_programs::absolute("/fixture/private-profile"),
             )]))
             .unwrap(),
             ..SourceLaunchAuthorityFixture::default()

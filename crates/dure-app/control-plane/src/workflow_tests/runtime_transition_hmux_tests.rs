@@ -7,14 +7,20 @@ mod native_at_rest_chat_tests;
 mod native_at_rest_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
+// It ends processes with Unix signals.
+#[cfg(unix)]
 mod native_conversation_resume_tests;
 mod native_deferred_tests;
 mod native_ended_agent_tests;
 mod native_publication_tests;
 mod native_question_answers_tests;
 mod native_run_rehost_tests;
+// It holds a lock as only Unix lets it.
+#[cfg(unix)]
 mod native_shared_conversation_tests;
 mod native_stop_conversation_tests;
+// It suspends and ends processes with Unix signals.
+#[cfg(unix)]
 mod native_unanswering_source_tests;
 mod phone_hub_native_tests;
 mod project_move_smoke;
@@ -34,9 +40,10 @@ fn install_chat_runtime(
         ManagedStructuredRuntimeManager,
     };
     let pinned = |name: &str| {
-        PathBuf::from(std::env::var_os(name).expect("the isolated runner must pin its executables"))
-            .canonicalize()
-            .unwrap()
+        dunce::canonicalize(PathBuf::from(
+            std::env::var_os(name).expect("the isolated runner must pin its executables"),
+        ))
+        .unwrap()
     };
     // Production uses a short socket alias; this isolated root is already short.
     let configuration = ManagedStructuredRuntimeConfiguration::new(

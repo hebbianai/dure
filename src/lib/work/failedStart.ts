@@ -2,7 +2,7 @@
 // backend says, and its two ways out. Trying again goes on with the same Run;
 // removing ends it, and its worktree and branch stay.
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, isShutdownProvider } from "@/lib/agents/providerCatalog";
 import { FOLDER_WAITING, START_LOGIN_CODES, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { createRunRequester, invalidRunReceipt, parseReceiptLifecycle } from "@/lib/ipc/dureAgentRun";
@@ -116,10 +116,18 @@ function readingOf(
 		// Past its launch, its agent has a runtime.
 		if (completed.some((each) => /^(runtime|structured)_launch$/.test(String(asRecord(each)?.stage)))) return { is: "other" };
 	} else if (lifecycle.state !== "failed" || !ENDED.has(lifecycle.terminalCode)) return { is: "other" };
+	const providerId = typeof request.providerId === "string" ? request.providerId : undefined;
+	const ended = isShutdownProvider(providerId);
+	if (ended) {
+		step = {
+			stage: "", errorCode: "agent_spawn_provider_unavailable",
+			providerId, reasonCode: "provider_service_ended",
+		};
+	}
 	const note = keptNote(result);
 	const wordsLost = typeof request.promptDigest === "string" && !note;
 	const provider = step && !step.cloud && START_LOGIN_CODES.has(step.errorCode)
-		? PROVIDER_IDS.find((id) => id === step.providerId)
+		? ACTIVE_PROVIDER_IDS.find((id) => id === step.providerId)
 		: undefined;
 	const login = provider && parseAgentExecutionProfileV1(request.executionProfile);
 	const declined = lifecycle.state === "failed" && lifecycle.terminalCode === FOLDER_TRUST_DECLINED;
@@ -130,7 +138,7 @@ function readingOf(
 			agentId,
 			name: request.agentName,
 			operationId: receipt.operationId,
-			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
+			...(lifecycle.state === "failed" || wordsLost || ended ? { onlyRemove: true } : {}),
 			...(declined ? { folderDeclined: true, startFailedAtMs: updatedAtMs } : {}),
 			...(step ? { step } : {}),
 			...(provider && login ? {

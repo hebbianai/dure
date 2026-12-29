@@ -506,3 +506,23 @@ async fn workflow_graph_uses_real_hmux() {
         agent_orchestration::domain::graph::RunStatus::Completed
     );
 }
+
+#[tokio::test]
+async fn shutdown_keeps_the_workflow_agent_step_failure_code() {
+    let (root, mut state, launcher, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    schedule_runtime_tests::prepare_project(&root, &state).await;
+    let mut draft = agent_graph_draft(root.path());
+    draft["definition"]["nodes"][0]["inputs"]["providerId"]["value"] = json!("codebuff");
+    invoke_orchestration(&state, "put", "workflow.graph.put", draft).await;
+    let run = invoke_orchestration(&state, "run", "workflow.graph.run_once", json!({"schemaVersion": 1, "workflowId": "daily-review", "expectedRevision": 1, "idempotencyKey": "after-shutdown"})).await;
+    let id = run["receipt"]["run"]["runId"].as_str().unwrap();
+    crate::workflow_graph::runtime::advance(&state, id, "executor")
+        .await
+        .unwrap();
+    let run = state.store.workflow_run(id).await.unwrap().unwrap().0;
+    let state = &serde_json::to_value(run).unwrap()["tasks"][0]["state"];
+    assert_eq!(state["code"], "provider_service_ended");
+    assert_eq!(state["uncertain"], false);
+    assert!(launcher.requests().is_empty());
+}

@@ -89,7 +89,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    timeout(Duration::from_secs(25), async {
+    timeout(Duration::from_secs(15), async {
         loop {
             if let Some(value) = f().await {
                 return value;
@@ -137,22 +137,16 @@ impl DeliveryEnv {
         let hmux = root.join("hmux-fixture");
         let script = format!(
             "#!/bin/sh\n\
+             if [ \"${{5:-}}\" = probe-batch ] && [ -f '{0}/probe-batch-first.json' ]; then\n\
+               cat '{0}/probe-batch-first.json'\n\
+               mv '{0}/probe-batch-first.json' '{0}/probe-batch-first.read'\n\
+               exit 0\n\
+             fi\n\
              if [ \"${{5:-}}\" = probe-batch ] && [ -f '{0}/probe-batch.json' ]; then\n\
-               if [ -f '{0}/probe-wait-for' ]; then\n\
-                 target=$(cat '{0}/probe-wait-for')\n\
-                 i=0\n\
-                 while [ ! -f \"{0}/seen-$target\" ] && [ \"$i\" -lt 30 ]; do\n\
-                   sleep 0.05\n\
-                   i=$((i + 1))\n\
-                 done\n\
-                 [ -f \"{0}/seen-$target\" ] || exit 1\n\
-                 sleep 0.25\n\
-               fi\n\
                cat '{0}/probe-batch.json'\n\
                exit 0\n\
              fi\n\
              if [ \"${{4:-}}\" = session ] && [ \"${{5:-}}\" = show ] && [ -f \"{0}/session-${{6:-}}.json\" ]; then\n\
-               : > \"{0}/seen-${{6:-}}\"\n\
                cat \"{0}/session-${{6:-}}.json\"\n\
                exit 0\n\
              fi\n\
@@ -805,6 +799,35 @@ impl DeliveryEnv {
         .unwrap();
     }
 
+    /// The batch the first `probe-batch` answers; later ones answer
+    /// [`Self::write_probe_batch`]'s.
+    fn write_first_probe_batch(&self, results: Vec<Value>) {
+        std::fs::write(
+            self.discovery_root.join("probe-batch-first.json"),
+            serde_json::to_vec(&json!({ "results": results })).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A healthy probe of a terminal working on its first turn.
+    fn working_probe_entry(auth: &AgentCheckpointBindingAuthorityV1) -> Value {
+        let mut entry = Self::probe_entry(auth, "healthy");
+        entry["agentRuntimeState"] = json!({
+            "terminal_epoch": auth.terminal_epoch,
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "0",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "attention_id": null,
+            "attention_since_unix_ms": null,
+            "background_work": false,
+        });
+        entry
+    }
+
     fn probe_entry(auth: &AgentCheckpointBindingAuthorityV1, status: &str) -> Value {
         json!({
             "sessionId": auth.binding.session_id,
@@ -1240,7 +1263,9 @@ async fn stop_enrichment_rested_notice_archive_and_zero_turn_guards() {
         .await;
     env.write_session(&rested.authority, "ready", "0", Some(TWO_HOURS_MS), None);
 
-    // 4. Archived 0-turn prompted terminal keeps NoCompletedTurn (observed at 0 turns, then archived).
+    // 4. Archived 0-turn prompted terminal keeps NoCompletedTurn (observed at 0 turns, then archived):
+    // the first Host pass reads it working on its first turn, and the pass that reads working
+    // Agents again finds it gone.
     let archived = env
         .seed_native_child(
             "arch",
@@ -1253,11 +1278,6 @@ async fn stop_enrichment_rested_notice_archive_and_zero_turn_guards() {
         )
         .await;
     env.write_session(&archived.authority, "ready", "0", None, None);
-    std::fs::write(
-        env.discovery_root.join("probe-wait-for"),
-        &archived.authority.binding.session_id,
-    )
-    .unwrap();
 
     // 5. Unprompted 0-turn terminal and moved 0-turn terminal on new Host are excluded.
     let unprompted = env
@@ -1294,6 +1314,7 @@ async fn stop_enrichment_rested_notice_archive_and_zero_turn_guards() {
         .await;
     env.write_session(&moved_auth, "ready", "0", Some(TWO_HOURS_MS), None);
 
+    env.write_first_probe_batch(vec![DeliveryEnv::working_probe_entry(&archived.authority)]);
     env.write_probe_batch(vec![DeliveryEnv::probe_entry(
         &archived.authority,
         "not_found",
