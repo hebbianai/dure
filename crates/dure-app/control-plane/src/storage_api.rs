@@ -401,13 +401,6 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     let ends = request
         .time_limit_ms
         .map(|ms| started + Duration::from_millis(ms).min(maximum));
-    // A zero limit explicitly asks for the unmeasured inventory (#2372).
-    // Bound that listing too, without allowing any measurement or naming.
-    let list_ends = if request.time_limit_ms == Some(0) {
-        Some(started + Duration::from_secs(2))
-    } else {
-        ends
-    };
     let catalog = projects_catalog(state).await?;
     let projects = match request.project_id.as_deref() {
         None => catalog.projects().collect(),
@@ -423,6 +416,14 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .turn()
         .await
         .ok_or("storage_busy: another storage scan is running")?;
+    // A zero limit explicitly asks for the unmeasured inventory (#2372).
+    // Bound that listing after waiting for our turn, matching callers like
+    // `dure backend remove` (10s), without allowing any measurement or naming.
+    let list_ends = if request.time_limit_ms == Some(0) {
+        Some((Instant::now() + Duration::from_secs(10)).min(started + maximum))
+    } else {
+        ends
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let database_path = state.store.database_path().to_path_buf();
@@ -696,6 +697,14 @@ async fn inspect_conversations(
         .turn()
         .await
         .ok_or("storage_busy: another storage scan is running")?;
+    // A zero limit explicitly asks for the unmeasured inventory (#2372).
+    // Bound that listing after waiting for our turn, matching callers like
+    // `dure backend remove` (10s), without allowing any measurement or naming.
+    let list_ends = if request.time_limit_ms == Some(0) {
+        Some((Instant::now() + Duration::from_secs(10)).min(started + maximum))
+    } else {
+        ends
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let discovery_root = state.hmux_identity.discovery_root.clone();

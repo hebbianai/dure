@@ -381,12 +381,19 @@ fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
     assert_eq!(whole["unmeasured"], Value::Null);
 
-    // `storage.partial_build_output.v1` is advertised and accepted by `storage.inspect`.
+    // `storage.partial_build_output.v1` and `storage.reclaim_only.v1` are advertised
+    // and accepted by `storage.inspect`.
     assert!(
         control_plane_identity()
             .capabilities
             .contains(&"storage.partial_build_output.v1"),
         "control plane must advertise storage.partial_build_output.v1"
+    );
+    assert!(
+        control_plane_identity()
+            .capabilities
+            .contains(&"storage.reclaim_only.v1"),
+        "control plane must advertise storage.reclaim_only.v1"
     );
     let negotiated = server.request(
         "storage.inspect",
