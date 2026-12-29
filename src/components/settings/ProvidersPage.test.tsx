@@ -214,9 +214,14 @@ describe("ProvidersPage install", () => {
 		expect(screen.queryByText(offer)).toBeNull();
 		expect(screen.queryByRole("dialog")).toBeNull();
 		mocks.geminiExtensions.mockResolvedValue(missingExtension);
-		await act(async () => { fireEvent(window, new Event("focus")); });
-		expect(screen.getByText(offer)).toBeTruthy();
-		expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60 * 1000 + 1);
+		try {
+			await act(async () => { fireEvent(window, new Event("focus")); });
+			expect(screen.getByText(offer)).toBeTruthy();
+			expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		} finally {
+			now.mockRestore();
+		}
 	});
 
 	it("offers Install where a listed CLI is not installed, runs it over the page, and checks that CLI again after", async () => {

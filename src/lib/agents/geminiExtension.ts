@@ -13,13 +13,16 @@ export const GEMINI_PROVIDER = "gemini";
 
 // Work, panes and Settings share a read. A newer read or an installer exit
 // supersedes an outstanding probe. Only the backend remembers dismissals.
+const FOCUS_COOLDOWN_MS = 2 * 60 * 1000;
 const reads = new Map<string, ReturnType<typeof geminiExtensions>>();
 const snapshots = new Map<string, GeminiExtensions>();
+const lastReadAt = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 export function resetGeminiExtensionsForTest() {
 	reads.clear();
 	snapshots.clear();
+	lastReadAt.clear();
 }
 
 function subscribe(listener: () => void) {
@@ -34,7 +37,9 @@ async function readExtensions(profile: string, authority?: GeminiExtensions["aut
 	reads.set(profile, pending);
 	try {
 		const next = await pending;
-		if (!next || reads.get(profile) !== pending) return;
+		if (reads.get(profile) !== pending) return;
+		lastReadAt.set(profile, Date.now());
+		if (!next) return;
 		snapshots.set(profile, next);
 		for (const listener of listeners) listener();
 		return next;
@@ -53,9 +58,14 @@ export function useGeminiExtensions(profile?: string) {
 	useEffect(() => {
 		if (!profile) return;
 		const read = () => refreshGeminiExtensions(profile);
+		const onFocus = () => {
+			const previous = lastReadAt.get(profile);
+			if (previous !== undefined && Date.now() - previous < FOCUS_COOLDOWN_MS) return;
+			read();
+		};
 		read();
-		window.addEventListener("focus", read);
-		return () => window.removeEventListener("focus", read);
+		window.addEventListener("focus", onFocus);
+		return () => window.removeEventListener("focus", onFocus);
 	}, [profile]);
 	return snapshot;
 }

@@ -65,10 +65,27 @@ function registered(extensions) {
   if (installed(extensions, first)) return "v1";
 }
 
+function canInstallInto(extensions) {
+  try {
+    for (const folder of [path.dirname(extensions), extensions]) {
+      const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isDirectory() || (process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & 0o002) !== 0))) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Only the backend asks. A Settings visit can precede the first agent, so
 // publish the install source here too, without touching any Gemini home.
 function missingHomes(directory, executable, dureHome) {
-  if (policy(geminiVersion(executable)) !== "registered") return [];
+  const mode = policy(geminiVersion(executable));
+  if (!mode) return null;
+  if (mode !== "registered") return [];
   prepareGeminiExtensionSource(directory);
   const homes = new Set([process.env.GEMINI_CLI_HOME || process.env.HOME || os.homedir()]);
   const accounts = path.join(dureHome, "accounts");
@@ -82,7 +99,10 @@ function missingHomes(directory, executable, dureHome) {
       if (/^gemini-[\p{L}\p{N}_-]+$/u.test(name) && owned(folder)) homes.add(folder);
     }
   }
-  return [...homes].filter((home) => !registered(extensionsAt(home)));
+  return [...homes].filter((home) => {
+    const extensions = extensionsAt(home);
+    return canInstallInto(extensions) && !registered(extensions);
+  });
 }
 
 function selectExtension(directory, environment, version = "0.0.0") {

@@ -498,11 +498,14 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
+  const gemini = request.providerId === "gemini";
   // The extension check runs alongside the start. It never gates an apply.
+  // For Gemini, only the extension advisory waits; any account-limit warning
+  // still runs before the worktree is created and stays in the report on failure.
   const checking = readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
-    accountWarning: checkLead ? accountWarning : undefined });
+    accountWarning: checkLead && !gemini ? accountWarning : undefined });
   // Observe rejection immediately, even when apply fails or returns early.
-  const deferred = request.providerId === "gemini" && checking.catch(() => []);
+  const deferred = gemini && checking.catch(() => []);
   const hostWarnings = deferred ? [] : await checking;
   if (missingRoute) {
     const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
@@ -514,7 +517,7 @@ async function startAgentRun({
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
   const place = placeChoice && await import("./run-place.mjs");
-  if (accountNotice && !checkLead && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
+  if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
     issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,

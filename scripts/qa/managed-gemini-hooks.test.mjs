@@ -142,7 +142,8 @@ test("the backend sees each missing Gemini home without writing into it", (t) =>
   const named = path.join(control, "accounts/gemini-work");
   fs.mkdirSync(named, { recursive: true, mode: 0o700 });
   fs.symlinkSync(root, path.join(control, "accounts/gemini-link"));
-  for (const version of ["0.74.0", "failed", "unknown"]) assert.deepEqual(JSON.parse(status(version)), []);
+  assert.deepEqual(JSON.parse(status("0.74.0")), []);
+  for (const version of ["failed", "unknown"]) assert.equal(JSON.parse(status(version)), null);
   assert(!fs.existsSync(first));
   const missing = (version) => JSON.parse(status(version));
   assert.deepEqual(missing("0.74.1"), [root, named]);
@@ -162,6 +163,15 @@ test("the backend sees each missing Gemini home without writing into it", (t) =>
   fs.cpSync(source, second, { recursive: true });
   assert.deepEqual(missing("0.74.1"), [root, named]);
   register(second);
+  assert.deepEqual(missing("0.74.1"), [named]);
+  const linkedGemini = path.join(control, "accounts/gemini-linked-root");
+  fs.mkdirSync(linkedGemini, { recursive: true, mode: 0o700 });
+  const targetDir = path.join(control, "linked-target");
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  fs.symlinkSync(targetDir, path.join(linkedGemini, ".gemini"));
+  const linkedExt = path.join(control, "accounts/gemini-linked-ext");
+  fs.mkdirSync(path.join(linkedExt, ".gemini"), { recursive: true, mode: 0o700 });
+  fs.symlinkSync(targetDir, path.join(linkedExt, ".gemini/extensions"));
   assert.deepEqual(missing("0.74.1"), [named]);
 });
 

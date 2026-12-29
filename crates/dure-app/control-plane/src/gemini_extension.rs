@@ -93,7 +93,9 @@ async fn probe(
     if !output.status.success() {
         return None;
     }
-    serde_json::from_slice(&output.stdout).ok()
+    serde_json::from_slice::<Option<Vec<PathBuf>>>(&output.stdout)
+        .ok()
+        .flatten()
 }
 
 /// No observation, including a host with an older launcher, is not a finding.
@@ -126,15 +128,27 @@ pub(super) async fn missing_for_run(
     } else {
         observation.default
     };
-    missing_home(&observation.missing, &home)
+    missing_for_home(&state.home, &observation.missing, &home)
 }
 
-fn missing_home(missing: &[PathBuf], home: &Path) -> bool {
+fn find_missing_home<'a>(missing: &'a [PathBuf], home: &Path) -> Option<&'a Path> {
     // The credential registry resolves the account, while the launcher
     // enumerates it through the configured (possibly linked) Dure home.
     let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let home = canonical(home);
-    missing.iter().any(|path| canonical(path) == home)
+    missing
+        .iter()
+        .find(|path| canonical(path) == home)
+        .map(PathBuf::as_path)
+}
+
+fn is_dismissed(root: &Path, key: &str) -> bool {
+    let record = root.join(format!("gemini-extension-dismissed-{key}"));
+    private_record::read(&record).ok().flatten().as_deref() == Some(b"true")
+}
+
+fn missing_for_home(root: &Path, missing: &[PathBuf], home: &Path) -> bool {
+    find_missing_home(missing, home).is_some_and(|matched| !is_dismissed(root, &offer_key(matched)))
 }
 
 fn offer_key(home: &Path) -> String {
@@ -168,7 +182,7 @@ fn offers(
             private_record::write_bytes(&record, b"true")
                 .map_err(|_| "provider_extension_write_failed")?;
         }
-        let dismissed = private_record::read(&record).ok().flatten().as_deref() == Some(b"true");
+        let dismissed = is_dismissed(root, &key);
         homes.push(
             json!({ "key": key, "home": home, "directory": directory, "dismissed": dismissed }),
         );
@@ -242,13 +256,24 @@ console.log("[]");"#;
         let alias = root.path().join("dure");
         std::os::unix::fs::symlink(root.path(), &alias).unwrap();
         let reported = [alias.join("accounts/gemini-work")];
-        assert!(missing_home(&reported, &account));
-        assert!(!missing_home(
+        assert!(missing_for_home(root.path(), &reported, &account));
+        assert!(!missing_for_home(
+            root.path(),
             &reported,
             &root.path().join("accounts/gemini-other")
         ));
         let absent = root.path().join("not-created");
-        assert!(missing_home(std::slice::from_ref(&absent), &absent));
+        assert!(missing_for_home(
+            root.path(),
+            std::slice::from_ref(&absent),
+            &absent
+        ));
+        let key = offer_key(&reported[0]);
+        let record = root
+            .path()
+            .join(format!("gemini-extension-dismissed-{key}"));
+        private_record::write_bytes(&record, b"true").unwrap();
+        assert!(!missing_for_home(root.path(), &reported, &account));
     }
 
     #[tokio::test]
@@ -271,14 +296,20 @@ console.log("[]");"#;
         let program = home.join("fake gemini");
         let account = home.join("accounts/gemini-work");
         std::fs::create_dir_all(&account).unwrap();
-        for version in ["0.74.0", "0.74.1"] {
-            std::fs::write(
-                &program,
-                format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho {version}\n"),
-            )
-            .unwrap();
+        for version in ["failed", "unknown", "0.74.0", "0.74.1"] {
+            let body = if version == "failed" {
+                "#!/bin/sh\nexit 1\n".to_owned()
+            } else {
+                format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho {version}\n")
+            };
+            std::fs::write(&program, body).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let missing = probe(&control, home, &program, home).await.unwrap();
+            let reading = probe(&control, home, &program, home).await;
+            if matches!(version, "failed" | "unknown") {
+                assert!(reading.is_none(), "{version} must stay unknown");
+                continue;
+            }
+            let missing = reading.unwrap();
             if version == "0.74.0" {
                 assert!(missing.is_empty());
                 continue;
@@ -289,11 +320,15 @@ console.log("[]");"#;
                     .join("gemini-extensions/dure-lifecycle-v2/hooks/hooks.json")
                     .is_file()
             );
+            assert!(missing_for_home(home, &missing, home));
+            assert!(missing_for_home(home, &missing, &account));
             let key = offer_key(home);
             let offers = offers(home, &control, home, &missing, Some(&key)).unwrap();
             assert_eq!(offers["homes"][0]["dismissed"], true);
             assert_eq!(offers["homes"][1]["dismissed"], false);
             assert_eq!(offers["homes"][1]["directory"], "gemini-work");
+            assert!(!missing_for_home(home, &missing, home));
+            assert!(missing_for_home(home, &missing, &account));
             assert!(!account.join(".gemini").exists());
         }
         let missing = probe(&control, home, &program, home).await.unwrap();
@@ -301,5 +336,7 @@ console.log("[]");"#;
             offers(home, &control, home, &missing, None).unwrap()["homes"][0]["dismissed"],
             true
         );
+        assert!(!missing_for_home(home, &missing, home));
+        assert!(missing_for_home(home, &missing, &account));
     }
 }

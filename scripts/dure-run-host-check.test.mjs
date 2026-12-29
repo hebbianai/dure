@@ -57,6 +57,64 @@ describe("dure run on a host that keeps its agent from working", () => {
     expect(report).not.toHaveProperty("hostWarnings");
   });
 
+  it("emits a Gemini account-limit warning before apply and keeps it when apply fails, while only the extension line waits", async () => {
+    const order = [];
+    let releaseHostCheck;
+    const hostCheckDone = new Promise((resolve) => { releaseHostCheck = resolve; });
+    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", "agent_spawn.account_choice.v1", HOST_CHECK_CAPABILITY];
+    const source = { kind: "credential_reference", reference_id: "acct-a", credential_generation: "gen-1" };
+    const chosen = { kind: "credential_reference", reference_id: "acct-b", credential_generation: "gen-2" };
+    const limit = { window: "5h", resetsAtMs: Date.now() + 3600_000 };
+    const runGemini = async (applyFails) => {
+      order.length = 0;
+      const requestBackend = vi.fn(async (_profile, envelope) => {
+        order.push(envelope.operation);
+        if (envelope.operation === "agent_spawn.host_check") {
+          await hostCheckDone;
+          return { result: { schemaVersion: 1, operationId: envelope.body.operationId,
+            warnings: [{ code: "gemini_extension_missing" }, { code: "parent_account" }] } };
+        }
+        const receipt = envelope.body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
+        receipt.plan.request.providerId = "gemini";
+        receipt.plan.request.parentAgent = { agentId: "lead" };
+        receipt.plan.request.executionProfile = envelope.body.prepareOnly ? chosen : envelope.body.executionProfile;
+        if (!envelope.body.prepareOnly) {
+          if (applyFails) {
+            return {
+              backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
+              result: { schemaVersion: 1, receipt: { ...receipt, state: "failed" }, place: { kind: "project", path: "/repo" }, conversation: null },
+            };
+          }
+          receipt.completed[1].inputs.provider_id = "gemini";
+          receipt.completed[1].evidence.session.providerId = "gemini";
+        }
+        return {
+          backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
+          result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
+            ...(envelope.body.prepareOnly ? { accountNotice: { reason: "limit", limit } } : {}) },
+        };
+      });
+      return collectAgentRun({ ...request({ providerId: "gemini" }), parent: { agentId: "lead" }, newAgent: true, appSelected: true,
+        executionProfile: source, prompt: PROMPT, requestBackend,
+        backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } },
+        warn: (text) => order.push(text) });
+    };
+    releaseHostCheck();
+    const failed = await runGemini(true);
+    expect(failed.report.receipt.state).toBe("failed");
+    expect(failed.report.hostWarnings.map(({ code }) => code)).toEqual(["account_at_limit"]);
+    expect(order.findIndex((entry) => entry.includes("acct-a is at its 5-hour limit"))).toBeLessThan(
+      order.lastIndexOf("agent_spawn.start"),
+    );
+
+    const succeeded = await runGemini(false);
+    expect(succeeded.report.receipt.state).toBe("succeeded");
+    expect(succeeded.report.hostWarnings.map(({ code }) => code)).toEqual(["account_at_limit", "gemini_extension_missing"]);
+    const applyIndex = order.lastIndexOf("agent_spawn.start");
+    expect(order.findIndex((entry) => entry.includes("acct-a is at its 5-hour limit"))).toBeLessThan(applyIndex);
+    expect(order.findIndex((entry) => entry.includes("Dure doesn't see this Gemini agent's turns"))).toBeGreaterThan(applyIndex);
+  });
+
   it("warns before the Run starts that Codex's sandbox can't, and reports it", async () => {
     const { report, order } = await run(answer(NO_SANDBOX));
     expect(order).toEqual(["agent_spawn.preview", "agent_spawn.host_check",

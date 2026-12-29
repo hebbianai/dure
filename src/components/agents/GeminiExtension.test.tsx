@@ -59,15 +59,23 @@ it("sends Not now for just this version and home on the observed backend", async
 it("keeps a valid offer through a timeout, a failed dismissal and a remount", async () => {
 	const first = show();
 	await screen.findByText("Install extension");
-	mocks.request.mockRejectedValue(new Error("timeout"));
+	const callsAfterMount = mocks.request.mock.calls.length;
 	await act(async () => { fireEvent(window, new Event("focus")); });
-	expect(screen.getByText("Install extension")).toBeTruthy();
-	await act(async () => { fireEvent.click(screen.getByText("Not now")); });
-	expect(screen.getByText("Not now")).toBeTruthy();
-	first.unmount();
-	mocks.request.mockReturnValue(new Promise(() => {}));
-	show();
-	expect(screen.getByText("Install extension")).toBeTruthy();
+	expect(mocks.request).toHaveBeenCalledTimes(callsAfterMount);
+	const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60 * 1000 + 1);
+	try {
+		mocks.request.mockRejectedValue(new Error("timeout"));
+		await act(async () => { fireEvent(window, new Event("focus")); });
+		expect(screen.getByText("Install extension")).toBeTruthy();
+		await act(async () => { fireEvent.click(screen.getByText("Not now")); });
+		expect(screen.getByText("Not now")).toBeTruthy();
+		first.unmount();
+		mocks.request.mockReturnValue(new Promise(() => {}));
+		show();
+		expect(screen.getByText("Install extension")).toBeTruthy();
+	} finally {
+		now.mockRestore();
+	}
 });
 
 it("uses the local setup terminal and verifies installation again after exit zero", async () => {
@@ -87,16 +95,28 @@ it("uses the local setup terminal and verifies installation again after exit zer
 	expect(mocks.request).toHaveBeenLastCalledWith("provider_extension.gemini", { schemaVersion: 1 },
 		{ kind: "exact", authority: answer().routeAuthority });
 	expect(await screen.findByText("Installed. This agent reports to Dure from its next start, and new ones do from now on.")).toBeTruthy();
-	mocks.request.mockResolvedValue(answer());
-	await act(async () => { fireEvent(window, new Event("focus")); });
-	expect(screen.getByText("Install extension")).toBeTruthy();
-	expect(screen.queryByRole("status")).toBeNull();
+	const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60 * 1000 + 1);
+	try {
+		mocks.request.mockResolvedValue(answer());
+		await act(async () => { fireEvent(window, new Event("focus")); });
+		expect(screen.getByText("Install extension")).toBeTruthy();
+		expect(screen.queryByRole("status")).toBeNull();
+	} finally {
+		now.mockRestore();
+	}
 });
 
-it("does not confirm a declined install even if Gemini exits zero", async () => {
+it("does not confirm a declined install or an unreadable version probe even if Gemini exits zero", async () => {
 	show();
 	fireEvent.click(await screen.findByText("Install extension"));
 	const [target] = mocks.open.mock.calls[0];
+	await act(async () => { expect(await target.verify()).toBe(false); });
+	expect(screen.getByText("Not now")).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+	mocks.request.mockResolvedValue({
+		routeAuthority: testDureBackendRouteAuthority("server", "one", "local"),
+		result: { schemaVersion: 1, homes: [] },
+	});
 	await act(async () => { expect(await target.verify()).toBe(false); });
 	expect(screen.getByText("Not now")).toBeTruthy();
 	expect(screen.queryByRole("status")).toBeNull();
