@@ -229,6 +229,16 @@ export interface BackendLaunchFeature {
 	retry(): void;
 }
 
+export function useBackendLaunchDefaults(profileId: string | undefined) {
+	const entry = useEntries((entries) =>
+		profileId ? entries[profileId] : undefined,
+	);
+	useEffect(() => {
+		if (profileId) void read(profileId);
+	}, [profileId]);
+	return entry;
+}
+
 /**
  * One launch feature of `provider` on the backend `profileId` reaches, read
  * when the profile is named and changed there with `set`. Nothing is read
@@ -239,12 +249,7 @@ export function useBackendLaunchFeature(
 	provider: Provider,
 	feature: string,
 ): BackendLaunchFeature {
-	const entry = useEntries((entries) =>
-		profileId ? entries[profileId] : undefined,
-	);
-	useEffect(() => {
-		if (profileId) void read(profileId);
-	}, [profileId]);
+	const entry = useBackendLaunchDefaults(profileId);
 	const set = useCallback(
 		async (enabled: boolean) => {
 			if (profileId) await write(profileId, provider, feature, enabled);
@@ -331,12 +336,7 @@ export function useBackendLaunchPermission(
 	profileId: string | undefined,
 	provider: Provider,
 ): BackendLaunchPermission {
-	const entry = useEntries((entries) =>
-		profileId ? entries[profileId] : undefined,
-	);
-	useEffect(() => {
-		if (profileId) void read(profileId);
-	}, [profileId]);
+	const entry = useBackendLaunchDefaults(profileId);
 	const retry = useCallback(() => {
 		if (profileId) void read(profileId);
 	}, [profileId]);

@@ -103,7 +103,7 @@ describe("teamUnreadCount", () => {
 		});
 	});
 
-	it("counts what the person's agents told them in their personal workspace for Work, and its channels for Channels, each once", () => {
+	it("counts what the person's agents told them in their personal workspace for Work, and ignores retired personal channels", () => {
 		const personal = withAnswer(
 			emptyWorkspace({ id: "mine", principal: "mina", personal: true }),
 			{ answer: "conversations", items: [dm(3), channel(7, 2)] },
@@ -122,7 +122,7 @@ describe("teamUnreadCount", () => {
 			read: true,
 		};
 		expect(teamUnreadCount(state, 0)).toEqual({
-			channels: 3, agents: 3, unreadFrom: [],
+			channels: 1, agents: 3, unreadFrom: [],
 			personal: new Map([[conversationKey("mine", "dm"), { unread: 3, lastSeq: 9 }]]),
 		});
 	});
@@ -187,6 +187,14 @@ describe("nextCountChange", () => {
 			});
 		const state: TeamClientState = {
 			workspaces: new Map([
+				[
+					"mine",
+					withAnswer(
+						emptyWorkspace({ id: "mine", principal: "mina", personal: true }),
+						{ answer: "conversations", items: [muted(15, "retired-personal")] },
+						{ read: "conversations", replace: true },
+					),
+				],
 				[
 					"studio",
 					withAnswer(

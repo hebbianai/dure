@@ -65,6 +65,31 @@ impl Entry {
         Ok(entry)
     }
 
+    /// [`Self::kept_at`] for what holds no secret and can be written anew by a
+    /// program that can't give it a list of its own, as Dure's command line on
+    /// Windows. Where its folder lets others read, so does the new file. When
+    /// nobody else can have changed it, it is closed here; one that others can
+    /// change stays as it is, for the caller to refuse.
+    ///
+    /// # Errors
+    /// As [`Self::kept_at`].
+    pub fn closed_at(path: &Path) -> io::Result<Self> {
+        let entry = Self::kept_at(path)?;
+        #[cfg(windows)]
+        if !entry.is_closed()
+            && entry.only_owner_changes()
+            && path
+                .parent()
+                .is_some_and(|folder| Self::behind(folder).is_ok_and(|it| it.only_owner_changes()))
+        {
+            // Another of Dure's programs may do the same just now, so what
+            // stands there afterwards counts.
+            let _ = Self::close(path);
+            return Self::at(path);
+        }
+        Ok(entry)
+    }
+
     /// Judges what it has open once more: whatever was put at `path` meanwhile,
     /// only such a file or folder changes hands.
     #[cfg(windows)]
@@ -75,6 +100,56 @@ impl Entry {
             own_entry(path, &file)?;
         }
         Ok(())
+    }
+
+    /// Lets nobody else open what stands at `path`, whatever its folder's
+    /// own list says later. Whether that changed anything. A link stays as it
+    /// is.
+    ///
+    /// # Errors
+    /// Also for what another account owns or may change: it stays as it is.
+    #[cfg(windows)]
+    pub(crate) fn close(path: &Path) -> io::Result<bool> {
+        use hmux_local_platform::private_storage::{close_entry, open_entry_to_close};
+        if !Self::at(path)?.is_ours_to_close()? {
+            return Ok(false);
+        }
+        let file = open_entry_to_close(path)?;
+        // What is open is judged once more, whatever was put there meanwhile.
+        if !Self::read(path, &file)?.is_ours_to_close()? {
+            return Ok(false);
+        }
+        close_entry(path, &file)?;
+        if Self::read(path, &file)?.only_lacks_its_owner() {
+            // It is closed either way. Who needs the owner says what to do.
+            let _ = Self::take_from_administrators(path);
+        }
+        Ok(true)
+    }
+
+    /// Whether nobody else may open it, whatever its folder's list says later.
+    #[cfg(windows)]
+    fn is_closed(&self) -> bool {
+        self.facts.own_list && self.kept_from_others()
+    }
+
+    #[cfg(windows)]
+    fn is_ours_to_close(&self) -> io::Result<bool> {
+        if self.is_closed() || self.is_link() {
+            return Ok(false);
+        }
+        if !self.is_this_accounts() {
+            return Err(io::Error::other("another account owns it"));
+        }
+        // Somebody else may have written what is in it. Closed, it would pass
+        // for this account's own.
+        if self.facts.others_may_write_inside {
+            return Err(io::Error::other("other accounts may change it"));
+        }
+        if self.metadata.is_file() && self.links() > 1 {
+            return Err(io::Error::other("it has another name elsewhere"));
+        }
+        Ok(true)
     }
 
     #[cfg(windows)]
@@ -291,6 +366,18 @@ impl Entry {
             use hmux_local_platform::private_storage::PathOwner;
             self.facts.owner == PathOwner::CurrentUser && self.kept_from_others()
         }
+    }
+
+    /// Whether nobody but this account can put anything into this folder, take
+    /// it out or swap it. On Windows others may read the names in it: another
+    /// program can let its own accounts read what is in the profile, and Dure's
+    /// files keep lists of their own. Elsewhere this is [`Self::owner_only`].
+    #[must_use]
+    pub fn only_owner_changes(&self) -> bool {
+        #[cfg(unix)]
+        return self.owner_only();
+        #[cfg(windows)]
+        return self.is_this_accounts() && !self.others_may_write();
     }
 
     /// Whether its access list lets nobody else open it, whoever owns it.

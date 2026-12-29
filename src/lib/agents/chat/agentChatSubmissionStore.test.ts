@@ -2,15 +2,13 @@
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-	normalizePersistedState,
-	type PersistedAppState,
-} from "@/lib/persistence/persistedAppState";
-import { convergePersistedAppState } from "@/lib/persistence/persistedAppStateConvergence";
+	convergeDurableRecord,
+	createFieldwiseDurableStateConvergence,
+} from "@/lib/persistence/durableWriteCoordinator";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import {
 	DURABLE_APP_STORE_NAME,
 	durableAppStorage,
-	PERSIST_VERSION,
 	rehydrateAppStoreFromDurableStorage,
 	useStore,
 } from "@/store";
@@ -25,7 +23,12 @@ import {
 	normalizeAgentChatSubmissions,
 	submissionBelongsToRoute,
 } from "./agentChatSubmission";
-import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
+import {
+	agentChatSubmissionStore,
+	DURABLE_CHAT_SUBMISSIONS_STORE_NAME,
+	durableChatSubmissionsStorage,
+	type PersistedChatSubmissionsState,
+} from "./agentChatSubmissionStore";
 
 // Stand in for native events. Both writers announce commits.
 const events = vi.hoisted(() => {
@@ -64,28 +67,38 @@ function submission(id: string, backend = "backend"): AgentChatSubmission {
 
 beforeEach(async () => {
 	await durableAppStorage.flush();
-	await durableAppStorage.transact(DURABLE_APP_STORE_NAME, () => ({
-		value: {
-			version: PERSIST_VERSION,
-			state: normalizePersistedState({ chatSubmissions: {} }),
-		},
-		result: undefined,
-	}));
+	await durableChatSubmissionsStorage.flush();
+	await durableChatSubmissionsStorage.transact(
+		DURABLE_CHAT_SUBMISSIONS_STORE_NAME,
+		() => ({
+			value: {
+				version: 1,
+				state: { chatSubmissions: {} },
+			},
+			result: undefined,
+		}),
+	);
 	await rehydrateAppStoreFromDurableStorage();
 });
 
 function otherWindowWriter() {
-	const otherWindow = createReferenceAwareLocalStorage<PersistedAppState>({
-		convergeState: convergePersistedAppState,
-		onCommitted: (store) =>
-			void events.emitWhenReady("dure://persistence/store-changed", { source: "peer", store }),
-	});
+	const otherWindow =
+		createReferenceAwareLocalStorage<PersistedChatSubmissionsState>({
+			convergeState:
+				createFieldwiseDurableStateConvergence<PersistedChatSubmissionsState>({
+					chatSubmissions: convergeDurableRecord,
+				}),
+			onCommitted: (store) =>
+				void events.emitWhenReady("dure://persistence/store-changed", {
+					source: "peer",
+					store,
+				}),
+		});
 	return (inputs: AgentChatSubmission[]) =>
-		otherWindow.transact(DURABLE_APP_STORE_NAME, (current) => ({
+		otherWindow.transact(DURABLE_CHAT_SUBMISSIONS_STORE_NAME, () => ({
 			value: {
-				version: PERSIST_VERSION,
+				version: 1,
 				state: {
-					...normalizePersistedState(current?.state),
 					chatSubmissions: Object.fromEntries(
 						inputs.map((input) => [agentChatSubmissionKey(input), input]),
 					),
@@ -374,38 +387,35 @@ describe("durable chat submissions", () => {
 		expect(await list()).toEqual([]);
 	});
 
-	it("preserves multiple submissions across projection writes and app rehydration", async () => {
+	it("preserves multiple submissions across projection writes without rewriting agent-ide", async () => {
 		const a = submission("a"),
 			b = submission("b");
-		await Promise.all([
-			agentChatSubmissionStore.put(a),
-			agentChatSubmissionStore.put(b),
-		]);
+		const setItem = vi.spyOn(localStorage, "setItem");
+		try {
+			await Promise.all([
+				agentChatSubmissionStore.put(a),
+				agentChatSubmissionStore.put(b),
+			]);
+			expect(
+				setItem.mock.calls.filter(([key]) => key === DURABLE_APP_STORE_NAME),
+			).toHaveLength(0);
+		} finally {
+			setItem.mockRestore();
+		}
 		useStore.getState().setFileTreeSelected("/repo", "/repo/readme");
 		await durableAppStorage.flush();
 		await rehydrateAppStoreFromDurableStorage();
 		expect(
 			await agentChatSubmissionStore.list("agent-1", "interaction-1"),
 		).toEqual([a, b]);
-		expect(Object.keys(useStore.getState().chatSubmissions ?? {})).toHaveLength(
-			2,
-		);
 	});
 
 	it("does not resurrect a confirmed submission when a stale window saves unrelated preferences", async () => {
 		const a = submission("a");
 		await agentChatSubmissionStore.put(a);
-		const otherWindow = createReferenceAwareLocalStorage<PersistedAppState>({
-			convergeState: convergePersistedAppState,
-		});
-		const ancestor = await otherWindow.getItem(DURABLE_APP_STORE_NAME);
-		expect(ancestor).not.toBeNull();
 		await agentChatSubmissionStore.remove(a);
-		otherWindow.setItem(DURABLE_APP_STORE_NAME, {
-			...ancestor!,
-			state: { ...ancestor!.state, language: "ko" },
-		});
-		await otherWindow.flush();
+		useStore.getState().setLanguage("ko");
+		await durableAppStorage.flush();
 		expect(
 			await agentChatSubmissionStore.list("agent-1", "interaction-1"),
 		).toEqual([]);

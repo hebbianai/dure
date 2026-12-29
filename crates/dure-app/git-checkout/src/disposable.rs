@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::GitCheckoutInstanceError;
-use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
+use super::git_process::checkout_is_clean_for_plain_remove;
+use super::{GitCheckoutInstanceError, GitCheckoutScan};
 
 const ORIGIN_REFS: &str = "refs/remotes/origin/";
 
@@ -18,14 +18,18 @@ pub(super) struct DefaultBranchContext {
 }
 
 impl DefaultBranchContext {
-    pub(super) fn load(repository: &Path) -> Self {
-        let tip_refs = default_branch_tips(repository).unwrap_or_default();
+    pub(super) fn load(repository: &Path, scan: GitCheckoutScan<'_>) -> Self {
+        let tip_refs = default_branch_tips_in(repository, scan).unwrap_or_default();
         let mut tips = Vec::with_capacity(tip_refs.len());
         let mut seen_tip_oids = HashSet::new();
         let mut merged_oids = HashSet::new();
         let mut merged_set_complete = true;
         for reference in tip_refs {
+            if scan.stopped() {
+                break;
+            }
             if let Ok(Some(oid)) = query(
+                scan,
                 repository,
                 &[
                     "rev-parse",
@@ -40,6 +44,7 @@ impl DefaultBranchContext {
                 }
             }
             let tree = query(
+                scan,
                 repository,
                 &[
                     "rev-parse",
@@ -50,7 +55,7 @@ impl DefaultBranchContext {
             )
             .ok()
             .flatten();
-            if let Ok(output) = capture_git_output(
+            if let Ok(output) = scan.capture(
                 repository,
                 &[
                     "for-each-ref",
@@ -62,7 +67,6 @@ impl DefaultBranchContext {
                     "refs/remotes",
                 ],
                 None,
-                GIT_TIMEOUT,
             ) && output.status.success()
             {
                 merged_oids.extend(
@@ -93,12 +97,13 @@ impl DefaultBranchContext {
         checkout: &Path,
         head: Option<&str>,
         is_named_branch: bool,
+        scan: GitCheckoutScan<'_>,
     ) -> Result<bool, GitCheckoutInstanceError> {
         if self.tips.is_empty() {
             return Ok(false);
         }
         let Some(head) = head.filter(|oid| oid.bytes().all(|byte| byte.is_ascii_hexdigit())) else {
-            return head_is_merged_into_default_branch(checkout);
+            return head_is_merged_in(checkout, scan);
         };
         if self.merged_oids.contains(head) {
             return Ok(true);
@@ -106,6 +111,7 @@ impl DefaultBranchContext {
         for (reference, tree) in &self.tips {
             if (!is_named_branch || !self.merged_set_complete)
                 && query(
+                    scan,
                     repository,
                     &["merge-base", "--is-ancestor", head, reference],
                 )?
@@ -114,9 +120,13 @@ impl DefaultBranchContext {
                 return Ok(true);
             }
             if let Some(tip_tree) = tree.as_deref()
-                && query(repository, &["merge-tree", "--write-tree", reference, head])?
-                    .and_then(|out| out.lines().next().map(str::to_owned))
-                    .as_deref()
+                && query(
+                    scan,
+                    repository,
+                    &["merge-tree", "--write-tree", reference, head],
+                )?
+                .and_then(|out| out.lines().next().map(str::to_owned))
+                .as_deref()
                     == Some(tip_tree)
             {
                 return Ok(true);
@@ -140,7 +150,11 @@ pub fn git_checkout_is_disposable(
         return Ok(false);
     }
     for tip in default_branch_tips(checkout)? {
-        let merged = query(checkout, &["merge-base", "--is-ancestor", "HEAD", &tip])?;
+        let merged = query(
+            GitCheckoutScan::UNLIMITED,
+            checkout,
+            &["merge-base", "--is-ancestor", "HEAD", &tip],
+        )?;
         if merged.is_some() {
             return checkout_is_clean_for_plain_remove(checkout);
         }
@@ -149,7 +163,11 @@ pub fn git_checkout_is_disposable(
 }
 
 pub(super) fn head_branch(checkout: &Path) -> Result<Option<String>, GitCheckoutInstanceError> {
-    query(checkout, &["symbolic-ref", "--quiet", "HEAD"])
+    query(
+        GitCheckoutScan::UNLIMITED,
+        checkout,
+        &["symbolic-ref", "--quiet", "HEAD"],
+    )
 }
 
 /// True when everything HEAD changed is already on the repository's default
@@ -160,12 +178,30 @@ pub(super) fn head_branch(checkout: &Path) -> Result<Option<String>, GitCheckout
 pub(super) fn head_is_merged_into_default_branch(
     checkout: &Path,
 ) -> Result<bool, GitCheckoutInstanceError> {
-    for tip in default_branch_tips(checkout)? {
-        if query(checkout, &["merge-base", "--is-ancestor", "HEAD", &tip])?.is_some() {
+    head_is_merged_in(checkout, GitCheckoutScan::UNLIMITED)
+}
+
+fn head_is_merged_in(
+    checkout: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<bool, GitCheckoutInstanceError> {
+    for tip in default_branch_tips_in(checkout, scan)? {
+        if query(
+            scan,
+            checkout,
+            &["merge-base", "--is-ancestor", "HEAD", &tip],
+        )?
+        .is_some()
+        {
             return Ok(true);
         }
-        let merged_tree = query(checkout, &["merge-tree", "--write-tree", &tip, "HEAD"])?;
+        let merged_tree = query(
+            scan,
+            checkout,
+            &["merge-tree", "--write-tree", &tip, "HEAD"],
+        )?;
         let tip_tree = query(
+            scan,
             checkout,
             &[
                 "rev-parse",
@@ -188,7 +224,15 @@ pub(super) fn head_is_merged_into_default_branch(
 pub(super) fn default_branch_tips(
     checkout: &Path,
 ) -> Result<Vec<String>, GitCheckoutInstanceError> {
+    default_branch_tips_in(checkout, GitCheckoutScan::UNLIMITED)
+}
+
+fn default_branch_tips_in(
+    checkout: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<Vec<String>, GitCheckoutInstanceError> {
     let origin_head = query(
+        scan,
         checkout,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
     )?;
@@ -197,11 +241,13 @@ pub(super) fn default_branch_tips(
             return Ok(Vec::new());
         };
         return existing_refs(
+            scan,
             checkout,
             &[format!("{ORIGIN_REFS}{name}"), format!("refs/heads/{name}")],
         );
     }
     let conventional = existing_refs(
+        scan,
         checkout,
         &["refs/heads/main".into(), "refs/heads/master".into()],
     )?;
@@ -213,13 +259,20 @@ pub(super) fn default_branch_tips(
 }
 
 fn existing_refs(
+    scan: GitCheckoutScan<'_>,
     checkout: &Path,
     references: &[String],
 ) -> Result<Vec<String>, GitCheckoutInstanceError> {
     let mut existing = Vec::with_capacity(references.len());
     for reference in references {
         let commit = format!("{reference}^{{commit}}");
-        if query(checkout, &["rev-parse", "--verify", "--quiet", &commit])?.is_some() {
+        if query(
+            scan,
+            checkout,
+            &["rev-parse", "--verify", "--quiet", &commit],
+        )?
+        .is_some()
+        {
             existing.push(reference.clone());
         }
     }
@@ -227,8 +280,12 @@ fn existing_refs(
 }
 
 /// Exit status 1 is Git's answer "no"; any other failure must not read as one.
-fn query(checkout: &Path, args: &[&str]) -> Result<Option<String>, GitCheckoutInstanceError> {
-    let output = capture_git_output(checkout, args, None, GIT_TIMEOUT)?;
+fn query(
+    scan: GitCheckoutScan<'_>,
+    checkout: &Path,
+    args: &[&str],
+) -> Result<Option<String>, GitCheckoutInstanceError> {
+    let output = scan.capture(checkout, args, None)?;
     match output.status.code() {
         Some(0) => Ok(Some(
             String::from_utf8_lossy(&output.stdout)

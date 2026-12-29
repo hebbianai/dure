@@ -836,7 +836,7 @@ fn catalog_parent(path: &Path) -> Result<&Path, &'static str> {
         .parent()
         .ok_or("backend_projects_catalog_unavailable")?;
     let entry = Entry::kept_at(parent).map_err(|_| "backend_projects_catalog_unavailable")?;
-    if !owner_directory(&entry) || !entry.owner_only() {
+    if !owner_directory(&entry) || !entry.only_owner_changes() {
         return Err("backend_projects_catalog_unsafe");
     }
     Ok(parent)

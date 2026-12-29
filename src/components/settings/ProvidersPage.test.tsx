@@ -119,6 +119,17 @@ describe("ProvidersPage 능력 표", () => {
 		}
 	});
 
+	it("names the permission choice instead of the Oh My Pi switch in Details", async () => {
+		setInstalled(["oh-my-pi"]);
+		render(<AccountsPage embedded />);
+		const label = await screen.findByText(PROVIDERS["oh-my-pi"].label, { selector: "section span" });
+		const section = label.closest("section")!;
+		fireEvent.click(within(section).getByText(t("common.details")));
+		await within(section).findByText(t("settings.providers.capability.sectionTitle"));
+		expect(section.textContent).not.toContain("--approval-mode");
+		expect(within(section).getByText(t("agents.chat.permissionSkip"))).toBeTruthy();
+	});
+
 	it("shows the command for each supported capability in Details", async () => {
 		setInstalled([]);
 		render(<AccountsPage embedded />);

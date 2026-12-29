@@ -129,6 +129,7 @@ interface ParsedStoredValue<S> {
 
 interface LocalProjection<S> {
 	readonly id: number;
+	readonly barrierEpoch: number;
 	readonly value: StorageValue<S> | null;
 	readonly serialized: string | null;
 	readonly ancestorFrozen: boolean;
@@ -188,7 +189,7 @@ function isSecondaryTauriWindow(): boolean {
 /** The quick message box's window (#3098) keeps nothing: it reads what the
  * app saved and writes none of it back, so no store it loads can commit over
  * what a full window saved. */
-function isReadOnlyTauriWindow(): boolean {
+export function isReadOnlyTauriWindow(): boolean {
 	try {
 		return (
 			typeof window !== "undefined" &&
@@ -278,6 +279,7 @@ export function createReferenceAwareLocalStorage<
 	let localAncestorSerialized: string | null = null;
 	let localAncestorKnown = false;
 	let nextProjectionId = 0;
+	let barrierEpoch = 0;
 	let dirtyProjection: LocalProjection<S> | null = null;
 	let dirtyProjectionStatus: "pending" | "failed" | null = null;
 	let projectionAncestorHolds = 0;
@@ -423,8 +425,13 @@ export function createReferenceAwareLocalStorage<
 	const enqueueProjection = (
 		name: string,
 		candidate: LocalProjection<S>,
-	): Promise<void> =>
-		coordinator
+	): Promise<void> => {
+		const superseded = () =>
+			!candidate.ancestorFrozen &&
+			dirtyProjection !== null &&
+			dirtyProjection.id !== candidate.id &&
+			dirtyProjection.barrierEpoch === candidate.barrierEpoch;
+		return coordinator
 			.run(
 				name,
 				() => {
@@ -443,6 +450,7 @@ export function createReferenceAwareLocalStorage<
 					failureScope,
 					failureDomain: "projection",
 					clearsFailureDomains: ["projection", "corrupt-recovery"],
+					shouldSkip: superseded,
 				},
 			)
 			.catch((error) => {
@@ -453,6 +461,7 @@ export function createReferenceAwareLocalStorage<
 				reportPersistenceStatus("error", String(error));
 				throw error;
 			});
+	};
 
 	const projectionFrom = (
 		value: StorageValue<S> | null,
@@ -461,6 +470,7 @@ export function createReferenceAwareLocalStorage<
 		const ancestorFrozen = projectionAncestorHolds > 0;
 		return {
 			id: ++nextProjectionId,
+			barrierEpoch,
 			value,
 			serialized,
 			ancestorFrozen,
@@ -482,6 +492,7 @@ export function createReferenceAwareLocalStorage<
 
 	return {
 		getItem: (name) => {
+			barrierEpoch += 1;
 			let raw: string | null;
 			try {
 				raw = storage.getItem(name);
@@ -596,6 +607,7 @@ export function createReferenceAwareLocalStorage<
 				reportPersistenceStatus("error", hydrationQuarantineMessage);
 				return;
 			}
+			barrierEpoch += 1;
 			const localProjection = projectionFrom(null, null);
 			dirtyProjection = localProjection;
 			dirtyProjectionStatus = "pending";
@@ -610,6 +622,7 @@ export function createReferenceAwareLocalStorage<
 				? dirtyProjection.id
 				: null,
 		reconcile: async (name) => {
+			barrierEpoch += 1;
 			const candidate = dirtyProjection;
 			await coordinator.run(
 				name,
@@ -633,6 +646,7 @@ export function createReferenceAwareLocalStorage<
 					failureScope,
 					failureDomain: "projection",
 					clearsFailureDomains: ["projection", "corrupt-recovery"],
+					...(candidate ? {} : { turn: "read" as const }),
 				},
 			);
 			await coordinator.flush(failureScope);
@@ -659,6 +673,7 @@ export function createReferenceAwareLocalStorage<
 			reportPersistenceStatus("error", hydrationQuarantineMessage);
 		},
 		freezeProjectionAncestor: () => {
+			barrierEpoch += 1;
 			if (projectionAncestorHolds === 0) {
 				frozenAncestorValue = localAncestorKnown
 					? localAncestorValue
@@ -681,17 +696,20 @@ export function createReferenceAwareLocalStorage<
 				}
 			};
 		},
-		read: async (name, reader) =>
-			coordinator.run(name, () => reader(readStoredValue(name).value), {
+		read: async (name, reader) => {
+			barrierEpoch += 1;
+			return coordinator.run(name, () => reader(readStoredValue(name).value), {
 				failureScope,
 				failureDomain: "read",
 				turn: "read",
-			}),
+			});
+		},
 		query: async <R>(
 			name: string,
 			reader: (current: StorageValue<S> | null) => R,
-		) =>
-			coordinator.run(
+		) => {
+			barrierEpoch += 1;
+			return coordinator.run(
 				name,
 				() => {
 					const serialized = storage.getItem(name);
@@ -703,8 +721,10 @@ export function createReferenceAwareLocalStorage<
 					return answer;
 				},
 				{ failureScope, failureDomain: "read", turn: "glance" },
-			),
+			);
+		},
 		transact: async (name, mutation) => {
+			barrierEpoch += 1;
 			return coordinator.run(
 				name,
 				() => {
@@ -726,7 +746,11 @@ export function createReferenceAwareLocalStorage<
 					confirmedKnown = true;
 					return transaction.result;
 				},
-				{ failureScope, failureDomain: "transaction" },
+				{
+					failureScope,
+					failureDomain: "transaction",
+					...(readOnly ? { turn: "read" as const } : {}),
+				},
 			);
 		},
 	};

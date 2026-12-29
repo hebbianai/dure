@@ -49,6 +49,8 @@ const REFUSED_HERE: ReadonlySet<string> = new Set([
 ]);
 
 export interface DureBackendIdentity {
+	/** The live response, independent of the capabilities saved with a profile. */
+	commandApproval?: boolean;
 	id: string;
 	generation: string;
 }
@@ -134,6 +136,7 @@ export function parseDureBackendEnvelope(
 	return {
 		backend: {
 			id: envelope.backendId,
+			...(typeof envelope.commandApproval === "boolean" && { commandApproval: envelope.commandApproval }),
 			generation: envelope.backendGeneration,
 		},
 		routeAuthority,
@@ -358,10 +361,14 @@ const PROJECT_ROOT_REFUSAL_KEYS: Readonly<Record<string, string>> = {
 
 /** Localized advice when the backend refuses a project folder as unsafe
  * (mirroring `cli/lib/project-root-refusal.mjs`), or undefined for any other
- * code. */
-export function projectRootRefusalMessage(code: string): string | undefined {
-	if (code === "backend_project_root_writable_by_others" && detectDesktopPlatform() === "windows") {
-		return t("ipc.dureBackend.sharedProjectAdvice");
+ * code. `details.otherAccount`, which only a
+ * backend on Windows sends, names an account that counts. */
+export function projectRootRefusalMessage(code: string, details?: Record<string, unknown>): string | undefined {
+	if (code === "backend_project_root_writable_by_others") {
+		if (token(details?.otherAccount)) {
+			return t("ipc.dureBackend.sharedProjectAccount", { account: details.otherAccount });
+		}
+		if (detectDesktopPlatform() === "windows") return t("ipc.dureBackend.sharedProjectAdvice");
 	}
 	const key = PROJECT_ROOT_REFUSAL_KEYS[code];
 	return key ? t(key) : undefined;
@@ -386,7 +393,7 @@ export function dureBackendInvokeFailure(
 	const candidateCode = candidate?.code;
 	const backendCode = token(candidateCode) ? candidateCode : undefined;
 	const code = backendCode ?? fallbackCode;
-	const rootRefusal = projectRootRefusalMessage(code);
+	const rootRefusal = projectRootRefusalMessage(code, details);
 	const message =
 		code === OPERATION_NOT_LISTED
 			? t("ipc.dureBackend.operationNotListed")

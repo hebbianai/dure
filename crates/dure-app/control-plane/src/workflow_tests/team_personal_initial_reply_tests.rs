@@ -4,9 +4,9 @@ use crate::agent_final_response::turn::Completed;
 use crate::phone_hub::personal_replies::answer;
 use crate::phone_hub::personal_route::{Route, Runtimes, pass};
 use crate::phone_hub::{personal_ops, personal_replies};
+use crate::service_fixture::rehost::ready_hmux_session_json;
 use crate::workflow_tests::{
     child_result_delivery_tests as children, kept_notice_tests,
-    runtime_native_rehost_tests::ready_hmux_session_json,
     team_personal_tests::{self, watch},
 };
 use dure_team::conversation::DeliveryState;
@@ -2344,6 +2344,29 @@ async fn old_order_scan_failure_logs_once_per_attempt_and_backs_off() {
         );
         advance(Duration::from_millis(1)).await;
     }
+}
+
+#[tokio::test]
+async fn an_old_order_and_its_report_offer_no_choices() {
+    let (root, state, _, _) = backend().await;
+    let mut request = child_note("run-abcdef012345", &root);
+    let text = "Which?\n- One\n- Two";
+    request["note"] = json!(text);
+    let (run, dm) = old_order(&state, request).await;
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page[0]["body"], text);
+    assert_eq!(page[0].get("choices"), None);
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let mut turn = first_turn(&run);
+    turn.response = Some(text.into());
+    assert!(
+        answer(&state, &opened, &home, &run.plan.agent_id, &turn)
+            .await
+            .unwrap()
+    );
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page[1]["body"], text);
+    assert_eq!(page[1].get("choices"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

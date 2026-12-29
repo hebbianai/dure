@@ -7,7 +7,7 @@
  * answered.
  */
 
-import { TEAM_CAPABILITY, decided } from "./channel-command.mjs";
+import { TEAM_CAPABILITY } from "./workspace-features.mjs";
 
 export const ASK_HELP = `  Only an agent can ask. This host's backend keeps up to 20 pending
   questions per agent. The message is the question. The person can answer
@@ -157,6 +157,15 @@ function notWithdrawnWords(refused, seq) {
 
 /** The most pages of an agent's direct messages read to find the one with its person. */
 const MOST_PAGES = 40;
+
+/** What the backend's answer came to: what was done, or a refusal. */
+function decided(result) {
+  if (result?.refused) {
+    return { refused: { code: result.refused.refused, why: result.refused.why } };
+  }
+  if (result?.refusedAtHome) return { refused: { code: result.refusedAtHome, atHome: true } };
+  return { done: result?.answer?.with ?? result?.reply };
+}
 
 /** The agent's direct messages, newest first, page by page, up to the one with its person. */
 async function personsConversation(send) {

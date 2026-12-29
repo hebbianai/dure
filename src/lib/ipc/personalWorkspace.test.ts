@@ -2,28 +2,51 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { personalCalls, personalSpace, readPersonalStatus, turnPersonal } from "@/lib/ipc/personalWorkspace";
+import { personalCalls, personalSpace, readPersonalStatus } from "@/lib/ipc/personalWorkspace";
 
 afterEach(() => mocks.invoke.mockReset());
 
 /** This computer's backend, named as any other. */
 const HERE = { profile: "local" };
+const KEEPS = ["kept_notices.v1", "conversations.recent.v1"];
 
 describe("the personal workspace over the app's local link", () => {
-	it("reads the backend's status: off, on and open, or on and not opened", () => {
-		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false, features: [] } })).toEqual({
-			offered: true,
-			on: false,
+	it("opens a founded workspace regardless of the retired switch field", () => {
+		for (const personal of [
+			{ on: false, organizationId: "org-mine", person: "prn-me", features: KEEPS },
+			{ on: true, organizationId: "org-mine", person: "prn-me", features: KEEPS },
+			{ organizationId: "org-mine", person: "prn-me", features: KEEPS },
+		]) {
+			expect(readPersonalStatus({ schemaVersion: 1, personal })).toEqual({
+				status: "open",
+				workspace: { organization: "org-mine", person: "prn-me" },
+			});
+		}
+	});
+
+	it("distinguishes an uncreated kept workspace, an older backend, and an unreadable store", () => {
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false, features: KEEPS } })).toEqual({
+			status: "empty",
 		});
-		expect(
-			readPersonalStatus({ schemaVersion: 1, personal: { on: true, organizationId: "org-mine", person: "prn-me" } }),
-		).toEqual({ offered: true, on: true, workspace: { organization: "org-mine", person: "prn-me" } });
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { features: KEEPS } })).toEqual({
+			status: "empty",
+		});
+		// Older backend from before kept notices whose switch is off: no workspace, no error.
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false, features: ["agents.v1"] } })).toEqual({
+			status: "none",
+		});
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false } })).toEqual({
+			status: "none",
+		});
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false, unavailable: "disk full", features: KEEPS } })).toEqual({
+			status: "unavailable",
+		});
 		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: true, unavailable: "disk full" } })).toEqual({
-			offered: true,
-			on: true,
-			unavailable: true,
+			status: "unavailable",
+		});
+		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: true } })).toEqual({
+			status: "unavailable",
 		});
 		expect(readPersonalStatus({ schemaVersion: 1 })).toBeUndefined();
 		expect(readPersonalStatus("nonsense")).toBeUndefined();
@@ -31,23 +54,10 @@ describe("the personal workspace over the app's local link", () => {
 
 	it("takes a backend from before it as having none, and one that can't say yet as not known", async () => {
 		mocks.invoke.mockRejectedValueOnce({ code: "team_hosting_failed", because: "update" });
-		expect(await personalSpace()).toEqual({ offered: false, on: false });
+		expect(await personalSpace()).toEqual({ status: "none" });
 		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
 		expect(await personalSpace()).toBeUndefined();
 		expect(mocks.invoke).toHaveBeenCalledWith("hub_personal", { backend: HERE, operation: "status", body: {} });
-	});
-
-	it("knows which backend it asked even before the personal space opens", async () => {
-		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
-		expect(await turnPersonal(true)).toEqual({ taken: false, notice: { reason: "unavailable", profile: "local" } });
-	});
-
-	it("turns it, and tells why it wasn't turned", async () => {
-		mocks.invoke.mockResolvedValueOnce({ schemaVersion: 1, personal: { on: true } });
-		expect(await turnPersonal(true)).toEqual({ taken: true });
-		expect(mocks.invoke).toHaveBeenLastCalledWith("hub_personal", { backend: HERE, operation: "switch", body: { on: true } });
-		mocks.invoke.mockRejectedValueOnce({ code: "team_hosting_failed", because: "personal_switch_off" });
-		expect(await turnPersonal(false)).toEqual({ taken: false, notice: { reason: "hosting.personal_switch_off" } });
 	});
 
 	it("passes each request on under its operation, a watch from now on without a cursor", async () => {
@@ -56,13 +66,12 @@ describe("the personal workspace over the app's local link", () => {
 		await personalCalls.command({ do: "mark_read", conversation: "cnv-ops", seq: 1 });
 		await personalCalls.watch(undefined, 100);
 		await personalCalls.watch("k1", 100);
-		await personalCalls.agents({ agents: ["ag-lead"], principals: [] });
+		expect(personalCalls).not.toHaveProperty("agents");
 		expect(mocks.invoke.mock.calls).toEqual([
 			["hub_personal", { backend: HERE, operation: "query", body: { query: { read: "hello" } } }],
 			["hub_personal", { backend: HERE, operation: "command", body: { command: { do: "mark_read", conversation: "cnv-ops", seq: 1 } } }],
 			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100 } }],
 			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100, cursor: "k1" } }],
-			["hub_personal", { backend: HERE, operation: "agents", body: { agents: ["ag-lead"], principals: [] } }],
 		]);
 	});
 });

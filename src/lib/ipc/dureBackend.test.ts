@@ -598,6 +598,15 @@ describe("project root refusal copy", () => {
 		const code = "backend_project_root_writable_by_others";
 		expect(new DureAgentRunError(code, code).message).toBe(t("ipc.dureBackend.sharedProjectAdvice"));
 	});
+	it("names the account that can sign in, where the backend does", () => {
+		setDesktopPlatform("windows");
+		const code = "backend_project_root_writable_by_others";
+		const named = t("ipc.dureBackend.sharedProjectAccount", { account: "second" });
+		expect(named).toContain("second");
+		const details = { otherAccount: "second" };
+		expect(new DureAgentRunError(code, code, details).message).toBe(named);
+		expect(dureBackendInvokeFailure({ code, message: code, details }, "unused", "unused").message).toBe(named);
+	});
 	it.each([
 		[
 			"backend_project_root_writable_by_others",

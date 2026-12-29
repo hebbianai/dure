@@ -1332,6 +1332,19 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("uses Work's recent list for people even when there are no conversations", async () => {
+		const build = backend("build");
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const before = [...build.queries];
+		const people = await made.workspaceOf("build")?.client.query("org-build", { read: "people" });
+		expect(people).toMatchObject({ answer: "people", people: [{ id: "prn-me-build" }] });
+		expect(build.queries).toEqual(before);
+		stop();
+	});
+
 	it("give the client of a conversation's backend, the same one while its workspace is", async () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
 		const { made } = list({ build });

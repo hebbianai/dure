@@ -1,9 +1,9 @@
 //! Prove that a local socket's process belongs to a particular live agent session.
 use crate::ServiceState;
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
-use crate::workflow_launch::started_hosts::Generation;
 use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
 use dure_backend_client::{local_stream::LocalStream, peer::Program};
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 use hmux_client::ProcessDescriptor;
 #[cfg(test)]
 use std::collections::HashMap;

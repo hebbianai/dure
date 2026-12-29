@@ -1,3 +1,4 @@
+import { useLaunchPermissions } from "./useProviderLaunchDefaultsProjection";
 import { commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -50,6 +51,7 @@ export function DefaultProvider() {
 }
 
 export function LaunchPermissions() {
+	const { supported } = useLaunchPermissions();
 	const {
 		availableProviders,
 		skipPermissions,
@@ -60,7 +62,7 @@ export function LaunchPermissions() {
 		updatePermissions,
 	} = useAgentLaunchPreferences();
 	const providers = availableProviders.filter(supportsSkipPermissions);
-	const rows = availableProviders.filter((p) => supportsSkipPermissions(p) || commandApprovalHint(p));
+	const rows = availableProviders.filter((p) => supportsSkipPermissions(p) || commandApprovalHint(p, supported));
 	const [confirm, setConfirm] = useState<Provider | readonly Provider[]>();
 	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => supportsSkipPermissions(p) && skipPermissions[p]);
 	const disabled = updating || !permissionsReady || (!providers.length && !bypassed.length);
@@ -102,12 +104,12 @@ export function LaunchPermissions() {
 			{Array.isArray(confirm) && question}
 			{rows.length > 0 && <Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
 				{rows.map((p) => !supportsSkipPermissions(p) ? (
-					<SettingRow key={p} title={PROVIDERS[p].label} desc={commandApprovalHint(p)} />
+					<SettingRow key={p} title={PROVIDERS[p].label} desc={commandApprovalHint(p, supported)} />
 				) : (
 					<div key={p}>
 						<SettingRow
 							title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}
-							desc={skipPermissions[p] ? undefined : commandApprovalHint(p)}
+							desc={skipPermissions[p] ? undefined : commandApprovalHint(p, supported)}
 						>
 							<Switch
 								checked={!!skipPermissions[p]}

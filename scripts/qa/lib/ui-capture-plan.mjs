@@ -19,6 +19,12 @@ const workCorner = {
   about: "A folder question in the corner above a Work conversation's last message and account switch",
 };
 
+const customApps = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -143,6 +149,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },
+  "apps-custom-narrow": { ...customApps, viewport: { width: 390, height: 880 } },
   "apps-narrow": {
     page: "scripts/qa/mail.fixture.html",
     viewport: { width: 390, height: 780 },
@@ -196,8 +204,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "permission-words": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1060, height: 680 },
-    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
-    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"],
+    about: "Settings with Hermes bypass off and on beside Cline and Oh My Pi, and the permissions in Work New for Goose, Claude Code and Oh My Pi",
   },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
@@ -285,7 +293,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
   "chat-goes-on": {
@@ -463,12 +471,6 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/space-pane-controls.fixture.html",
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
-  },
-  "team-channels-personal": {
-    page: "scripts/qa/team-channels-personal.fixture.html",
-    viewport: { width: 1200, height: 760 },
-    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
-    about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
   },
   "work-backend-start": {
     page: "scripts/qa/work-backend-start.fixture.html",

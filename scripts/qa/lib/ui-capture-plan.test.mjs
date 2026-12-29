@@ -14,7 +14,7 @@ const repoRoot = resolve(import.meta.dirname, "../../..");
 describe("ui:capture arguments", () => {
   it("captures provider rules and a saved Hermes bypass in both themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
-    for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude"]) {
+    for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"]) {
       for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
     }
   });
@@ -268,6 +268,17 @@ it("shows project readers and Team reviews at both widths", () => {
     expect(fixture.viewport.width).toBe(width);
     for (const scene of ["settings-en", "team-en", "settings-ko", "team-ko"]) {
       expect(fixture.scenes).toContain(scene);
+    }
+  }
+});
+
+it("covers Add by address at both widths in English and Korean", () => {
+  for (const fixture of ["apps-custom", "apps-custom-narrow"]) {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+    for (const state of ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"]) {
+      for (const scene of [state, state + "-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
     }
   }
 });

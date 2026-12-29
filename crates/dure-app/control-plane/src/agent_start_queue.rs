@@ -163,11 +163,28 @@ pub(crate) async fn invoke(
     authority: &BackendRequestAuthority,
     req: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    da::invoke_agent_start_queue(
-        &QueueHost { state, authority },
+    invoke_operation(
+        state,
+        authority,
         &req.operation,
         &req.expected.required_capabilities,
         &req.body,
+    )
+    .await
+}
+
+pub(crate) async fn invoke_operation(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    operation: &str,
+    required_capabilities: &[String],
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    da::invoke_agent_start_queue(
+        &QueueHost { state, authority },
+        operation,
+        required_capabilities,
+        body,
     )
     .await
 }

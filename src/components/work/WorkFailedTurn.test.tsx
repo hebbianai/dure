@@ -10,7 +10,7 @@ import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import { AccountSwitchFailure, sharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -515,10 +515,10 @@ it("tells an agent in a terminal to go on, once, and says why that did not go (#
 	expect(calls.tell).toHaveBeenCalledExactlyOnceWith(
 		expect.anything(), { profile: "local", agentId: "chatty" }, t("agents.chat.recovery.goOnMessage"),
 	);
-	expect(screen.getByText(noticeText({ reason: "unavailable" }, undefined))).toBeTruthy();
+	expect(screen.getByText(noticeText({ reason: "unavailable" }))).toBeTruthy();
 	calls.tell.mockResolvedValueOnce({ taken: true });
 	await press(goOn);
-	expect(screen.queryByText(noticeText({ reason: "unavailable" }, undefined))).toBeNull();
+	expect(screen.queryByText(noticeText({ reason: "unavailable" }))).toBeNull();
 	expect(screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled).toBe(true);
 	await press(goOn);
 	expect(calls.tell).toHaveBeenCalledTimes(2);
@@ -806,6 +806,31 @@ it("says what keeps the agent on Claude, once, and offers the press again (#2857
 	await press(toCodex);
 	expect(await screen.findAllByText(/Unsent text\./)).toHaveLength(1);
 	expect(screen.getByRole("button", { name: toCodex })).toBeTruthy();
+});
+
+it("names the next login once the first one's folder is taken, also after a switch that only asked (#2857)", async () => {
+	const spare = t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Codex spare" });
+	calls.move
+		.mockRejectedValueOnce(new AccountSwitchFailure("account_switch_folder_in_use", "Codex work's folder is taken."))
+		.mockRejectedValueOnce(sharingNotAgreed());
+	codexHasRoom();
+	useStore.setState({
+		accounts: [
+			...useStore.getState().accounts,
+			{ id: "acc-codex-spare", provider: "codex", name: "Codex spare", dir: "/accounts/codex-spare" },
+			{ id: "acc-spare", provider: "claude", name: "Spare", dir: "/accounts/claude-spare" },
+		],
+	});
+	usage = [...usage, read("acc-codex-spare", 50), read("acc-spare", 100)];
+	failedInTerminal("usage_limit", true, 13_110);
+	await screen.findByRole("button", { name: toCodex });
+	await press(toCodex);
+	await screen.findByRole("button", { name: spare });
+	const { result } = renderHook(() => useWorkAccountSwitch(terminal));
+	await act(async () => result.current.switcher?.onSwitch("acc-spare"));
+	expect(calls.move).toHaveBeenCalledTimes(2);
+	expect(screen.getByRole("button", { name: spare })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
 });
 
 it.each([
@@ -1277,7 +1302,7 @@ it("offers no model where the login's other group is used up too (#4621)", async
 it("says so where the model changed and the agent wasn't told, on the card or once it is gone (#4621)", async () => {
 	const notice = { reason: "unavailable" as const };
 	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" });
-	const reason = noticeText(notice, undefined);
+	const reason = noticeText(notice);
 	calls.tell.mockResolvedValue({ taken: false, notice });
 	groupLimit(2);
 	// A stop of its own: the fixture's was already told to go on.

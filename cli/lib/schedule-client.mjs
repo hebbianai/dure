@@ -1,3 +1,4 @@
+import { terminalApprovalLines } from "./permission-override.mjs";
 import { scheduledShutdownProvider, shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { PROVIDER_PREFLIGHT_GUIDANCE } from "./agent-spawn-refusals.mjs";
 import { validExecutionProfile } from "./agent-spawn-query.mjs";
@@ -560,7 +561,13 @@ export function formatScheduleCommand(report) {
     const ended = shutdownRefusal(scheduledShutdownProvider(occurrence.errorCode));
     if (ended && report.kind === "dure.schedules.run_once") return ended.message;
     const session = occurrence.runtime?.session;
-    return `${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence, report.source?.profileId)}${session ? `\nSession: ${session.sessionId}\nWorkspace: ${session.workspaceId}` : ""}${report.resultMarkdown == null ? "" : `\n\n${report.resultMarkdown}`}`;
+    const lines = [`${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence, report.source?.profileId)}`];
+    if (session) {
+      lines.push(`Session: ${session.sessionId}`, `Workspace: ${session.workspaceId}`);
+      if (occurrence.runtime.lifecycle !== "exited") lines.push(...terminalApprovalLines(session.providerId, occurrence.runtime.permissionMode));
+    }
+    if (report.resultMarkdown != null) lines.push("", report.resultMarkdown);
+    return lines.join("\n");
   }
   if (report.kind === "dure.schedules.occurrences") {
     if (report.occurrences.length === 0) return "No Dure schedule occurrences.";
@@ -598,6 +605,8 @@ export function formatScheduleCommand(report) {
         item.name,
       ].join("\t") + pauseLine(item, report.source),
     ),
+    ...(report.schedule?.enabled && !report.schedule.deletedAtMs
+      ? terminalApprovalLines(report.schedule.runTemplate?.providerId, report.schedule.runTemplate?.permissionMode) : []),
     ...partial,
   ].join("\n");
 }

@@ -6,8 +6,8 @@ pub(super) use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project,
 };
 use dure_app::app_sign_in::relay::{
-    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, ISSUES_CAPABILITY,
-    REGISTER,
+    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
+    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER,
 };
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
@@ -15,17 +15,22 @@ use dure_backend_client::{
     SelectedProfile, WipedBytes, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    sync::Notify,
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{Notify, Semaphore},
     task::spawn_blocking,
-    time::{sleep, timeout, Instant},
+    time::{sleep, timeout, timeout_at, Instant},
 };
 
 static CHANGED: Notify = Notify::const_new();
 const IO: Duration = Duration::from_secs(5);
+// Well below the backend's 20-second relay deadline so a slow service returns
+// retry without tearing down the stream for mail or the issue tracker.
+const READ_DEADLINE: Duration = Duration::from_secs(12);
 
 pub(super) fn supported() -> bool {
     use crate::keystore::{Class, Keystore};
@@ -161,13 +166,21 @@ fn for_catalog(
     mut grants: Vec<Grant>,
     rows: &[(Project, String)],
     issues: bool,
+    custom: bool,
 ) -> Option<Snapshot> {
     for grant in &mut grants {
         grant
             .projects
             .retain(|project| rows.iter().any(|(current, _)| current == project));
     }
-    grants.retain(|grant| !grant.projects.is_empty() && (issues || grant.service.is_mail()));
+    grants.retain(|grant| {
+        !grant.projects.is_empty()
+            && match grant.service {
+                Service::Mail => true,
+                Service::Issues => issues,
+                Service::Custom => custom,
+            }
+    });
     (!grants.is_empty()).then_some(Snapshot {
         schema_version: 1,
         grants,
@@ -195,26 +208,42 @@ async fn register(
         .capabilities
         .iter()
         .any(|cap| cap == ISSUES_CAPABILITY);
-    let snapshot = for_catalog(grants, &rows, issues)?;
-    let required: &[&str] = if snapshot.grants.iter().any(|g| g.service == Service::Issues) {
-        &[CAPABILITY, ISSUES_CAPABILITY]
-    } else {
-        &[CAPABILITY]
-    };
+    let custom = selected
+        .profile
+        .expected
+        .capabilities
+        .iter()
+        .any(|cap| cap == CUSTOM_CAPABILITY);
+    let snapshot = for_catalog(grants, &rows, issues, custom)?;
+    let mut required = vec![CAPABILITY];
+    for (service, capability) in [
+        (Service::Issues, ISSUES_CAPABILITY),
+        (Service::Custom, CUSTOM_CAPABILITY),
+    ] {
+        if snapshot.grants.iter().any(|g| g.service == service) {
+            required.push(capability);
+        }
+    }
     let scope_id = &rows.first()?.0.scope_id;
     let program = backend_program()?;
     let id = request_id().ok()?;
     let body = serde_json::to_value(&snapshot).ok()?;
-    let request =
-        serialize_request_alone_in_scope(&selected, &id, REGISTER, &body, required, Some(scope_id))
-            .ok()?;
+    let request = serialize_request_alone_in_scope(
+        &selected,
+        &id,
+        REGISTER,
+        &body,
+        &required,
+        Some(scope_id),
+    )
+    .ok()?;
     let mut stream = LocalStream::connect(path).await.ok()?;
     verify_local_backend_peer(&stream).ok()?;
     let peer = program.prove(&stream, path)?;
     stream.write_all(&request.0).await.ok()?;
     let mut reader = BufReader::new(stream);
     let line = read_bounded_line(&mut reader).await.ok()?;
-    let hello = parse_response(&line, &id, &selected, required).ok()?;
+    let hello = parse_response(&line, &id, &selected, &required).ok()?;
     if hello.result["schemaVersion"] != 1 || program.prove(reader.get_ref(), path)? != peer {
         return None;
     }
@@ -230,12 +259,37 @@ async fn serve(
     let path = profile.profile.transport.local_address()?;
     let program = backend_program()?;
     let peer = program.prove(stream.get_ref(), path)?;
+    let owner = app.clone();
+    serve_with(
+        &mut stream,
+        &snapshot,
+        READ_DEADLINE,
+        |inner| {
+            local().is_some_and(|current| profile.same_connection_identity(&current))
+                && program.prove(inner, path).as_ref() == Some(&peer)
+        },
+        move |query, deadline| super::read(&owner, query, deadline),
+    )
+    .await
+}
+
+async fn serve_with<S, V, R>(
+    stream: &mut BufReader<S>,
+    snapshot: &Snapshot,
+    read_deadline: Duration,
+    mut verify: V,
+    reader: R,
+) -> Option<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    V: FnMut(&S) -> bool,
+    R: Fn(Query, std::time::Instant) -> Answer + Clone + Send + 'static,
+{
+    let mut in_flight: BTreeMap<dure_app::app_sign_in::ConnectionIdV1, Arc<Semaphore>> =
+        BTreeMap::new();
     loop {
-        let line = WipedBytes(read_bounded_line(&mut stream).await.ok()?);
-        if line.0.len() > 8193
-            || program.prove(stream.get_ref(), path)? != peer
-            || !profile.same_connection_identity(&local()?)
-        {
+        let line = WipedBytes(read_bounded_line(stream).await.ok()?);
+        if line.0.len() > MAX_QUERY_BYTES + 1 || !verify(stream.get_ref()) {
             return None;
         }
         let query: Query = serde_json::from_slice(&line.0).ok()?;
@@ -246,13 +300,27 @@ async fn serve(
         }) {
             return None;
         }
-        let owner = app.clone();
-        let reply = spawn_blocking(move || super::read(&owner, query))
-            .await
-            .ok()?;
-        if !profile.same_connection_identity(&local()?)
-            || program.prove(stream.get_ref(), path)? != peer
-        {
+        let deadline = Instant::now() + read_deadline;
+        let slot = Arc::clone(
+            in_flight
+                .entry(query.connection_id.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(1))),
+        );
+        let reply = match slot.try_acquire_owned() {
+            Ok(permit) => {
+                let run = reader.clone();
+                let handle = spawn_blocking(move || {
+                    let _permit = permit;
+                    run(query, deadline.into_std())
+                });
+                match timeout_at(deadline, handle).await {
+                    Ok(Ok(answer)) => answer,
+                    Ok(Err(_)) | Err(_) => Answer::Retry,
+                }
+            }
+            Err(_) => Answer::Retry,
+        };
+        if !verify(stream.get_ref()) {
             return None;
         }
         send_reply(stream.get_mut(), reply).await?;
@@ -307,13 +375,27 @@ mod tests {
             rows
         };
         let rows = [(chosen(), "Studio".into())];
-        let old = for_catalog(mixed(), &rows, false).unwrap();
+        let mut all = mixed();
+        let mut custom = grants().pop().unwrap();
+        custom.service = Service::Custom;
+        custom.account = "docs.example".into();
+        all.push(custom);
+        let older = for_catalog(all, &rows, true, false).unwrap();
+        assert_eq!(older.grants.len(), 2);
+        assert!(older.grants.iter().all(|g| g.service != Service::Custom));
+        let old = for_catalog(mixed(), &rows, false, false).unwrap();
         assert_eq!(old.grants.len(), 1);
         assert!(old.grants[0].service.is_mail());
         assert!(serde_json::to_value(old).unwrap()["grants"][0]
             .get("service")
             .is_none());
-        assert_eq!(for_catalog(mixed(), &rows, true).unwrap().grants.len(), 2);
+        assert_eq!(
+            for_catalog(mixed(), &rows, true, false)
+                .unwrap()
+                .grants
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -358,12 +440,154 @@ mod tests {
             scope_id: "second".into(),
             ..chosen.clone()
         };
-        assert!(for_catalog(grants(), &catalog(other), false).is_none());
+        assert!(for_catalog(grants(), &catalog(other), false, false).is_none());
         let moved = Project {
             root_id: "new".into(),
             ..chosen.clone()
         };
-        assert!(for_catalog(grants(), &catalog(moved), false).is_none());
-        assert!(for_catalog(grants(), &catalog(chosen.clone()), false).is_some());
+        assert!(for_catalog(grants(), &catalog(moved), false, false).is_none());
+        assert!(for_catalog(grants(), &catalog(chosen.clone()), false, false).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_hung_service_returns_retry_and_keeps_mail_and_tracker_answering_on_the_same_stream()
+    {
+        use dure_app::app_sign_in::relay::{
+            ActionV1 as Action, IssueV1 as Issue, MessageV1 as Message,
+        };
+        let project = chosen();
+        let mail_id = ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let issues_id = ConnectionIdV1::parse("f123456789abcdef0123456789abcdef").unwrap();
+        let custom_id = ConnectionIdV1::parse("c123456789abcdef0123456789abcdef").unwrap();
+        let snapshot = Snapshot {
+            schema_version: 1,
+            grants: vec![
+                Grant {
+                    service: Service::Mail,
+                    account: "Private".into(),
+                    connection_id: mail_id.clone(),
+                    projects: [project.clone()].into(),
+                },
+                Grant {
+                    service: Service::Issues,
+                    account: "studio".into(),
+                    connection_id: issues_id.clone(),
+                    projects: [project.clone()].into(),
+                },
+                Grant {
+                    service: Service::Custom,
+                    account: "slow.example".into(),
+                    connection_id: custom_id.clone(),
+                    projects: [project.clone()].into(),
+                },
+            ],
+        };
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(std::sync::Mutex::new(release_rx));
+        let custom_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let custom_calls_reader = Arc::clone(&custom_calls);
+        let (desktop_end, backend_end) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(async move {
+            let mut stream = BufReader::new(desktop_end);
+            serve_with(
+                &mut stream,
+                &snapshot,
+                Duration::from_millis(250),
+                |_| true,
+                move |query, _| match query.action {
+                    Action::ListTools | Action::CallTool { .. } => {
+                        custom_calls_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let _ = gate.lock().unwrap().recv();
+                        Answer::Tools(Vec::new())
+                    }
+                    Action::Read(_) | Action::Search(_) => Answer::Messages(vec![Message {
+                        sender: "Alice".into(),
+                        date: "Today".into(),
+                        text: "Mail still works".into(),
+                    }]),
+                    Action::GetIssue(_) | Action::SearchIssues(_) => Answer::Issues(vec![Issue {
+                        id: "ENG-1".into(),
+                        title: "Tracker still works".into(),
+                        author: "Bob".into(),
+                        date: "2026-12-29T00:00:00Z".into(),
+                        text: "Body".into(),
+                    }]),
+                },
+            )
+            .await;
+        });
+        async fn ask(backend: &mut BufReader<tokio::io::DuplexStream>, query: Query) -> Answer {
+            let line = format!("{}\n", serde_json::to_string(&query).unwrap());
+            backend.get_mut().write_all(line.as_bytes()).await.unwrap();
+            let reply = read_bounded_line(backend).await.unwrap();
+            serde_json::from_slice::<Answer>(&reply).unwrap()
+        }
+        let mut backend = BufReader::new(backend_end);
+        // 1. Slow custom service hits the read deadline and replies Retry without closing the stream.
+        let first = ask(
+            &mut backend,
+            Query {
+                connection_id: custom_id.clone(),
+                project: project.clone(),
+                action: Action::ListTools,
+            },
+        )
+        .await;
+        assert!(matches!(first, Answer::Retry));
+        assert_eq!(custom_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // 2. Mail still answers right behind it on the same live stream.
+        let mail = ask(
+            &mut backend,
+            Query {
+                connection_id: mail_id.clone(),
+                project: project.clone(),
+                action: Action::Read("abc".into()),
+            },
+        )
+        .await;
+        assert!(matches!(mail, Answer::Messages(rows) if rows[0].text == "Mail still works"));
+        // 3. Issue tracker also answers right behind it on the same live stream.
+        let issues = ask(
+            &mut backend,
+            Query {
+                connection_id: issues_id,
+                project: project.clone(),
+                action: Action::GetIssue("ENG-1".into()),
+            },
+        )
+        .await;
+        assert!(matches!(issues, Answer::Issues(rows) if rows[0].title == "Tracker still works"));
+        // 4. A second call to the still-hung custom service returns Retry immediately
+        //    (without waiting another read_deadline or spawning a second call) and keeps mail fast.
+        let retry_started = Instant::now();
+        let second = ask(
+            &mut backend,
+            Query {
+                connection_id: custom_id,
+                project: project.clone(),
+                action: Action::ListTools,
+            },
+        )
+        .await;
+        assert!(matches!(second, Answer::Retry));
+        assert!(
+            retry_started.elapsed() < Duration::from_millis(100),
+            "taken slot should reply Retry immediately, waited {:?}",
+            retry_started.elapsed()
+        );
+        assert_eq!(custom_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let mail_again = ask(
+            &mut backend,
+            Query {
+                connection_id: mail_id,
+                project,
+                action: Action::Read("def".into()),
+            },
+        )
+        .await;
+        assert!(matches!(mail_again, Answer::Messages(_)));
+        drop(backend);
+        let _ = release_tx.send(());
+        server.await.unwrap();
     }
 }

@@ -233,7 +233,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			model: modelLabel,
 			effort: () => defaulted("effort") ?? inherit(),
 			permissionOverride: () =>
-				permissionLabel(defaulted("permissionOverride"), offer),
+				permissionLabel(defaulted("permissionOverride"), offer, defaulted("providerId")),
 		};
 		const parent = reportsTo();
 		const first = cloudFirst();
@@ -756,7 +756,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				["provider", providerLabel()],
 				["model", modelLabel()],
 				["effort", defaulted("effort") ?? inherit()],
-				["permissions", permissionLabel(defaulted("permissionOverride"), offer)],
+				["permissions", permissionLabel(defaulted("permissionOverride"), offer, defaulted("providerId"))],
 				["reports", reportsTo() ?? t("new.nobody")],
 			];
 			for (const [key, value] of rows) {

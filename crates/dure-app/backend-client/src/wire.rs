@@ -128,6 +128,7 @@ pub struct DureBackendTransportResult {
     pub schema_version: u16,
     pub backend_id: String,
     pub backend_generation: String,
+    pub command_approval: bool,
     pub route_authority: DureBackendRouteAuthorityV1,
     pub result: Value,
 }
@@ -376,6 +377,11 @@ pub fn parse_response(
             schema_version: 1,
             backend_id: response.backend.id,
             backend_generation: response.backend.generation,
+            command_approval: response
+                .backend
+                .capabilities
+                .iter()
+                .any(|cap| cap == "agent_spawn.command_approval.v1"),
             route_authority: route_authority::authority_for(selected),
             result,
         }),
