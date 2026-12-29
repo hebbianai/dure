@@ -8,11 +8,20 @@
 // Pure: no store, i18n or React.
 
 import { shallow } from "zustand/shallow";
-import type { AgentTierInputs, HmuxStateInput } from "@/lib/agents/agentStateModel";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
+	type AgentDisplayState,
+	type AgentTierInputs,
+	type HmuxStateInput,
+	resolveAgentState,
+} from "@/lib/agents/agentStateModel";
+import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import type {
 	DureAgentActivityV1,
 	DureAgentActivityWaitV1,
 } from "@/lib/ipc/dureAgentActivity";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { Agent, AgentActivity } from "@/types";
 
 /** What one backend's tier holds, by Agent id. */
@@ -153,15 +162,59 @@ export function structuredAgentWait(
 		: undefined;
 }
 
-/** The backend profiles that host the given chat Agents: one tier
- * subscription each. */
+/** What a backend's chat activity reading says an unlisted Chat agent's
+ * display state is, resolved through the same state model as listed ones. */
+export function structuredActivityDisplayState(
+	activity: DureAgentActivityV1,
+): AgentDisplayState {
+	return resolveAgentState({
+		hmux: structuredAgentHmuxState(activity),
+		hmuxObserved: true,
+	});
+}
+
+/** The chat session profile of an unlisted Chat agent from its backend's
+ * live activity feed. */
+export function unlistedChatProfile(
+	backendProfileId: string,
+	activity: Pick<DureAgentActivityV1, "interactionSessionId">,
+): AgentStructuredInteractionProfileV1 {
+	return {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId,
+		interactionSessionId: activity.interactionSessionId,
+	};
+}
+
+/** A Work direct conversation whose agent may run a chat session on
+ * `source.profile` without a record in the app's own agent list. */
+type UnlistedWorkConversation = Pick<TeamRecentConversation, "kind" | "with"> & {
+	readonly source: { readonly profile: string };
+};
+
+/** The backend profiles that host the given chat Agents, plus any backend
+ * with a live Work direct conversation whose agent isn't in the app's own
+ * list yet: one tier subscription each. */
 export function structuredAgentBackendProfiles(
-	agents: readonly Pick<Agent, "interactionProfile">[],
+	agents: readonly Partial<Pick<Agent, "id" | "interactionProfile" | "runtimeBinding">>[],
+	directs: readonly UnlistedWorkConversation[] = [],
 ): Set<string> {
 	const profiles = new Set<string>();
+	const listed = new Set<string>();
 	for (const agent of agents) {
+		if (agent.id !== undefined) {
+			listed.add(`${agentBackendProfileId(agent)}\n${agent.id}`);
+		}
 		if (agent.interactionProfile?.kind === "structured_protocol") {
 			profiles.add(agent.interactionProfile.backendProfileId);
+		}
+	}
+	for (const row of directs) {
+		const agentId = liveDirectAgentId(row);
+		if (!agentId) continue;
+		if (!listed.has(`${row.source.profile}\n${agentId}`)) {
+			profiles.add(row.source.profile);
 		}
 	}
 	return profiles;

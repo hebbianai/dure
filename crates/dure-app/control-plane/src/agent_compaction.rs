@@ -1071,7 +1071,7 @@ mod tracking_tests {
 
     #[tokio::test]
     async fn an_unknown_id_never_acquires_a_track() {
-        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
         let request =
             json!({"schemaVersion":1,"agentId":"absent","dayStartMs":now_ms().unwrap()-1});
         read(&state, &request).await.unwrap();

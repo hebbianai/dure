@@ -658,6 +658,8 @@ interface TeamDraft {
  * notice table says each in words. */
 export interface TeamNotice {
 	reason: string;
+	/** An already translated sign-in or CLI preflight failure on this device. */
+	startDetail?: string;
 	/** The backend profile the app tried to reach for a workspace request. */
 	profile?: string;
 	/** Where to check the original post when its submission is unconfirmed. */

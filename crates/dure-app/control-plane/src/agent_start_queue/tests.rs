@@ -9,7 +9,8 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
 };
 use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
-use crate::workflow_tests::{FakeLauncher, FakePromptDeliverer, LaunchOutcome, new_agent_tests};
+use crate::service_fixture::{FakeLauncher, FakePromptDeliverer, LaunchOutcome};
+use crate::workflow_tests::new_agent_tests;
 use crate::{
     BACKEND_PROTOCOL_API, BACKEND_REQUEST_KIND, BackendDispatchError, BackendRequest,
     BackendRequestAuthority, ExpectedBackend, ExpectedProtocol, ProtocolVersion, ServiceState,

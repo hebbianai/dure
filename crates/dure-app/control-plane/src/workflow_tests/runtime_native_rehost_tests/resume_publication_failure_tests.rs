@@ -184,7 +184,7 @@ async fn assert_same_target_recovery(fault: ResumeFault) {
         authority.binding.binding_generation,
         source_authority.binding.binding_generation + 1,
     );
-    assert!(launcher.requests.lock().unwrap().is_empty());
+    assert!(launcher.requests().is_empty());
     assert_eq!(
         failure.code,
         match fault {

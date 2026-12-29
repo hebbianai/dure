@@ -3450,4 +3450,5 @@ mod agent_progress;
 mod open_menu;
 mod open_review;
 mod program_status;
+mod startup_dialog;
 mod terminal_dialog;

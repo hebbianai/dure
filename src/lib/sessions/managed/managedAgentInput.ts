@@ -34,6 +34,7 @@ import {
 	ManagedAgentInputError,
 } from "@/lib/sessions/managed/managedAgentInputError";
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	sameHmuxManagedLaunchBinding,
 	sameRemoteManagedBinding,
@@ -306,11 +307,15 @@ function notWrittenBeforeDispatch(
 	error: unknown,
 	fallbackCode: string,
 ): ManagedAgentInputError {
-	const candidate = error as { code?: unknown };
+	const candidate = error as { code?: unknown; message?: unknown };
+	const message = typeof candidate?.message === "string" ? candidate.message : String(error);
+	// The local catalog selector throws its reason as the message.
+	const reason = /^(?:remote_hmux_(?:session_not_found|host_not_registered)|hmux_ssh_\w+)\b/.exec(message)?.[0];
 	const wrapped = new ManagedAgentInputError(
-		typeof candidate?.code === "string" ? candidate.code : fallbackCode,
-		error instanceof Error ? error.message : String(error),
+		typeof candidate?.code === "string" ? candidate.code : reason ?? fallbackCode,
+		message,
 	);
+	wrapped.beforeDispatch = true;
 	wrapped.deliveryState = "not_written";
 	return wrapped;
 }
@@ -387,23 +392,30 @@ async function sendCommandInput<Target extends HmuxInputRecipient>(
 		);
 		return { target, receipt };
 	}
-	const resolution = await resolveRemoteHmuxStandaloneController(
-		useStore.getState().sshHosts,
-		target.binding,
-	);
-	const current = resolve();
-	if (!isRemoteHmuxPaneBinding(current.binding)) {
-		throw new PaneCommandError(
-			"pane_changed",
-			"Hmux pane changed while resolving its remote fence",
+	let resolution: Awaited<ReturnType<typeof resolveRemoteHmuxStandaloneController>>;
+	let current: Target;
+	try {
+		resolution = await resolveRemoteHmuxStandaloneController(
+			useStore.getState().sshHosts,
+			target.binding,
 		);
+		current = resolve();
+		if (!isRemoteHmuxPaneBinding(current.binding)) {
+			throw new PaneCommandError(
+				"pane_changed",
+				"Hmux pane changed while resolving its remote fence",
+			);
+		}
+		requireRemoteHmuxAttachGeneration(
+			resolution.session,
+			current.binding.runtime === "hmux_managed_v1"
+				? current.binding.stopFence
+				: undefined,
+		);
+	} catch (error) {
+		if (error instanceof PaneCommandError) throw error;
+		throw notWrittenBeforeDispatch(error, "remote_hmux_session_unavailable");
 	}
-	requireRemoteHmuxAttachGeneration(
-		resolution.session,
-		current.binding.runtime === "hmux_managed_v1"
-			? current.binding.stopFence
-			: undefined,
-	);
 	const receipt = await remoteHmuxCommandInput({
 		target: resolution.target,
 		session: resolution.session,
@@ -469,6 +481,7 @@ export async function sendHmuxAgentCommandInput(
 	options?: { automated?: boolean },
 ): Promise<HmuxCommandInputReceipt> {
 	const observed = agent.runtimeBinding;
+	const conversation = managedConversationId(agent);
 	const resolve = () => {
 		const current = resolveHmuxAgentTarget(agent.id);
 		if (
@@ -478,6 +491,9 @@ export async function sendHmuxAgentCommandInput(
 			observed.hostId !== current.binding.hostId ||
 			observed.sessionId !== current.binding.sessionId ||
 			observed.workspaceId !== current.binding.workspaceId ||
+			(observed.runtime === "hmux_managed_v1" && observed.source === "ssh" && observed.backendProfileId === undefined &&
+				(!sameRemoteManagedBinding(current.binding, observed) ||
+					(conversation && managedConversationId(current.agent) !== conversation))) ||
 			current.agent.sessionId !== agent.sessionId
 		) {
 			throw new PaneCommandError(
@@ -503,6 +519,7 @@ export async function sendHmuxAgentCommandInput(
 export async function sendHmuxInitialAgentPrompt(
 	agent: Agent,
 	prompt: string,
+	expectedConversation?: { providerId: string; conversationId: string },
 ): Promise<HmuxInitialAgentPromptReceipt> {
 	const launchBinding = agent.runtimeBinding;
 	if (launchBinding?.runtime !== "hmux_managed_v1") {
@@ -520,7 +537,14 @@ export async function sendHmuxInitialAgentPrompt(
 	}
 
 	if (isRemoteHmuxPaneBinding(launchBinding)) {
-		if (!sameRemoteManagedBinding(current.binding, launchBinding)) {
+		const conversation = managedConversationId(agent);
+		const sameTarget = () => sameRemoteManagedBinding(current.binding, launchBinding) &&
+			(!expectedConversation || (
+				expectedConversation.providerId === current.agent.provider &&
+				expectedConversation.conversationId === conversation
+			)) &&
+			(!conversation || managedConversationId(current.agent) === conversation);
+		if (!sameTarget()) {
 			throw notWrittenBeforeDispatch(
 				new Error("remote managed Hmux generation changed before dispatch"),
 				"pane_changed",
@@ -538,7 +562,8 @@ export async function sendHmuxInitialAgentPrompt(
 		} catch (error) {
 			throw notWrittenBeforeDispatch(error, "remote_hmux_session_unavailable");
 		}
-		if (!sameRemoteManagedBinding(current.binding, launchBinding)) {
+		if (!sameTarget() ||
+			(expectedConversation && resolution.session.providerId !== expectedConversation.providerId)) {
 			throw notWrittenBeforeDispatch(
 				new Error(
 					"remote managed Hmux generation changed during route resolution",
@@ -557,14 +582,24 @@ export async function sendHmuxInitialAgentPrompt(
 				"remote_hmux_managed_generation_unavailable",
 			);
 		}
-		return remoteHmuxInitialAgentPrompt({
+		const receipt = await remoteHmuxInitialAgentPrompt({
 			target: resolution.target,
 			session: resolution.session,
 			prompt,
+			...(expectedConversation && { expectedConversation }),
 		}).catch(rethrowInitialAgentPromptFailure);
+		// Only a fresh launch can leave its first prompt with the Host.
+		if (expectedConversation && receipt.held) {
+			throw new ManagedAgentInputError(
+				"remote_hmux_initial_agent_prompt_receipt_invalid",
+				"The Host held a prompt for an existing conversation.",
+			);
+		}
+		return receipt;
 	}
 
 	if (
+		expectedConversation ||
 		!sameHmuxManagedLaunchBinding(current.binding, launchBinding) ||
 		!launchBinding.stopFence
 	) {

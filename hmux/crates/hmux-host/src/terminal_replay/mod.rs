@@ -84,7 +84,7 @@ use start_hold::StartHold;
 pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use terminal_dialog::LIMIT_MENU_PERSON_QUIET;
-use terminal_dialog::SignInConfirmation;
+use terminal_dialog::{SignInConfirmation, StartupDialogState};
 
 const DEFAULT_WORKING_TTL_MS: u64 = 30_000;
 /// A source-issued completion identity makes delivery retry-safe, so the Host
@@ -514,7 +514,8 @@ pub struct IngestedTerminalOutput {
     /// read, or the draft a person may decide about changed on the screen.
     /// Broadcast after `delta`, which it observes.
     pub agent_runtime_state: Option<AgentRuntimeStateProjection>,
-    /// The program reported or cleared a status in this read. Input
+    /// The program reported or cleared a status in this read, or an
+    /// unreported startup dialog opened or closed on the screen. Input
     /// admission reads it (`TerminalReplay::terminal_dialog_open`), so a
     /// write waiting for the person's terminal looks again.
     pub program_records_changed: bool,
@@ -800,6 +801,17 @@ pub struct TerminalReplay {
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
+    // A full-screen startup dialog drawn without OSC 7501 `blocked` (such as
+    // Codex's model migration menu). Host-owned and not on the wire. See
+    // `StartupDialogState`.
+    startup_dialog: StartupDialogState,
+    // Latched once this agent run is past startup (OSC 7501 non-blocked,
+    // completed turn, or a provider-reported working turn) so late output
+    // neither scans the screen nor false-positives on quoted text.
+    past_startup_dialog: bool,
+    // Set by `stop_reading_output` once PTY output is no longer applied, so
+    // later metadata polls never rescan a frozen screen.
+    output_stopped: bool,
     // When a person's key last reached the PTY while the usage-limit menu was
     // open, and when a guarded dismiss Escape last reached the PTY. Host-owned
     // and not on the wire. See `terminal_dialog::dismiss_limit_menu_admitted_at`.
@@ -1141,6 +1153,9 @@ impl TerminalReplay {
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
+            startup_dialog: StartupDialogState::Closed,
+            past_startup_dialog: false,
+            output_stopped: false,
             last_limit_menu_key_at: None,
             last_limit_menu_dismiss_at: None,
             start_hold: StartHold::default(),
@@ -1174,7 +1189,9 @@ impl TerminalReplay {
     /// last reported about itself no longer says what it shows, and nothing
     /// will correct it.
     pub fn stop_reading_output(&mut self) {
+        self.output_stopped = true;
         self.program_status.clear();
+        self.startup_dialog = StartupDialogState::Closed;
     }
 
     /// Sequences and parses one complete PTY read. Callers serialize access to
@@ -1266,6 +1283,7 @@ impl TerminalReplay {
             })
         }));
         let program_status = self.program_status.ingest(bytes, received_at);
+        let sync_was_open = self.synchronized_update.is_open();
         self.synchronized_update.ingest(bytes);
         self.last_output_at = Some(received_at);
         let state_changed = presentation_changed || !terminal_events.is_empty();
@@ -1289,6 +1307,11 @@ impl TerminalReplay {
             self.line_view.program_drew();
         }
         let dialog_changed = self.follow_drawn_dialog(received_at);
+        let startup_dialog_changed =
+            self.follow_startup_dialog(presentation_changed || sync_was_open);
+        if startup_dialog_changed && !self.startup_dialog_open() {
+            self.held_brief_start_moved(received_at);
+        }
         self.read_sent_message_line(received_at);
         self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
@@ -1297,6 +1320,7 @@ impl TerminalReplay {
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if dialog_changed
+            || startup_dialog_changed
             || line_changed
             || self.offered_dialog_appears(received_at)
             || self.limit_menu_changed()
@@ -1340,7 +1364,7 @@ impl TerminalReplay {
             presentation_degradation: core_write.presentation_degradation,
             history_degradation,
             agent_runtime_state,
-            program_records_changed: program_status.records_changed,
+            program_records_changed: program_status.records_changed || startup_dialog_changed,
         })
     }
 
@@ -1455,6 +1479,7 @@ impl TerminalReplay {
         }
         self.launch_requires_editor = observation.requires_editor;
         self.agent_identity = Some(projection);
+        self.follow_startup_dialog(true);
         Ok(changed)
     }
 
@@ -1567,6 +1592,7 @@ impl TerminalReplay {
             self.gemini_resume = Some(line_reading::GeminiResume::default());
         }
         self.provider_conversation_identity = Some(projection.clone());
+        self.follow_startup_dialog(true);
         Ok(Some(projection))
     }
 
@@ -1703,6 +1729,9 @@ impl TerminalReplay {
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && (self.sender_editor_pending()
+                || (self.gemini_resume.is_some()
+                    && self.is_gemini()
+                    && self.startup_editor_pending())
                 || (!target.is_fresh()
                     && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))))
         {
@@ -1837,29 +1866,6 @@ impl TerminalReplay {
                 identity.source == ProviderConversationIdentitySource::LaunchRequest
                     && identity.provider_id == AgentProvider::Gemini.as_str()
             })
-    }
-
-    /// Whether a prompt to the conversation the launch named may go in though
-    /// the provider has reported nothing since it started. Some report only
-    /// with their first turn, which the prompt is to begin, so waiting for
-    /// that report never ends. The program's own status then has to say that
-    /// it rests at its prompt: one that says nothing may show a sign-in or a
-    /// question to trust its folder. An Enter that answered such a question
-    /// counts as work until its lease ends. Once the agent may be in another
-    /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A resumed Cline can start without
-    /// hooks. Its one process-observed brief also needs the empty editor
-    /// checked above, the named process and the normal runtime admission.
-    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        if target.is_fresh() {
-            return target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
-                && !self.launch_conversation_in_doubt
-                && self.current_agent_provider() == Some(AgentProvider::Cline)
-                && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
-                    runtime.source == AgentRuntimeStateSource::ProcessLifecycle
-                });
-        }
-        self.rests_before_its_first_report()
     }
 
     /// Whether the program says that it rests at its prompt while the provider
@@ -2176,6 +2182,8 @@ impl TerminalReplay {
         // answer settling closes it. The end of a turn closed it when it was
         // delivered; one open by the time that end settles is newer.
         let previous_sign_in_confirmation = self.sign_in_confirmation;
+        let previous_startup_dialog = self.startup_dialog;
+        let previous_past_startup_dialog = self.past_startup_dialog;
         self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
             && lifecycle == AgentRuntimeLifecycle::Running
         {
@@ -2205,6 +2213,8 @@ impl TerminalReplay {
             .inspect_err(|_| {
                 self.agent_progress = previous_progress;
                 self.sign_in_confirmation = previous_sign_in_confirmation;
+                self.startup_dialog = previous_startup_dialog;
+                self.past_startup_dialog = previous_past_startup_dialog;
             })?;
         self.limit_behind_prompt = limit_behind_prompt;
         // The end of a turn takes the prompts queued into it.
@@ -2322,6 +2332,7 @@ impl TerminalReplay {
         // An answered confirmation of a sign-in ends with its grace, and
         // whatever publishes next shows that.
         self.settle_sign_in_confirmation(now);
+        self.settle_startup_dialog(now);
         if let Some(projection) = self.expire_progress(now)? {
             return Ok(Some(projection));
         }
@@ -2514,6 +2525,8 @@ impl TerminalReplay {
         let previous_turn_origin = self.turn_origin;
         let previous_begun_turns = self.begun_turns.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
+        let previous_startup_dialog = self.startup_dialog;
+        let previous_past_startup_dialog = self.past_startup_dialog;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
@@ -2564,6 +2577,8 @@ impl TerminalReplay {
             self.turn_origin = previous_turn_origin;
             self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
+            self.startup_dialog = previous_startup_dialog;
+            self.past_startup_dialog = previous_past_startup_dialog;
             self.provider_conversation_identity = previous_conversation_identity;
             self.conversation_identity_sequence = previous_conversation_identity_sequence;
         }
@@ -2808,6 +2823,7 @@ impl TerminalReplay {
         // prompt it drew is its own.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
+            self.close_startup_dialog();
             self.line_view.agent_exited();
             self.sent_message = None;
             self.unseen_paste = None;
@@ -2817,11 +2833,19 @@ impl TerminalReplay {
             self.line_view.startup = Default::default();
             if restarted_from_exit {
                 self.forget_exited_agents_brief();
+                self.past_startup_dialog = false;
             }
             self.program_status
                 .agent_started(now, self.current_agent_provider());
             self.forget_queued_prompts();
             self.start_hold_agent_started(now);
+        }
+        if turn_completed
+            || (observation.source == AgentRuntimeStateSource::ProviderEvent
+                && observation.activity == AgentRuntimeActivity::Working)
+        {
+            self.past_startup_dialog = true;
+            self.close_startup_dialog();
         }
         let projection = AgentRuntimeStateProjection {
             progress,

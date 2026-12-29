@@ -27,31 +27,25 @@ pub(crate) fn publish_native_runtimes(
     if let Err(error) = codex {
         eprintln!("could not publish managed Codex runtime integration: {error}");
     }
-    #[cfg(unix)]
-    {
-        let mut integrations = BTreeMap::new();
-        for provider in dure_app::MANAGED_HOOK_PROVIDERS_V1 {
-            match publish_managed_hook(control_dir, &runtime, provider) {
-                Ok(integration) => {
-                    integrations.insert(
-                        ProviderIdV1::new(provider).expect("static provider ID"),
-                        integration,
-                    );
-                }
-                Err(error) => {
-                    eprintln!("could not publish managed {provider} runtime integration: {error}");
-                }
+    let mut integrations = BTreeMap::new();
+    for provider in dure_app::published_hook_providers_v1() {
+        match publish_managed_hook(control_dir, &runtime, provider) {
+            Ok(integration) => {
+                integrations.insert(
+                    ProviderIdV1::new(provider).expect("static provider ID"),
+                    integration,
+                );
+            }
+            Err(error) => {
+                eprintln!("could not publish managed {provider} runtime integration: {error}");
             }
         }
-        integrations
     }
-    #[cfg(not(unix))]
-    BTreeMap::new()
+    integrations
 }
 
 /// Write `provider`'s managed integration, as dure-app renders it for the
 /// channel's directory, and return the entry the document lists for it.
-#[cfg(unix)]
 pub(super) fn publish_managed_hook(
     control_dir: &Path,
     runtime: &Path,
@@ -166,10 +160,8 @@ pub(crate) fn publish_provider_runtime_integrations(
     )
 }
 
-#[cfg(unix)]
-pub(super) fn inject_command_wrapper(
+pub(super) fn published_hook_path(
     provider_id: &str,
-    command: &str,
     channel: &crate::app_channel::AppChannel,
 ) -> Result<String, String> {
     let prefix = "managed_provider_integration_unavailable";
@@ -191,11 +183,17 @@ pub(super) fn inject_command_wrapper(
         .validate()
         .map_err(|error| format!("{prefix}: {error}"))?;
     let provider = ProviderIdV1::new(provider_id).map_err(|error| format!("{prefix}: {error}"))?;
-    let Some(ProviderRuntimeIntegrationV1::CommandWrapper { path }) =
-        document.integration(&provider)
-    else {
-        return Err(format!("{prefix}: {provider_id} integration was not published"));
+    let integration = document.integration(&provider);
+    #[cfg(unix)]
+    let path = match integration {
+        Some(ProviderRuntimeIntegrationV1::CommandWrapper { path }) => Some(path.as_str()),
+        _ => None,
     };
+    #[cfg(windows)]
+    let path = dure_app::managed_hook_step_v1(provider_id)
+        .and_then(|step| step.published_path(integration?));
+    let path =
+        path.ok_or_else(|| format!("{prefix}: {provider_id} integration was not published"))?;
     if document.channel != channel.name
         || Path::new(path).parent() != Some(channel.control_dir.as_path())
     {
@@ -204,5 +202,15 @@ pub(super) fn inject_command_wrapper(
         ));
     }
     validate_owner_only_regular_file(Path::new(path), "provider launcher", prefix)?;
-    Ok(format!("{} {command}", shell_words::quote(path)))
+    Ok(path.to_owned())
+}
+
+#[cfg(unix)]
+pub(super) fn inject_command_wrapper(
+    provider_id: &str,
+    command: &str,
+    channel: &crate::app_channel::AppChannel,
+) -> Result<String, String> {
+    let path = published_hook_path(provider_id, channel)?;
+    Ok(format!("{} {command}", shell_words::quote(&path)))
 }

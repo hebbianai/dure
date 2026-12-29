@@ -144,7 +144,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
@@ -5617,5 +5617,7 @@ pub async fn preflight(
     })
 }
 
+#[cfg(test)]
+mod service_fixture;
 #[cfg(test)]
 mod workflow_tests;

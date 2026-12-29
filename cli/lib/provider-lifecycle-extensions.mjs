@@ -34,6 +34,12 @@ export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
   ".qwen/extensions/dure-lifecycle-v1",
 ]);
 
+/** Only the Windows uninstaller removes Qwen Code's Windows extension. */
+export const WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
+  ...LIFECYCLE_EXTENSION_LOCATIONS,
+  ".qwen/extensions/dure-lifecycle-windows-v1",
+]);
+
 /** Launch-local plugins and Gemini's installable source live beside the
  * app's hooks or inside the backend's own set. */
 export const CONTROL_EXTENSION_LOCATIONS = Object.freeze([

@@ -310,7 +310,6 @@ fn inject_provider_settings_from(
 
 /// The executable a terminal launch starts, for providers whose channel
 /// integration is a launcher around it.
-#[cfg(unix)]
 fn managed_hook_executable(provider_id: &str) -> Option<String> {
     dure_app::MANAGED_HOOK_PROVIDERS_V1
         .contains(&provider_id)
@@ -529,9 +528,10 @@ fn render_managed_exec_from(
     channel: &str,
     dure_command_directory: &Path,
     launcher: &Path,
+    hook: Option<&str>,
     program: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> Result<PreparedManagedExec, String> {
-    use dure_provider_adapter::managed_environment::windows_managed_launch_prefix;
+    use dure_provider_adapter::managed_environment::WindowsLaunch;
     let text = |path: &Path| {
         path.to_str()
             .map(str::to_string)
@@ -548,14 +548,16 @@ fn render_managed_exec_from(
             format!("managed_provider_executable_unavailable: {named} was not found")
         })?)?
     };
-    let mut launch = windows_managed_launch_prefix(
-        &text(launcher)?,
+    let commands = text(dure_command_directory)?;
+    let launch = WindowsLaunch {
         channel,
-        Some(&text(dure_command_directory)?),
-    );
-    launch.push(program);
-    launch.append(&mut words);
-    Ok(PreparedManagedExec(launch))
+        command_directory: Some(&commands),
+        hook,
+        setup: None,
+        program: &program,
+        arguments: &words,
+    };
+    Ok(PreparedManagedExec(launch.to_command(&text(launcher)?)))
 }
 
 #[cfg(unix)]
@@ -647,11 +649,21 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         context.path_supplement,
     );
     #[cfg(windows)]
+    let hook = dure_app::managed_hook_step_v1(provider_id)
+        .and_then(|_| managed_hook_executable(provider_id))
+        .filter(|name| command == *name || command.starts_with(&format!("{name} ")))
+        .and_then(|name| {
+            integrations::published_hook_path(provider_id, &channel)
+                .map_err(|error| eprintln!("starting {name} without activity reporting: {error}"))
+                .ok()
+        });
+    #[cfg(windows)]
     render_managed_exec_from(
         &command,
         &channel.name,
         &dure.directory,
         &crate::dure_cli_install::installed_companion(&channel.name, &home)?,
+        hook.as_deref(),
         |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
 }

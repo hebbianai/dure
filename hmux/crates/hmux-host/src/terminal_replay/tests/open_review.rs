@@ -56,6 +56,7 @@ fn launching() -> TerminalReplay {
         silenced: false,
         menu_row: |_| None,
         limit_menu_heading: |_| None,
+        startup_dialog: |_| None,
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(

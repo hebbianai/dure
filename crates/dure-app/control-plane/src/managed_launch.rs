@@ -6,14 +6,17 @@
 //! this process, which it started.
 
 use std::io;
+#[cfg(windows)]
 use std::os::windows::io::AsHandle as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dure_app::{ManagedHookActivationV1, ManagedHookStepV1};
 use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
-use dure_provider_adapter::program_files::starting;
-use hebbian_bounded_process::command_shell;
-use hebbian_bounded_process::windows_job::WindowsJob;
+use dure_provider_adapter::program_files::{starting, windows_node};
+#[cfg(windows)]
+use hebbian_bounded_process::{command_shell, windows_job::WindowsJob};
+#[cfg(windows)]
 use tokio::signal::windows::{ctrl_break, ctrl_c};
 
 /// Runs the agent that `arguments` name to its end and returns its exit code.
@@ -24,6 +27,7 @@ use tokio::signal::windows::{ctrl_break, ctrl_c};
 ///
 /// The arguments are not a launch, Git for Windows is missing for the setup
 /// command, or a program doesn't start.
+#[cfg(windows)]
 pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
     let launch = WindowsLaunch::parse(arguments)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
@@ -34,7 +38,9 @@ pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
                 "Git for Windows is missing, and the setup command needs it",
             )
         })?;
-        let status = run_in_this_console(&mut shell.command(script))?;
+        let mut setup = shell.command(script);
+        clear_hooks(&mut setup);
+        let status = run_in_this_console(&mut setup)?;
         if status != 0 {
             return Ok(status);
         }
@@ -49,6 +55,7 @@ pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
 /// # Errors
 ///
 /// The program doesn't start.
+#[cfg(windows)]
 pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
     // Ctrl+C reaches every program of the console, and is the program's to
     // answer. While someone listens for it, it doesn't end this process, and
@@ -66,22 +73,273 @@ pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
     Ok(program.wait()?.code().unwrap_or(1))
 }
 
+fn clear_hooks(command: &mut Command) {
+    for variable in dure_app::managed_launch_selections_v1() {
+        command.env_remove(variable);
+    }
+}
+
 fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
-    let (program, script) = starting(
-        Path::new(launch.program),
-        hebbian_bounded_process::person_launch::search_path().as_deref(),
-    )?;
-    let mut command = Command::new(program);
-    command.args(script).args(launch.arguments);
+    use std::io::Write;
+
+    let search = hebbian_bounded_process::person_launch::search_path();
+    let (program, script) = starting(Path::new(launch.program), search.as_deref())?;
+    let mut command = Command::new(&program);
+    command.args(&script);
+    clear_hooks(&mut command);
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
     }
     command.env("DURE_APP_CHANNEL", launch.channel);
     let path = launch
-        .command_path(hebbian_bounded_process::person_launch::search_path())
+        .command_path(search.clone())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    if let Some(path) = path {
+    if let Some(path) = &path {
         command.env("PATH", path);
     }
+    // Qwen Code's extension is shared: its hook asks for Node in every
+    // launch, also in one of a channel that published no integration.
+    let node = if is_qwen(launch) {
+        let node = if script.is_some() {
+            Ok(program)
+        } else {
+            windows_node(&program, search.as_deref())
+        };
+        see_to_node(&mut command, node.as_deref().ok(), path.as_deref()).and(node)
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    };
+    if let Some(entry) = launch.hook
+        && let Err(error) = apply_hook(&mut command, Path::new(entry), node)
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "Dure: starting without activity reporting ({entry}): {error}"
+        );
+    }
+    command.args(launch.arguments);
     Ok(command)
+}
+
+fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
+    use hmux_runtime_contract::windows_launch::{is_of_npm_package, windows_executable_name};
+    let installs = |entry: &str| {
+        step_of(Path::new(entry)).is_some_and(|step| {
+            matches!(step.activation, ManagedHookActivationV1::Installer { .. })
+        })
+    };
+    windows_executable_name(launch.program).eq_ignore_ascii_case("qwen")
+        || is_of_npm_package("qwen", launch.program)
+        || launch.hook.is_some_and(installs)
+}
+
+fn step_of(entry: &Path) -> Option<ManagedHookStepV1> {
+    dure_app::MANAGED_HOOK_PROVIDERS_V1
+        .into_iter()
+        .filter_map(dure_app::managed_hook_step_v1)
+        .find(|step| entry.file_name() == Some(step.entry.as_ref()))
+}
+
+/// The agent looks for the hook's `node.exe` on its PATH, and would take a
+/// relative entry from the project's folder. So the agent gets no relative
+/// entries, and its own Node behind the others when they have none.
+fn see_to_node(
+    agent: &mut Command,
+    node: Option<&Path>,
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<()> {
+    let mut folders: Vec<_> = std::env::split_paths(path.unwrap_or_default())
+        .filter(|folder| folder.is_absolute())
+        .collect();
+    let has_node = |folder: &PathBuf| folder.join("node.exe").is_file();
+    if let Some(own) = node.and_then(Path::parent)
+        && own.is_absolute()
+        && !folders.iter().any(has_node)
+    {
+        folders.push(own.to_owned());
+    }
+    agent.env(
+        "PATH",
+        std::env::join_paths(folders).map_err(io::Error::other)?,
+    );
+    Ok(())
+}
+
+/// Only change the agent's argv or activate a reporter after all checks
+/// succeed. The installer's stderr belongs to the agent's terminal.
+fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
+    use dure_private_files::{assert_owner_directory, assert_owner_regular_file};
+    use std::process::Stdio;
+
+    let entry = dunce::simplified(entry);
+    let directory = entry
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other("expected an absolute hook path"))?;
+    let step = step_of(entry).ok_or_else(|| io::Error::other("unknown hook file"))?;
+    assert_owner_directory(directory).map_err(io::Error::other)?;
+    for file in step.files() {
+        assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
+    }
+    match step.activation {
+        ManagedHookActivationV1::Argument(flag) => {
+            agent.arg(flag).arg(entry);
+        }
+        ManagedHookActivationV1::Installer { variable, reporter } => {
+            let mut installer = Command::new(node?);
+            clear_hooks(&mut installer);
+            // Its answer is the reporter beside it, which is checked above.
+            let status = installer
+                .arg(entry)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "hook installer exited with {status}"
+                )));
+            }
+            agent.env(variable, directory.join(reporter));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_existing_windows_extension_finds_a_node_even_without_a_publication() {
+        // The shared extension still has to return {} in a channel that
+        // has no integration, including when its files have gone missing.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("node.exe"), "").unwrap();
+        for file in ["qwen.exe", "node_modules/@qwen-code/qwen-code/cli.js"] {
+            let program = root.path().join(file);
+            let launch = WindowsLaunch {
+                channel: "stable",
+                command_directory: Some("relative"),
+                hook: None,
+                setup: None,
+                program: program.to_str().unwrap(),
+                arguments: &[],
+            };
+            let agent = command(&launch).unwrap();
+            let env = |name: &str| {
+                agent
+                    .get_envs()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .and_then(|(_, value)| value)
+            };
+            let folders: Vec<_> = std::env::split_paths(env("PATH").unwrap()).collect();
+            assert!(folders.iter().all(|folder| folder.is_absolute()));
+            let node = |folder: &PathBuf| folder.join("node.exe").is_file();
+            assert!(!file.ends_with(".js") || folders.iter().any(node));
+        }
+    }
+
+    #[test]
+    fn a_hook_only_activates_with_private_files_and_a_finished_installer() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("channel & hooks");
+        dure_private_files::create_private_directory(&folder).unwrap();
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        let node = PathBuf::from(String::from_utf8(node.stdout).unwrap().trim());
+        let input = folder.join("managed-qwen-extension.mjs");
+        let hook = folder.join("managed-qwen-hook.mjs");
+        let write =
+            |path: &Path, bytes: &[u8]| crate::private_record::write_bytes(path, bytes).unwrap();
+        for name in [
+            "managed-hook-extension.mjs",
+            "managed-hook-report.mjs",
+            "managed-qwen-hook.mjs",
+            "managed-pi-extension.mjs",
+        ] {
+            write(&folder.join(name), b"");
+        }
+        let path =
+            std::env::join_paths([Path::new(""), Path::new("relative"), temp.path()]).unwrap();
+        let prepare = |entry: &Path| {
+            let mut command = Command::new(&node);
+            command.arg("agent.js");
+            see_to_node(&mut command, Some(&node), Some(&path)).unwrap();
+            let result = apply_hook(&mut command, entry, Ok(node.clone()));
+            command.arg("--resume").arg("a & b");
+            (command, result)
+        };
+        let pi = folder.join("managed-pi-extension.mjs");
+        let (command, result) = prepare(&pi);
+        result.unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "agent.js",
+                "--extension",
+                pi.to_str().unwrap(),
+                "--resume",
+                "a & b"
+            ]
+        );
+        let plain = WindowsLaunch {
+            channel: "stable",
+            command_directory: None,
+            setup: None,
+            hook: None,
+            program: node.to_str().unwrap(),
+            arguments: &[],
+        };
+        let clean = super::command(&plain).unwrap();
+        for name in [
+            "DURE_GEMINI_HOOK_PATH",
+            "DURE_QWEN_HOOK_PATH",
+            "DURE_CURSOR_ORCHESTRATION",
+        ] {
+            assert!(
+                clean
+                    .get_envs()
+                    .any(|(key, value)| key.eq_ignore_ascii_case(name) && value.is_none())
+            );
+        }
+        let variable = "DURE_QWEN_HOOK_PATH";
+        write(&input, b"process.exit(9)");
+        let (command, result) = prepare(&input);
+        assert!(result.is_err());
+        assert!(
+            !command
+                .get_envs()
+                .any(|(key, value)| key == variable && value.is_some())
+        );
+        write(&input, b"");
+        let (command, result) = prepare(&input);
+        result.unwrap();
+        let env = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .unwrap()
+                .1
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(env(variable), hook);
+        assert_eq!(
+            std::env::split_paths(&env("PATH")).collect::<Vec<_>>(),
+            [temp.path(), node.parent().unwrap()]
+        );
+        std::fs::remove_file(folder.join("managed-hook-report.mjs")).unwrap();
+        assert!(prepare(&input).1.is_err());
+        assert!(prepare(&pi).1.is_err());
+        write(&folder.join("managed-hook-report.mjs"), b"");
+        write(
+            &input,
+            b"import fs from 'node:fs'; fs.writeFileSync(process.argv[1] + '.ran', '')",
+        );
+        crate::fixture_files::share_directory(&folder);
+        assert!(prepare(&input).1.is_err());
+        assert!(!folder.join("managed-qwen-extension.mjs.ran").exists());
+    }
 }
