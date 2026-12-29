@@ -29,6 +29,7 @@ const calls = vi.hoisted(() => ({
 	registry: vi.fn<() => unknown>(),
 	move: vi.fn(),
 	moves: vi.fn(async (_profile: string, _target: string, _terminal: boolean, _atRest?: boolean): Promise<boolean | undefined> => true),
+	keeps: vi.fn(async (_profile: string | undefined): Promise<boolean> => false),
 	launch: vi.fn<() => unknown>(),
 	toast: vi.fn(),
 	error: vi.fn(),
@@ -47,6 +48,10 @@ vi.mock("@/lib/agents/agentCredentialPort", () => ({ agentCredentialPort: () => 
 vi.mock("@/lib/agents/providerMove", async (original) => ({
 	...(await original<typeof import("@/lib/agents/providerMove")>()),
 	backendMovesAgent: calls.moves,
+}));
+vi.mock("@/lib/agents/agentRuntimeAtRest", async (original) => ({
+	...(await original<typeof import("@/lib/agents/agentRuntimeAtRest")>()),
+	backendKeepsProviderMove: calls.keeps,
 }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
@@ -222,6 +227,26 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 	const notAllowed = () =>
 		new DureBackendRequestError("project_accounts_not_allowed", "not one of them", { kind: "operation", disposition: "terminal" });
 	const goOnThere = t("agents.projectAccounts.goOnWithButton", { provider: "Codex", account: "Codex work" });
+
+	it("waits for the turn's end where the backend keeps the move", async () => {
+		calls.keeps.mockResolvedValueOnce(true);
+		calls.move.mockRejectedValueOnce(busyAt(7)).mockResolvedValueOnce({ kind: "scheduled", conversationId: null });
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.move.whenIdle") }));
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith(t("agents.move.waits", { provider: "Codex" })));
+		// It names no stop: nothing ends the agent's work.
+		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", whenIdle: true });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("offers no wait where the backend keeps none", async () => {
+		calls.move.mockRejectedValueOnce(busyAt(7));
+		titleMenu();
+		await choose("Codex work");
+		await screen.findByRole("dialog");
+		expect(screen.queryByRole("button", { name: t("agents.move.whenIdle") })).toBeNull();
+	});
 
 	it("asks before it leaves the project's accounts, and again before it stops work", async () => {
 		useStore.setState({ projects: [{ id: chat.projectId, name: "Docs site", path: "/docs" }] as never });

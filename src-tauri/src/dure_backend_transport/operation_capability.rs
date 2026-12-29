@@ -322,6 +322,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.pointer("/atRest/goesOn").is_some(),
         capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
+    // A move to another provider that waits for its agent's rest (#2857): a
+    // backend with only the entry below never makes it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some() && body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.when_idle.v1",
+    },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
     // Before the two entries below, whose fields the same body may carry:
@@ -1214,13 +1221,19 @@ mod tests {
             Some("agent_runtime.transition.at_rest.goes_on.v1")
         );
         // Whatever else the body carries: the first match decides.
-        for body in [
-            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
-            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        for (body, capability) in [
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+                "agent_runtime.transition.at_rest.v1",
+            ),
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+                "agent_runtime.transition.provider_move.when_idle.v1",
+            ),
         ] {
             assert_eq!(
                 super::operation_body_capability(operation, &body),
-                Some("agent_runtime.transition.at_rest.v1")
+                Some(capability)
             );
         }
         assert_eq!(

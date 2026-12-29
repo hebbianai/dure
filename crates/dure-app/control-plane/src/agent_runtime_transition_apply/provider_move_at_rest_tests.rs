@@ -389,6 +389,15 @@ async fn unsent_text_in_a_terminal_holds_the_move() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         ..go_on_with_codex(&fixture.codex_login)
     };
+    let project = fixture
+        .root
+        .path()
+        .join(".claude/projects/original-project");
+    std::fs::create_dir_all(&project).unwrap();
+    let asked = json!({"type": "user", "uuid": "user-1", "sessionId": "conversation-1",
+        "timestamp": "2026-11-02T06:13:20.000Z",
+        "message": {"role": "user", "content": "Export as CSV."}});
+    std::fs::write(project.join("conversation-1.jsonl"), format!("{asked}\n")).unwrap();
     for (key, runtime) in [
         ("at-rest", json!({})),
         (

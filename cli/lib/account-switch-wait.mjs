@@ -147,7 +147,8 @@ export const WAITED = {
 export const waitingLine = ({ choice, deadlineMs, cause }) => {
   const parts = [choice.account && `account ${choice.account.id ?? "default"}`,
     choice.model && `model ${choice.model.id ?? "default"}`, choice.effort && `effort ${choice.effort.id ?? "default"}`,
-    choice.interactionProfile === "structured_protocol" && "a move into Chat"].filter(Boolean).join(", ");
+    choice.interactionProfile === "structured_protocol" && "a move into Chat",
+    choice.moveTo && `a move to ${choice.moveTo.providerId}, account ${choice.moveTo.account.id ?? "default"}`].filter(Boolean).join(", ");
   return cause === undefined
     ? `Waiting until the session is idle, at most until ${new Date(deadlineMs).toISOString()}: ${parts}.`
     : `Ended without being made (${cause}): ${parts}.`;
