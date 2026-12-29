@@ -208,17 +208,22 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
 async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
-    sql(
-        state,
+    for cut in [
         "CREATE TRIGGER cut BEFORE UPDATE ON agent_runtime_transitions \
          WHEN NEW.state = 'committed' BEGIN SELECT RAISE(ABORT, 'cut'); END",
-    )
-    .await;
+        "CREATE TRIGGER full BEFORE INSERT ON agent_queued_turns \
+         BEGIN SELECT RAISE(ABORT, 'full'); END",
+    ] {
+        sql(state, cut).await;
+    }
     let to_codex = go_on_with_codex(&fixture.codex_login);
-    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
-        .await
-        .unwrap_err();
-    assert_eq!(selected_provider(state).await, "claude");
+    let cut_move = async || {
+        agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(selected_provider(state).await, "claude");
+    };
+    cut_move().await;
     let binding = state.store.agent_interaction_for_agent(&agent()).await;
     let binding = binding.unwrap().unwrap();
     assert_eq!(binding.provider_id.as_str(), "codex");
@@ -233,18 +238,7 @@ async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it()
         let inputs = queued.unwrap().inputs.into_iter();
         inputs.map(|input| input.notice).collect::<Vec<_>>()
     };
-    assert_eq!(notices().await, [Some(handover.clone())]);
     let now = crate::now_ms().unwrap();
-    let claim = async || {
-        let claimed = state
-            .store
-            .prepare_queued_agent_turn(session, &binding.runtime, now);
-        claimed.await.unwrap()
-    };
-    assert!(claim().await.is_none());
-
-    // Without the handover, a message sent now would start a turn.
-    sql(state, "DELETE FROM agent_queued_turns").await;
     let person: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
         "schemaVersion": 1,
         "interactionSessionId": session,
@@ -255,9 +249,22 @@ async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it()
         "requestedAtMs": now,
     }))
     .unwrap();
+    // Nothing waits yet: a message sent now would start a turn.
+    assert!(notices().await.is_empty());
     let sent = state.store.record_agent_turn_intent(&person, None).await;
     assert!(sent.is_err(), "{sent:?}");
+
+    sql(state, "DROP TRIGGER full").await;
     state.store.enqueue_agent_turn(&person, None).await.unwrap();
+    cut_move().await;
+    assert_eq!(notices().await, [Some(handover.clone()), None]);
+    let claim = async || {
+        let claimed = state
+            .store
+            .prepare_queued_agent_turn(session, &binding.runtime, now);
+        claimed.await.unwrap()
+    };
+    assert!(claim().await.is_none());
 
     sql(state, "DROP TRIGGER cut").await;
     for _ in 0..2 {
