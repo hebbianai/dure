@@ -3492,6 +3492,41 @@ mod tests {
         assert_eq!(back.left_with_another_provider(), Some(&binding));
         back.validate().unwrap();
 
+        // Where it goes back to a terminal, that start gives the Chat it holds
+        // a new runtime. It takes no other provider's Chat for that one.
+        let retired_as = |provider: &str| {
+            let mut retired = binding.clone();
+            retired.provider_id = ProviderIdV1::new(provider).unwrap();
+            retired.runtime.runtime_generation = "retired-runtime".into();
+            retired.binding_revision += 1;
+            advance_agent_runtime_transition_v1(
+                &back,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: back.intent.operation_id.clone(),
+                    expected_journal_revision: back.journal_revision,
+                    advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                        replacement_workspace: None,
+                        failure: AgentRuntimeTargetFailureV1::new(
+                            AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                            "terminal_launch_failed",
+                        )
+                        .unwrap(),
+                        replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                            authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                                AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                                    binding: retired,
+                                },
+                            ))),
+                        },
+                    },
+                    advanced_at_ms: 150,
+                },
+            )
+        };
+        retired_as("codex").unwrap().validate().unwrap();
+        assert!(retired_as("gemini").is_err());
+
         // The way back took the Agent over and was cut off before it said so.
         let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: mut own } =
             structured_authority()

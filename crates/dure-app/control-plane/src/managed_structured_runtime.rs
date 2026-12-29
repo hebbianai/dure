@@ -356,26 +356,8 @@ where
                 let binding = transition.left_with_another_provider().unwrap_or(binding);
                 let existing = existing.ok_or_else(conflict)?;
                 if let Some(failed) = failed_target {
-                    if is_exact_failed_target_successor(
-                        &existing,
-                        failed,
-                        &target_runtime,
-                        &request.execution_profile,
-                    ) {
-                        existing
-                    } else if existing == *failed {
-                        // Nobody may have seen its start end, as when the
-                        // backend ended in it.
-                        self.retire_failed_binding_at(
-                            &existing,
-                            transition.replacement_workspace.as_ref(),
-                        )
-                        .await?;
-                        self.replace_binding(&existing, &request, target_runtime.clone())
-                            .await?
-                    } else {
-                        return Err(conflict());
-                    }
+                    self.replace_earlier_start(existing, failed, &request, transition)
+                        .await?
                 } else if is_structured_transition_target(
                     &existing,
                     binding,
@@ -395,19 +377,8 @@ where
             AgentRuntimeBindingAuthorityV1::NativeCli { .. } => match existing {
                 Some(existing) => {
                     if let Some(failed) = failed_target {
-                        if is_exact_failed_target_successor(
-                            &existing,
-                            failed,
-                            &target_runtime,
-                            &request.execution_profile,
-                        ) {
-                            existing
-                        } else if existing == *failed {
-                            self.replace_binding(&existing, &request, target_runtime.clone())
-                                .await?
-                        } else {
-                            return Err(conflict());
-                        }
+                        self.replace_earlier_start(existing, failed, &request, transition)
+                            .await?
                     } else {
                         // The Agent's earlier Chat may hold another
                         // conversation than the Terminal now runs, as after
@@ -1283,6 +1254,29 @@ where
         ))
     }
 
+    /// Replaces `failed`, which an earlier attempt of the transition started,
+    /// unless this attempt did already. Nobody may have seen that start end, as
+    /// when the backend ended in it, so what it left is stopped first.
+    async fn replace_earlier_start(
+        &self,
+        existing: AgentInteractionBindingV1,
+        failed: &AgentInteractionBindingV1,
+        request: &StructuredProviderOpenRequestV1,
+        transition: &AgentRuntimeTransitionRecordV1,
+    ) -> Result<AgentInteractionBindingV1, Error> {
+        let target = transition_runtime(transition);
+        let profile = &request.execution_profile;
+        if is_exact_failed_target_successor(&existing, failed, &target, profile) {
+            return Ok(existing);
+        }
+        if existing != *failed {
+            return Err(conflict());
+        }
+        self.retire_failed_binding_at(&existing, transition.replacement_workspace.as_ref())
+            .await?;
+        self.replace_binding(&existing, request, target).await
+    }
+
     async fn retire_failed_binding(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -1302,7 +1296,8 @@ where
         if let Some(slot) = slot.as_ref() {
             let mut active = slot.lock().await;
             if let Some(runtime) = active.as_ref() {
-                if runtime.binding != *binding {
+                // Its conversation may have a name since it started.
+                if !runtime.binding.same_runtime_authority(binding) {
                     return Err(conflict());
                 }
                 stop_exact(&self.configuration, &runtime.descriptor).await?;

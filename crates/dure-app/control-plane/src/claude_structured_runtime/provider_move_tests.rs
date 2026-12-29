@@ -456,6 +456,187 @@ async fn a_codex_chat_comes_back_after_a_move_that_could_not_finish() {
         let earlier = returned.replace(binding.clone());
         assert!(earlier.is_none_or(|earlier| earlier == binding));
     }
+    // Resumed once more, it replaces the start of its own that was cut off.
+    let cut_off = returned.unwrap();
+    let again = transition.replacing_current_chat(&cut_off);
+    manager
+        .open_replacement_runtime(request, &again, ProviderStateEnvironment::default())
+        .await
+        .unwrap_err();
+    let binding = conversations
+        .binding(&codex.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.binding_revision, cut_off.binding_revision + 1);
+    assert_ne!(binding.runtime, cut_off.runtime);
+    assert_eq!(binding.timeline_epoch, codex.timeline_epoch);
+}
+
+/// An Agent that moved from Codex to Claude in its terminal opens as a Chat:
+/// Codex's Chat it had before ended then, and Claude's takes its place with a
+/// timeline of its own for the terminal's conversation.
+#[tokio::test]
+async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
+    let fixture = stopped_codex_chat(
+        |folder| {
+            let program = folder.parent().unwrap().join("exits-at-launch");
+            crate::fixture_executable::write_fixture_executable(&program, "#!/bin/sh\nexit 97\n");
+            Programs {
+                hmux_runtime: program.clone(),
+                relay: program.clone(),
+                node: program.clone(),
+                entrypoint: program,
+            }
+        },
+        |_| BTreeMap::new(),
+    )
+    .await;
+    let Fixture {
+        manager,
+        store,
+        codex,
+        ..
+    } = &fixture;
+    let transition = terminal_opens_as_a_chat(store, codex).await;
+    let request = ClaudeStructuredOpenRequestV1 {
+        provider_conversation_ref: Some(TERMINAL_CONVERSATION.into()),
+        ..request(&codex.agent_id)
+    };
+    manager
+        .open_replacement(
+            request.clone(),
+            &transition,
+            ProviderStateEnvironment::default(),
+        )
+        .await
+        .unwrap_err();
+    let current = async || {
+        let context = manager.runtime_context(&codex.interaction_session_id).await;
+        context.unwrap().unwrap().binding
+    };
+    let opened = current().await;
+    assert_eq!(opened.provider_id.as_str(), CLAUDE_PROVIDER_ID);
+    assert_eq!(
+        opened.provider_conversation_ref.as_deref(),
+        Some(TERMINAL_CONVERSATION)
+    );
+    assert_eq!(opened.binding_revision, codex.binding_revision + 1);
+    assert_ne!(opened.timeline_epoch, codex.timeline_epoch);
+
+    // Resumed after that start was cut off, it replaces it.
+    let mut again = transition;
+    again.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: opened.clone(),
+        },
+    ));
+    manager
+        .open_replacement(request, &again, ProviderStateEnvironment::default())
+        .await
+        .unwrap_err();
+    let resumed = current().await;
+    assert_eq!(resumed.binding_revision, opened.binding_revision + 1);
+    assert_eq!(resumed.timeline_epoch, opened.timeline_epoch);
+}
+
+const TERMINAL_CONVERSATION: &str = "99999999-8888-4777-8666-555555555555";
+
+/// The change of a Claude terminal to a Chat, whose terminal is stopped. The
+/// Agent came there from Codex, whose Chat `earlier` is still on record.
+async fn terminal_opens_as_a_chat(
+    store: &SqliteDomainStore,
+    earlier: &AgentInteractionBindingV1,
+) -> AgentRuntimeTransitionRecordV1 {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
+    )
+    .await
+    .unwrap();
+    for statement in [
+        "DELETE FROM agent_runtime_transitions",
+        "DELETE FROM agent_runtime_selections",
+        "UPDATE agents SET provider_id = 'claude'",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let agent = store.agent(&earlier.agent_id).await.unwrap().unwrap();
+    let native = SessionBindingRecordV1 {
+        agent_id: agent.agent_id.clone(),
+        runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+        session_id: "claude-terminal".into(),
+        provider_conversation_id: Some(TERMINAL_CONVERSATION.into()),
+        credential_reference_id: None,
+        binding_generation: 1,
+        bound_at_ms: 5,
+    };
+    store.upsert_session_binding(&native).await.unwrap();
+    let authority = dure_app::AgentCheckpointBindingAuthorityV1 {
+        schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: native,
+        runtime_workspace_id: agent.workspace_id.as_str().into(),
+        runner_principal: "runner".into(),
+        runner_instance: "runner-instance".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host".into(),
+        terminal_epoch: "terminal".into(),
+        updated_at_ms: 5,
+    };
+    store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent.agent_id.clone(),
+        provider_id: agent.provider_id.clone(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 5,
+    };
+    store
+        .initialize_agent_runtime_selection(&selection)
+        .await
+        .unwrap();
+    let admitted = store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("open-as-chat").unwrap(),
+            idempotency_key: "open-as-chat-key".into(),
+            source: selection,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                TERMINAL_CONVERSATION,
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 6,
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 7,
+        })
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -518,6 +699,20 @@ async fn a_codex_chat_is_taken_over_once_by_a_new_claude_conversation() {
             .unwrap(),
         moved
     );
+    // Resumed, it replaces the start that was cut off.
+    let mut again = transition.clone();
+    again.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: moved.clone(),
+        },
+    ));
+    let resumed = manager
+        .prepare_structured_replacement(&request, &again, None)
+        .await
+        .unwrap();
+    assert_goes_on(&resumed, codex);
+    assert_eq!(resumed.binding_revision, moved.binding_revision + 1);
+    assert_ne!(resumed.runtime, moved.runtime);
 }
 
 /// The whole launch on a real Hmux with the real relay and SDK host: a first
@@ -591,13 +786,31 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
         },
     ));
     retry.validate().unwrap();
+    let unsettled = manager
+        .open_replacement(request.clone(), &retry, ProviderStateEnvironment::default())
+        .await
+        .map_err(|failure| (failure.error, failure.detail))
+        .unwrap()
+        .binding;
+    assert_goes_on(&unsettled, codex);
+    assert_ne!(unsettled.runtime, failed.runtime);
+    assert!(manager.live_generation(&unsettled).await.is_some());
+
+    // Nobody recorded that this start succeeded, as when the backend ended
+    // right then. A resume stops its program before it starts another.
+    retry.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: unsettled.clone(),
+        },
+    ));
     let opened = manager
         .open_replacement(request, &retry, ProviderStateEnvironment::default())
         .await
         .map_err(|failure| (failure.error, failure.detail))
         .unwrap();
     assert_goes_on(&opened.binding, codex);
-    assert_ne!(opened.binding.runtime, failed.runtime);
+    assert_ne!(opened.binding.runtime, unsettled.runtime);
+    assert!(manager.live_generation(&unsettled).await.is_none());
     assert!(manager.live_generation(&opened.binding).await.is_some());
 
     assert!(
