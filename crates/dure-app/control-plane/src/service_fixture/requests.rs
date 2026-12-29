@@ -134,7 +134,7 @@ pub(crate) fn orchestration_backend_request(
     }
 }
 
-pub(crate) async fn invoke_orchestration(
+pub(crate) async fn invoke_fixture_orchestration(
     state: &ServiceState,
     request_id: &str,
     method: &str,
@@ -159,7 +159,7 @@ pub(crate) async fn bind_fixture_worker_context(
         "dispatchId": active.dispatch_id,
         "generation": active.generation,
     });
-    invoke_orchestration(
+    invoke_fixture_orchestration(
         state,
         "orchestration-context-worker",
         "dispatch.context",

@@ -54,7 +54,7 @@ use tokio::sync::{Notify, Semaphore};
 
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
-use crate::service_fixture::*;
+use crate::service_fixture::{invoke_fixture_orchestration as invoke_orchestration, *};
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod admitted_login_check_tests;
