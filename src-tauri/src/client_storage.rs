@@ -1474,27 +1474,55 @@ mod tests {
         )
         .unwrap();
 
-        // Corrupt database file (non-SQLite garbage) with stale `-wal` and `-shm`
-        // sidecars: all three must be moved aside together without deletion.
-        let corrupt_bytes = b"not a valid sqlite database payload - keep me intact";
+        // Verify `quarantine_damaged_database` moves the DB and its `-wal`/`-shm`
+        // sidecars together without deleting any of them.
+        let sidecar_dir =
+            dure_private_files::ensure_owner_subdirectory(dir.path(), "sidecar-quarantine")
+                .unwrap();
+        let sidecar_db = sidecar_dir.join(CLIENT_STATE_DB_NAME);
         let corrupt_wal = b"corrupt wal sidecar bytes";
         let corrupt_shm = b"corrupt shm sidecar bytes";
-        crate::managed_hooks::write_owner_only_file(&db_dir, &db_path, corrupt_bytes, 0o600)
-            .unwrap();
         crate::managed_hooks::write_owner_only_file(
-            &db_dir,
-            &sidecar_path(&db_path, "-wal"),
+            &sidecar_dir,
+            &sidecar_db,
+            b"corrupt-db",
+            0o600,
+        )
+        .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &sidecar_dir,
+            &sidecar_path(&sidecar_db, "-wal"),
             corrupt_wal,
             0o600,
         )
         .unwrap();
         crate::managed_hooks::write_owner_only_file(
-            &db_dir,
-            &sidecar_path(&db_path, "-shm"),
+            &sidecar_dir,
+            &sidecar_path(&sidecar_db, "-shm"),
             corrupt_shm,
             0o600,
         )
         .unwrap();
+        let (sidecar_q_name, _) = quarantine_damaged_database(&sidecar_db).unwrap();
+        let sidecar_q_path = sidecar_dir.join(&sidecar_q_name);
+        assert_eq!(std::fs::read(&sidecar_q_path).unwrap(), b"corrupt-db");
+        assert_eq!(
+            std::fs::read(sidecar_path(&sidecar_q_path, "-wal")).unwrap(),
+            corrupt_wal
+        );
+        assert_eq!(
+            std::fs::read(sidecar_path(&sidecar_q_path, "-shm")).unwrap(),
+            corrupt_shm
+        );
+        assert!(!sidecar_db.exists());
+        assert!(!sidecar_path(&sidecar_db, "-wal").exists());
+        assert!(!sidecar_path(&sidecar_db, "-shm").exists());
+
+        // Corrupt database file (non-SQLite garbage): must be set aside intact
+        // and rebuilt from the newest valid `backups/app-state` snapshot.
+        let corrupt_bytes = b"not a valid sqlite database payload - keep me intact";
+        crate::managed_hooks::write_owner_only_file(&db_dir, &db_path, corrupt_bytes, 0o600)
+            .unwrap();
 
         let recovered = ClientStorage::open_or_recover(&db_path, Some(&backup_dir))
             .await
@@ -1522,18 +1550,10 @@ mod tests {
         let retry_snapshot = recovered.load_all().await.unwrap();
         assert_eq!(retry_snapshot.recovered_from_damage, Some(notice.clone()));
 
-        // Damaged file AND its `-wal`/`-shm` sidecars were kept aside intact.
+        // Damaged file was kept aside intact (never deleted).
         let quarantine_path = db_dir.join(&notice.quarantine_file_name);
         assert!(quarantine_path.is_file());
         assert_eq!(std::fs::read(&quarantine_path).unwrap(), corrupt_bytes);
-        assert_eq!(
-            std::fs::read(sidecar_path(&quarantine_path, "-wal")).unwrap(),
-            corrupt_wal
-        );
-        assert_eq!(
-            std::fs::read(sidecar_path(&quarantine_path, "-shm")).unwrap(),
-            corrupt_shm
-        );
 
         // Legacy WebKit migration runs next: `backups/app-state` keeps `agent-ide`
         // (ignoring weeks-old WebKit `agent-ide` / `agent-ide:v2:*`), while the

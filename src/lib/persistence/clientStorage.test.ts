@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentLang, setLang } from "@/lib/i18n";
 import type {
 	NativeClientStorageChangedEvent,
 	NativeClientStorageEntry,
@@ -1006,31 +1007,36 @@ describe("clientStorage", () => {
 
 		// Localized damage-recovery announcement loads the non-English locale
 		// dictionary before notifying the user.
-		const notified: string[] = [];
-		const koMessage = await announceClientStorageDamageRecovery(
-			{
-				backupRestored: true,
-				quarantineFileName: "client-state.corrupt-789.sqlite3",
-				snapshotFileName: "agent-ide-2000.json",
-			},
-			"ko",
-			(msg) => notified.push(msg),
-		);
-		expect(notified).toEqual([koMessage]);
-		expect(koMessage).toContain("client-state.corrupt-789.sqlite3");
-		expect(koMessage).toContain("agent-ide-2000.json");
-		expect(koMessage).toContain("손상되어");
+		const previousLang = currentLang();
+		try {
+			const notified: string[] = [];
+			const koMessage = await announceClientStorageDamageRecovery(
+				{
+					backupRestored: true,
+					quarantineFileName: "client-state.corrupt-789.sqlite3",
+					snapshotFileName: "agent-ide-2000.json",
+				},
+				"ko",
+				(msg) => notified.push(msg),
+			);
+			expect(notified).toEqual([koMessage]);
+			expect(koMessage).toContain("client-state.corrupt-789.sqlite3");
+			expect(koMessage).toContain("agent-ide-2000.json");
+			expect(koMessage).toContain("손상되어");
 
-		const enMessage = await announceClientStorageDamageRecovery(
-			{
-				backupRestored: false,
-				quarantineFileName: "client-state.corrupt-999.sqlite3",
-			},
-			"en",
-			(msg) => notified.push(msg),
-		);
-		expect(enMessage).toContain("client-state.corrupt-999.sqlite3");
-		expect(enMessage).toContain("No backup copy");
+			const enMessage = await announceClientStorageDamageRecovery(
+				{
+					backupRestored: false,
+					quarantineFileName: "client-state.corrupt-999.sqlite3",
+				},
+				"en",
+				(msg) => notified.push(msg),
+			);
+			expect(enMessage).toContain("client-state.corrupt-999.sqlite3");
+			expect(enMessage).toContain("No backup copy");
+		} finally {
+			setLang(previousLang);
+		}
 	});
 
 	it("prevents new direct localStorage writes outside the approved boot/storage modules", () => {
