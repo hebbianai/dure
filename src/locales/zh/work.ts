@@ -169,6 +169,8 @@ export const work: Record<string, string> = {
 	"work.cloud.setup": "设置环境",
 	"work.cloud.invalidId": "请粘贴已发布环境的完整 ID。",
 	"work.cloud.textOnly": "云端仅支持文本，请移除附件后再继续。",
+	"work.cloud.loginWithRoom": "账号“{account}”还有余量。",
+	"work.cloud.taskLimit": "Codex Cloud 目前无法再接受此账号提交的任务。",
 	"work.cloud.notResumable": "缺少云端会话 ID，无法恢复此智能体。请在 {provider} 中查看会话。",
 	"work.cloud.review": "{name} 从已推送到 GitHub 的代码开始。请在 {provider} 中审核更改。",
 	"work.new.computer": "运行位置",

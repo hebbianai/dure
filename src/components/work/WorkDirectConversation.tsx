@@ -838,59 +838,60 @@ function DirectTimeline({
 					extra={steps}
 				/>
 			)}
-			{/* What the agent asks, answered here, in place of the line that names its wait. */}
-			<WorkAgentAsks
-				agent={asking}
-				title={name}
-				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
-				onOpenTerminal={onOpenTerminal}
-			/>
-			{startedHere && (
-				<WorkStartedBanner
-					started={started}
-					name={name}
-					agent={row.agent?.app}
-					notice={notice || undefined}
+			<KeptClear className="flex flex-col">
+				{/* Requests and failures stand below the list, with the composer. */}
+				<WorkAgentAsks
+					agent={asking}
+					title={name}
+					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
+					onOpenTerminal={onOpenTerminal}
 				/>
-			)}
-			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
-			{/* The box comes with the conversation: one that is not read has none,
-			    as one its workspace has yet to list. What was read stays while
-			    its backend is away, and says so over the box. */}
-			{messages !== undefined && (
-				<KeptClear className="flex flex-col">
-					<WorkConversationAway profile={profile} onAgain={readAgain} />
-					{reviewAction}
-					{!failedStart && row.agent && (
-						<div className="px-2 @2xl/chat:px-3">
-							<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
-						</div>
-					)}
-					{/* Its start ended with the person's answer: no message reaches it. */}
-					{!failedStart?.folderDeclined && (
-						<>
-							<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
-							<TeamComposer
-								key={String(key)}
-								conversation={key}
-								granted={granted}
-								extraControl={offer && recipient && (
-									<WorkGiveSecret
-										key={recipient}
-										prepare={() => offer(key, recipient)}
-										kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
-										refresh={() => void actions.refreshMessages?.(key)}
-									/>
-								)}
-								placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-								focusRequested={focusRequested}
-								onFocusRequestHandled={focusHandled}
-								fileContext={fileContext}
-							/>
-						</>
-					)}
-				</KeptClear>
-			)}
+				{startedHere && (
+					<WorkStartedBanner
+						started={started}
+						name={name}
+						agent={row.agent?.app}
+						notice={notice || undefined}
+					/>
+				)}
+				{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
+				{/* Only a conversation already read has a box. What was read
+				    stays while its backend is away, and says so over the box. */}
+				{messages !== undefined && (
+					<>
+						<WorkConversationAway profile={profile} onAgain={readAgain} />
+						{reviewAction}
+						{!failedStart && row.agent && (
+							<div className="px-2 @2xl/chat:px-3">
+								<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
+							</div>
+						)}
+						{/* Its start ended with the person's answer: no message reaches it. */}
+						{!failedStart?.folderDeclined && (
+							<>
+								<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
+								<TeamComposer
+									key={String(key)}
+									conversation={key}
+									granted={granted}
+									extraControl={offer && recipient && (
+										<WorkGiveSecret
+											key={recipient}
+											prepare={() => offer(key, recipient)}
+											kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
+											refresh={() => void actions.refreshMessages?.(key)}
+										/>
+									)}
+									placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+									focusRequested={focusRequested}
+									onFocusRequestHandled={focusHandled}
+									fileContext={fileContext}
+								/>
+							</>
+						)}
+					</>
+				)}
+			</KeptClear>
 		</FileDropArea>
 	);
 }

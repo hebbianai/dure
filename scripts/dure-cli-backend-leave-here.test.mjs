@@ -41,6 +41,22 @@ function computer() {
 }
 
 describe("the clean-up that Dure's uninstaller on Windows runs", () => {
+  it("takes the stable command off PATH before deleting its receipt even beside a development channel", async () => {
+    const { file, home, leave, there } = computer();
+    const receipt = ".local/share/hebbian-ide-cli/bin/.windows-cli-path";
+    file(receipt, "added");
+    file(".local/share/hebbian-ide-cli/channels/dev/keep");
+    const calls = [];
+    const failed = await leave({ removeFromPath: (profile) => {
+      calls.push([profile, there(receipt)]);
+      throw new Error("Path changed");
+    } });
+    expect(calls).toEqual([[home, true]]);
+    expect(failed).toEqual([{ what: "the user PATH", why: "Path changed" }]);
+    expect(there(receipt)).toBe(false);
+    expect(there(".local/share/hebbian-ide-cli/channels/dev/keep")).toBe(true);
+  });
+
   it("removes Dure's programs and entries, and leaves what the person made", async () => {
     const { at, file, leave, there } = computer();
     const mine = { type: "command", command: "mine" };

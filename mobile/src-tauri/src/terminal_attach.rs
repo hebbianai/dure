@@ -507,6 +507,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         }
     }
 
@@ -554,6 +555,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         });
         serde_json::to_value(AdapterRecord::Control { body: &body }).unwrap()
     }

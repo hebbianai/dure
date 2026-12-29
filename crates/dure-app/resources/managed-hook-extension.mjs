@@ -25,17 +25,22 @@ function ownedDirectory(directory, privateMode = false) {
   }
 }
 
-/** The published tree holds exactly `files`, private to its owner. */
-function verifyExtension(directory, files) {
-  // Manifest keys always use forward slashes, including on Windows.
+/** Dure's copies are private. A provider's installation may also be
+ * readable by others and must include its own regular metadata file. */
+function verifyExtension(directory, files, metadata) {
+  const forbidden = metadata ? 0o022 : 0o077;
+  const matchesFile = (entry, stat) => stat.isFile() && !unsafePermissions(stat, forbidden)
+    && (entry === metadata || (stat.size === Buffer.byteLength(files[entry])
+      && fs.readFileSync(path.join(directory, entry), "utf8") === files[entry]));
   const listed = new Set(Object.keys(files));
+  if (metadata) listed.add(metadata);
   const folders = new Set(Object.keys(files).flatMap((file) => {
     const parents = [];
     for (let parent = path.posix.dirname(file); parent !== "."; parent = path.posix.dirname(parent)) parents.push(parent);
     return parents;
   }));
   const visit = (relative) => {
-    ownedDirectory(path.join(directory, relative), true);
+    ownedDirectory(path.join(directory, relative), !metadata);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
       const entry = relative ? path.posix.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
@@ -43,14 +48,26 @@ function verifyExtension(directory, files) {
       else if (stat.isDirectory() || !listed.delete(entry)) {
         throw new Error("Existing Dure provider extension contains unrecognized files");
       }
-      else if (!stat.isFile() || unsafePermissions(stat, 0o077)
-        || fs.readFileSync(path.join(directory, entry), "utf8") !== files[entry]) {
+      else if (!matchesFile(entry, stat)) {
         throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
       }
     }
   };
   visit("");
   if (listed.size > 0) throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
+}
+
+/** Recognize the provider's copy without reading or writing its metadata.
+ * The provider alone verifies the installation record. */
+export function providerInstalledHookExtension(extensions, name, files, metadata) {
+  try {
+    ownedDirectory(path.dirname(extensions));
+    ownedDirectory(extensions);
+    verifyExtension(path.join(extensions, name), files, metadata);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Publish `files` as the provider extension `name` inside `extensions`, the
@@ -92,7 +109,12 @@ export function removeHookExtension(extensions, name, files) {
   if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
   const destination = path.join(extensions, name);
   if (!fs.lstatSync(destination, { throwIfNoEntry: false })) return false;
+  ownedDirectory(path.dirname(extensions));
   ownedDirectory(extensions);
+  // Do not even temporarily move a provider-installed or modified tree.
+  // Verify again after staging in case it changed between checks.
+  try { verifyExtension(destination, files); }
+  catch { return false; }
   // Move it out of the scanned directory first, into a folder only this user
   // can open, so what is checked is exactly what is deleted.
   const staging = fs.mkdtempSync(path.join(path.dirname(extensions), ".dure-lifecycle-removed-"));

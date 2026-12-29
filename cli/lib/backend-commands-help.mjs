@@ -60,11 +60,11 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "remove",
-      usage: ["dure backend remove <ID> [--plan <TOKEN>] [--json]"],
+      usage: ["dure backend remove <ID> [--stop-agents | --plan <TOKEN>] [--json]"],
       summary: [
-        "Show what removing the backend on the host profile ID reaches would stop,",
-        "remove and leave there; changes nothing. With the token it ends with,",
-        "carry that plan out",
+        "Preview removal or confirm the preview with --plan.",
+        "--stop-agents pauses schedules, stops and keeps the listed agents,",
+        "and shows a new plan without removing the backend.",
       ],
     },
     {

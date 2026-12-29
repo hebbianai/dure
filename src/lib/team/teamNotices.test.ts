@@ -39,10 +39,12 @@ describe("notice tables", () => {
 			"delivery.person_prompt",
 			"delivery.agent_exited",
 			"delivery.write_failed",
+			"delivery.limit_menu",
 		]) {
 			expect(notDeliveredKey(reason)).not.toBe("team.notDelivered.other");
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();
 		}
+		expect(en["team.notDelivered.limitMenuWithReset"]).toBeTruthy();
 		expect(notDeliveredKey("agent.someday")).toBe("team.notDelivered.other");
 		expect(noticeKey("brand_new")).toBe("team.notice.notDone");
 		// A name the host refused for what does not show, or its length.

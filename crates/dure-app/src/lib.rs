@@ -428,6 +428,7 @@ pub use workflow::{
     DispatchIdV1, HeldMessagesSenderV1, HeldMessagesV1, MAX_WORKFLOW_HANDOFF_BYTES_V1, RunIdV1,
     TaskIdV1, WorkflowAgentPromptDeliveryEvidenceV1, WorkflowControllerPromptDeliveryEvidenceV1,
     WorkflowCoordinatorBindingV1, WorkflowDispatchStateV1, WorkflowEffectiveLaunchRepairRequestV1,
+    WorkflowLimitMenuDismissFutureV1, WorkflowLimitMenuDismissOutcomeV1,
     WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
     WorkflowPromptActivityObservationRequestV1, WorkflowPromptActivityObserver,
     WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,

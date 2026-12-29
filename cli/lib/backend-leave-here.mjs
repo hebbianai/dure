@@ -21,6 +21,7 @@ import { selectedProviders } from "./orchestration-integration-target.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { CONTROL_EXTENSION_LOCATIONS, WINDOWS_LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
+import { removeWindowsCliPath } from "./windows-cli-path.mjs";
 
 /** How long the backend has to take the request, and to end after it. What
  * doesn't is ended with the other programs. */
@@ -139,6 +140,7 @@ export async function leaveHere({
   request = performBackendProfileRequest,
   wait = (ms) => new Promise((done) => setTimeout(done, ms)),
   endPrograms = endProgramsIn,
+  removeFromPath = removeWindowsCliPath,
   script = fileURLToPath(import.meta.url),
 } = {}) {
   if (!isAppsCopy(script, { home, dureHome })) {
@@ -163,6 +165,7 @@ export async function leaveHere({
   // A development build's may be the one that answers. This install's ends below.
   if (alone) await step("the backend", () => stopBackend({ environment, request, wait }));
   await step("the programs that still run", () => endPrograms(programs, { environment }));
+  await step("the user PATH", () => removeFromPath(home));
   // The small ones first: a program that stays in use takes its time.
   for (const path of [...others, ...programs]) await step(path, () => remove(path));
   await step("an empty folder", () => removeWhenEmpty(join(dureHome, "runtimes")));

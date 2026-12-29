@@ -137,6 +137,12 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
         "provider_runtime_integration_unavailable"
     );
     assert!(launch("opencode").unwrap().is_some());
+    let gemini = launch("gemini").unwrap().unwrap();
+    assert_eq!(gemini.launch.executable, "gemini");
+    assert_eq!(
+        gemini.resume_arguments.unwrap(),
+        ["--resume", MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER]
+    );
 }
 
 struct ChangingIntegration(AtomicUsize);
@@ -269,8 +275,8 @@ fn gemini_and_qwen_use_the_same_native_command_for_fresh_and_exact_resume() {
             None,
             None,
         );
-        if cfg!(windows) {
-            // Windows can start without activity reporting.
+        if cfg!(windows) || provider.as_str() == "gemini" {
+            // Windows launches and Gemini on every platform can start without reporting.
             assert_eq!(without.unwrap().executable, executable);
         } else {
             assert_eq!(

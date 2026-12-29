@@ -61,6 +61,26 @@ fn usage() -> ! {
 fn parse_args() -> Command {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().unwrap_or_else(|| usage());
+    #[cfg(all(windows, not(test)))]
+    if command == "windows-cli-path" {
+        use hebbian_bounded_process::person_launch::update_cli_path;
+
+        // A one-shot call from the app's bundled Node, before any server starts.
+        let install = match arguments.next().as_deref() {
+            Some("install") => true,
+            Some("remove") => false,
+            _ => usage(),
+        };
+        let home = arguments.next().unwrap_or_else(|| usage());
+        if arguments.next().is_some() {
+            usage();
+        }
+        if let Err(error) = update_cli_path(&home, install) {
+            eprintln!("dure-control-plane: could not update the user PATH: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     if command == "managed-claude-hook" {
         let runtime = match (arguments.next(), arguments.next(), arguments.next()) {
             (None, ..) => None,

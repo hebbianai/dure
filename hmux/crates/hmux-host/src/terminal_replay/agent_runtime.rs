@@ -990,6 +990,7 @@ impl TerminalReplay {
             && current.held_prompts == held_prompts
             && current.fresh_prompt == fresh_prompt
             && !self.compaction_changed()
+            && !self.limit_menu_changed()
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -1313,6 +1314,11 @@ impl TerminalReplay {
     /// the Host write its own Enter for a sender once any key reached the line
     /// after theirs (`brief_submit`, `left_message`).
     pub fn record_controller_key_input(&mut self) {
+        self.record_controller_key_input_at(Instant::now());
+    }
+
+    pub fn record_controller_key_input_at(&mut self, now: Instant) {
+        self.note_limit_menu_person_key(now);
         self.forget_brief_submit();
         self.leave_sent_message_to_person();
         self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
@@ -1364,7 +1370,7 @@ impl TerminalReplay {
     /// key goes to the dialog the Host sees: the read settled, or the program
     /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
     /// answer and for the person's own keys (`read_without_settling`).
-    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+    pub(super) fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
         read == ProgramStatusRead::Settled
             || self
                 .last_output_at

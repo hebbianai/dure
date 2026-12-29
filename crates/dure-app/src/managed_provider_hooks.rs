@@ -38,16 +38,16 @@ pub fn published_hook_providers_v1() -> impl Iterator<Item = &'static str> {
 }
 
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
-/// its managed integration: Pi, Gemini and Qwen Code take their launch
+/// its managed integration: Pi and Qwen Code take their launch
 /// settings from it. The others' integrations only report activity, so a
-/// launch without one still starts. On Windows these three do too: their
+/// launch without one still starts. On Windows these two do too: their
 /// reports are optional and the native launcher handles the step itself.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
     cfg!(not(windows)) && takes_launch_settings(provider)
 }
 
 fn takes_launch_settings(provider: &str) -> bool {
-    matches!(provider, "pi" | "gemini" | "qwen-code")
+    matches!(provider, "pi" | "qwen-code")
 }
 
 /// Whether a launch of `provider` must go through its managed launcher:
@@ -151,6 +151,7 @@ struct LaunchStep {
     resume_flag: Option<&'static str>,
 }
 
+const GEMINI_V1_VARIABLE: &str = "DURE_GEMINI_HOOK_PATH";
 const GEMINI: ExtensionLaunch = ExtensionLaunch {
     provider: "gemini",
     hook: (
@@ -163,8 +164,8 @@ const GEMINI: ExtensionLaunch = ExtensionLaunch {
     ),
     extension_files: &[],
     launcher: "managed-gemini-launch.sh",
-    variable: "DURE_GEMINI_HOOK_PATH",
-    retired_variables: &[],
+    variable: "DURE_GEMINI_HOOK_V2_PATH",
+    retired_variables: &[GEMINI_V1_VARIABLE],
     plugin_argument: None,
     beside: None,
 };
@@ -429,6 +430,22 @@ fn render(
                     "#!/bin/sh\nset -eu\n{account}unset {unset}\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
                     variable = launch.variable,
                 ),
+                // Gemini reports which extension this executable can load.
+                // No selection (including a failed probe) leaves both unset.
+                (false, None) if provider == GEMINI.provider => format!(
+                    "#!/bin/sh\n\
+                     set -u\n\
+                     unset {unset}\n\
+                     if version=$(node {install} \"$1\" 2>/dev/null); then\n\
+                       case \"$version\" in\n\
+                         v2) export {variable}={hook} ;;\n\
+                         v1) export {GEMINI_V1_VARIABLE}={hook} ;;\n\
+                       esac\n\
+                     fi\n\
+                     exec \"$@\"\n",
+                    variable = launch.variable,
+                    hook = quote(&path(launch.hook.0)),
+                ),
                 (false, None) => format!(
                     "#!/bin/sh\nset -u\n{account}unset {unset}\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
                     variable = launch.variable,
@@ -671,7 +688,7 @@ mod tests {
         for (provider, starts) in [
             ("antigravity", true),
             ("cursor", true),
-            ("gemini", false),
+            ("gemini", true),
             ("qwen-code", false),
         ] {
             let integration = rendered(provider);
@@ -693,6 +710,78 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn gemini_needs_neither_a_published_launcher_nor_an_extension() {
+        assert!(!managed_hook_integration_required_v1("gemini"));
+        assert!(!managed_hook_launcher_required_v1("gemini"));
+        for provider in ["pi", "qwen-code"] {
+            assert!(managed_hook_integration_required_v1(provider));
+            assert!(managed_hook_launcher_required_v1(provider));
+        }
+    }
+
+    #[test]
+    fn gemini_selects_only_the_installed_reporter_and_preserves_the_command() {
+        let directory = crate::provider_account_invocation::ScratchDir::new();
+        let root = directory.path();
+        let integration =
+            managed_hook_integration_v1("gemini", root, Path::new("/fixture/runtime"))
+                .unwrap()
+                .unwrap();
+        for file in integration.files {
+            std::fs::write(root.join(file.name), file.contents).unwrap();
+        }
+        let provider = root.join("Gemini 'probe'");
+        write_fixture_executable(
+            &provider,
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "$VERSION"; exit; fi
+printf '%s|' "${DURE_GEMINI_HOOK_PATH-unset}" "${DURE_GEMINI_HOOK_V2_PATH-unset}" "$@"
+"#,
+        );
+        let run = |version: &str| {
+            let output = std::process::Command::new("/bin/sh")
+                .arg(root.join(GEMINI.launcher))
+                .arg(&provider)
+                .args(["--resume", "a b"])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("HOME", root)
+                .env("VERSION", version)
+                .env("DURE_GEMINI_HOOK_PATH", "outer")
+                .env("DURE_GEMINI_HOOK_V2_PATH", "outer")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let hook = root.join(GEMINI.hook.0);
+        let v1 = format!("{}|unset|--resume|a b|", hook.display());
+        let v2 = format!("unset|{}|--resume|a b|", hook.display());
+        assert_eq!(run("0.74.0"), v1);
+        assert_eq!(run("0.74.1"), "unset|unset|--resume|a b|");
+        let extensions = root.join(".gemini/extensions");
+        let first = extensions.join("dure-lifecycle-v1");
+        assert!(!first.exists());
+        assert_eq!(run("0.60.0"), v1);
+        let write_marker = |dir: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            let marker = dir.join(".gemini-extension-install.json");
+            std::fs::write(&marker, "{}").unwrap();
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        write_marker(&first);
+        assert_eq!(run("0.74.1"), v1);
+        let second = extensions.join("dure-lifecycle-v2");
+        std::fs::rename(root.join("gemini-extensions/dure-lifecycle-v2"), &second).unwrap();
+        write_marker(&second);
+        assert_eq!(run("0.74.1"), v2);
+        assert!(first.join(".gemini-extension-install.json").is_file());
     }
 
     #[test]
@@ -1099,7 +1188,7 @@ mod launch_tests {
             (
                 "gemini",
                 "managed-gemini-extension.mjs",
-                Some("DURE_GEMINI_HOOK_PATH"),
+                Some("DURE_GEMINI_HOOK_V2_PATH"),
             ),
             (
                 "qwen-code",
@@ -1107,8 +1196,24 @@ mod launch_tests {
                 Some("DURE_QWEN_HOOK_PATH"),
             ),
         ] {
-            let script = if let Some(variable) = variable {
-                let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
+            let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
+            let script = if provider == "gemini" {
+                let install = path(entry);
+                let hook = path("managed-gemini-hook.mjs");
+                format!(
+                    r#"#!/bin/sh
+set -u
+unset {unset}
+if version=$(node '{install}' "$1" 2>/dev/null); then
+case "$version" in
+v2) export DURE_GEMINI_HOOK_V2_PATH='{hook}' ;;
+v1) export DURE_GEMINI_HOOK_PATH='{hook}' ;;
+esac
+fi
+exec "$@"
+"#
+                )
+            } else if let Some(variable) = variable {
                 format!(
                     "#!/bin/sh\nset -eu\nunset {unset}\nhook=$(node '{}')\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
                     path(entry)
