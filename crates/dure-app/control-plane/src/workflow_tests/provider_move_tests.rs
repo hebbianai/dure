@@ -1009,13 +1009,7 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
 }
 
 pub(crate) async fn sql(state: &ServiceState, statement: &'static str) {
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query(statement).execute(&pool).await.unwrap();
-    pool.close().await;
+    crate::service_fixture::sql(&state.store, statement).await;
 }
 
 /// Another provider that can't take the agent takes nothing from it: it

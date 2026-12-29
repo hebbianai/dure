@@ -1644,7 +1644,10 @@ async fn terminal_opens_its_own_timeline(earlier_provider: &str) {
         provider_id: ProviderIdV1::new(earlier_provider).unwrap(),
         ..agent.clone()
     };
-    store.upsert_agent(&earlier_agent).await.unwrap();
+    let came_from_claude = earlier_provider != CODEX_PROVIDER_ID;
+    if came_from_claude {
+        crate::service_fixture::sql(&store, "UPDATE agents SET provider_id = 'claude'").await;
+    }
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     // The earlier Chat, dormant since the Agent moved to its Terminal.
     let earlier = conversation_service
@@ -1665,7 +1668,9 @@ async fn terminal_opens_its_own_timeline(earlier_provider: &str) {
         )
         .await
         .unwrap();
-    store.upsert_agent(&agent).await.unwrap();
+    if came_from_claude {
+        crate::service_fixture::sql(&store, "UPDATE agents SET provider_id = 'codex'").await;
+    }
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),

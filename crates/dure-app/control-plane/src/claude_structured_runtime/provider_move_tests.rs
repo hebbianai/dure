@@ -250,6 +250,24 @@ fn assert_goes_on(moved: &AgentInteractionBindingV1, codex: &AgentInteractionBin
     assert_ne!(moved.runtime, codex.runtime);
 }
 
+/// The person's Resume of `transition`, after its start of `cut_off`.
+fn resumed(
+    transition: &AgentRuntimeTransitionRecordV1,
+    cut_off: &AgentInteractionBindingV1,
+) -> AgentRuntimeTransitionRecordV1 {
+    let mut resumed = transition.clone();
+    resumed.journal_revision += 2;
+    let repair = format!("resume-{}", cut_off.binding_revision);
+    resumed.last_repair_operation_id = Some(OperationIdV1::new(repair).unwrap());
+    resumed.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: cut_off.clone(),
+        },
+    ));
+    resumed.validate().unwrap();
+    resumed
+}
+
 /// Programs no test here starts.
 fn unused_programs(folder: &Path) -> Programs {
     let program = crate::fixture_programs::never_started(folder.parent().unwrap());
@@ -458,7 +476,7 @@ async fn a_codex_chat_comes_back_after_a_move_that_could_not_finish() {
     }
     // Resumed once more, it replaces the start of its own that was cut off.
     let cut_off = returned.unwrap();
-    let again = transition.replacing_current_chat(&cut_off);
+    let again = resumed(&transition, &cut_off);
     manager
         .open_replacement_runtime(request, &again, ProviderStateEnvironment::default())
         .await
@@ -489,7 +507,12 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
                 entrypoint: program,
             }
         },
-        |_| BTreeMap::new(),
+        |root| {
+            BTreeMap::from([
+                ("HOME".into(), root.to_string_lossy().into_owned()),
+                ("PATH".into(), root.to_string_lossy().into_owned()),
+            ])
+        },
     )
     .await;
     let Fixture {
@@ -503,7 +526,7 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
         provider_conversation_ref: Some(TERMINAL_CONVERSATION.into()),
         ..request(&codex.agent_id)
     };
-    manager
+    let failure = manager
         .open_replacement(
             request.clone(),
             &transition,
@@ -512,11 +535,16 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
         .await
         .unwrap_err();
     let current = async || {
-        let context = manager.runtime_context(&codex.interaction_session_id).await;
-        context.unwrap().unwrap().binding
+        let chat = store.agent_interaction(&codex.interaction_session_id);
+        chat.await.unwrap().unwrap()
     };
     let opened = current().await;
-    assert_eq!(opened.provider_id.as_str(), CLAUDE_PROVIDER_ID);
+    assert_eq!(
+        opened.provider_id.as_str(),
+        CLAUDE_PROVIDER_ID,
+        "{:?}",
+        failure.error
+    );
     assert_eq!(
         opened.provider_conversation_ref.as_deref(),
         Some(TERMINAL_CONVERSATION)
@@ -525,19 +553,14 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
     assert_ne!(opened.timeline_epoch, codex.timeline_epoch);
 
     // Resumed after that start was cut off, it replaces it.
-    let mut again = transition;
-    again.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-            binding: opened.clone(),
-        },
-    ));
+    let again = resumed(&transition, &opened);
     manager
         .open_replacement(request, &again, ProviderStateEnvironment::default())
         .await
         .unwrap_err();
-    let resumed = current().await;
-    assert_eq!(resumed.binding_revision, opened.binding_revision + 1);
-    assert_eq!(resumed.timeline_epoch, opened.timeline_epoch);
+    let again = current().await;
+    assert_eq!(again.binding_revision, opened.binding_revision + 1);
+    assert_eq!(again.timeline_epoch, opened.timeline_epoch);
 }
 
 const TERMINAL_CONVERSATION: &str = "99999999-8888-4777-8666-555555555555";
@@ -548,19 +571,13 @@ async fn terminal_opens_as_a_chat(
     store: &SqliteDomainStore,
     earlier: &AgentInteractionBindingV1,
 ) -> AgentRuntimeTransitionRecordV1 {
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
-    )
-    .await
-    .unwrap();
     for statement in [
         "DELETE FROM agent_runtime_transitions",
         "DELETE FROM agent_runtime_selections",
         "UPDATE agents SET provider_id = 'claude'",
     ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
+        crate::service_fixture::sql(store, statement).await;
     }
-    pool.close().await;
     let agent = store.agent(&earlier.agent_id).await.unwrap().unwrap();
     let native = SessionBindingRecordV1 {
         agent_id: agent.agent_id.clone(),
@@ -700,19 +717,13 @@ async fn a_codex_chat_is_taken_over_once_by_a_new_claude_conversation() {
         moved
     );
     // Resumed, it replaces the start that was cut off.
-    let mut again = transition.clone();
-    again.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-            binding: moved.clone(),
-        },
-    ));
-    let resumed = manager
-        .prepare_structured_replacement(&request, &again, None)
+    let again = manager
+        .prepare_structured_replacement(&request, &resumed(transition, &moved), None)
         .await
         .unwrap();
-    assert_goes_on(&resumed, codex);
-    assert_eq!(resumed.binding_revision, moved.binding_revision + 1);
-    assert_ne!(resumed.runtime, moved.runtime);
+    assert_goes_on(&again, codex);
+    assert_eq!(again.binding_revision, moved.binding_revision + 1);
+    assert_ne!(again.runtime, moved.runtime);
 }
 
 /// The whole launch on a real Hmux with the real relay and SDK host: a first
@@ -777,15 +788,7 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
     assert_goes_on(&failed, codex);
 
     // Parked for repair, and then taken up again.
-    let mut retry = transition.clone();
-    retry.journal_revision += 2;
-    retry.last_repair_operation_id = Some(OperationIdV1::new("move-to-claude-again").unwrap());
-    retry.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-            binding: (*failed).clone(),
-        },
-    ));
-    retry.validate().unwrap();
+    let retry = resumed(transition, &failed);
     let unsettled = manager
         .open_replacement(request.clone(), &retry, ProviderStateEnvironment::default())
         .await
@@ -798,11 +801,7 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
 
     // Nobody recorded that this start succeeded, as when the backend ended
     // right then. A resume stops its program before it starts another.
-    retry.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-            binding: unsettled.clone(),
-        },
-    ));
+    let retry = resumed(&retry, &unsettled);
     let opened = manager
         .open_replacement(request, &retry, ProviderStateEnvironment::default())
         .await
