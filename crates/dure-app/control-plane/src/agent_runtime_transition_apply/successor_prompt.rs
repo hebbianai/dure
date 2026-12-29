@@ -795,9 +795,9 @@ async fn queue_handover(
 }
 
 /// Comes before the handover of an earlier move that no provider read.
-const EARLIER_HANDOVER: &str = "\n\nThe move before this one had a handover too, which nobody read. \
-    You run where it is said above, but what it says of the work, of what ended and of what \
-    still runs holds:\n\n";
+const EARLIER_HANDOVER: &str = "\n\nThe move before this one had a handover too, which nobody read. It follows \
+    for what it says of the work, of what ended and of what may still run. It is older: where \
+    you run and what to do next is what is said above.\n\n";
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice
 /// when it has one; the backend's log says when it could not.
