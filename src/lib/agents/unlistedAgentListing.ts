@@ -37,6 +37,7 @@ import {
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
+import { pathKey, withoutTrailingSlash } from "@/lib/files/paths";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
@@ -180,11 +181,9 @@ function listingDependencies(work?: UnlistedAgentScope["work"]) {
 	};
 }
 
-const normalizedPath = (path: string) => path.replace(/\/+$/u, "") || path;
-
 /** The folder a Run's receipt says its Agent works in. */
 function receiptFolder(worktree: AgentRunReceiptWorktree, projectPath: string) {
-	return normalizedPath(
+	return pathKey(
 		worktree.kind === "existing_workspace"
 			? worktree.rootPath
 			: projectAgentRunWorkspace(worktree, projectPath).path,
@@ -222,10 +221,11 @@ export async function listUnlistedAgent(
 	const host = presentationSshHostId(target, deps.readHosts(), (code) => {
 		throw new Error(code);
 	});
-	const rootPath = normalizedPath(context.workspace.rootPath);
+	const rootPath = withoutTrailingSlash(context.workspace.rootPath);
+	const rootKey = pathKey(rootPath);
 	const before = scope.before;
 	const sameFolder =
-		before !== undefined && rootPath === normalizedPath(before.worktreePath);
+		before !== undefined && rootKey === pathKey(before.worktreePath);
 	const projects = deps.readProjects();
 	// The start service uses the agent's own ID as the authority for its
 	// private folder. Keep the location for the binding, never add a project.
@@ -249,7 +249,7 @@ export async function listUnlistedAgent(
 	const run = await deps.readAgentRun(agentId, routeAuthority);
 	if (work && (!run || !work.current())) return false;
 	const projectPath = project?.path ?? context.project.rootPath;
-	const atRoot = rootPath === normalizedPath(projectPath);
+	const atRoot = rootKey === pathKey(projectPath);
 	const selection = stable ?? stopped?.source;
 	const interactionProfile = selection?.interactionProfile ?? resting?.targetInteractionProfile;
 	const providerId = stable?.providerId ?? context.agent.providerId;
@@ -303,7 +303,7 @@ export async function listUnlistedAgent(
 	if (
 		work?.current() === false ||
 		launch.interactionProfile !== interactionProfile ||
-		(!atRoot && receiptFolder(launch.worktree, projectPath) !== rootPath)
+		(!atRoot && receiptFolder(launch.worktree, projectPath) !== rootKey)
 	) {
 		return false;
 	}
