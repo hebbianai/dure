@@ -3405,8 +3405,20 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
         .put_provider_recovery_policy(&policy, now_ms().unwrap())
         .await
         .unwrap();
-    // Recovery takes up only a stop from after its person allowed that.
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    // Recovery takes up only a stop from after its person allowed that, and
+    // goes back to Claude only once a reading since its limit shows room.
+    // Readings count in seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    let now_s = now_ms().unwrap() / 1_000;
+    let usage = json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "account",
+        "capturedAt": now_s, "attemptedAt": now_s, "error": null,
+        "windows": [{ "id": "five_hour", "kind": "fiveHour", "model": null,
+            "usedPercent": 5.0, "resetsAt": now_s + 4 * 60 * 60 }] }] });
+    fs::write(
+        state.home.join("claude-usage-snapshots.json"),
+        usage.to_string(),
+    )
+    .unwrap();
     let reports = |session: &WorkflowSessionGenerationV1, activity, conversation| {
         state_reporter::report_conversation(
             &fixture.hmux,

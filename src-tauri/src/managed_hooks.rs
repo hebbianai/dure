@@ -390,7 +390,7 @@ fn claude_command(
         &["--settings".into(), settings],
     )?
     .remove(1);
-    let names_a_mode = shell_words::split(suffix).is_ok_and(|arguments| {
+    let names_a_mode = shell_words::split(suffix).is_some_and(|arguments| {
         arguments.iter().any(|argument| {
             argument == "--dangerously-skip-permissions"
                 || argument.split('=').next() == Some("--permission-mode")
