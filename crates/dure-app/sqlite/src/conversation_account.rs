@@ -2,8 +2,8 @@
 
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1, DomainStoreErrorV1, OperationIdV1,
-    ProviderIdV1,
+    AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1, AgentSpawnParentV1,
+    DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
 
@@ -22,12 +22,14 @@ const LAST_PROVIDER_MOVE: &str = "SELECT operation_id FROM agent_runtime_transit
     WHERE agent_id = ?1 AND (state = 'committed' OR operation_id = ?2) \
     AND json_extract(record_json, '$.intent.targetProviderId') IS NOT NULL \
     ORDER BY json_extract(record_json, '$.intent.source.revision') DESC LIMIT 1";
-/// The Agents whose terminal is on a conversation in the Default mode.
-const IN_DEFAULT_MODE_ON: &str = "SELECT selections.agent_id \
+/// Those of the named Agents whose terminal is in the Default mode; where none
+/// is named, those whose terminal is on a conversation in it.
+const IN_DEFAULT_MODE: &str = "SELECT selections.agent_id \
     FROM agent_runtime_selections AS selections \
-    JOIN session_bindings AS bindings USING (agent_id) \
+    LEFT JOIN session_bindings AS bindings USING (agent_id) \
     WHERE selections.provider_id = ?1 AND selections.interaction_profile = 'native_cli' \
-    AND bindings.provider_conversation_id = ?2 \
+    AND CASE json_array_length(?3) WHEN 0 THEN bindings.provider_conversation_id = ?2 \
+        ELSE selections.agent_id IN (SELECT value FROM json_each(?3)) END \
     AND json_extract(selections.selection_json, '$.permissionMode') = 'default'";
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
@@ -110,17 +112,23 @@ impl SqliteDomainStore {
             .any(|attempt| attempt.owns_runtime_operation(&moved_by)))
     }
 
-    /// The same of the Agent whose terminal runs `conversation` now, while it
-    /// is in the Default permission mode: one its person picked since names
-    /// itself. For a start that knows the conversation alone.
-    pub async fn conversation_names_default_mode(
+    /// The same of the Agent that ran in `session`, or else of the one whose
+    /// terminal is on `conversation` now, while it is in the Default
+    /// permission mode: one its person picked since names itself. For a start
+    /// that doesn't know its Agent.
+    pub async fn start_names_default_mode(
         &self,
         provider_id: &ProviderIdV1,
-        conversation: &str,
+        session: Option<&AgentSpawnParentV1>,
+        conversation: Option<&str>,
     ) -> Result<bool, DomainStoreErrorV1> {
-        let agents = sqlx::query_scalar::<_, String>(IN_DEFAULT_MODE_ON)
+        let session = session.map(std::slice::from_ref).unwrap_or_default();
+        let ran = self.recorded_session_agents(session).await?;
+        let ran: Vec<&str> = ran.iter().map(|(_, agent)| agent.as_str()).collect();
+        let agents = sqlx::query_scalar::<_, String>(IN_DEFAULT_MODE)
             .bind(provider_id.as_str())
             .bind(conversation)
+            .bind(serde_json::json!(ran).to_string())
             .fetch_all(&self.pool)
             .await
             .map_err(|error| map_sqlx("read_conversation_mode", error))?;

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tauri::Manager as _;
 
-use crate::dure_backend_transport::DureBackendTransportState;
+use crate::dure_backend_transport::{DureBackendTransportError, DureBackendTransportState};
 
 pub(crate) const LOCAL_PROFILE: &str = "local";
 /// A launch never waits longer for an answer; it starts without one.

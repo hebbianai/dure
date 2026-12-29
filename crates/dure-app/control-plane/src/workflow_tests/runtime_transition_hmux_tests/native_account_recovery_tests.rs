@@ -3366,7 +3366,7 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let to_codex = codex_to_go_on_with(&mut fixture).await;
     let accounts = fixture.account.parent().unwrap().to_owned();
     use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
-    // One for each move; a third would be a word no start may say.
+    // One for each move, and one for the restart.
     let prompts = FakePromptDeliverer::new([
         DeliveryOutcome::Succeed,
         DeliveryOutcome::Succeed,
@@ -3456,13 +3456,24 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     assert_eq!(typed.len(), 2, "{typed:#?}");
     assert!(typed[1].contains("The header row is in."), "{}", typed[1]);
     // What the app asks before a start of its own, such as a Refresh.
-    let app_names_default = async || {
+    let app_names_default = async |known: Value| {
         let mut ask = orchestration_backend_request(state, "a-refresh", "", Value::Null);
         ask.operation = "agent_runtime.conversation_account.inspect".into();
         ask.expected.required_capabilities.clear();
-        ask.body = json!({ "schemaVersion": 1, "providerId": "claude", "conversationId": NEW });
+        ask.body = json!({ "schemaVersion": 1, "providerId": "claude" });
+        let body = ask.body.as_object_mut().unwrap();
+        body.extend(known.as_object().unwrap().clone());
         dispatch(state, &ask).await.unwrap()["namesDefaultMode"] == true
     };
+    let by_conversation = || json!({ "conversationId": NEW });
+    let by_session = || {
+        let session = latest_session(&fixture.hmux);
+        json!({ "conversationId": "one it began since", "session": {
+            "sessionId": session.session_id, "workspaceId": session.workspace_id } })
+    };
+    // Its new conversation isn't recorded yet: its terminal names the agent.
+    assert!(!app_names_default(by_conversation()).await);
+    assert!(app_names_default(by_session()).await);
 
     // An update restarts it, and then its person picks another mode.
     let rests = async || {
@@ -3491,8 +3502,13 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests.len(), 4);
     assert_eq!(named_modes(&requests[3]), ["default"]);
-    assert_eq!(said().len(), 2, "{:#?}", said());
-    assert!(app_names_default().await);
+    // Its handover isn't said again. The restart does say that this test's
+    // conversation has no history on the disk.
+    let handovers = said().into_iter();
+    let handovers = handovers.filter(|said| said.contains("Until now it ran on"));
+    assert_eq!(handovers.count(), 2, "{:#?}", said());
+    assert!(app_names_default(by_conversation()).await);
+    assert!(app_names_default(by_session()).await);
 
     let revision = rests().await;
     let picks = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -3512,7 +3528,12 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(named_modes(&requests[4]), ["acceptEdits"]);
-    assert!(!app_names_default().await, "its person picked another mode");
+    for known in [by_conversation(), by_session()] {
+        assert!(
+            !app_names_default(known).await,
+            "its person picked another mode"
+        );
+    }
     fixture.close("provider-back-by-itself").await;
 }
 

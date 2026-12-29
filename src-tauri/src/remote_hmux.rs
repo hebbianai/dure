@@ -53,7 +53,7 @@ use crate::hmux_input_contract::{
     HmuxInitialAgentPromptReceipt, HmuxInputFailure,
 };
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
-use crate::conversation_account::{moved_on, Moved};
+use crate::conversation_account::{moved_on, Moved, Start};
 use crate::remote_resume_settings;
 use crate::ssh;
 use crate::ssh::known_hosts;
@@ -1868,9 +1868,12 @@ pub(crate) async fn remote_hmux_managed_create_advance_v1<R: tauri::Runtime>(
     prepared.moved = moved_on(
         &app,
         prepared.request.backend_profile_id.as_deref(),
-        &prepared.request.idempotency_key,
-        &prepared.request.provider_id,
-        prepared.request.conversation_id.as_deref(),
+        Start {
+            launch_id: &prepared.request.idempotency_key,
+            provider_id: &prepared.request.provider_id,
+            conversation_id: prepared.request.conversation_id.as_deref(),
+            replaces: None,
+        },
     )
     .await;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1939,9 +1942,12 @@ pub(crate) async fn remote_hmux_managed_rehost(
     let moved = moved_on(
         &app,
         request.backend_profile_id.as_deref(),
-        &request.operation_id,
-        &request.provider_id,
-        request.conversation_id.as_deref(),
+        Start {
+            launch_id: &request.operation_id,
+            provider_id: &request.provider_id,
+            conversation_id: request.conversation_id.as_deref(),
+            replaces: Some((&request.source_session_id, &request.source_workspace_id)),
+        },
     )
     .await;
     tauri::async_runtime::spawn_blocking(move || {

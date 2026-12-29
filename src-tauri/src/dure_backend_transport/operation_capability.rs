@@ -187,6 +187,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("goOnWith").is_some(),
         capability: "account_recovery.go_on_with.v1",
     },
+    // The terminal a start replaces, whose Agent may have come to Claude by
+    // itself.
+    BodyCapability {
+        operations: &["agent_runtime.conversation_account.inspect"],
+        applies: |body| body.get("session").is_some(),
+        capability: "account_recovery.terminals_go_on_with.to_claude.v1",
+    },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
     BodyCapability {
@@ -1688,6 +1695,22 @@ mod tests {
             assert_eq!(
                 naming("codex"),
                 Some("account_recovery.terminals_go_on_with.v1")
+            );
+        }
+        // Only that backend knows a start by the terminal it replaces.
+        for (body, capability) in [
+            (
+                serde_json::json!({ "session": {} }),
+                "account_recovery.terminals_go_on_with.to_claude.v1",
+            ),
+            (
+                serde_json::json!({ "conversationId": "one" }),
+                "agent_runtime.projection.inspect",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_runtime.conversation_account.inspect", &body),
+                Some(capability)
             );
         }
         // Keeping one agent on its account is part of the same boundary.

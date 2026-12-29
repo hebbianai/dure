@@ -16,6 +16,7 @@ use crate::launch_answers::{ask_within, FirstAnswers, LOCAL_PROFILE};
 /// app is up by then.
 const WITHIN: Duration = Duration::from_secs(15);
 const OPERATION: &str = "agent_runtime.conversation_account.inspect";
+const CAPABILITY_MISSING: &str = "backend_transport_capability_missing";
 
 static ANSWERS: LazyLock<FirstAnswers<Moved>> = LazyLock::new(FirstAnswers::default);
 
@@ -38,9 +39,10 @@ impl Moved {
         mode: PermissionMode,
         arguments: &mut Vec<String>,
     ) {
-        let named = arguments
-            .iter()
-            .any(|argument| argument.split('=').next() == Some(CLAUDE_DEFAULT_MODE[0]));
+        let named = arguments.iter().any(|argument| {
+            argument == "--dangerously-skip-permissions"
+                || argument.split('=').next() == Some(CLAUDE_DEFAULT_MODE[0])
+        });
         if self.names_default_mode
             && provider_id == "claude"
             && mode == PermissionMode::Default
@@ -51,21 +53,19 @@ impl Moved {
     }
 }
 
-/// `launch_id` is the identity a replay of this launch repeats.
-pub(crate) async fn moved<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    launch_id: &str,
-    provider_id: &str,
-    conversation_id: Option<&str>,
-) -> Moved {
-    moved_on(
-        app,
-        Some(LOCAL_PROFILE),
-        launch_id,
-        provider_id,
-        conversation_id,
-    )
-    .await
+/// A launch, as far as its Agent's history matters to it.
+pub(crate) struct Start<'a> {
+    /// The identity a replay of this launch repeats.
+    pub(crate) launch_id: &'a str,
+    pub(crate) provider_id: &'a str,
+    pub(crate) conversation_id: Option<&'a str>,
+    /// The session and workspace of the terminal it replaces. The backend
+    /// knows their Agent also where the conversation isn't known yet.
+    pub(crate) replaces: Option<(&'a str, &'a str)>,
+}
+
+pub(crate) async fn moved<R: tauri::Runtime>(app: &tauri::AppHandle<R>, start: Start<'_>) -> Moved {
+    moved_on(app, Some(LOCAL_PROFILE), start).await
 }
 
 /// The same of an Agent the backend of `profile_id` keeps, such as one over
@@ -73,16 +73,16 @@ pub(crate) async fn moved<R: tauri::Runtime>(
 pub(crate) async fn moved_on<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     profile_id: Option<&str>,
-    launch_id: &str,
-    provider_id: &str,
-    conversation_id: Option<&str>,
+    start: Start<'_>,
 ) -> Moved {
-    let (Some(profile_id), Some(body)) = (profile_id, question(provider_id, conversation_id))
-    else {
+    let (Some(profile_id), Some(body)) = (profile_id, question(&start)) else {
         return Moved::default();
     };
     ANSWERS
-        .first(launch_id, ask(app.clone(), profile_id.to_owned(), body))
+        .first(
+            start.launch_id,
+            ask(app.clone(), profile_id.to_owned(), body),
+        )
         .await
 }
 
@@ -91,8 +91,31 @@ async fn ask<R: tauri::Runtime>(
     profile_id: String,
     body: Value,
 ) -> Moved {
-    let answer = ask_within(app, profile_id, OPERATION, body, WITHIN).await;
-    learnt(answer.map(|answer| answer.map_err(|refusal| refusal.code)))
+    let answer = ask_within(
+        app.clone(),
+        profile_id.clone(),
+        OPERATION,
+        body.clone(),
+        WITHIN,
+    )
+    .await;
+    let answer = answer.map(|answer| answer.map_err(|refusal| refusal.code));
+    // A backend from before terminals went on with Claude by themselves knows
+    // of the conversation alone.
+    let older = matches!(&answer, Some(Err(code)) if code == CAPABILITY_MISSING);
+    match without_session(body).filter(|_| older) {
+        Some(body) => {
+            let answer = ask_within(app, profile_id, OPERATION, body, WITHIN).await;
+            learnt(answer.map(|answer| answer.map_err(|refusal| refusal.code)))
+        }
+        None => learnt(answer),
+    }
+}
+
+/// The question as an older backend takes it, where there is one.
+fn without_session(mut body: Value) -> Option<Value> {
+    body.as_object_mut()?.remove("session")?;
+    body.get("conversationId").is_some().then_some(body)
 }
 
 /// Without an answer the launch still starts. The provider may then ask the
@@ -105,7 +128,7 @@ fn learnt(answer: Option<Result<Value, String>>) -> Moved {
         Some(Err(code))
             if matches!(
                 code.as_str(),
-                "backend_transport_capability_missing" | "backend_operation_unsupported"
+                CAPABILITY_MISSING | "backend_operation_unsupported"
             ) =>
         {
             Moved::default()
@@ -121,13 +144,24 @@ fn learnt(answer: Option<Result<Value, String>>) -> Moved {
 }
 
 /// The question for a launch whose provider treats a moved conversation
-/// differently. Other launches have nothing to ask.
-fn question(provider_id: &str, conversation_id: Option<&str>) -> Option<Value> {
-    let provider = dure_app::ProviderIdV1::new(provider_id).ok()?;
-    let conversation = conversation_id.filter(|id| !id.trim().is_empty())?;
-    (!dure_provider_adapter::native_provider_moved_account_settings(&provider).is_empty()).then(
-        || json!({ "schemaVersion": 1, "providerId": provider, "conversationId": conversation }),
-    )
+/// differently. Other launches have nothing to ask, nor has a new Agent's.
+fn question(start: &Start<'_>) -> Option<Value> {
+    let provider = dure_app::ProviderIdV1::new(start.provider_id).ok()?;
+    if dure_provider_adapter::native_provider_moved_account_settings(&provider).is_empty() {
+        return None;
+    }
+    let mut body = json!({ "schemaVersion": 1, "providerId": provider });
+    let known = body.as_object_mut()?;
+    if let Some(conversation) = start.conversation_id.filter(|id| !id.trim().is_empty()) {
+        known.insert("conversationId".into(), json!(conversation));
+    }
+    if let Some((session, workspace)) = start.replaces {
+        known.insert(
+            "session".into(),
+            json!({ "sessionId": session, "workspaceId": workspace }),
+        );
+    }
+    (known.len() > 2).then_some(body)
 }
 
 fn says_moved(answer: &Value) -> Moved {
@@ -151,18 +185,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_resumed_conversation_of_a_provider_that_asks_is_looked_up() {
+    fn only_a_start_of_a_known_agent_on_a_provider_that_asks_is_looked_up() {
+        let asks = |provider_id, conversation_id, replaces| {
+            question(&Start {
+                launch_id: "launch-1",
+                provider_id,
+                conversation_id,
+                replaces,
+            })
+        };
+        let of_conversation = json!({
+            "schemaVersion": 1,
+            "providerId": "claude",
+            "conversationId": "conversation-1",
+        });
+        let conversation = Some("conversation-1");
         assert_eq!(
-            question("claude", Some("conversation-1")),
-            Some(json!({
-                "schemaVersion": 1,
-                "providerId": "claude",
-                "conversationId": "conversation-1",
-            }))
+            asks("claude", conversation, None),
+            Some(of_conversation.clone())
         );
-        assert_eq!(question("claude", None), None);
-        assert_eq!(question("claude", Some(" ")), None);
-        assert_eq!(question("codex", Some("conversation-1")), None);
+        assert_eq!(asks("claude", None, None), None);
+        assert_eq!(asks("claude", Some(" "), None), None);
+        assert_eq!(asks("codex", conversation, Some(("s", "w"))), None);
+        // The terminal a start replaces names its Agent without one; an older
+        // backend is asked of the conversation alone.
+        let both = asks("claude", conversation, Some(("s", "w"))).unwrap();
+        assert_eq!(
+            both["session"],
+            json!({ "sessionId": "s", "workspaceId": "w" })
+        );
+        assert_eq!(without_session(both), Some(of_conversation));
+        let session_alone = asks("claude", None, Some(("s", "w"))).unwrap();
+        assert_eq!(without_session(session_alone), None);
         // An older backend says nothing of the permission mode.
         for (answer, account, names_default_mode) in [
             (json!({ "schemaVersion": 1, "moved": true }), true, false),
@@ -220,6 +274,14 @@ mod tests {
                 &["--permission-mode", "plan"]
             ),
             "--permission-mode plan"
+        );
+        assert_eq!(
+            named(
+                "claude",
+                PermissionMode::Default,
+                &["--dangerously-skip-permissions"]
+            ),
+            "--dangerously-skip-permissions"
         );
         assert_eq!(
             named("claude", PermissionMode::BypassApprovals, &resume),

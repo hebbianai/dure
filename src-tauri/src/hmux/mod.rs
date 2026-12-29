@@ -334,13 +334,13 @@ impl LocalRecovery {
         if let Some(launch) = &mut request.managed_launch {
             let launch_features =
                 crate::launch_features::turned_on(app, &request.recovery_id, &launch.provider_id);
-            launch.moved = crate::conversation_account::moved(
-                app,
-                &request.recovery_id,
-                &launch.provider_id,
-                request.conversation_id.as_deref(),
-            )
-            .await;
+            let start = crate::conversation_account::Start {
+                launch_id: &request.recovery_id,
+                provider_id: &launch.provider_id,
+                conversation_id: request.conversation_id.as_deref(),
+                replaces: Some((&request.session_id, &request.workspace_id)),
+            };
+            launch.moved = crate::conversation_account::moved(app, start).await;
             launch.launch_features = launch_features.await;
         }
         Self(request)
