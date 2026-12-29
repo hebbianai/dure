@@ -1,4 +1,12 @@
 export const agents: Record<string, string> = {
+	"agents.geminiExtension.local": "O Dure não vê quando este agente trabalha, termina ou pede aprovação. Para isso, o Gemini precisa da extensão do Dure.",
+	"agents.geminiExtension.server": "O Dure não vê quando este agente trabalha, termina ou pede aprovação. Para isso, o Gemini precisa da extensão do Dure em {server}.",
+	"agents.geminiExtension.install": "Instalar extensão",
+	"agents.geminiExtension.later": "Agora não",
+	"agents.geminiExtension.title": "Instalar a extensão do Dure para o Gemini",
+	"agents.geminiExtension.serverTitle": "Instalar a extensão do Dure para o Gemini em {server}",
+	"agents.geminiExtension.installed": "Extensão instalada. Este agente informará seu estado ao Dure na próxima inicialização, e os novos a partir de agora.",
+	"agents.geminiExtension.settings": "A extensão do Dure para o Gemini não está instalada aqui.",
 	"agents.handover.action": "Recomeçar com um resumo de passagem",
 	"agents.handover.title": "Iniciar uma nova conversa?",
 	"agents.handover.body": "Primeiro, o agente escreve um resumo de passagem com o objetivo, o que fez, o que falta fazer e o que mudou. A nova conversa começa com esse texto, na mesma pasta, com a mesma conta e o mesmo modelo. Esta conversa fica no Histórico.",

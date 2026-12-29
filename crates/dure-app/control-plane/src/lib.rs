@@ -115,6 +115,7 @@ mod fixture_programs;
 mod fixture_stream;
 mod folder_questions;
 mod gateway;
+mod gemini_extension;
 mod generation_lock;
 mod heavy_turn;
 #[cfg(unix)]
@@ -4846,6 +4847,7 @@ pub(crate) async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
+        | "provider_extension.gemini"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

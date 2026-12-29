@@ -75,6 +75,15 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
   }
 });
 
+it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (width) => {
+  const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
+  expect(fixture?.viewport.width).toBe(width);
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "cancelled", "installed", "settings"]
+      .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
+  );
+});
+
 describe("ui:capture fixtures", () => {
   it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
     for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
