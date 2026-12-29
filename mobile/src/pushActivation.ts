@@ -19,10 +19,6 @@ import { t } from "./i18n";
 import { type LimitAlertCopy, limitAlertCopy } from "./limitAlert";
 import type { Unsent } from "./personalKept";
 
-export interface ReturnedReply extends Unsent {
-	readonly interactionSessionId?: string;
-}
-
 /** Rust `PushActivation`: the agent a tapped alert names. */
 export interface PushActivation {
 	/**
@@ -33,7 +29,7 @@ export interface PushActivation {
 	readonly sessionId: string;
 	readonly openWork?: boolean;
 	/** Only the phone's own delivery notice can return a draft. */
-	readonly unsent?: ReturnedReply;
+	readonly unsent?: Unsent;
 	/**
 	 * Allow once or Deny, pressed on the alert while approvals need Face ID:
 	 * the app opened so its approval sheet can ask.

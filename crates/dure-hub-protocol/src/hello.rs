@@ -132,6 +132,23 @@ pub struct HubHello {
     pub agent_load_v1: bool,
 }
 
+/// Words typed on a notification travel as a string, never in diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AlertText<T = String>(pub T);
+
+impl<T> From<T> for AlertText<T> {
+    fn from(text: T) -> Self {
+        Self(text)
+    }
+}
+
+impl<T> std::fmt::Debug for AlertText<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HubRequest {
@@ -554,7 +571,7 @@ pub enum HubRequest {
         box_id: String,
         workspace_id: String,
         session_id: String,
-        text: String,
+        text: AlertText,
         expected_terminal_epoch: String,
         notice: String,
     },
@@ -677,7 +694,7 @@ pub enum HubRequest {
         agent_id: String,
         action_id: String,
         interaction_session_id: String,
-        text: String,
+        text: AlertText,
     },
     /// Interrupt the running turn the timeline showed.
     AgentChatInterruptV1 {
@@ -1295,6 +1312,7 @@ mod tests {
                 "notice":"t.0123456789abcdef0123456789abcdef","expected_terminal_epoch":"e","text":"hello"}),
         ] {
             let new: HubRequest = serde_json::from_value(request.clone()).unwrap();
+            assert!(!format!("{new:?}").contains("hello"));
             assert_eq!(serde_json::to_value(&new).unwrap(), request);
             assert!(matches!(
                 serde_json::from_value::<Older>(request).unwrap(),

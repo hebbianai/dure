@@ -1408,7 +1408,10 @@ pub(super) mod tests {
     fn answer_reply_extension_keeps_the_original_on_expiry_and_strips_actions_without_previews() {
         let source = include_str!("../gen/apple/NotificationService/NotificationService.m");
         assert!(source.contains("[self finish:delivered]"));
-        assert!(source.contains("!previews ? @\"\" : category"));
+        assert!(source.contains("BOOL answersRequest = [category hasSuffix:@\".request\"] || [category hasSuffix:@\".request.whole\"]"));
+        assert!(source
+            .contains("BOOL answersTurn = [text[@\"reply\"] isKindOfClass:[NSDictionary class]]"));
+        assert!(source.contains("!previews && (answersRequest || answersTurn) ? @\"\" : category"));
         assert!(source.contains("content.userInfo =") && source.contains("info[@\"answerReply\"]"));
     }
 

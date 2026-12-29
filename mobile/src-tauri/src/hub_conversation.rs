@@ -888,7 +888,7 @@ pub(crate) fn agent_chat_action_request(
                     agent_id: target.agent_id,
                     interaction_session_id,
                     action_id,
-                    text,
+                    text: text.into(),
                 },
                 None => HubRequest::AgentChatSendV1 {
                     box_id: target.box_id,

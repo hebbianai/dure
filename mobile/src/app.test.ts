@@ -5680,8 +5680,17 @@ describe("페어링한 컴퓨터", () => {
     input().dispatchEvent(new Event("input"));
     tap("My next reply");
     await settle();
-    expect(input().value).toContain("Already here");
-    expect(input().value).toContain("My next reply");
+    if (chat) {
+      // The first returned reply is being edited. The next one waits apart
+      // until the first has been sent or deliberately cleared.
+      expect(input().value).toBe("Already here");
+      input().value = "";
+      input().dispatchEvent(new Event("input"));
+      expect(input().value).toBe("My next reply");
+    } else {
+      expect(input().value).toContain("Already here");
+      expect(input().value).toContain("My next reply");
+    }
     expect(invocations.some(({ command }) => command === "hub_agent_chat_action" || command === "hub_agent_prompt")).toBe(false);
   });
 

@@ -9,7 +9,7 @@
 //! pastes, by its device (`session_file::PasteBudget`). The bound on all of them together is the hub's
 //! ([`HUB_PACE`], and its day, kept by the backend).
 
-use dure_hub_protocol::notice::{HubNoticeAnswer, NoticeReply, NoticeStatus, is_answer_notice};
+use dure_hub_protocol::notice::{HubNoticeAnswer, is_answer_notice};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -227,6 +227,87 @@ impl SenderBudgets {
     }
 }
 
+const MAX_PRESSES: usize = 4096;
+const REMEMBER_MS: u64 = 48 * 60 * 60 * 1000;
+
+/// Only the digest of the authenticated device and notice, and when the
+/// write was reserved. A notice may have expired long before its first press.
+/// Never make room by dropping a recent reservation: a lost receipt can be
+/// followed by another delivery, even to a different hub process.
+pub(super) fn claim_terminal(
+    registry: &crate::devices::DeviceRegistry,
+    id: &str,
+    phone: &str,
+    now: u64,
+) -> Result<bool, ()> {
+    use std::collections::BTreeMap;
+    use std::io::{ErrorKind, Read};
+    if !is_answer_notice(id) {
+        return Err(());
+    }
+    let _lock = registry
+        .writer_until(Instant::now() + Duration::from_secs(2))
+        .map_err(|_| ())?
+        .ok_or(())?;
+    let path = registry.root().join("terminal-replies.json");
+    let mut claims: BTreeMap<String, u64> = match std::fs::File::open(&path) {
+        Ok(file) => {
+            const LIMIT: u64 = MAX_PRESSES as u64 * 96;
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| ())?;
+            if bytes.len() as u64 > LIMIT {
+                return Err(());
+            }
+            serde_json::from_slice(&bytes).map_err(|_| ())?
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+        Err(_) => return Err(()),
+    };
+    if claims.len() > MAX_PRESSES
+        || claims.keys().any(|key| {
+            key.len() != 64
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    {
+        return Err(());
+    }
+    claims.retain(|_, at| now.saturating_sub(*at) < REMEMBER_MS);
+    let key = crate::devices::token_digest(&format!("{phone}:{}", id.to_ascii_lowercase()));
+    if claims.contains_key(&key) {
+        return Ok(false);
+    }
+    if claims.len() >= MAX_PRESSES {
+        return Err(());
+    }
+    claims.insert(key, now);
+    let bytes = serde_json::to_vec(&claims).map_err(|_| ())?;
+    registry.write_private(&path, &bytes).map_err(|_| ())?;
+    Ok(true)
+}
+
+#[test]
+fn terminal_claims_distinguish_phones_and_never_evict_a_recent_press() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = crate::devices::DeviceRegistry::new(root.path());
+    let id = "t.0123456789abcdef0123456789abcdef";
+    let claim = |phone, now| claim_terminal(&registry, id, phone, now);
+    assert_eq!(claim("one", 1), Ok(true));
+    assert_eq!(claim("two", 2), Ok(true));
+    let two_days = 48 * 60 * 60 * 1000;
+    assert_eq!(claim("one", two_days), Ok(false));
+    assert_eq!(claim("one", two_days + 2), Ok(true));
+    let path = root.path().join("terminal-replies.json");
+    let full = (0..MAX_PRESSES)
+        .map(|n| (format!("{n:064x}"), two_days))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    std::fs::write(path, serde_json::to_vec(&full).unwrap()).unwrap();
+    assert_eq!(claim("three", two_days + 1), Err(()));
+}
+
 /// One notice a phone may read, in memory only.
 struct Kept {
     id: String,
@@ -234,8 +315,6 @@ struct Kept {
     /// The paired phones it is for: those whose alerts take messages when it
     /// was kept. No other phone reads it.
     phones: Vec<String>,
-    /// At most one terminal submission per delivered notice per device.
-    claimed: Vec<String>,
     at: Instant,
 }
 
@@ -305,7 +384,6 @@ impl NoticeStore {
             answer,
             phones,
             at: now,
-            claimed: Vec::new(),
         });
         while kept.len() > MAX_KEPT {
             kept.pop_front();
@@ -325,33 +403,6 @@ impl NoticeStore {
         kept.iter()
             .find(|notice| notice.id == id && notice.phones.iter().any(|kept| kept == phone))
             .map_or_else(HubNoticeAnswer::gone, |notice| notice.answer.clone())
-    }
-
-    /// Reserve before dispatch, under the same lock as expiry and removal.
-    /// A missing record (including after restart) cannot prove no write happened.
-    pub(crate) fn claim_terminal(
-        &self,
-        id: &str,
-        phone: &str,
-        session: &str,
-        epoch: &str,
-        now: Instant,
-    ) -> bool {
-        let mut kept = self.kept();
-        let Some(notice) = kept.iter_mut().find(|item| item.id == id) else {
-            return false;
-        };
-        if !is_answer_notice(id)
-            || now.saturating_duration_since(notice.at) >= KEPT_FOR
-            || !notice.phones.iter().any(|p| p == phone)
-            || notice.claimed.iter().any(|p| p == phone)
-            || !matches!(&notice.answer.status, NoticeStatus::Found {key:Some(key),server:None,..} if key == session)
-            || !matches!(&notice.answer.reply, Some(NoticeReply::TerminalEpoch(id)) if id.as_str() == epoch)
-        {
-            return false;
-        }
-        notice.claimed.push(phone.to_owned());
-        true
     }
 
     /// Forget every notice: the hub starts over.

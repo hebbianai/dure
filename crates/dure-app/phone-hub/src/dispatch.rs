@@ -55,7 +55,6 @@ pub(super) fn serve(
         write_frame(&mut tls, framed, name);
         return;
     }
-
     match request {
         // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
         // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
@@ -643,25 +642,26 @@ pub(super) fn serve(
             expected_terminal_epoch,
             notice,
         } => {
-            // Claim before the first possible write. Even a lost receipt
-            // must not let another delivery of this notification write twice.
-            if !hub.notices.is_some_and(|store| {
-                store.claim_terminal(
-                    &notice,
-                    &device.device_id,
-                    &session_id,
-                    &expected_terminal_epoch,
-                    std::time::Instant::now(),
-                )
-            }) {
-                use dure_hub_protocol::conversation::{HubAgentPromptResult, encode_prompt};
-                write_frame(
-                    &mut tls,
-                    encode_prompt(&HubAgentPromptResult::unknown(
-                        "Delivery could not be confirmed. Read the conversation before trying again",
-                    )),
-                    "prompt_result",
-                );
+            use dure_hub_protocol::conversation::{
+                ConversationRefusal, HubAgentPromptResult, encode_prompt,
+            };
+            let stop = match crate::notice::claim_terminal(
+                registry,
+                &notice,
+                &device.device_id,
+                crate::devices::now_ms(),
+            ) {
+                Ok(true) => None,
+                Ok(false) => Some(HubAgentPromptResult::unknown(
+                    "Delivery could not be confirmed. Read the conversation before trying again",
+                )),
+                Err(()) => Some(HubAgentPromptResult::refused(
+                    ConversationRefusal::Unavailable,
+                    "Cannot record the reply",
+                )),
+            };
+            if let Some(result) = stop {
+                write_frame(&mut tls, encode_prompt(&result), "prompt_result");
                 return;
             }
             write_prompt(
@@ -671,7 +671,7 @@ pub(super) fn serve(
                 conversation::PromptRequest {
                     workspace_id,
                     session_id,
-                    text,
+                    text: text.0,
                     expected_terminal_epoch,
                     expected_conversation_id: None,
                     keep_during_handover: false,

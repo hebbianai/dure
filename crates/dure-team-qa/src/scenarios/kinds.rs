@@ -147,14 +147,14 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             agent_id: id(),
             action_id: id(),
             interaction_session_id: id(),
-            text: id(),
+            text: id().into(),
         },
         HubRequest::AgentAlertPromptV1 {
             box_id: id(),
             workspace_id: id(),
             session_id: id(),
             expected_terminal_epoch: id(),
-            text: id(),
+            text: id().into(),
             notice: id(),
         },
         HubRequest::AgentChatInterruptV1 {

@@ -83,11 +83,12 @@ extern void dure_alert_text_free(char *text);
     // While the phone shows no previews, the request can't be read on the
     // alert: a tap opens the app, where it can be answered.
     if ([category isKindOfClass:[NSString class]]) {
-        content.categoryIdentifier = !previews ? @"" : category;
+        BOOL answersRequest = [category hasSuffix:@".request"] || [category hasSuffix:@".request.whole"];
+        BOOL answersTurn = [text[@"reply"] isKindOfClass:[NSDictionary class]];
+        content.categoryIdentifier = !previews && (answersRequest || answersTurn) ? @"" : category;
         // Only the rewritten alert holds the target. Expiry returns the
         // original, which has neither the words nor the Reply action.
-        if (previews && [category isEqualToString:@"dure.reply"] &&
-            [text[@"reply"] isKindOfClass:[NSDictionary class]]) {
+        if (previews && answersTurn && [category isEqualToString:@"dure.reply"]) {
             NSMutableDictionary *info = [original mutableCopy];
             info[@"answerReply"] = text[@"reply"];
             content.userInfo = info;

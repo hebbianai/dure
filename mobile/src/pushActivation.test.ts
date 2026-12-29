@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { agentBox, keptDraft } from "./personalKept";
 import { createAlertTaps } from "./alertTaps";
 import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
@@ -122,6 +123,60 @@ describe("saidTheWhole", () => {
 	});
 });
 
+describe("returned replies survive navigation", () => {
+	it.each(["not listed", "computer away", "ended", "moved", "attach failed", "attach overtaken", "no chat view"])(
+		"keeps the words when the agent cannot open: %s", async (why) => {
+			localStorage.clear();
+			let screen: object = { kind: "home" };
+			const target = row("agent", { reachable: why !== "computer away", ready: why !== "ended" });
+			const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+				listing: () => ({ hubs: [], census: [] }),
+				rows: () => why === "not listed" || why === "moved" ? [] : [target],
+				readHubs: async () => { if (why === "moved") screen = { kind: "settings" }; },
+				screen: () => screen,
+				say: () => {},
+				openAgent: async () => {
+					if (why === "attach failed") throw new Error("attach failed");
+					screen = why === "no chat view"
+						? { kind: "terminal", source: { kind: "hub", id: "hub-1" }, session: { session_id: "agent" } }
+						: { kind: "terminal", session: { session_id: "other" } };
+				},
+				restoreTerminalReply: () => {},
+			} as unknown as Parameters<typeof createAlertTaps>[1]);
+			await tap({ hub: "hub-1", sessionId: "agent", unsent: { text: "Keep me" } }).catch((error) => {
+				expect(error.message).toBe("attach failed");
+			});
+			expect(keptDraft(localStorage, "hub-1", agentBox("agent"))?.replies).toEqual([{ text: "Keep me" }]);
+			expect(keptDraft(localStorage, "other", agentBox("agent"))).toBeUndefined();
+			expect(keptDraft(localStorage, "hub-1", agentBox("other"))).toBeUndefined();
+		},
+	);
+
+	it.each(["terminal", "agent-chat"])("returns to an open %s even while the listing is away", async (kind) => {
+		localStorage.clear();
+		const screen = { kind, source: { kind: "hub", id: "computer", boxId: "this-laptop" }, session: { session_id: "one" } };
+		const opened: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ hubs: [], census: [] }), rows: () => [], readHubs: async () => {}, screen: () => screen, say: () => {},
+			restoreTerminalReply: () => opened.push("terminal"), restoreChatReply: () => opened.push("agent-chat"),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "computer", sessionId: "one", unsent: { text: "Next" } });
+		expect(opened).toEqual([kind]);
+	});
+
+	it("stores both taps before either read of the list finishes", async () => {
+		localStorage.clear();
+		const screen = { kind: "home" };
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ hubs: [], census: [] }), rows: () => [], readHubs: async () => {}, screen: () => screen, say: () => {},
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		const replies = ["first", "second"].map((text) => ({ text, clientId: text, interactionSessionId: "old" }));
+		const opening = replies.map((unsent) => tap({ hub: "hub-1", sessionId: "agent", unsent }));
+		expect(keptDraft(localStorage, "hub-1", agentBox("agent"))?.replies).toEqual(replies);
+		await Promise.all(opening);
+	});
+});
+
 /** An agent on a full Host's account is one row, while the Host's own hub and
  * a computer both alert for it (#2247). */
 describe("an alert about an agent on a full Host's account", () => {
@@ -161,7 +216,7 @@ describe("an alert about an agent on a full Host's account", () => {
 		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
 			listing: () => onHost, rows: () => [listed], screen: () => screen,
 			openAgent: async () => { throw new Error("already open"); },
-			restoreTerminalReply: (text: string) => restored.push(text),
+			restoreTerminalReply: () => restored.push(keptDraft(localStorage, HOST.hubId, agentBox(session.session_id))?.replies?.[0]?.text ?? ""),
 		} as unknown as Parameters<typeof createAlertTaps>[1]);
 		await tap({ hub: "host-hub", sessionId: session.session_id, unsent: { text: "Next" } });
 		expect(restored).toEqual(["Next"]);

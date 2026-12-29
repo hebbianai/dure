@@ -15,7 +15,7 @@ import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatRefusal, AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -168,19 +168,6 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   code?: ConversationRefusal | null;
   detail?: string | null;
 }
-
-/** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
-type AgentChatRefusal =
-  | "agent_not_found"
-  | "remote_unsupported"
-  | "invalid_request"
-  | "turn_changed"
-  | "not_running"
-  | "request_not_found"
-  | "runtime_unavailable"
-  | "rejected"
-  | "unavailable"
-  | "unknown";
 
 /** Rust `HubAgentChatTimelineResult`. A refusal is an answer, not an error. */
 export interface AgentChatTimelineAnswer {

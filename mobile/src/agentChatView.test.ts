@@ -19,6 +19,7 @@ import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
 import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconInfo from "./assets/icon-info.svg";
+import { agentBox, keptDraft, putBack } from "./personalKept";
 import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
@@ -1218,6 +1219,91 @@ describe("the chat of a chat-owned agent", () => {
     expect(buttons).toHaveLength(2);
     for (const button of buttons) button.click();
     expect(vi.mocked(options.copyText).mock.calls).toEqual([["cargo test"], ["cargo clippy -- -D warnings"]]);
+  });
+
+  it("keeps a draft apart from two alert presses until each receipt is settled", async () => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    const first = open({ replyKey });
+    const input = first.container.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    input.value = "My draft";
+    input.dispatchEvent(new Event("input"));
+    for (const text of ["Next", "Then"]) {
+      putBack(localStorage, "computer", agentBox("agent"), { text, clientId: text, interactionSessionId: "old" });
+      controller?.restoreReply();
+    }
+    expect(input.value).toBe("Next");
+    controller?.dispose();
+    const { container, options } = open({ replyKey });
+    const box = container.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    for (const text of ["Next", "Then"]) {
+      expect(box.value).toBe(text);
+      container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+      await flush();
+      expect(options.act).toHaveBeenLastCalledWith({ kind: "send", text, actionId: text, expectedInteractionSessionId: "old" });
+    }
+    expect(box.value).toBe("My draft");
+    expect(keptDraft(localStorage, "computer", agentBox("agent"))?.text).toBe("My draft");
+  });
+
+  it("explains a replacement confirmed in the background before sending into the current Chat", async () => {
+    localStorage.clear();
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", conversationChanged: true });
+    const { container, options } = open({ replyKey: { hubId: "computer", agentId: "agent" } });
+    await flush();
+    expect(container.textContent).toContain(t("agentChat.refused.conversationChanged"));
+    expect(options.act).not.toHaveBeenCalled();
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith({ kind: "send", text: "Next", actionId: "press-1" });
+  });
+
+  it("retries edited returned words after a lost receipt without losing the edit", async () => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", clientId: "old", interactionSessionId: "first" });
+    const act = vi.fn<AgentChatViewOptions["act"]>()
+      .mockResolvedValueOnce({ state: "unknown" }).mockResolvedValueOnce({ state: "done" });
+    const actionId = vi.fn().mockReturnValueOnce("new-1").mockReturnValue("new-2");
+    const { container } = open({ replyKey, act, actionId });
+    const input = container.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    input.value = "A change";
+    input.dispatchEvent(new Event("input"));
+    const button = container.querySelector<HTMLButtonElement>(".chat__send")!;
+    button.click();
+    await flush();
+    expect(input.value).toBe("A change");
+    button.click();
+    await flush();
+    expect(act.mock.calls).toEqual([
+      [{ kind: "send", actionId: "new-1", text: "A change" }],
+      [{ kind: "send", actionId: "new-1", text: "A change" }],
+    ]);
+  });
+
+  it("releases the old conversation only after its replacement is confirmed", async () => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", clientId: "saved", interactionSessionId: "old" });
+    const act = vi.fn<AgentChatViewOptions["act"]>()
+      .mockResolvedValueOnce({ state: "refused", code: "agent_not_found" })
+      .mockResolvedValueOnce({ state: "refused", code: "conversation_changed" })
+      .mockResolvedValueOnce({ state: "done" });
+    const { container } = open({ replyKey, act });
+    const submit = async () => {
+      container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+      await flush();
+    };
+    await submit();
+    await submit();
+    expect(act).toHaveBeenCalledTimes(2);
+    for (const [action] of act.mock.calls) {
+      expect(action).toMatchObject({ text: "Next", actionId: "saved", expectedInteractionSessionId: "old" });
+    }
+    expect(container.textContent).toContain(t("agentChat.refused.conversationChanged"));
+    await submit();
+    expect(act).toHaveBeenLastCalledWith({ kind: "send", text: "Next", actionId: "press-1" });
+    expect(keptDraft(localStorage, "computer", agentBox("agent"))).toBeUndefined();
   });
 
   it("sends a message and reads the timeline again", async () => {

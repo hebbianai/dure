@@ -12,10 +12,11 @@ import type { SessionSource, UnifiedRow, UnifiedSource } from "./allSessions";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
+import { OWN_BOX } from "./hostListing";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
-import type { Unsent } from "./personalKept";
-import { activatedApproval, activatedRow, type PushActivation, type ReturnedReply, saidTheWhole } from "./pushActivation";
+import { agentBox, putBack, type Unsent } from "./personalKept";
+import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
 import { askingTalk, type WorkListing, workNow } from "./talkAsk";
 
 /** What of the app a tap reads and moves. */
@@ -34,8 +35,8 @@ interface AlertTapsApp {
 	} | undefined;
 	readonly openWork: () => void;
 	readonly openAgent: (source: UnifiedSource) => Promise<void>;
-	readonly restoreChatReply: (reply: ReturnedReply) => void;
-	readonly restoreTerminalReply: (text: string) => void;
+	readonly restoreChatReply: () => void;
+	readonly restoreTerminalReply: () => void;
 	/** The conversation as its computer lists it, or none. */
 	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
 	readonly openTalk: (talk: RecentListRow) => void;
@@ -82,15 +83,26 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 	 * computer lists leaves the phone where it is, with the reason.
 	 */
 	async function openAgent(activation: PushActivation): Promise<void> {
-		if (!activation.unsent && shows(activation)) return;
+		const tap = taps;
+		if (activation.unsent) {
+			putBack(localStorage, activation.hub, agentBox(activation.sessionId), activation.unsent);
+			// An existing box can still take the draft while the catalog is away.
+			const screen = app.screen();
+			if (screen?.source?.kind === "hub" && screen.source.id === activation.hub &&
+				screen.source.boxId === OWN_BOX && screen.session?.session_id === activation.sessionId) {
+				if (screen.kind === "agent-chat") return app.restoreChatReply();
+				if (screen.kind === "terminal") return app.restoreTerminalReply();
+			}
+		} else if (shows(activation)) return;
 		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
+		if (tap !== taps) return;
 		if (row === null) app.say(t("notifications.push.open.unavailable"));
 		if (!row) return;
 		if (activation.unsent && row.source.kind === "hub") {
 			if (!shows(activation, row.source)) await app.openAgent(row.source);
-			if (!shows(activation, row.source)) return;
-			if (row.source.session.agent_chat) app.restoreChatReply(activation.unsent);
-			else app.restoreTerminalReply(activation.unsent.text);
+			if (tap !== taps || !shows(activation, row.source)) return;
+			if (row.source.session.agent_chat) app.restoreChatReply();
+			else app.restoreTerminalReply();
 			return;
 		}
 		const talk = askingTalk(workNow(app.listing()), row.key);

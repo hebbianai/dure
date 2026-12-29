@@ -752,15 +752,20 @@ impl DeviceRegistry {
             removed: list.removed.clone(),
         })
         .map_err(|error| IdentityError::Generate(error.to_string()))?;
-        // Readers keep a complete snapshot while token or consent changes.
+        self.write_private(&self.path, &body)?;
+        // The list was read without these tokens.
+        self.unsaved().retain(|token| !list.removed.contains(token));
+        Ok(())
+    }
+
+    /// Atomically replace a private file in this registry's directory under the writer lock.
+    pub(super) fn write_private(&self, path: &Path, body: &[u8]) -> Result<(), IdentityError> {
         let mut temporary = tempfile::Builder::new()
             .make_in(self.root(), dure_private_files::create_private_file)?;
-        temporary.write_all(&body)?;
+        temporary.write_all(body)?;
         temporary.as_file().sync_all()?;
         // Not `persist`: on Windows it can't replace a file somebody reads.
-        dure_private_files::replace_file(&temporary.into_temp_path(), &self.path)?;
-        // `list` was read without them.
-        self.unsaved().retain(|token| !list.removed.contains(token));
+        dure_private_files::replace_file(&temporary.into_temp_path(), path)?;
         Ok(())
     }
 }

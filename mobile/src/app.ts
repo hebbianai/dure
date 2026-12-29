@@ -2382,9 +2382,9 @@ export function startApp(root: HTMLElement): () => void {
     }),
     openAgent: actionsOpenSession,
     restoreChatReply: chatOnly.restoreReply,
-    restoreTerminalReply: (text) => {
+    restoreTerminalReply: () => {
       switchSessionView("chat");
-      if (state.screen.kind === "terminal") chatFor(state.screen)?.restoreReply(text);
+      if (state.screen.kind === "terminal" && state.screen.view === "chat") chat?.restoreReply();
     },
     talk: home.talk,
     openTalk,

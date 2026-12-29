@@ -56,7 +56,7 @@ use dure_hub_protocol::agent_chat::{
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::hello::{AlertText, HubRequest};
 use dure_hub_protocol::watch::{self, Change, Changes, Ender, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -236,7 +236,7 @@ pub enum ChatAction<'a> {
         text: &'a str,
     },
     AlertSend {
-        text: &'a str,
+        text: AlertText<&'a str>,
         interaction_session_id: &'a str,
     },
     Interrupt {
@@ -419,7 +419,7 @@ pub(crate) fn answer_request_for_device(
             box_id,
             agent_id,
             action_id,
-            text,
+            text: AlertText(text),
             ..
         } => match normalize_agent_prompt(text) {
             Ok(text) => act(
@@ -431,7 +431,7 @@ pub(crate) fn answer_request_for_device(
                         interaction_session_id,
                         ..
                     } => ChatAction::AlertSend {
-                        text: &text,
+                        text: AlertText(&text),
                         interaction_session_id,
                     },
                     _ => ChatAction::Send { text: &text },
@@ -643,16 +643,21 @@ impl Asked<'_> {
             .request(profile_id, operation, body, within, hint, Asks::Reads)
     }
 
-    fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
+    fn listed(&self, agent_id: &str) -> Result<crate::layout::ChatAgent, Refusal> {
         let within = self.within().map_err(read_refusal)?;
         let listed = self
             .chats
             .agents
             .find(agent_id, within)
             .map_err(|detail| (AgentChatRefusal::Unavailable, detail))?;
-        let Some(agent) = listed else {
-            return Err(not_listed());
-        };
+        listed.ok_or_else(not_listed)
+    }
+
+    fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
+        self.binding(self.listed(agent_id)?)
+    }
+
+    fn binding(&self, agent: crate::layout::ChatAgent) -> Result<Bound, Refusal> {
         let result = self
             .call(
                 &agent.backend_profile_id,
@@ -772,22 +777,78 @@ impl Asked<'_> {
     /// What the conversation keeps of the message written under `sent`, if
     /// anything. It goes in 0.4.0.
     fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
-        let result = self.call(
+        self.kept_in(
             &bound.profile_id,
+            bound.binding.interaction_session_id.as_str(),
+            sent,
+            None,
+        )
+    }
+
+    fn kept_in(
+        &self,
+        profile: &str,
+        session: &str,
+        sent: &InputIds,
+        text: Option<&str>,
+    ) -> Result<Option<Outcome>, BackendFailure> {
+        let result = self.call(
+            profile,
             ChatRead::InspectInput,
             json!({
                 "schemaVersion": 1,
-                "interactionSessionId": bound.binding.interaction_session_id,
+                "interactionSessionId": session,
                 "clientMessageId": sent.client_message_id,
             }),
         )?;
         Ok(match result.get("input") {
             None | Some(Value::Null) => None,
             Some(input) => Some(
-                serde_json::from_value::<AgentInputReceiptV1>(input.clone())
-                    .map_or(Outcome::Uncertain, |input| recorded(&input, sent)),
+                serde_json::from_value::<AgentInputReceiptV1>(input.clone()).map_or(
+                    Outcome::Uncertain,
+                    |input| {
+                        if input.intent().interaction_session_id.as_str() != session
+                            || text.is_some_and(|text| input.intent().input != text)
+                        {
+                            return Outcome::Uncertain;
+                        }
+                        recorded(&input, sent)
+                    },
+                ),
             ),
         })
+    }
+
+    /// A lost receipt belongs to the original conversation, even if another
+    /// one is on screen now. Only an unseen press needs a current binding.
+    fn alert_send(
+        &self,
+        agent_id: &str,
+        action_id: &str,
+        session: &str,
+        text: &str,
+    ) -> Result<HubAgentChatActionResult, Refusal> {
+        let agent = self.listed(agent_id)?;
+        let ids = PressIds::of(action_id);
+        for sent in [&ids.queued, &ids.direct] {
+            match self.kept_in(&agent.backend_profile_id, session, sent, Some(text)) {
+                Ok(Some(previous)) => return Ok(send_result(previous)),
+                Ok(None) => {}
+                Err(error) if error.code == "agent_conversation_not_found" => break,
+                Err(error) => return Err(read_refusal(error)),
+            }
+        }
+        let bound = self.binding(agent)?;
+        if bound.ended {
+            return Err(not_listed());
+        }
+        if bound.binding.interaction_session_id.as_str() != session {
+            return Err((
+                AgentChatRefusal::ConversationChanged,
+                "The conversation changed".into(),
+            ));
+        }
+        Ok(self.deliver_message(&bound, &ids, text))
     }
 
     /// Writes the message under `sent` as `write`, and what the backend's
@@ -837,6 +898,15 @@ impl Asked<'_> {
             Ok(None) => {}
             Err(failure) => return unread(failure),
         }
+        self.deliver_message(bound, &ids, input)
+    }
+
+    fn deliver_message(
+        &self,
+        bound: &Bound,
+        ids: &PressIds,
+        input: &str,
+    ) -> HubAgentChatActionResult {
         let session = &bound.binding.interaction_session_id;
         let body = json!({
             "schemaVersion": 1,
@@ -850,7 +920,7 @@ impl Asked<'_> {
         let outcome = match self.write_call(&bound.profile_id, DELIVER_INPUT, body, person) {
             Ok(answer) => delivered(&answer, session, &ids.direct, input),
             Err(failure) if NOT_SENT.contains(&failure.code.as_str()) => {
-                return self.send_to_older_backend(bound, &ids, input);
+                return self.send_to_older_backend(bound, ids, input);
             }
             // Its ID names other text, so nothing was sent.
             Err(failure) if failure.code == "agent_conversation_conflict" => {
@@ -1100,19 +1170,15 @@ impl AgentChatSink for BackendAgentChats {
         let refused = |(code, detail): Refusal| HubAgentChatActionResult::refused(code, detail);
         match action {
             // A message needs no page: the backend decides where it goes.
-            ChatAction::Send { text } | ChatAction::AlertSend { text, .. } => {
-                asked.takes_input(agent_id).map_or_else(refused, |bound| {
-                    if let ChatAction::AlertSend {
-                        interaction_session_id,
-                        ..
-                    } = action
-                        && interaction_session_id != bound.binding.interaction_session_id.as_str()
-                    {
-                        return refused(not_listed());
-                    }
-                    asked.send_message(&bound, action_id, text)
-                })
-            }
+            ChatAction::Send { text } => asked
+                .takes_input(agent_id)
+                .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
+            ChatAction::AlertSend {
+                text,
+                interaction_session_id,
+            } => asked
+                .alert_send(agent_id, action_id, interaction_session_id, text.0)
+                .unwrap_or_else(refused),
             ChatAction::Interrupt { turn_id } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {

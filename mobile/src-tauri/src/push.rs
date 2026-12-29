@@ -93,6 +93,10 @@ pub struct ActivationTalk {
 #[serde(rename_all = "camelCase")]
 pub struct UnsentAnswer {
     text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    uncertain: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    conversation_changed: bool,
     /// Its name, where it may have arrived after all: sent again with it, it
     /// posts once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -596,7 +600,7 @@ pub fn answer_from_alert(
                     let body = match why {
                         ChatNotice::Unconfirmed => words.unconfirmed,
                         ChatNotice::Gone => words.gone,
-                        ChatNotice::Failed => words.failed,
+                        ChatNotice::Changed | ChatNotice::Failed => words.failed,
                     };
                     FailureNotice::about(&context, body)
                 }));
@@ -681,6 +685,7 @@ async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimeline
 
 #[derive(Debug, PartialEq, Eq)]
 enum ChatNotice {
+    Changed,
     Failed,
     Gone,
     Unconfirmed,
@@ -755,6 +760,11 @@ async fn background_reply(
             .map_err(|_| Failed)?;
         match result.state {
             AgentChatActionState::Done => Ok(()),
+            AgentChatActionState::Refused
+                if result.code == Some(AgentChatRefusal::ConversationChanged) =>
+            {
+                Err(ChatNotice::Changed)
+            }
             AgentChatActionState::Refused
                 if matches!(
                     result.code,
@@ -935,7 +945,9 @@ impl AnswerPress {
                 session_id: row.session.session_id.clone(),
                 expected_terminal_epoch: epoch.as_str().into(),
                 notice: self.notice.clone(),
-                text: dure_hub_protocol::conversation::normalize_agent_prompt(text).ok()?,
+                text: dure_hub_protocol::conversation::normalize_agent_prompt(text)
+                    .ok()?
+                    .into(),
             }),
         }
     }
@@ -956,11 +968,14 @@ impl AnswerPress {
         };
         let mut notice = FailureNotice::about(context, body)?;
         let interaction_session_id = match &self.target {
+            NoticeReply::InteractionSessionId(_) if why == ChatNotice::Changed => None,
             NoticeReply::InteractionSessionId(id) => Some(id.as_str().to_owned()),
             NoticeReply::TerminalEpoch(_) => None,
         };
         notice.unsent = Some(UnsentAnswer {
             text,
+            uncertain: why == ChatNotice::Unconfirmed,
+            conversation_changed: why == ChatNotice::Changed,
             client_id: interaction_session_id
                 .as_ref()
                 .map(|_| self.action_id.clone()),
@@ -1092,6 +1107,8 @@ fn unsent_notice(
         unsent: Some(UnsentAnswer {
             text,
             client_id,
+            uncertain: false,
+            conversation_changed: false,
             interaction_session_id: None,
         }),
         ..notice
@@ -1602,6 +1619,8 @@ pub(super) mod tests {
             conversation: "cnv-1".into(),
             unsent: Some(UnsentAnswer {
                 text: "B, please.".into(),
+                uncertain: false,
+                conversation_changed: false,
                 interaction_session_id: None,
                 client_id: None,
             }),
@@ -2136,6 +2155,8 @@ pub(super) mod tests {
                 talk(Some(UnsentAnswer {
                     text,
                     client_id,
+                    uncertain: false,
+                    conversation_changed: false,
                     interaction_session_id: None
                 }))
             );
@@ -2291,6 +2312,50 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn review_a_confirmed_replacement_releases_the_old_target() {
+        use serde_json::json;
+        let (relay, hub, served) = crate::alert_content::tests::serve(json!({}), 1, |_| {
+            let result = dure_hub_protocol::agent_chat::HubAgentChatActionResult::refused(
+                AgentChatRefusal::ConversationChanged,
+                "The conversation changed",
+            );
+            (
+                "press".into(),
+                dure_hub_protocol::agent_chat::encode_action(&result).unwrap(),
+            )
+        });
+        let mut entry = paired_with(&hub).pop().unwrap();
+        entry.relay_endpoint = Some(relay);
+        let bytes = serde_json::to_vec(&json!({"dure":{"session":"agent","hub":hub,"kind":"message",
+            "notice":"t.0123456789abcdef0123456789abcdef"},"answerReply":{"interactionSessionId":"one"}})).unwrap();
+        let context = PushAlertContext::from_payload(&bytes);
+        let mut probe = probe_of(&[("agent", false, false)]);
+        probe.sessions[0].agent_chat = true;
+        let press = AnswerPress::read(&context, &bytes, "request-1").unwrap();
+        let request = press.request(&probe, "Next").unwrap();
+        let why = background_reply(
+            Instant::now() + Duration::from_secs(4),
+            async { Ok(request) },
+            || Some(entry),
+        )
+        .await
+        .unwrap_err();
+        served.join().unwrap();
+        let notice = press
+            .failure(
+                &context,
+                approval_alert(Some(false)).1.unwrap(),
+                why,
+                "Next".into(),
+            )
+            .unwrap();
+        assert_eq!(
+            notice.user_info()["unsent"],
+            json!({"text":"Next","conversationChanged":true})
+        );
+    }
+
+    #[tokio::test]
     async fn answer_reply_uses_one_deadline_and_one_press_even_if_the_receipt_is_lost() {
         use serde_json::json;
         for chat in [false, true] {
@@ -2373,6 +2438,7 @@ pub(super) mod tests {
                     .unwrap();
                 assert_eq!(notice.body, "The answer could not be confirmed.");
                 assert_eq!(notice.user_info()["unsent"]["text"], "Next");
+                assert_eq!(notice.user_info()["unsent"]["uncertain"], true);
             }
             let another = AnswerPress::read(&context, &bytes, "request-2").unwrap();
             let request = another.request(&probe, "Next").unwrap();

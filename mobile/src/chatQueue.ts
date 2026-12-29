@@ -42,6 +42,7 @@
  * (`pictures_lost`).
  */
 
+import { agentDraft, type ReplyKey } from "./personalKept";
 import { isCommandError } from "./commandError";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
@@ -389,6 +390,70 @@ export function serverQueueKey(serverId: string, workspaceId: string, sessionId:
 export type ChatEntry =
   | { readonly kind: "queued"; readonly prompt: QueuedPrompt; readonly picturesLost?: true }
   | (GivenBack & { readonly kind: "returned"; readonly picturesLost?: true });
+
+/** Restore the single terminal slot. An interrupted prompt belongs back
+ * in the box unless a live delivery is still waiting for its receipt. */
+export function reopenPrompt(
+  entry: ChatEntry | undefined, inFlight: QueuedPrompt | undefined,
+  giveBack: (text: string, why: Returned, pictures?: readonly PromptPicture[]) => void,
+): QueuedPrompt | undefined {
+  if (inFlight) {
+    if (entry?.kind !== "queued") return inFlight;
+    const { text, pictures, target, queuedAtMs } = entry.prompt;
+    return { text, ...(pictures ? { pictures } : {}), target, queuedAtMs };
+  }
+  if (entry?.kind === "returned") giveBack(entry.text, entry, entry.pictures);
+  if (entry?.kind !== "queued") return undefined;
+  const { prompt, picturesLost } = entry;
+  if (!prompt.interrupted && !picturesLost) return prompt;
+  const reason = prompt.interrupted ? (picturesLost ? "uncertain_pictures_lost" : "uncertain") : "pictures_lost";
+  giveBack(prompt.text, { reason }, prompt.pictures);
+  return undefined;
+}
+
+/** A queued prompt owns the terminal's only storage slot. While it waits,
+ * the visible composer keeps edits in the same paired draft as the tap.
+ * Retire only the replies actually shown, once the terminal has them. */
+export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStorage | undefined, key: string) {
+  const box = owner && agentDraft(owner);
+  let shown = 0;
+
+  function retire() {
+    const rest = box?.read()?.replies?.slice(shown);
+    box?.write({ text: "", replies: rest });
+    shown = 0;
+  }
+
+  return {
+    restore(giveBack: (text: string, why: Returned) => void, reason?: ReturnReason) {
+      const waiting = box?.read()?.replies;
+      if (!waiting || shown >= waiting.length) return;
+      const text = waiting.slice(shown).map((reply) => reply.text).join(QUEUE_JOINER);
+      const uncertain = reason === "uncertain" || waiting.some((reply) => reply.uncertain);
+      shown = waiting.length;
+      giveBack(text, { reason: uncertain ? "uncertain" : "unknown" });
+    },
+    save(text: string, why: Returned, pictures: readonly PromptPicture[], queued: boolean) {
+      if (queued) {
+        if (!shown) return;
+        if (!text.trim()) return retire();
+        const rest = box?.read()?.replies?.slice(shown) ?? [];
+        box?.write({ text: "", replies: [{ text, uncertain: why.reason === "uncertain" }, ...rest] });
+        shown = 1;
+        return;
+      }
+      saveReturnedDraft(storage, key, text, why.reason, pictures, why.retryAtMs);
+      if (!shown) return;
+      const saved = loadChatEntry(storage, key);
+      if (!text.trim() || (saved?.kind === "returned" && saved.text === text)) retire();
+    },
+    queued(prompt: QueuedPrompt) {
+      if (!shown) return;
+      const saved = loadChatEntry(storage, key);
+      if (saved?.kind === "queued" && saved.prompt.text === prompt.text) retire();
+    },
+  };
+}
 
 type StoredEntry =
   | {

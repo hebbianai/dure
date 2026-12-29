@@ -5,6 +5,7 @@ import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { CHAT_QUEUE_STORAGE_KEY, loadChatEntry, queueKey, saveReturnedDraft } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
+import { agentBox, keptDraft, putBack } from "./personalKept";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
@@ -511,6 +512,66 @@ describe("the chat view", () => {
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(2);
     expect(options.fetch).toHaveBeenLastCalledWith(TRANSCRIPT.cursor);
+  });
+
+  it("restores an unconfirmed alert reply only into a visible terminal box and keeps it across agents", async () => {
+    putBack(localStorage, "computer", agentBox("one"), { text: "Next", uncertain: true });
+    const first = open({ replyKey: { hubId: "computer", agentId: "one" } });
+    expect(composer(first.container).value).toBe("");
+    first.controller.setVisible(true);
+    await flush();
+    expect(composer(first.container).value).toBe("Next");
+    expect(first.container.textContent).toContain(t("chat.returned.uncertain"));
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "returned", text: "Next", reason: "uncertain" });
+    expect(keptDraft(localStorage, "computer", agentBox("one"))).toBeUndefined();
+    leave(first);
+    const other = open({ queueKey: "another-agent" });
+    expect(composer(other.container).value).toBe("");
+    leave(other);
+    expect(composer(open().container).value).toBe("Next");
+  });
+
+  it("keeps a returned alert until the terminal queue is free", async () => {
+    const view = open({ replyKey: { hubId: "computer", agentId: "one" } });
+    view.controller.observe(runtime({ activity: "working" }));
+    view.controller.setVisible(true);
+    await flush();
+    type(view.container, "Waiting");
+    putBack(localStorage, "computer", agentBox("one"), { text: "Next" });
+    view.controller.restoreReply();
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "queued", prompt: { text: "Waiting" } });
+    expect(keptDraft(localStorage, "computer", agentBox("one"))?.replies).toHaveLength(1);
+    expect(composer(view.container).value).toBe("Next");
+    view.controller.observe(runtime({ turnCompletedCount: "2" }));
+    await flush();
+    expect(view.options.send).toHaveBeenCalledTimes(1);
+    expect(composer(view.container).value).toBe("Next");
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "returned", text: "Next" });
+  });
+
+  it("edits a returned reply above a waiting prompt without replacing the prompt or later restoring twice", async () => {
+    const replyKey = { hubId: "computer", agentId: "one" };
+    const first = open({ replyKey });
+    first.controller.observe(runtime({ activity: "working" }));
+    first.controller.setVisible(true);
+    await flush();
+    type(first.container, "Waiting");
+    putBack(localStorage, "computer", agentBox("one"), { text: "Next", uncertain: true });
+    first.controller.restoreReply();
+    const input = composer(first.container);
+    input.value += " amended";
+    input.dispatchEvent(new Event("input"));
+    leave(first);
+    const second = open({ replyKey });
+    second.controller.observe(runtime({ activity: "working" }));
+    second.controller.setVisible(true);
+    await flush();
+    expect(composer(second.container).value).toBe("Next amended");
+    expect(second.container.textContent).toContain(t("chat.returned.uncertain"));
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "queued", prompt: { text: "Waiting" } });
+    second.container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "queued", prompt: { text: "Waiting\n\nNext amended" } });
+    expect(keptDraft(localStorage, "computer", agentBox("one"))).toBeUndefined();
   });
 
   it("keeps the composer enabled while the agent works and queues the prompt", async () => {

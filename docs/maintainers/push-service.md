@@ -125,7 +125,8 @@ agent, but for a `message`'s `notice`:
 A `message` can be a `dure notify` or the finished answer to the person's
 own message. The phone asks the computer for the text by its opaque
 `notice` id. Only the phone can add `dure.reply` to a `message`, when it shows
-a kept message or a directly reachable agent's answer with previews enabled.
+a kept message. A directly reachable agent's finished answer also gets
+Reply when previews are enabled.
 For a finished answer the computer returns the terminal epoch or Chat
 interaction session with the text. Neither goes through the push service.
 A `notice` on another kind is

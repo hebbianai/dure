@@ -3113,6 +3113,79 @@ fn a_message_goes_where_the_backend_decides() {
 }
 
 #[test]
+fn chat_action_debug_hides_a_reply() {
+    let action = ChatAction::AlertSend {
+        text: "private reply".into(),
+        interaction_session_id: "old",
+    };
+    assert!(!format!("{action:?}").contains("private reply"));
+}
+
+fn changed_chat_press(delivered: bool, queued_after_refusal: bool) -> HubAgentChatActionResult {
+    let kept = Kept::default();
+    if delivered {
+        kept_turn(
+            &kept,
+            "phone-turn-press-1",
+            "phone-message-press-1",
+            "accepted",
+        );
+    }
+    let backend = Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => {
+            let mut now = binding();
+            now["interactionSessionId"] = json!("replacement");
+            Ok(json!({"schemaVersion":1,"binding":now}))
+        }
+        "agent_conversation.inspect_input" => {
+            assert_eq!(body["interactionSessionId"], "interaction-1");
+            // A busy provider can leave the input under its queued ID.
+            // Inspection follows that record for the original message ID.
+            if queued_after_refusal && body["clientMessageId"] == "phone-message-press-1" {
+                let id = dure_app::refused_steer_queue_id("phone-message-press-1");
+                let receipt = queued(&intent("phone-turn-press-1", &id, "hi"));
+                return Ok(
+                    json!({"schemaVersion":1,"input":{"kind":"queued","receipt":receipt["receipt"]}}),
+                );
+            }
+            Ok(json!({"schemaVersion":1,"input":kept.input(&body["clientMessageId"])}))
+        }
+        other => panic!("{other} must not write"),
+    });
+    let request = json!({
+        "kind": "agent_chat_alert_send_v1", "agent_id": "agent-1", "box_id": "this-laptop",
+        "interaction_session_id": "interaction-1", "text": "hi", "action_id": "press-1"
+    });
+    acted(&chats(&backend), serde_json::from_value(request).unwrap())
+}
+
+#[test]
+fn chat_checks_the_old_receipt_before_the_replacement() {
+    assert_eq!(
+        changed_chat_press(true, false).delivery,
+        Some(AgentChatDelivery::Started)
+    );
+}
+
+#[test]
+fn an_alert_press_finds_the_queued_copy_after_a_conversation_change() {
+    assert_eq!(
+        changed_chat_press(false, true).delivery,
+        Some(AgentChatDelivery::Queued)
+    );
+}
+
+#[test]
+fn a_new_press_can_tell_a_replacement_from_a_missing_agent() {
+    let answer = changed_chat_press(false, false);
+    assert_eq!(answer.state, AgentChatActionState::Refused);
+    assert_eq!(
+        serde_json::to_value(answer).unwrap()["code"],
+        "conversation_changed"
+    );
+}
+
+#[test]
 fn answer_reply_checks_the_chat_before_delivery_and_keeps_the_press_on_retry() {
     let backend = deciding(true, |body| {
         Ok(decided(body, "steered", ("turn", "accepted"), "turn-a"))
