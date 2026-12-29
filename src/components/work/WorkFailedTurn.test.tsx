@@ -739,7 +739,7 @@ it("goes on with Codex in one press where no Claude account has room, and says t
 });
 
 it("goes on with Claude Code in one press from a Codex terminal, where the backend takes that way (#2857)", async () => {
-	const onCodex: Agent = { ...terminal, id: "codex-terminal", provider: "codex", credentialId: "acc-codex" };
+	const onCodex: Agent = { ...terminal, provider: "codex", credentialId: "acc-codex" };
 	const toClaude = t("agents.chat.recovery.goOnWith", { provider: "Claude Code" });
 	const claudeHasRoom = () => {
 		codexHasRoom();
@@ -749,9 +749,8 @@ it("goes on with Claude Code in one press from a Codex terminal, where the backe
 	claudeHasRoom();
 	calls.movesTerminals.mockResolvedValueOnce(false);
 	failedInTerminal("usage_limit", true, 13_110, onCodex);
+	await waitFor(() => expect(calls.movesTerminals).toHaveBeenLastCalledWith(expect.anything(), "claude"));
 	await act(async () => {});
-	await act(async () => {});
-	expect(calls.movesTerminals).toHaveBeenLastCalledWith(expect.anything(), "claude");
 	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
 	cleanup();
 	failedInTerminal("usage_limit", true, 13_111, onCodex);
