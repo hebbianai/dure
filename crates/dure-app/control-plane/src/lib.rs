@@ -2415,8 +2415,13 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    // A structured refusal already has its wire code, guidance and disposition.
+    if error.details.is_some() {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -4726,7 +4731,7 @@ async fn dispatch_authorized(
         "agent_spawn.preview" => {
             match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
                 Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
         }
         "agent_spawn.apply" => {
