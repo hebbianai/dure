@@ -10,9 +10,8 @@ use hmux_host::local_discovery::{
 };
 use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest,
-    ManagedCreateRequest,
-    ManagedStopReceipt, ManagedStopReconcileRequest, read_managed_create_reconcile_request,
-    write_managed_create_reconcile_response,
+    ManagedCreateRequest, ManagedStopReceipt, ManagedStopReconcileRequest,
+    read_managed_create_reconcile_request, write_managed_create_reconcile_response,
 };
 use std::io;
 use std::path::Path;
@@ -156,8 +155,7 @@ where
             reconcile_stop_receipt(&receipt).map_err(|error| error.to_string())?;
             match managed_create_ledger::reconcile_identity(discovery_root, request)? {
                 ManagedCreateReconcileLedgerState::Retiring(_) => Err(
-                    "managed create reconcile stop journal did not finalize retirement"
-                        .to_string(),
+                    "managed create reconcile stop journal did not finalize retirement".to_string(),
                 ),
                 state => project_changed_state(state),
             }
@@ -318,24 +316,18 @@ where
         recover_ready,
         probe_local_process_generation,
     )? {
-        StartedReconcileResolution::NotFound => {
-            Ok(ManagedCreateReconcileBrokerResponse::NotFound)
-        }
+        StartedReconcileResolution::NotFound => Ok(ManagedCreateReconcileBrokerResponse::NotFound),
         StartedReconcileResolution::Completed(receipt) => {
             Ok(ManagedCreateReconcileBrokerResponse::Completed(receipt))
         }
-        StartedReconcileResolution::Pending => {
-            Ok(ManagedCreateReconcileBrokerResponse::Pending)
-        }
+        StartedReconcileResolution::Pending => Ok(ManagedCreateReconcileBrokerResponse::Pending),
         StartedReconcileResolution::AbandonedBeforeCompletion => {
             Ok(ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion)
         }
-        StartedReconcileResolution::Retired => {
-            Ok(ManagedCreateReconcileBrokerResponse::Retired)
+        StartedReconcileResolution::Retired => Ok(ManagedCreateReconcileBrokerResponse::Retired),
+        StartedReconcileResolution::Reopened => {
+            Err("managed create reconcile unexpectedly reopened a public identity".to_string())
         }
-        StartedReconcileResolution::Reopened => Err(
-            "managed create reconcile unexpectedly reopened a public identity".to_string(),
-        ),
     }
 }
 
@@ -343,6 +335,29 @@ fn reconcile_started_with<F>(
     discovery_root: &Path,
     request: &ManagedCreateReconcileRequest,
     abandoned_transition: AbandonedCreateTransition,
+    recover_ready: F,
+    probe_host: impl FnMut(
+        &ProcessDescriptor,
+    ) -> Result<LocalProcessGenerationStatus, hmux_client::ClientError>,
+) -> Result<StartedReconcileResolution, String>
+where
+    F: FnMut(&ProcessDescriptor) -> Result<Option<ManagedCreateReceipt>, String>,
+{
+    reconcile_started_with_timeout(
+        discovery_root,
+        request,
+        abandoned_transition,
+        RESERVED_HOST_EXIT_TIMEOUT,
+        recover_ready,
+        probe_host,
+    )
+}
+
+fn reconcile_started_with_timeout<F>(
+    discovery_root: &Path,
+    request: &ManagedCreateReconcileRequest,
+    abandoned_transition: AbandonedCreateTransition,
+    exit_timeout: Duration,
     mut recover_ready: F,
     mut probe_host: impl FnMut(
         &ProcessDescriptor,
@@ -390,10 +405,7 @@ where
             return Ok(StartedReconcileResolution::Pending);
         }
         ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(mut reservation) => {
-            if matches!(
-                abandoned_transition,
-                AbandonedCreateTransition::Terminalize
-            ) {
+            if matches!(abandoned_transition, AbandonedCreateTransition::Terminalize) {
                 reservation.abandon_before_completion()?;
                 return Ok(StartedReconcileResolution::AbandonedBeforeCompletion);
             }
@@ -460,7 +472,7 @@ where
     }
     // The broker can exit before its blocked Host runs again to see EOF.
     // Only a retry of this unreleased reservation can wait for that exit.
-    let deadline = Instant::now() + RESERVED_HOST_EXIT_TIMEOUT;
+    let deadline = Instant::now() + exit_timeout;
     while exact_manifest_is_absent(&discovery, request, &host_process)? {
         let status = probe_host(&host_process).map_err(|error| {
             format!("managed create reconcile process authority is unavailable: {error}")
@@ -468,24 +480,55 @@ where
         if status == LocalProcessGenerationStatus::Absent {
             return finish_abandoned_create(reservation, None, abandoned_transition);
         }
-        if launch_released
-            || !matches!(abandoned_transition, AbandonedCreateTransition::Reopen)
-            || Instant::now() >= deadline
-        {
+        if launch_released || !matches!(abandoned_transition, AbandonedCreateTransition::Reopen) {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             break;
         }
 
         // Let maintenance proceed between probes. A concurrent broker may
-        // have released the Host or replaced the reservation in the meantime.
+        // have released the Host or settled the reservation in the meantime.
         drop(maintenance);
-        std::thread::sleep(super::READY_POLL);
+        std::thread::sleep(super::READY_POLL.min(remaining));
         maintenance = acquire_maintenance()?;
-        if !matches!(
-            managed_create_ledger::reconcile_identity(discovery_root, request)?,
-            ManagedCreateReconcileLedgerState::SpawnReserved { host_process: current, .. }
-                if current == host_process
-        ) {
-            break;
+        match managed_create_ledger::reconcile_identity(discovery_root, request)? {
+            ManagedCreateReconcileLedgerState::SpawnReserved {
+                host_process: current,
+                ..
+            } if current == host_process => {}
+            ManagedCreateReconcileLedgerState::LaunchReleased {
+                mut reservation,
+                host_process: current,
+                ..
+            } => {
+                if let Some(receipt) = recover_ready(&current)? {
+                    let completed = super::managed_create_intent::complete_reserved_receipt(
+                        &mut reservation,
+                        &receipt,
+                    )?;
+                    return Ok(StartedReconcileResolution::Completed(Box::new(completed)));
+                }
+                break;
+            }
+            ManagedCreateReconcileLedgerState::Completed(receipt) => {
+                return Ok(StartedReconcileResolution::Completed(Box::new(receipt)));
+            }
+            ManagedCreateReconcileLedgerState::NotFound => {
+                return Ok(StartedReconcileResolution::NotFound);
+            }
+            ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion => {
+                return Ok(StartedReconcileResolution::AbandonedBeforeCompletion);
+            }
+            ManagedCreateReconcileLedgerState::Retired => {
+                return Ok(StartedReconcileResolution::Retired);
+            }
+            ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(_)
+            | ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(_)
+            | ManagedCreateReconcileLedgerState::SpawnReserved { .. }
+            | ManagedCreateReconcileLedgerState::Pending
+            | ManagedCreateReconcileLedgerState::Retiring(_) => break,
         }
     }
     Ok(StartedReconcileResolution::Pending)
@@ -608,5 +651,135 @@ fn same_create_retry_observes_reserved_host_exit_after_first_live_probe() {
     assert!(matches!(
         managed_create_ledger::reconcile_identity(root.path(), &request).unwrap(),
         ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(_)
+    ));
+}
+
+#[cfg(test)]
+fn reserve_spawn_reserved_for_test(
+    root: &DiscoveryRoot,
+    host: &ProcessDescriptor,
+) -> ManagedCreateReconcileRequest {
+    let request = ManagedCreateReconcileRequest::new("create", "session", "workspace").unwrap();
+    let managed_create_ledger::ManagedCreateLedgerState::Prepared(mut reservation) =
+        managed_create_ledger::reserve(
+            root.path(),
+            "workspace",
+            "session",
+            "create",
+            &"11".repeat(32),
+        )
+        .unwrap()
+    else {
+        panic!("expected a new create reservation")
+    };
+    reservation.checkpoint_pre_spawn_absence().unwrap();
+    reservation.mark_spawn_reserved(host.clone()).unwrap();
+    request
+}
+
+#[cfg(test)]
+#[test]
+fn same_create_retry_keeps_pending_when_reserved_host_stays_live() {
+    let state = tempfile::tempdir().unwrap();
+    let root = DiscoveryRoot::create(state.path().join("discovery")).unwrap();
+    let host = ProcessDescriptor {
+        process_id: 4242,
+        start_marker: "host-start-marker".to_string(),
+    };
+    let request = reserve_spawn_reserved_for_test(&root, &host);
+
+    let mut probes = 0usize;
+    let result = reconcile_started_with_timeout(
+        root.path(),
+        &request,
+        AbandonedCreateTransition::Reopen,
+        Duration::from_millis(60),
+        |_| panic!("the launch packet was never released"),
+        |process| {
+            assert_eq!(process, &host);
+            probes += 1;
+            Ok(LocalProcessGenerationStatus::Live)
+        },
+    )
+    .unwrap();
+    assert!(probes >= 2, "expected multiple probes before deadline");
+    assert!(matches!(result, StartedReconcileResolution::Pending));
+    assert!(matches!(
+        managed_create_ledger::reconcile_identity(root.path(), &request).unwrap(),
+        ManagedCreateReconcileLedgerState::SpawnReserved { host_process, .. }
+            if host_process == host
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn same_create_retry_returns_mid_wait_settled_ledger_transition() {
+    let state = tempfile::tempdir().unwrap();
+    let root = DiscoveryRoot::create(state.path().join("discovery")).unwrap();
+    let host = ProcessDescriptor {
+        process_id: 4243,
+        start_marker: "host-start-marker-settled".to_string(),
+    };
+    let request = reserve_spawn_reserved_for_test(&root, &host);
+
+    let mut probes = 0usize;
+    let result = reconcile_started_with_timeout(
+        root.path(),
+        &request,
+        AbandonedCreateTransition::Reopen,
+        Duration::from_secs(1),
+        |_| panic!("the launch packet was never released"),
+        |_| {
+            probes += 1;
+            if probes == 1 {
+                let ManagedCreateReconcileLedgerState::SpawnReserved {
+                    mut reservation, ..
+                } = managed_create_ledger::reconcile_identity(root.path(), &request).unwrap()
+                else {
+                    panic!("expected SpawnReserved ledger state")
+                };
+                reservation.abandon_before_completion().unwrap();
+            }
+            Ok(LocalProcessGenerationStatus::Live)
+        },
+    )
+    .unwrap();
+    assert_eq!(probes, 1);
+    assert!(matches!(
+        result,
+        StartedReconcileResolution::AbandonedBeforeCompletion
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn same_create_retry_fails_closed_when_host_probe_errors() {
+    let state = tempfile::tempdir().unwrap();
+    let root = DiscoveryRoot::create(state.path().join("discovery")).unwrap();
+    let host = ProcessDescriptor {
+        process_id: 4244,
+        start_marker: "host-start-marker-error".to_string(),
+    };
+    let request = reserve_spawn_reserved_for_test(&root, &host);
+
+    let error = reconcile_started_with_timeout(
+        root.path(),
+        &request,
+        AbandonedCreateTransition::Reopen,
+        Duration::from_millis(60),
+        |_| panic!("the launch packet was never released"),
+        |_| {
+            Err(hmux_client::ClientError::transport(
+                "hmux_process_probe_failed",
+                "probe unavailable",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("managed create reconcile process authority is unavailable"));
+    assert!(matches!(
+        managed_create_ledger::reconcile_identity(root.path(), &request).unwrap(),
+        ManagedCreateReconcileLedgerState::SpawnReserved { host_process, .. }
+            if host_process == host
     ));
 }
