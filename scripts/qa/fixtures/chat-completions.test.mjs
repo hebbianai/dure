@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { checkProgramTurns } from "./chat-completions.mjs";
 
 test.each([
-  ["goose", ["run", "--interactive", "--text=", "--with-builtin", "developer"]],
+  ["goose", ["session", "--with-builtin", "developer"]],
   ["hermes", ["chat", "--tui"]],
 ])("%s status checks use a direct session and wait for identification before input", async (providerId, args) => {
   const binary = "/fixture/bin/" + providerId;
@@ -20,7 +20,7 @@ test.each([
     async show() {
       if (startup.length) return startup.shift();
       identified = true;
-      const rest = !turns && providerId === "hermes" ? "idle" : "done";
+      const rest = turns ? "done" : "idle";
       return {
         agentIdentity: { agent: providerId },
         agentRuntimeState: {
@@ -90,7 +90,7 @@ test("the direct smoke rejects a completion credited to an empty launch", async 
   const send = vi.fn();
   const stop = vi.fn();
   await expect(checkProgramTurns({
-    binary: "/fixture/bin/goose", args: ["run", "--interactive", "--text="],
+    binary: "/fixture/bin/goose", args: ["session", "--with-builtin", "developer"],
     evidence: { providerId: "goose", modelRequests: [] },
     start: async () => ({
       editor: () => true,
@@ -98,7 +98,7 @@ test("the direct smoke rejects a completion credited to an empty launch", async 
         agentIdentity: { agent: "goose" },
         agentRuntimeState: {
           lifecycle: "running", activity: "waiting",
-          program_status: { state: "done" }, turn_completed_count: "1",
+          program_status: { state: "idle" }, turn_completed_count: "1",
         },
       }),
       send, stop,
