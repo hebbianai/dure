@@ -927,4 +927,159 @@ describe("createHubSessionAccountAnswerer", () => {
 			}),
 		});
 	});
+
+	it("Step B: confirms outside-project switches via main-window permit, refuses stale sets, and never replaces another app's key (#4643)", async () => {
+		let currentAccounts = [{ providerId: "claude", accountId: "acct-work" }];
+		let updatedAtMs = 1000;
+		const authorized: unknown[] = [];
+		const overridesSeen: unknown[] = [];
+		const { answer, replies } = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => ({
+				projectId: "project-1",
+				restricted: true,
+				accounts: currentAccounts,
+				outsideAgents: [],
+				updatedAtMs,
+			}),
+			authorizeManualMove: async (backendProfileId, agentId, target, run) => {
+				authorized.push({ backendProfileId, agentId, target });
+				return run({ kind: "local_permit", token: "permit-once-1" });
+			},
+			switchAccount: async (_agentId, _target, override) => {
+				overridesSeen.push(override);
+				return { kind: "completed", conversationId: "conv-1" };
+			},
+		});
+
+		await answer(read);
+		const spareChoice = replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		);
+		expect(spareChoice?.outsideProject).toBe("Client Portal");
+		expect(spareChoice?.outsideProjectConfirm).toMatchObject({
+			agentId: "agent-1",
+			projectId: "project-1",
+			projectName: "Client Portal",
+		});
+		const confirm = spareChoice!.outsideProjectConfirm!;
+
+		// Confirming with the exact agent, project, and set mints a one-time permit and switches.
+		await answer({
+			request_id: "req-confirm-ok",
+			session_id: "hmux-1",
+			answer_within_ms: HUB_DEADLINE_MS,
+			switch: {
+				action_id: "press-confirm-ok",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: confirm.agentId,
+					project_id: confirm.projectId,
+					project_name: confirm.projectName,
+					set_tag: confirm.setTag,
+				},
+			},
+		});
+		expect(replies[1].outcome).toBe("switched");
+		expect(authorized).toEqual([
+			{
+				backendProfileId: "local",
+				agentId: "agent-1",
+				target: {
+					kind: "account",
+					providerId: "claude",
+					accountId: "acct-spare",
+				},
+			},
+		]);
+		expect(overridesSeen).toEqual([
+			{ kind: "local_permit", token: "permit-once-1" },
+		]);
+
+		// If the project's set changed since the phone read the list, refuse with
+		// Step A's code without minting a permit or calling switchAccount.
+		updatedAtMs = 2000;
+		currentAccounts = [
+			{ providerId: "claude", accountId: "acct-work" },
+			{ providerId: "claude", accountId: "acct-other" },
+		];
+		await answer({
+			request_id: "req-confirm-stale",
+			session_id: "hmux-1",
+			answer_within_ms: HUB_DEADLINE_MS,
+			switch: {
+				action_id: "press-confirm-stale",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: confirm.agentId,
+					project_id: confirm.projectId,
+					project_name: confirm.projectName,
+					set_tag: confirm.setTag,
+				},
+			},
+		});
+		expect(replies[2]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_not_allowed",
+		});
+		expect(authorized).toHaveLength(1);
+
+		// A remote server that goes by another computer's key is never replaced
+		// from the phone: returns project_accounts_other_app with Step A's copy.
+		const otherApp = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => ({
+				projectId: "project-1",
+				restricted: true,
+				accounts: [{ providerId: "claude", accountId: "acct-work" }],
+				outsideAgents: [],
+				updatedAtMs: 1000,
+			}),
+			authorizeManualMove: async () => {
+				const err = new Error("project_accounts_other_app");
+				(err as Error & { code?: string }).code = "project_accounts_other_app";
+				throw err;
+			},
+		});
+		await otherApp.answer(read);
+		const otherConfirm = otherApp.replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		)!.outsideProjectConfirm!;
+		await otherApp.answer({
+			request_id: "req-other-app",
+			session_id: "hmux-1",
+			answer_within_ms: HUB_DEADLINE_MS,
+			switch: {
+				action_id: "press-other-app",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: otherConfirm.agentId,
+					project_id: otherConfirm.projectId,
+					project_name: otherConfirm.projectName,
+					set_tag: otherConfirm.setTag,
+				},
+			},
+		});
+		expect(otherApp.replies[1]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_other_app",
+			detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+				project: "Client Portal",
+			}),
+		});
+	});
 });

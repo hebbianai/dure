@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  accountConfirmDescription,
   accountHub,
   accountName,
   accountPress,
   accountSummaryText,
+  canConfirmOutsideProject,
   choiceId,
   durationText,
   limitReached,
   outcomeNotice,
+  outsideProjectConfirm,
   outsideProjectName,
   refusalText,
+  resolveAccountSwitchAnswer,
   retryKeepsPress,
   separateLimitText,
   stayedAccount,
@@ -18,7 +22,7 @@ import {
 import { type HubSessions, routesForRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
-import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { SessionAccountChoice, SessionAccountOutcome } from "./sessionAccountWire";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 function session(sessionId: string, overrides: Partial<HubProbeSession> = {}): HubProbeSession {
@@ -241,5 +245,90 @@ describe("outsideProjectName and project-account refusals (#4643)", () => {
       }),
     ).toBe("Client Portal 프로젝트의 계정이 아닙니다. Studio의 Dure에서 전환하세요.");
     expect(refusalText("project_accounts_not_allowed", "Server detail")).toBe("Server detail");
+  });
+
+  it("Step B: validates confirm context, renders EN/KO descriptions and phone_not_allowed refusal, and re-asks on stale set (#4643)", async () => {
+    const confirm = {
+      agent_id: "agent-1",
+      project_id: "project-1",
+      project_name: "enterprise-billing-and-customer-portal-v2",
+      set_tag: "v1:abc",
+    };
+    const choice: SessionAccountChoice = {
+      account_id: "acct-personal",
+      label: "personal",
+      current: false,
+      pending: false,
+      outside_project: "enterprise-billing-and-customer-portal-v2",
+      outside_project_confirm: confirm,
+    };
+    expect(outsideProjectConfirm(choice)).toEqual(confirm);
+    expect(canConfirmOutsideProject(choice)).toBe(true);
+    expect(canConfirmOutsideProject({ ...choice, signed_out: { since_ms: 1 } })).toBe(false);
+    expect(
+      outsideProjectConfirm({
+        ...choice,
+        outside_project_confirm: { ...confirm, project_id: " " },
+      }),
+    ).toBeUndefined();
+
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+    expect(accountConfirmDescription(choice, "claude-review")).toBe(
+      "personal isn't one of enterprise-billing-and-customer-portal-v2's accounts. claude-review stays on it until you move it. The session restarts on personal and continues the same conversation. If it is working, the switch waits until it is idle.",
+    );
+    expect(refusalText("phone_not_allowed", "raw", { computer: "MacBook Pro" })).toBe(
+      "This phone can't confirm this switch yet. In Dure on MacBook Pro, allow it under Settings → Phone, then switch again.",
+    );
+    expect(
+      refusalText("project_accounts_other_app", "raw", {
+        project: "Client Portal",
+        computer: "MacBook Pro",
+      }),
+    ).toBe("Not one of Client Portal's accounts. Switch in Dure on MacBook Pro.");
+
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    expect(accountConfirmDescription(choice, "claude-review")).toBe(
+      "personal 계정은 enterprise-billing-and-customer-portal-v2 프로젝트의 계정이 아닙니다. 직접 옮기기 전까지 claude-review 에이전트는 이 계정에 머뭅니다. 세션이 personal 계정으로 다시 시작되고 같은 대화를 이어 갑니다. 작업 중이면 대기 상태가 될 때까지 기다렸다가 전환합니다.",
+    );
+    expect(refusalText("phone_not_allowed", "raw", { computer: "MacBook Pro" })).toBe(
+      "이 휴대폰에서는 아직 이 전환을 확인할 수 없습니다. MacBook Pro의 Dure에서 설정 → 휴대폰으로 가서 허용한 뒤 다시 전환하세요.",
+    );
+
+    // When the project or set changed after the question, the phone re-reads
+    // and opens the question anew with the new names without sending anything.
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+    const updatedChoice: SessionAccountChoice = {
+      ...choice,
+      outside_project: "Renamed Project",
+      outside_project_confirm: { ...confirm, project_name: "Renamed Project", set_tag: "v1:def" },
+    };
+    const pressed = accountPress([choice], choice, { computer: "MacBook Pro" });
+    expect(pressed.confirmOutsideProject).toEqual(confirm);
+    const next = await resolveAccountSwitchAnswer({
+      answer: answer({ outcome: "refused", code: "project_accounts_not_allowed" }),
+      accounts: [choice],
+      accountId: "acct-personal",
+      confirmOutsideProject: pressed.confirmOutsideProject,
+      notice: pressed.notice,
+      reloadAccounts: async () => answer({ outcome: "listed", accounts: [updatedChoice] }),
+    });
+    expect(next.confirm).toEqual(updatedChoice);
+    expect(next.notice).toBeUndefined();
+
+    // When another computer's key is on the server, strip Step B confirmability
+    // and show Step A's words.
+    const otherAppNext = await resolveAccountSwitchAnswer({
+      answer: answer({ outcome: "refused", code: "project_accounts_other_app" }),
+      accounts: [choice],
+      accountId: "acct-personal",
+      confirmOutsideProject: pressed.confirmOutsideProject,
+      notice: pressed.notice,
+      reloadAccounts: async () => answer({ outcome: "listed", accounts: [] }),
+    });
+    expect(otherAppNext.confirm).toBeUndefined();
+    expect(otherAppNext.accounts[0]?.outside_project_confirm).toBeNull();
+    expect(otherAppNext.notice?.text).toBe(
+      "Not one of enterprise-billing-and-customer-portal-v2's accounts. Switch in Dure on MacBook Pro.",
+    );
   });
 });

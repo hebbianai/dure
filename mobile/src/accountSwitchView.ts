@@ -19,7 +19,9 @@ import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
 import {
   type AccountNotice,
+  accountConfirmDescription,
   accountName,
+  canConfirmOutsideProject,
   limitReached,
   loginExpiryText,
   outsideProjectName,
@@ -130,7 +132,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
       renderConfirmDialog(
         {
           title: t("account.confirm.title", { account: name }),
-          description: t("account.confirm.description", { account: name }),
+          description: accountConfirmDescription(stage.confirm, model.session),
           confirmLabel: t("account.confirm.action"),
         },
         { cancel: actions.cancelConfirm, confirm: actions.confirm },
@@ -167,19 +169,23 @@ function accountList(
     for (const choice of current) list.append(accountRow(choice, provider, computer));
   }
   if (others.length > 0) {
-    // Choices outside the project's allowed accounts sit last, dimmed and not
-    // pressable — except a switch that already waits, which keeps its place
-    // and its own waiting line so the person can still cancel it.
-    const isOutsideBlocked = (choice: SessionAccountChoice) =>
+    // Choices outside the project's allowed accounts sit last — except a
+    // switch that already waits, which keeps its place and its own waiting
+    // line so the person can still cancel it. When the computer supports Step
+    // B confirmation (`outside_project_confirm`), an outside choice stays
+    // pressable with only the first sentence; otherwise it is dimmed and
+    // unpressable with Step A's full line.
+    const isOutsideListedLast = (choice: SessionAccountChoice) =>
       outsideProjectName(choice) !== undefined &&
       !choice.pending &&
       stayedAccount(accounts, choice) === undefined;
-    const inSet = others.filter((choice) => !isOutsideBlocked(choice));
-    const outsideSet = others.filter(isOutsideBlocked);
+    const inSet = others.filter((choice) => !isOutsideListedLast(choice));
+    const outsideSet = others.filter(isOutsideListedLast);
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of [...inSet, ...outsideSet]) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const outsideBlocked = isOutsideBlocked(choice);
+      const outsideBlocked =
+        isOutsideListedLast(choice) && !canConfirmOutsideProject(choice);
       const blockedSwitch = (Boolean(choice.signed_out) && !cancels) || outsideBlocked;
       const row = accountRow(
         choice,
@@ -218,12 +224,10 @@ function accountRow(
       ? outsideProjectName(choice)
       : undefined;
   if (outsideProject !== undefined) {
-    copy.append(
-      detailLine(
-        t("account.outsideProject", { project: outsideProject, computer }),
-        "muted",
-      ),
-    );
+    const line = canConfirmOutsideProject(choice)
+      ? t("account.outsideProject.pressable", { project: outsideProject })
+      : t("account.outsideProject", { project: outsideProject, computer });
+    copy.append(detailLine(line, "muted"));
   } else if (choice.signed_out) {
     if (choice.pending) {
       copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));

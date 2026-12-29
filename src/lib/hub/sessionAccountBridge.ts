@@ -69,6 +69,7 @@ import {
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
+	projectAccountsSetTag,
 	sessionAccountChoices,
 	sessionAccountSwitchable,
 	sessionAccountUsageObservable,
@@ -86,7 +87,11 @@ import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import {
 	isProjectAccountsNotAllowed,
 	isProjectAccountsUnreadable,
+	type ManualMovePermitTargetV1,
+	PROVIDER_DEFAULT_ACCOUNT_ID,
 	type ProjectAccountsGetResultV1,
+	type ProjectAccountsManualMoveOverrideV1,
+	projectAccountsGoesByOtherApp,
 } from "@/lib/ipc/dureProjectAccounts";
 import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, Project, Provider } from "@/types";
@@ -122,15 +127,26 @@ export interface SessionAccountPorts {
 		>
 	>;
 	/** Per-project allowed account set on the hosting backend, when supported.
-	 * Advisory: absent or non-unreadable errors leave choices unrestricted. */
+	 * Advisory on list reads; verified fresh before any confirmed phone
+	 * outside-project switch (#4643 Step B). */
 	readonly projectAccounts?: (
 		backendProfileId: string,
 		projectId: string,
 	) => Promise<ProjectAccountsGetResultV1 | null>;
+	/** Authorizes one exact account switch outside a project's allowed accounts
+	 * from the main window (local one-time permit or remote app-key signature,
+	 * never replacing another computer's key) and runs `run(override)`. */
+	readonly authorizeManualMove?: <T>(
+		backendProfileId: string,
+		agentId: string,
+		target: Extract<ManualMovePermitTargetV1, { kind: "account" }>,
+		run: (override: ProjectAccountsManualMoveOverrideV1) => Promise<T>,
+	) => Promise<T>;
 	/** The selector's transition. */
 	readonly switchAccount: (
 		agentId: string,
 		targetCredentialId: string | null,
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 	) => Promise<AgentCredentialTransitionResult>;
 	/** Takes the account switch that waits for the agent's rest out of what
 	 * waits, and leaves the rest waiting. */
@@ -232,6 +248,17 @@ function failure(
 				project: projectName || t("automations.project"),
 			}),
 			code: "project_accounts_unreadable",
+		};
+	}
+	if (projectAccountsGoesByOtherApp(error)) {
+		// Never replace another computer's key from a phone (#4643 Step B):
+		// send the person to the computer with Step A's words.
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+				project: projectName || t("automations.project"),
+			}),
+			code: "project_accounts_other_app",
 		};
 	}
 	if (isSharingNotAgreed(error)) {
@@ -337,9 +364,12 @@ export function createHubSessionAccountAnswerer(
 			.then((res) =>
 				res?.restricted
 					? {
+							projectId: res.projectId,
 							projectName,
 							restricted: true as const,
 							accounts: res.accounts,
+							setTag: projectAccountsSetTag(res),
+							canConfirmOutsideProject: ports.authorizeManualMove !== undefined,
 						}
 					: null,
 			)
@@ -509,7 +539,85 @@ export function createHubSessionAccountAnswerer(
 			});
 			return answer(press, until);
 		}
-		const projectName = projectOf(agent)?.name || agent.projectId;
+		const project = projectOf(agent);
+		const projectName = project?.name || agent.projectId;
+		const outsideConfirm = request.confirm_outside_project;
+		if (outsideConfirm) {
+			const backendProfileId = agentRuntimeTransitionBackendProfileId(
+				agent,
+				project,
+			);
+			const staleRefusal = () =>
+				refused(
+					t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+						project: projectName || t("automations.project"),
+					}),
+					"project_accounts_not_allowed",
+				);
+			if (
+				!ports.authorizeManualMove ||
+				!ports.projectAccounts ||
+				!backendProfileId ||
+				!agent.projectId ||
+				outsideConfirm.agent_id !== agent.id ||
+				outsideConfirm.project_id !== agent.projectId ||
+				outsideConfirm.project_name !== projectName
+			) {
+				return staleRefusal();
+			}
+			let fresh: ProjectAccountsGetResultV1 | null;
+			try {
+				const watched = await watch(
+					ports.projectAccounts(backendProfileId, agent.projectId),
+					until,
+				);
+				if (watched === undefined) {
+					return refused(
+						t("sessions.hubAccountSwitch.stillSwitching"),
+						"screen_silent",
+					);
+				}
+				fresh = watched;
+			} catch (cause) {
+				if (isProjectAccountsUnreadable(cause)) {
+					return refused(
+						t("sessions.hubAccountSwitch.projectAccountsUnreadable", {
+							project: projectName || t("automations.project"),
+						}),
+						"project_accounts_unreadable",
+					);
+				}
+				return staleRefusal();
+			}
+			if (
+				!fresh?.restricted ||
+				projectAccountsSetTag(fresh) !== outsideConfirm.set_tag
+			) {
+				return staleRefusal();
+			}
+			const authorize = ports.authorizeManualMove;
+			const press: Press = {
+				agentId: agent.id,
+				settled: authorize(
+					backendProfileId,
+					agent.id,
+					{
+						kind: "account",
+						providerId: agent.provider,
+						accountId: request.account_id ?? PROVIDER_DEFAULT_ACCOUNT_ID,
+					},
+					(override) =>
+						ports.switchAccount(agent.id, request.account_id, override),
+				).then(
+					(result): Settled => ({
+						kind: result.kind === "scheduled" ? "scheduled" : "switched",
+					}),
+					(cause) => failure(cause, projectName),
+				),
+			};
+			remember(request.action_id, press);
+			return answer(press, until);
+		}
 		const press: Press = {
 			agentId: agent.id,
 			settled: ports.switchAccount(agent.id, request.account_id).then(

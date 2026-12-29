@@ -1809,6 +1809,8 @@ struct SwitchSessionAccountInput {
     action_id: String,
     account_id: Option<String>,
     confirm_restart: bool,
+    #[serde(default)]
+    confirm_outside_project: Option<dure_hub_protocol::session_account::OutsideProjectConfirm>,
 }
 
 #[tauri::command]
@@ -1822,6 +1824,7 @@ async fn hub_switch_session_account(
         action_id,
         account_id,
         confirm_restart,
+        confirm_outside_project,
     } = input;
     session_account_request(
         app,
@@ -1831,6 +1834,7 @@ async fn hub_switch_session_account(
             action_id,
             account_id,
             confirm_restart,
+            confirm_outside_project,
         },
     )
     .await
@@ -4378,6 +4382,7 @@ mod tests {
                     signed_out: None,
                     login_expires_at_ms: None,
                     outside_project: None,
+                    outside_project_confirm: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4400,6 +4405,7 @@ mod tests {
                     signed_out: None,
                     login_expires_at_ms: None,
                     outside_project: None,
+                    outside_project_confirm: None,
                 },
             ],
         )

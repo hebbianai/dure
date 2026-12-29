@@ -653,6 +653,7 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
                 action_id: id("action"),
                 account_id: None,
                 confirm_restart: true,
+                confirm_outside_project: None,
             },
             &[],
         ),
@@ -1111,16 +1112,45 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     };
     assert!(ask_as(&other.token, word_reply()).is_empty());
     assert_eq!(ask(word_reply()).len(), 1);
+    // Confirming an account switch outside a project's allowed accounts
+    // answers for the person, so it stays behind the same answer permission
+    // gate (#4643 Step B) while ordinary switches keep working.
+    let outside_switch = || {
+        (
+            HubRequest::SwitchSessionAccountV1 {
+                session_id: "session".into(),
+                action_id: "outside-press".into(),
+                account_id: Some("acct-spare".into()),
+                confirm_restart: true,
+                confirm_outside_project: Some(
+                    dure_hub_protocol::session_account::OutsideProjectConfirm {
+                        agent_id: "agent-1".into(),
+                        project_id: "project-1".into(),
+                        project_name: "Client Portal".into(),
+                        set_tag: "v1:abc".into(),
+                    },
+                ),
+            },
+            Vec::new(),
+        )
+    };
+    assert!(ask_as(&other.token, outside_switch()).is_empty());
+    assert_eq!(ask(outside_switch()).len(), 1);
     // Each refusal says why, so the phone sends the person to the app.
     let (request, body) = question();
     let mut phone = hub.ask_as(&other.token, request);
     phone.write_all(&body).and_then(|()| phone.flush()).unwrap();
     let mut told = vec![Vec::new()];
     let _ = phone.read_to_end(&mut told[0]);
+    let (outside_req, _) = outside_switch();
+    let mut outside_phone = hub.ask_as(&other.token, outside_req);
+    let mut outside_frame = Vec::new();
+    let _ = outside_phone.read_to_end(&mut outside_frame);
+    told.push(outside_frame);
     let refused = examples(home.path()).into_iter();
     let refused = refused.filter_map(|(request, _)| crate::may_answer::refusal(&request));
     told.extend(refused.map(|(frame, _)| frame.unwrap()));
-    assert_eq!(told.len(), 7);
+    assert_eq!(told.len(), 8);
     for frame in told {
         let told = String::from_utf8_lossy(&frame);
         assert!(told.contains("phone_not_allowed"), "{told}");
@@ -1131,6 +1161,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         .decide_answers(&other.device_id, false)
         .unwrap();
     assert!(ask_as(&other.token, question()).is_empty());
+    assert!(ask_as(&other.token, outside_switch()).is_empty());
     for mut example in examples(home.path()) {
         if let HubRequest::AgentAlertPromptV1 { notice, .. } = &mut example.0 {
             *notice = "t.2123456789abcdef0123456789abcdef".into();
@@ -1142,6 +1173,11 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         .decide_answers(&other.device_id, true)
         .unwrap();
     assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
+    assert_eq!(
+        ask_as(&other.token, outside_switch()).len(),
+        1,
+        "allowed phone can confirm outside-project switches"
+    );
     hub.connections().permit_nothing(true);
     for mut example in examples(home.path()) {
         if let HubRequest::AgentAlertPromptV1 { notice, .. } = &mut example.0 {

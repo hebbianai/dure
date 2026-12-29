@@ -522,4 +522,58 @@ describe("renderAccountSheet", () => {
     waitingRow.click();
     expect(cancelSwitch).toHaveBeenCalledWith(accounts[1]);
   });
+
+  it("Step B: makes confirmable outside-project rows pressable with only the first sentence and opens the outside-project question (#4643)", () => {
+    const choose = vi.fn();
+    const confirmChoice: SessionAccountChoice = {
+      account_id: "acct-personal",
+      label: "Personal",
+      current: false,
+      pending: false,
+      outside_project: "enterprise-billing-and-customer-portal-v2",
+      outside_project_confirm: {
+        agent_id: "agent-1",
+        project_id: "project-1",
+        project_name: "enterprise-billing-and-customer-portal-v2",
+        set_tag: "v1:abc",
+      },
+      usage: { used_percent: 10, window: "five_hour" },
+    };
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false },
+      confirmChoice,
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-review", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-backup", "acct-personal"]);
+    const personal = rows[2]!;
+    expect(personal.tagName).toBe("BUTTON");
+    expect(personal.classList.contains("account-sheet__row--disabled")).toBe(false);
+    expect([...personal.querySelectorAll(".account-sheet__detail")].map((el) => el.textContent)).toEqual([
+      "Not one of enterprise-billing-and-customer-portal-v2's accounts.",
+    ]);
+    personal.click();
+    expect(choose).toHaveBeenCalledWith(confirmChoice);
+
+    const confirming = renderAccountSheet(
+      {
+        session: "claude-review",
+        computer: "Mac Studio",
+        stage: { kind: "ready", accounts, confirm: confirmChoice },
+      },
+      actions(),
+    );
+    expect(confirming.querySelector(".confirm-dialog__description")?.textContent).toBe(
+      "Personal isn't one of enterprise-billing-and-customer-portal-v2's accounts. claude-review stays on it until you move it. The session restarts on Personal and continues the same conversation. If it is working, the switch waits until it is idle.",
+    );
+    expect(confirming.querySelector(".confirm-dialog__button--confirm")?.textContent).toBe(
+      t("account.confirm.action"),
+    );
+  });
 });
