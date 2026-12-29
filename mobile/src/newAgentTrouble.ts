@@ -6,7 +6,7 @@ import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { UNPROVEN } from "./newAgentCloud";
-import { inProgress, type NewFailure, type NewResult } from "./newAgent";
+import { inProgress, type NewFailure, type NewOffer, type NewResult } from "./newAgent";
 
 export interface NewTrouble {
 	/** What failed, where the computer said so. It may end with a folder. */
@@ -21,7 +21,21 @@ export interface NewTrouble {
 }
 
 /** A refusal can arrive before the computer has a receipt to send. */
-export function newAgentRefusal(error: NewFailure, computer: string, providerId?: string): NewTrouble {
+export function newAgentRefusal(
+	error: NewFailure,
+	computer: string,
+	providerId?: string,
+	accounts?: NewOffer["accounts"],
+): NewTrouble {
+	if (error.code === "cloud_task_limit") {
+		const alternative = asRecord(error.details)?.alternative;
+		const other = accounts?.find(({ executionProfile: login }) =>
+			login.kind === "credential_reference" && login.reference_id === alternative);
+		const limit = t("work.cloud.taskLimit");
+		return { next: other && other.label !== alternative
+			? [limit, t("work.cloud.loginWithRoom", { account: other.label })].join(" ")
+			: limit };
+	}
 	if (error.code === UNPROVEN) return { next: t("new.cloud.sentAgain") };
 	const step = providerRefusal(error);
 	// An older computer may have sent an explanation with no details at all.

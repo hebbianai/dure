@@ -76,7 +76,7 @@ run the same command in the same folder when their answer comes. Never write
 the value, or `"$NAME"`, in the command's arguments: your own shell expands
 it first. Use a variable the program reads itself, or a script that reads
 it. Check the result before you run it again, since the command may run
-twice.
+twice. It isn't available on Windows yet.
 
 ## When nobody was notified
 

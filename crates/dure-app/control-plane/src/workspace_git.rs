@@ -493,7 +493,7 @@ pub(crate) mod tests {
         use dure_git_checkout::capture_git_checkout_instance;
 
         pub(crate) async fn selected_checkout(root: &Path) -> GitCheckoutReferenceV1 {
-            let root = root.canonicalize().unwrap();
+            let root = dunce::canonicalize(root).unwrap();
             let checkout = root.join("preexisting-checkout");
             assert!(
                 git_output(
@@ -536,6 +536,8 @@ pub(crate) mod tests {
             vec!["config", "user.name", "Fixture"],
             vec!["config", "commit.gpgsign", "false"],
             vec!["config", "core.hooksPath", "/dev/null"],
+            // Git for Windows would write CRLF into checkouts.
+            vec!["config", "core.autocrlf", "false"],
         ] {
             assert!(
                 git_output(root.path(), arguments, None)

@@ -220,6 +220,11 @@ pub struct AgentRuntimeStateDescriptor {
     /// this terminal epoch only; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
+    /// When the running provider's usage-limit menu was first observed open
+    /// below its prompt, on the Host's clock in Unix milliseconds; omitted
+    /// otherwise and by older Hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_menu_since_unix_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -753,6 +758,7 @@ pub fn project_agent_runtime_state(
         startup_gate: projection.startup_gate,
         input_reason: projection.input_reason,
         fresh_prompt: projection.fresh_prompt,
+        limit_menu_since_unix_ms: projection.limit_menu_since_unix_ms,
     })
 }
 
@@ -1339,6 +1345,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1403,6 +1410,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         });
         let _hello = serve(
             fixture.socket_path.clone(),
@@ -1673,6 +1681,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let yes = project_agent_runtime_state(base.clone()).unwrap();
         assert!(yes.last_turn_by_person);
