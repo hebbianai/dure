@@ -4,18 +4,45 @@
 use std::sync::Arc;
 
 use dure_app::*;
+use dure_backend_client::local_stream::{LocalReadHalf, LocalStream};
+use serde_json::Value;
 use tempfile::TempDir;
+use tokio::sync::{broadcast, watch};
 
 mod receipts;
 use receipts::trim_receipts;
 
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_outcome::ConversationOutcome;
+use crate::claude_sdk_host_client::{
+    self, ClaudeDch1Client, ClaudeDch1Error, ClaudeDch1EventFrame,
+};
 pub use crate::codex_timeline_bridge::CodexTimelineBridge;
 pub use crate::json_rpc_socket_client::{HandedOverIncoming, JsonRpcSocketClient};
 use crate::{SqliteDomainStore, now_ms};
 
 pub type ConversationService = AgentConversationService<SqliteDomainStore>;
+
+/// Attach a bridge to one end of a fixture stream, leaving the test in
+/// control of what the host reads and answers on the other end.
+pub fn host_client(
+    stream: LocalStream,
+    generation: &str,
+) -> (
+    ClaudeDch1Client,
+    broadcast::Receiver<ClaudeDch1EventFrame>,
+    watch::Receiver<Option<ClaudeDch1Error>>,
+) {
+    ClaudeDch1Client::from_stream(stream, generation)
+}
+
+pub async fn read_frame(reader: &mut LocalReadHalf) -> Result<Value, ClaudeDch1Error> {
+    claude_sdk_host_client::read_frame(reader).await
+}
+
+pub fn encode_frame(value: Value) -> Result<Vec<u8>, ClaudeDch1Error> {
+    claude_sdk_host_client::encode_frame(value)
+}
 
 pub fn turn_intent(
     binding: &AgentInteractionBindingV1,

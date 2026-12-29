@@ -444,6 +444,11 @@ impl Event {
     }
 
     #[cfg_attr(not(test), cfg(feature = "test-support"))]
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
+
+    #[cfg_attr(not(test), cfg(feature = "test-support"))]
     pub fn field(&self, name: &str) -> Option<&Value> {
         self.fields
             .iter()
