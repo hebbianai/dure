@@ -52,6 +52,7 @@ export interface DemoSession {
   readonly recoveryPinned?: true;
   /** Following its pull request from the phone's row menu, likewise. */
   readonly followPullRequest?: true;
+  readonly pullRequest?: SessionPresentation["pullRequest"];
 }
 
 export interface DemoHub {
@@ -115,6 +116,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     desktop: "Main",
     project: "Dure",
     branch: "agent/mobile-folder",
+    pullRequest: { number: 42, url: "https://github.com/example/dure/pull/42", state: "open", checksFailed: true },
     provider: "claude-code",
     kind: "agent",
     lifecycle: "running",
@@ -292,6 +294,7 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
       ...(session.recoveryPinned ? { recoveryPinned: true } : {}),
       ...(session.followPullRequest ? { followPullRequest: true } : {}),
+      ...(session.pullRequest ? { pullRequest: session.pullRequest } : {}),
     },
   };
 }
