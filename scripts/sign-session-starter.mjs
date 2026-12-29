@@ -36,7 +36,7 @@ function build() {
 }
 
 /** Dure's icon without the pictures above 256 pixels, most of its 0.9 MB: a
- * question and a list show it small. */
+ * list shows it small. */
 function icon(target) {
 	const pictures = `${target}.iconset`;
 	run("iconutil", ["--convert", "iconset", "--output", pictures, "src-tauri/icons/icon.icns"]);

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The app around the session starter (#4060). The system's questions and its
-  lists in System Settings show its name and its icon. It has the identifier of
-  Dure, whose permissions its sessions use, and a version below every release,
-  so that macOS opens the real Dure when something asks for that identifier.
+  The app around the session starter (#4060). It has the identifier of Dure,
+  whose permissions its sessions use, and Dure's name and icon for wherever
+  macOS lists it. The sentence in macOS's local network question comes from the
+  installed Dure, not from here. Its version is below every release, so that
+  macOS opens the real Dure when something asks for that identifier.
 -->
 <plist version="1.0">
 <dict>

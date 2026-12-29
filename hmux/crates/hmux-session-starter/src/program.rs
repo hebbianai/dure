@@ -96,3 +96,30 @@ fn leave(label: &str) -> io::Error {
         .stderr(Stdio::null())
         .exec()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd;
+
+    use super::*;
+    use crate::desk::Desk;
+    use crate::desk::tests::{order, soon, this_process};
+
+    #[test]
+    fn an_order_of_another_version_is_refused_at_once() {
+        let desk = Desk::open().unwrap();
+        let name = desk.name().to_string();
+        let serving = std::thread::spawn(move || serve(&name, this_process));
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let mut later = order().encode().unwrap();
+        later[0] = b'2';
+        let starter = desk
+            .give_bytes(&later, [null.as_fd(); 3], this_process, soon())
+            .unwrap();
+        assert_eq!(
+            desk.hear(&starter, soon()).unwrap(),
+            Report::NotStarted(libc::EPROTO)
+        );
+        assert!(serving.join().unwrap().is_err());
+    }
+}

@@ -42,7 +42,8 @@ unsafe extern "C" {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Report {
     Started(u32),
-    /// The error's number. Nothing runs.
+    /// The error's number, `EPROTO` when this starter does not know the order's
+    /// version. Nothing runs.
     NotStarted(i32),
     Ended(ExitStatus),
 }
@@ -251,7 +252,16 @@ impl Desk {
         trusts: impl Fn(&AuditToken) -> bool,
         until: Instant,
     ) -> io::Result<AuditToken> {
-        let bytes = order.encode()?;
+        self.give_bytes(&order.encode()?, files, trusts, until)
+    }
+
+    pub(crate) fn give_bytes(
+        &self,
+        bytes: &[u8],
+        files: [BorrowedFd<'_>; 3],
+        trusts: impl Fn(&AuditToken) -> bool,
+        until: Instant,
+    ) -> io::Result<AuditToken> {
         if bytes.len() > MAX_ORDER_BYTES {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -454,7 +464,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::order::LABEL_PREFIX;
 
-    fn soon() -> Instant {
+    pub(crate) fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
 
@@ -462,7 +472,7 @@ pub(crate) mod tests {
         Instant::now() + Duration::from_millis(300)
     }
 
-    fn order() -> Order {
+    pub(crate) fn order() -> Order {
         Order {
             label: format!("{LABEL_PREFIX}test"),
             folder: "/".into(),
@@ -474,7 +484,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn this_process(token: &AuditToken) -> bool {
+    pub(crate) fn this_process(token: &AuditToken) -> bool {
         // The pid is the sixth word of an audit token.
         token[5] == std::process::id()
     }
