@@ -1,7 +1,9 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
+import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
-import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
+import { permissionRefusal } from "./permission-override.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
 const RUNTIMES = ["chat", "terminal"];
@@ -11,6 +13,11 @@ export const RUN_OPTIONS_HINT = "The options: dure run --help";
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
 /** The problem of the first check that is wrong and has one to name. */
 const first = (checks) => checks.find(([wrong, problem]) => wrong && problem)?.[1] ?? null;
+
+export function requestedRunProvider(opts, legacySpawn) {
+  const requestedProviderId = opts.provider || (legacySpawn && opts.agent) || undefined;
+  return { requestedProviderId, refusal: shutdownRefusal(requestedProviderId) };
+}
 
 /** What is wrong with the parent flags `dure run` and `dure spawn preview`
  * share (--parent AGENT, --parent SESSION_ID --parent-workspace ID, or
@@ -25,14 +32,21 @@ export function runParentProblem(opts) {
   ]);
 }
 
+/** Resolve the hand-off only after validating what the caller typed. */
+export function runPermissions(opts) {
+  if (opts.handOff) return { handOff: true, permissionOverride: "require_approvals" };
+  return { permissionOverride: opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride };
+}
+
 /** What is wrong with the approvals a start asks for, or null. */
-export function permissionProblem(opts) {
+export function permissionProblem(opts, provider = opts.provider) {
+  const override = opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
   return first([
     [opts.skipPermissions === true && opts.permissionOverride !== undefined,
       "--skip-permissions and --permission-override both choose the approvals: give one."],
     [opts.permissionOverride !== undefined && !isPermissionOverride(opts.permissionOverride),
       `--permission-override is ${oneOf(Object.keys(PERMISSION_OVERRIDE_MODES))}.`],
-  ]);
+  ]) ?? permissionRefusal(provider || "claude", override)?.message ?? null;
 }
 
 /** The first thing wrong with the options of a `dure run` (or a bare `dure
@@ -71,7 +85,7 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [true, runParentProblem(opts)],
     [true, launchSelectionProblem(opts)],
     [opts.notify !== undefined && !notifyModes.includes(opts.notify), `--notify is ${oneOf(notifyModes)}.`],
-    [true, permissionProblem(opts)],
+    [true, permissionProblem(opts, opts.provider || (legacySpawn && opts.agent) || (opts.cloud ? "codex" : "claude"))],
     // Last, so that an option that is wrong is named before a task that is missing.
     [!opts.listEnvironments && !legacySpawn && !prompt,
       opts.lead === true ? `--lead needs the goal: ${task}.` : `Give the task: ${task}.`],

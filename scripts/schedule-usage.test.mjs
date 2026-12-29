@@ -8,6 +8,11 @@ const other = (action, sub, rest, context = {}) => scheduleUsageProblem({ rest: 
   { action, sub, scheduleId: rest[0], positionalPrompt: "", prompt: "", sendsToAgent: false, ...context });
 
 describe("what dure schedule says about a new schedule", () => {
+  it("checks only a new schedule's explicit skip mode", () => {
+    expect(create({ provider: "pi", skipPermissions: true })).toContain("Pi");
+    expect(create({ provider: "pi" })).toBeNull();
+  });
+
   it("says nothing about one it can save", () => {
     for (const opts of [{}, { projectSpecified: true, project: "dure", provider: "codex" }, { pathSpecified: true, path: "/work/dure" },
       { worktreeSpecified: true, worktree: false }, { baseCommit: "abc123" }, { model: "model-6", effort: "high" },

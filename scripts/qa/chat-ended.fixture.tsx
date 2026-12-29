@@ -26,8 +26,13 @@
 // `cloud_unanswered` once Dure took its question back.
 // `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
 // with the provider's words alone, at a limit, and for a cause that may pass.
+// `failed_limit_moves` is a Codex Chat at its limit that may go on with Claude
+// Code, `failed_limit_moving` the same after the press, and
+// `failed_limit_other_login` once the first login's folder couldn't take it.
 // `failed_unconfirmed` is a start that nobody confirmed (#4817), and
-// `failed_refused` one its host refused.
+// `failed_refused` one its host refused. `failed_deleted` is a turn that
+// failed for a cause that may pass after its sender deleted the message it
+// held (#5119): nothing is left to send again.
 // `goes_on` is a turn that a passing fault cut off and Dure repairs by itself
 // (#4529): `goes_on_unreached` while the provider can't be reached,
 // `goes_on_soon` before Dure set the wait, and `goes_on_went` once the agent
@@ -422,7 +427,11 @@ if (cloud) {
 const FAILURES = {
 	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_moves: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_moving: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_other_login: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
+	failed_deleted: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
 } as const;
 /** The unread message's turn, which worked and then failed for a provider
  * error with these facts. */
@@ -442,8 +451,11 @@ if (failure) {
 	const [started, asked] = unread;
 	SCENES[scene] = [
 		{ ...started, item: { ...started.item, createdAtMs: Date.now() - 600_000 } },
-		asked,
-		...(scene === "failed_again"
+		// The backend gives a deleted message's own row as that fact.
+		scene === "failed_deleted"
+			? row(5, { type: "provider_evidence", namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "qa-message", message: true } }, "qa-message")
+			: asked,
+		...(scene === "failed_again" || scene === "failed_deleted"
 			? [row(6, { type: "provider_evidence", namespace: "provider.claude", kind: "turn_failure_cause", value: { error: "server_error", status: 529 } }, "qa-message")]
 			: [row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, "qa-message")]),
 		row(7, { type: "error", code: failure.code, message: failure.words }, "qa-message"),
@@ -622,13 +634,15 @@ const base = qaChatSessionView({
 		latestFailure: { itemId: "qa-7", createdAtMs: Date.now() - 240_000, reason: "provider_error", userInput: UNREAD },
 	}),
 	...(failure && {
-		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
+		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: scene === "failed_deleted" ? null : UNREAD },
 	}),
 });
 if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {
 	const now = Date.now();
 	base.page.recovery = { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: now + 60_000, stopped: null, turnState: null, createdAtMs: now };
 }
+const movesOn = scene === "failed_limit_moves" || scene === "failed_limit_moving" || scene === "failed_limit_other_login";
+if (movesOn && base.page) base.page.binding.providerId = "codex";
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
@@ -677,10 +691,25 @@ function EndedChat() {
 				recovery={
 					cloud?.code === "cloud_sign_in"
 						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
-						: scene === "failed_limit"
+						: scene === "failed_limit" || movesOn
 							? {
 									switchAccount: { targetName: "work", run: () => {} },
 									limit: { resetsAtMs: Date.now() + 7_200_000 },
+									...(movesOn && {
+										goOnWith: {
+											provider: "claude",
+											...(scene === "failed_limit_other_login" && { account: "home" }),
+											moving: scene === "failed_limit_moving",
+											run: () => {},
+										},
+										...(scene === "failed_limit_other_login" && {
+											moveFailure: {
+												provider: "claude",
+												failed: true,
+												reason: t("agents.accountSwitch.unchanged", { reason: t("agents.accountSwitch.accountFolderNamed", { account: "work", entries: "plugins" }) }),
+											},
+										}),
+									}),
 								}
 							: goesOn
 								? repairs

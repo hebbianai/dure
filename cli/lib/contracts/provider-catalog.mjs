@@ -28,7 +28,6 @@ export const PROVIDERS = {
     forkFlag: "--fork-session",
     conversationFork: "copy_and_flag",
     short: "CL",
-    skipPermFlag: "--dangerously-skip-permissions",
     configEnv: "CLAUDE_CONFIG_DIR",
     accountUrl: "https://claude.ai/settings/account",
     credentialFiles: [".credentials.json"],
@@ -39,6 +38,8 @@ export const PROVIDERS = {
     // Its Chat runtime records when a refused turn's usage limit resets, so
     // the backend can continue that turn once after the reset.
     limitResetContinuation: true,
+    takesMovedChat: true,
+    takesMovedTerminal: true,
     loginCmd: "claude auth login",
     backendSignIn: true,
     signInKeepsWorkingLogin: true,
@@ -62,7 +63,6 @@ export const PROVIDERS = {
     forkSource: (id) => `codex -C . fork ${id}`,
     conversationFork: "native_fork_generated",
     short: "CX",
-    skipPermFlag: "--dangerously-bypass-approvals-and-sandbox",
     loginCmd: "codex login",
     localLoginCmd: "dure accounts login codex",
     remoteLoginCmd: "codex login --device-auth",
@@ -84,6 +84,7 @@ export const PROVIDERS = {
     // Its Chat runtime starts a thread of its own for an agent moved from
     // another provider's Chat, which the backend hands its work (#2857).
     takesMovedChat: true,
+    takesMovedTerminal: true,
     modelFlag: "--model",
     headlessFlag: "exec",
     configFile: "~/.codex/config.toml",
@@ -95,7 +96,6 @@ export const PROVIDERS = {
     resumeCmd: "kimi --continue",
     resumeId: (id) => `kimi -S ${id}`,
     short: "KM",
-    skipPermFlag: "--yolo",
     loginCmd: "kimi login",
     configEnv: "KIMI_CODE_HOME",
     accountUrl: "https://www.kimi.com",
@@ -119,7 +119,6 @@ export const PROVIDERS = {
     resumeCmd: "gemini --resume latest",
     resumeId: (id) => `gemini --resume ${id}`,
     conversationList: "local_records",
-    skipPermFlag: "--approval-mode=yolo",
     accountUrl: "https://aistudio.google.com/apikey",
     credentialFiles: [],
     logo: "gemini",
@@ -134,7 +133,6 @@ export const PROVIDERS = {
     cmd: "cursor-agent",
     resumeCmd: "cursor-agent resume",
     resumeId: (id) => `cursor-agent --resume=${id}`,
-    skipPermFlag: "--force",
     loginCmd: "cursor-agent login",
     credentialFiles: [],
     logo: "cursor",
@@ -151,7 +149,6 @@ export const PROVIDERS = {
     cmd: "copilot",
     resumeCmd: "copilot --continue",
     resumeId: (id) => `copilot --resume=${id}`,
-    skipPermFlag: "--allow-all",
     loginCmd: "copilot login",
     credentialFiles: [],
     logo: "copilot",
@@ -169,7 +166,6 @@ export const PROVIDERS = {
     resumeCmd: "opencode --continue",
     resumeId: (id) => `opencode --session ${id}`,
     conversationList: "provider_cli",
-    skipPermFlag: "--auto",
     loginCmd: "opencode auth login",
     credentialFiles: [],
     logo: "opencode",
@@ -211,7 +207,6 @@ export const PROVIDERS = {
     resumeCmd: "droid --resume",
     resumeId: (id) => `droid --resume ${id}`,
     forkFlag: "--fork",
-    skipPermFlag: "--skip-permissions-unsafe",
     accountUrl: "https://app.factory.ai",
     modelFlag: "--model",
     headlessFlag: "exec",
@@ -243,7 +238,6 @@ export const PROVIDERS = {
     forkId: (sourceId, newId) =>
       `grok --resume ${sourceId} --fork-session --session-id ${newId}`,
     conversationFork: "native_fork",
-    skipPermFlag: "--always-approve",
     loginCmd: "grok login",
     credentialFiles: [],
     logo: "grok",
@@ -261,7 +255,6 @@ export const PROVIDERS = {
 
     resumeCmd: "hermes --continue",
     resumeId: (id) => `hermes --resume ${id}`,
-    skipPermFlag: "--yolo",
     loginCmd: "hermes login",
     accountUrl: "https://portal.nousresearch.com/manage-subscription",
     modelFlag: "--model",
@@ -276,15 +269,13 @@ export const PROVIDERS = {
     logo: "qwen-code",
     resumeCmd: "qwen --continue",
     resumeId: (id) => `qwen --resume ${id}`,
-    skipPermFlag: "--approval-mode=yolo",
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.qwen/settings.json",
     configDirEnv: "QWEN_HOME",
   },
-  cline: { label: "Cline", cmd: "cline", credentialFiles: [], logo: "cline",
-    resumeId: (id) => `cline --id ${id}`,
-    skipPermFlag: "--auto-approve true",
+  cline: { label: "Cline", cmd: "cline --tui", credentialFiles: [], logo: "cline",
+    resumeId: (id) => `cline --tui --id ${id}`,
     loginCmd: "cline auth",
     accountUrl: "https://app.cline.bot/dashboard",
     modelFlag: "--model",
@@ -301,8 +292,6 @@ export const PROVIDERS = {
 
     resumeCmd: "cn --resume",
     forkFlag: "--fork",
-    skipPermFlag: "--auto",
-    modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.continue/config.yaml",
     mcpSetup: "--mcp <slug>",
@@ -311,7 +300,6 @@ export const PROVIDERS = {
   charm: { label: "Charm", cmd: "crush", credentialFiles: [], logo: "charm",
     resumeCmd: "crush --continue",
     resumeId: (id) => `crush --session ${id}`,
-    skipPermFlag: "--yolo",
     loginCmd: "crush login",
     accountUrl: "https://hyper.charm.land",
     modelFlag: "--model",
@@ -322,6 +310,7 @@ export const PROVIDERS = {
   },
   codebuff: {
     label: "Codebuff",
+    shutdownDate: "2026-12-01",
     cmd: "codebuff",
     credentialFiles: [],
     logo: "codebuff",
@@ -337,6 +326,7 @@ export const PROVIDERS = {
   kilocode: {
     label: "Kilo Code",
     cmd: "kilo",
+    detectNames: ["kilo", "kilocode"],
     credentialFiles: [],
     logo: "kilocode",
     // `kilocode`와 `kilo`는 같은 바이너리(@kilocode/cli/bin/kilo)다. 조사 결과는
@@ -346,7 +336,6 @@ export const PROVIDERS = {
     resumeId: (id) => `kilo --session ${id}`,
     forkFlag: "--fork",
     loginCmd: "kilo auth",
-    skipPermFlag: "--dangerously-skip-permissions",
     accountUrl: "https://app.kilo.ai/profile",
     modelFlag: "--model",
     headlessFlag: "kilo run",
@@ -363,7 +352,6 @@ export const PROVIDERS = {
 
     resumeCmd: "kiro-cli chat --resume",
     resumeId: (id) => `kiro-cli chat --resume-id ${id}`,
-    skipPermFlag: "--trust-all-tools",
     loginCmd: "kiro-cli login",
     accountUrl: "https://app.kiro.dev",
     modelFlag: "--model",
@@ -412,7 +400,6 @@ export const PROVIDERS = {
     logo: "antigravity",
     resumeCmd: "agy --continue",
     resumeId: (id) => `agy --conversation ${id}`,
-    skipPermFlag: "--dangerously-skip-permissions",
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.gemini/antigravity-cli/settings.json",
@@ -427,7 +414,6 @@ export const PROVIDERS = {
     resumeCmd: "openclaude --continue",
     resumeId: (id) => `openclaude --resume ${id}`,
     forkFlag: "--fork-session",
-    skipPermFlag: "--dangerously-skip-permissions",
     loginCmd: "openclaude auth login",
     modelFlag: "--model",
     headlessFlag: "-p",
@@ -452,6 +438,9 @@ export const PROVIDERS = {
   "oh-my-pi": {
     label: "Oh My Pi",
     cmd: "omp",
+    resumeIdPattern: /^(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{16})$/,
+    resumeId: (id) => `omp --resume ${id}`,
+    modelFlag: "--model",
     credentialFiles: [],
     logo: "oh-my-pi",
   },
@@ -467,3 +456,54 @@ export const PROVIDERS = {
 };
 
 export const PROVIDER_IDS = /** @type {import("./provider-catalog.mjs").Provider[]} */ (Object.keys(PROVIDERS));
+
+/** Saved identities use PROVIDER_IDS. Only actions use this subset.
+ * @param {Record<string, import("./provider-catalog.mjs").ProviderSpec>} catalog */
+export function activeProviderIds(catalog = PROVIDERS) {
+  return Object.keys(catalog).filter((id) => !catalog[id].shutdownDate);
+}
+
+export const ACTIVE_PROVIDER_IDS = activeProviderIds();
+
+/** @param {unknown} id */
+function catalogEntry(id) {
+  const key = PROVIDER_IDS.find((candidate) => candidate === id);
+  return key && PROVIDERS[key];
+}
+
+/** @param {string} id */
+export function isActiveProvider(id) {
+  const spec = catalogEntry(id);
+  return !!spec && !spec.shutdownDate;
+}
+
+/** @param {unknown} id */
+export function isShutdownProvider(id) {
+  return !!catalogEntry(id)?.shutdownDate;
+}
+
+/** Unknown providers can come from a newer backend. Only a declared shutdown
+ * withdraws one. Keep a calendar date on the same day in every time zone.
+ * @param {string | undefined} id */
+export function providerShutdown(id, language = "en") {
+  const spec = catalogEntry(id);
+  if (!spec?.shutdownDate) return undefined;
+  const date = new Intl.DateTimeFormat(language, { dateStyle: "long", timeZone: "UTC" })
+    .format(new Date(spec.shutdownDate));
+  return { provider: spec.label, date };
+}
+
+/** @param {string | undefined} id */
+export function shutdownRefusal(id) {
+  const ended = providerShutdown(id);
+  if (!ended) return undefined;
+  return { code: "provider_service_ended", message: `${ended.provider} shut down on ${ended.date}. Choose another agent.` };
+}
+
+/** Occurrences keep only a bounded code, including the original provider
+ * even when the person changes the schedule later.
+ * @param {string | undefined} code */
+export function scheduledShutdownProvider(code) {
+  const prefix = "provider_service_ended.";
+  return code?.startsWith(prefix) ? code.slice(prefix.length) : undefined;
+}

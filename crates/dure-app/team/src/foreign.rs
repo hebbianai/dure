@@ -52,6 +52,7 @@ impl Foreign<'_> {
             reactions,
             attachments,
             ask,
+            choices,
             answers,
             replaces: _,
             replaced_by: _,
@@ -59,6 +60,11 @@ impl Foreign<'_> {
             sent_at_ms,
             signed: _,
         } = message;
+        // Only that host knows the direct parties and which messages were
+        // orders. Take its offer as a signal only, never its labels. A card
+        // hidden here must not turn into suggested replies either.
+        let offered = !choices.is_empty() && ask.is_none();
+        choices.clear();
         *ask = ask.take().and_then(|ask| self.question(ask));
         if let Some(answers) = answers {
             self.answers(author, answers);
@@ -73,6 +79,9 @@ impl Foreign<'_> {
         reactions.retain(is_shown);
         attachments.retain(is_file);
         attachments.truncate(MAX_ATTACHMENTS);
+        if offered && let Some(person) = self.person {
+            message.choices = crate::choices::for_message(message, person);
+        }
     }
 
     /// Makes every row of `page` one that may be shown. Every field is named,
@@ -302,6 +311,32 @@ mod tests {
         };
         reader.message(&mut message);
         message
+    }
+
+    #[test]
+    fn choices_come_only_from_the_words_shown() {
+        let text = "Which?\n- He\u{200b}re\n- There";
+        assert_eq!(json!(shown(message(text, json!({})))).get("choices"), None);
+        let offered = json!({"choices":["Injected"]});
+        let read = shown(message(text, offered.clone()));
+        assert_eq!(json!(read)["choices"], json!(["Here", "There"]));
+        for extra in [
+            json!({"author":"prn-me"}),
+            json!({"threadRoot":1}),
+            json!({"deletedAtMs":1}),
+            json!({"replacedBy":2}),
+        ] {
+            let mut fields = offered.clone();
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(json!(shown(message(text, fields))).get("choices"), None);
+        }
+        assert_eq!(
+            json!(shown(message("No list", offered))).get("choices"),
+            None
+        );
     }
 
     #[test]

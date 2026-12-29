@@ -253,7 +253,7 @@ async fn started_on(provider: &str) -> (TempDir, ServiceState, i64, PathBuf, Val
         .hmux_identity
         .discovery_root
         .join("current-session.json");
-    let mut host = runtime_native_rehost_tests::ready_hmux_session_json(
+    let mut host = crate::service_fixture::rehost::ready_hmux_session_json(
         session,
         "conversation",
         None,

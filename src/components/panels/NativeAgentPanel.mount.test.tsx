@@ -118,6 +118,14 @@ vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensureRemote,
 }));
+vi.mock("@/lib/ipc/geminiExtension", () => ({
+	geminiExtensions: async () => ({
+		authority: testDureBackendRouteAuthority("local", "one"),
+		source: "/dure/gemini-extensions/dure-lifecycle-v2",
+		homes: [{ key: "a".repeat(64), directory: null, home: "/home/me", dismissed: false }],
+	}),
+}));
+
 vi.mock("@/lib/ipc/dureWorkflow", async (importOriginal) => {
 	const original =
 		await importOriginal<typeof import("@/lib/ipc/dureWorkflow")>();
@@ -548,6 +556,25 @@ describe("NativeAgentPanel mount", () => {
 				capabilities: [],
 			}),
 		);
+	});
+
+	it("keeps a running Gemini pane interactive beside its offer and removes the offer on exit", async () => {
+		const agent = { ...mountedAgent(0), provider: "gemini" as const };
+		const props = panelProps(agent.id);
+		const pane = () => (
+			<NativeAgentPanel
+				agent={agent} backendManaged panelProps={props}
+				launchSelection={launchSelection()} switchCredential={vi.fn()} switchToStructuredChat={vi.fn()}
+			/>
+		);
+		const view = render(pane());
+		const label = t("agents.geminiExtension.install");
+		expect(await screen.findByText(label)).toBeTruthy();
+		expect(screen.getByTestId("terminal-view")).toBeTruthy();
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(false);
+		mocks.activity = "exited";
+		view.rerender(pane());
+		expect(screen.queryByText(label)).toBeNull();
 	});
 
 	it("keeps a launch replacement's exited source out of recovery until settlement", () => {

@@ -22,6 +22,7 @@ import {
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
+import { currentLang, setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { agentFixture } from "@/test/agentFixtures";
@@ -179,15 +180,19 @@ describe("providerRunCmd — 원격(SSH)", () => {
 });
 
 describe("exact resume", () => {
-	const auggieId = "2559c882-de3f-499c-af76-5caac7aa1f07";
+	const sessionUuid = "2559c882-de3f-499c-af76-5caac7aa1f07";
 
 	function resume(provider: Provider, conversationId: string): string {
 		return providerRunCmd(provider, { convId: conversationId, resume: true });
 	}
 
 	it.each(PROVIDER_IDS)("preserves the exact request or refuses %s", (provider) => {
-		const conversationId = provider === "auggie" ? auggieId : "conversation-selected";
-		if (PROVIDERS[provider].resumeId) {
+		const conversationId = PROVIDERS[provider].resumeIdPattern ? sessionUuid : "conversation-selected";
+		if (PROVIDERS[provider].shutdownDate) {
+			expect(() => resume(provider, conversationId)).toThrowError(
+				expect.objectContaining({ code: "provider_service_ended" }),
+			);
+		} else if (PROVIDERS[provider].resumeId) {
 			expect(resume(provider, conversationId)).toContain(conversationId);
 		} else {
 			expect(() => resume(provider, conversationId)).toThrowError(
@@ -196,7 +201,7 @@ describe("exact resume", () => {
 		}
 	});
 
-	it.each([auggieId, "01ARZ3NDEKTSV4RRFFQ69G5FAV"])(
+	it.each([sessionUuid, "01ARZ3NDEKTSV4RRFFQ69G5FAV"])(
 		"selects Auggie session %s instead of continuing the latest",
 		(id) => {
 			expect(providerRunCmd("auggie", { resume: true })).toBe("auggie --continue");
@@ -294,6 +299,14 @@ describe("명령을 다 모르는 에이전트", () => {
     );
   });
 
+  it("keeps Cline interactive with the selected approvals on start and resume", () => {
+    expect(providerFreshManagedCmd("cline", "default")).toBe("cline --tui --auto-approve=false");
+    expect(providerRunCmd("cline", { convId: "session-1" })).toBe(
+      "cline --tui --auto-approve=false --id session-1",
+    );
+    expect(providerRunCmd("cline", { skipPermissions: true })).toBe("cline --tui --auto-approve=true");
+  });
+
   it("asks first by Default where the provider's own default approves on its own", () => {
     // The reviewed adapter's Default words, the same text its launch command
     // line carries, so the app's command and the adapter's plan agree.
@@ -311,6 +324,15 @@ describe("명령을 다 모르는 에이전트", () => {
     expect(providerFreshManagedCmd("antigravity", "default")).toBe(
       `agy --settings '{"agentMode":""}'`,
     );
+  });
+
+  it("keeps Charm and Kiro bypasses on the app command only when selected", () => {
+    expect(providerRunCmd("charm", {})).toBe("crush");
+    expect(providerRunCmd("kiro", {})).toBe("kiro-cli");
+    useStore.setState({ skipPermissions: { charm: true, kiro: true } });
+    expect(providerRunCmd("charm", {})).toBe("crush --yolo");
+    expect(providerRunCmd("charm", { convId: "abc" })).toBe("crush --yolo --session abc");
+    expect(providerRunCmd("kiro", {})).toBe("kiro-cli --trust-all-tools");
   });
 
   it("권한 플래그를 모르는 에이전트는 토글을 켜도 붙이지 않는다", () => {
@@ -615,4 +637,47 @@ describe("실행 파일 이름으로 프로바이더 찾기", () => {
     ).toBeNull();
     expect(providerFromLegacyLaunchCommand("codex | tee output")).toBeNull();
   });
+});
+
+it("refuses local and SSH commands after shutdown, including exact resume and sign-in", () => {
+	const previous = currentLang();
+	try {
+		setLang("en");
+		const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+		for (const command of [
+			() => providerFreshManagedCmd("codebuff", "default"),
+			() => providerRunCmd("codebuff"),
+			() => providerRunCmd("codebuff", { convId: "previous" }),
+			() => providerLoginCmd("codebuff"),
+			() => providerDefaultRemoteLoginCmd("codebuff"),
+		]) expect(command).toThrowError(message);
+		expect(providerSupportsExplicitResume("codebuff")).toBe(false);
+		expect(accountProviders()).not.toContain("codebuff");
+	} finally {
+		setLang(previous);
+	}
+});
+
+it("starts Oh My Pi with approvals and resumes by full session ID", () => {
+  const convId = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
+  expect(providerRunCmd("oh-my-pi")).toBe("omp --approval-mode=always-ask");
+  expect(providerRunCmd("oh-my-pi", { convId })).toBe(
+    `omp --approval-mode=always-ask --resume ${convId}`,
+  );
+  expect(() => providerRunCmd("oh-my-pi", { convId: convId.slice(0, 8) })).toThrow(
+    "conversation_resume_identity_invalid",
+  );
+  expect(providerRunCmd("oh-my-pi", { skipPermissions: true })).toBe("omp --approval-mode=yolo");
+  expect(providerRunCmd("oh-my-pi", { convId, skipPermissions: true })).toBe(
+    `omp --approval-mode=yolo --resume ${convId}`,
+  );
+});
+
+it("resumes a complete legacy Oh My Pi snowflake and refuses prefixes and paths", () => {
+  const resume = (convId: string) => providerRunCmd("oh-my-pi", { convId });
+  const id = "15c6e93bd08a03fc";
+  expect(resume(id)).toMatch(/ --resume 15c6e93bd08a03fc$/);
+  for (const invalid of [id.slice(0, 15), id + "0", id.toUpperCase(), `sessions/${id}.jsonl`]) {
+    expect(() => resume(invalid)).toThrow("conversation_resume_identity_invalid");
+  }
 });

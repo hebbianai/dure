@@ -28,8 +28,9 @@ dure transcript NAME    # a chat agent's conversation
 ```
 
 Before you edit files others may touch, `dure claim --issue 245 --paths 'src/lib/**'`
-says what you took and lists who overlaps; `dure claims` lists all, and
-`dure claim --release` ends yours. → who, claim
+adds or updates that issue and lists who overlaps. `dure claims` lists all.
+`dure claim --release --issue 245` ends just that claim. `dure claim --release`
+ends all of yours in this repository. → who, claim
 
 ## Start another agent
 
@@ -117,8 +118,7 @@ question: Which version goes in the report?
 Once a `dure notify` without `--progress` was kept, your final response is
 not sent, so put the whole answer in that message. Give a command they should
 run as the exact text to paste, in a code block of its own, and say why first.
-Stay quiet about progress and finished turns: Dure shows those.
-`dure channel post CHANNEL "..."` writes where they asked to read. → person
+Stay quiet about progress and finished turns: Dure shows those. → person
 
 ## Stop, find or wake an agent
 

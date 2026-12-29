@@ -195,6 +195,19 @@ describe("dure schedule", () => {
       expect(formatScheduleCommand(report)).toContain("dure schedule set " + id + " --expected-revision 7 --enabled --backend vm");
   });
 
+  it("points to terminal approvals when scheduling a new agent", () => {
+    const schedule = { scheduleId: "weekly", enabled: true, runTemplate: { providerId: "oh-my-pi", projectId: "repo" } };
+    const session = { sessionId: "running", workspaceId: "here", providerId: "oh-my-pi" };
+    const occurrence = { idempotencyKey: "run", launchState: "started", runtime: { session } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.run_once", occurrence }))
+      .toContain("Oh My Pi shows its questions only in its terminal.");
+    expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule }))
+      .toContain("Oh My Pi shows its questions only in its terminal.");
+    schedule.runTemplate.permissionMode = "skip_permissions";
+    occurrence.runtime.permissionMode = "skip_permissions";
+    expect(formatScheduleCommand({ kind: "dure.schedules.put", schedule })).not.toContain("only in its terminal");
+    expect(formatScheduleCommand({ kind: "dure.schedules.run_once", occurrence })).not.toContain("only in its terminal");
+  });
   it("advertises the opt-in progress fields to a current schedule reader", () => {
     const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
     expect(manifest.identity.capabilities).toContain("schedule.progress_v1");
@@ -1303,4 +1316,14 @@ describe("schedule argv prompt option placement", () => {
       rmSync(fixture.requestLog);
     }
   });
+});
+
+it("explains an unsupported model on save and on a stored run", () => {
+  const code = "model_selection_unsupported";
+  const sentence = "The selected provider does not accept a model selection for this launch.";
+  expect(formatScheduleCommand({ kind: "dure.schedules.error", error: { remoteCode: code } })).toContain(sentence);
+  expect(formatScheduleCommand({
+    kind: "dure.schedules.inspect",
+    occurrence: { idempotencyKey: "run", launchState: "failed", errorCode: code },
+  })).toContain(sentence);
 });

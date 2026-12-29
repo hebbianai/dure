@@ -3345,6 +3345,47 @@ test("a steer Claude answers in a turn of its own keeps the host turn open for i
 	await controller.close();
 });
 
+test("a result naming a steer settles just that prompt even without a started event", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			if (inputs.length === 3) {
+				const [prompt, first, last] = inputs.map(({ uuid }) => uuid);
+				output.push(commandLifecycle(first, "queued"));
+				output.push(commandLifecycle(last, "queued"));
+				output.push(successResult(prompt, "initial answer"));
+				output.push(successResult(first, "first answer"));
+				output.push({ ...successResult(last, "last answer"), duration_ms: 33 });
+			} else if (inputs.length === 4) {
+				output.push(successResult(inputs[3].uuid, "next answer"));
+			}
+		}),
+	);
+	const turn = controller.startTurn({ clientMessageId: "original", input: "work" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "first", input: "one" });
+	controller.steerTurn({ clientMessageId: "last", input: "two" });
+	await waitForCondition(() => observed.events.filter(({ kind, payload }) =>
+		kind === "provider_turn_result" || (kind === "provider_event" && payload.type === "result"),
+	).length === 3);
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind, payload }) => kind === "provider_event" && payload.type === "result")
+			.map(({ payload }) => payload.answered),
+		[["original"], ["first"]],
+	);
+	assert.deepEqual(turnResults(observed), [[observed.inputs[0].uuid, 33]]);
+	assert.equal((await turn).durationMs, 33);
+	const next = await controller.startTurn({ clientMessageId: "next", input: "queued" });
+	assert.equal(next.sdkUserMessageId, observed.inputs[3].uuid);
+	assert.equal(observed.inputs.length, 4);
+	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
 test("a result in the middle of a turn says that it failed at its message", async () => {
 	const prepared = binding();
 	const observed = observations(prepared);

@@ -1,4 +1,6 @@
 /** What New's sheets offer for how an agent runs, and what each choice sets. */
+import policies from "../../cli/lib/provider-permissions.json";
+import { PROVIDER_IDS, PROVIDERS } from "../../cli/lib/contracts/provider-catalog.mjs";
 import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { t } from "./i18n";
 import type { NewDraft, NewInput, NewOffer } from "./newAgent";
@@ -7,6 +9,7 @@ export type RunSetting = "provider" | "account" | "model" | "effort" | "permissi
 
 export interface RunChoice {
 	readonly label: string;
+	readonly description?: string;
 	readonly change: Partial<NewDraft>;
 	/** The computer's other offers depend on it. */
 	readonly reload?: true;
@@ -20,8 +23,32 @@ export const inherit = (): string => t("new.inherited");
 export const accountName = (account: Account): string =>
 	account.executionProfile.kind === "provider_default" ? t("new.providerDefault") : account.label;
 
-export const permissionLabel = (value: NewInput["permissionOverride"]): string =>
-	value ? t(`new.permission.${value}`) : inherit();
+const policiesByProvider = new Map(Object.entries(policies));
+
+/** The computer says it. One from before it did starts these without their switch. */
+function approval(offer: NewOffer | undefined, provider: string | undefined) {
+	const policy = provider && policiesByProvider.get(provider);
+	return offer?.commandApproval ?? (offer && policy && "approvalCapability" in policy ? "does_not_ask" : undefined);
+}
+
+export function permissionLabel(value: NewInput["permissionOverride"], offer?: NewOffer, id = offer?.defaults?.providerId): string {
+	const answer = approval(offer, id);
+	if (value === "require_approvals" && answer !== undefined && answer !== "asks")
+		return t("new.permission.providerRules");
+	return value ? t(`new.permission.${value}`) : inherit();
+}
+
+function permissionDescription(offer: NewOffer | undefined, id: string | undefined) {
+	if (!id) return undefined;
+	const known = PROVIDER_IDS.find((provider) => provider === id);
+	const agent = known
+		? PROVIDERS[known].label
+		: offer?.providers.find((provider) => provider.providerId === id)?.label ?? id;
+	if (approval(offer, id) === "does_not_ask") return t("new.permission.withoutAsking", { agent });
+	if (!offer?.commandApprovalInTerminal) return undefined;
+	const sentence = t("new.permission.terminalOnly", { agent });
+	return id === "oh-my-pi" ? `${sentence} ${t("new.permission.ohMyPiVersions")}` : sentence;
+}
 
 /** An account with what the person should know of it before the choice. */
 function accountChoice(account: Account, providerId: string | undefined): string {
@@ -77,7 +104,8 @@ export function runChoices(
 			return [
 				{ label: inherit(), change: { permissionOverride: undefined } },
 				...(offer?.permissions ?? []).map((each) => ({
-					label: permissionLabel(each),
+					label: permissionLabel(each, offer, providerId),
+					description: each === "require_approvals" ? permissionDescription(offer, providerId) : undefined,
 					change: { permissionOverride: each },
 				})),
 			];

@@ -7,21 +7,71 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessId, OpenThread, ResumeThread,
+    THREAD_SUSPEND_RESUME,
+};
 
 /// The last handle kills the entire Job, including background descendants.
 /// Nothing may leave it, except after [`WindowsJob::let_leave_on_request`] or
 /// from [`WindowsJob::of_one`]. Assign a child before releasing its
 /// suspended thread or cooperative launch barrier.
 pub struct WindowsJob(OwnedHandle);
+
+/// The creation flags of a program that waits for
+/// [`WindowsJob::assign_waiting`]. It gets no console window either, as with
+/// [`crate::without_console_window`].
+pub const STARTS_WAITING: u32 = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+
+/// `std` keeps the handle of a new program's thread to itself, so this looks
+/// for it.
+fn run_waiting(process: BorrowedHandle<'_>) -> io::Result<()> {
+    let id = unsafe { GetProcessId(process.as_raw_handle()) };
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let threads = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut resumed = false;
+    let mut more = unsafe { Thread32First(threads.as_raw_handle(), &raw mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == id {
+            let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            resumed = true;
+        }
+        more = unsafe { Thread32Next(threads.as_raw_handle(), &raw mut entry) } != 0;
+    }
+    if resumed {
+        Ok(())
+    } else {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+}
 
 impl WindowsJob {
     pub fn create(name: Option<&OsStr>) -> io::Result<Self> {
@@ -103,6 +153,29 @@ impl WindowsJob {
         Ok(())
     }
 
+    /// Puts `process` in this Job and lets it run. Its command was started with
+    /// [`STARTS_WAITING`], so nothing it starts can be outside the Job.
+    pub fn assign_waiting(&self, process: BorrowedHandle<'_>) -> io::Result<()> {
+        self.assign(process)?;
+        run_waiting(process)
+    }
+
+    /// Whether `process` runs in this Job, also by way of a Job inside it.
+    pub fn holds(&self, process: BorrowedHandle<'_>) -> io::Result<bool> {
+        let mut inside = 0;
+        if unsafe {
+            IsProcessInJob(
+                process.as_raw_handle(),
+                self.0.as_raw_handle(),
+                &raw mut inside,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(inside != 0)
+    }
+
     pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         if unsafe { TerminateJobObject(self.0.as_raw_handle(), exit_code) } == 0 {
             return Err(io::Error::last_os_error());
@@ -161,7 +234,7 @@ mod tests {
     use std::os::windows::io::AsHandle as _;
     use std::os::windows::process::CommandExt as _;
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+    use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
 
     /// How the program that is in the Job starts another one.
     const FLAGS: &str = "WINDOWS_JOB_TEST_FLAGS";
@@ -230,6 +303,23 @@ mod tests {
 
     fn of_one(process: BorrowedHandle<'_>) -> WindowsJob {
         WindowsJob::of_one(process).unwrap()
+    }
+
+    #[test]
+    fn a_program_that_waits_does_nothing_before_it_is_in_the_job() {
+        let mut program = Command::new("cmd.exe")
+            .args(["/d", "/c", "exit 7"])
+            .creation_flags(STARTS_WAITING)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(program.try_wait().unwrap().is_none(), "it ran at once");
+        let job = WindowsJob::create(None).unwrap();
+
+        job.assign_waiting(program.as_handle()).unwrap();
+
+        assert!(job.holds(program.as_handle()).unwrap());
+        assert_eq!(program.wait().unwrap().code(), Some(7));
     }
 
     #[test]

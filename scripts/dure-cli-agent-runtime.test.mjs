@@ -994,15 +994,31 @@ describe("exact runtime account switch", () => {
       expectedSourceRevision: 1, targetExecutionProfile, targetProviderId: "codex" });
   });
 
-  it("asks for a terminal's move only a backend that takes one", async () => {
+  it.each([
+    ["codex", "agent_runtime.transition.provider_move.terminal.v1"],
+    ["claude", "agent_runtime.transition.provider_move.terminal.to_claude.v1"],
+  ])("asks for a terminal's move to %s only a backend that takes one", async (provider, capability) => {
     const calls = [];
     await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "terminal"],
-      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      account: "work", credentialGeneration: "gen-1", provider, expectedRevision: 1,
       resolveBackend: async () => ({ profile: { id: "local" } }),
       requestBackend: async (_profile, request) => { calls.push(request); return { result: {} }; } });
     expect(calls[0].requiredCapabilities).toEqual(["agent_runtime.transition",
-      "agent_runtime.transition.provider_move.terminal.v1"]);
-    expect(calls[0].body).toMatchObject({ targetInteractionProfile: "native_cli", targetProviderId: "codex" });
+      capability]);
+    expect(calls[0].body).toMatchObject({ targetInteractionProfile: "native_cli", targetProviderId: provider });
+  });
+
+  it("asks for a Chat's move to Claude only a backend that takes one", async () => {
+    const { result } = codexMove("claude");
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "claude", expectedRevision: 1,
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result }; } });
+    expect(report).toMatchObject({ ok: true, result });
+    expect(calls.map(({ requiredCapabilities }) => requiredCapabilities)).toEqual([["agent_runtime.transition",
+      "agent_runtime.transition.provider_move.to_claude.v1"]]);
+    expect(calls[0].body).toMatchObject({ targetInteractionProfile: "structured_protocol", targetProviderId: "claude" });
   });
 
   it("refuses a provider move's answer that names another provider", async () => {

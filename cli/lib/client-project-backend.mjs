@@ -16,7 +16,7 @@ function shellWord(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-const REQUEST_OPTIONS = Object.freeze({ deadlineMs: 2500, maxResponseBytes: 16 * 1024 });
+const REQUEST_OPTIONS = Object.freeze({ deadlineMs: 2500 });
 
 /** What `dure client project add` does with the backend, for its help. */
 export const CLIENT_PROJECT_BACKEND_HELP = `The receipt includes the canonical backend project ID or a projects register command.

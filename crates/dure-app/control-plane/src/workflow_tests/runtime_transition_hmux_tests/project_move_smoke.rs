@@ -12,7 +12,7 @@ async fn project_move_uses_real_hmux() {
 async fn project_move_case(reject_after_start: bool, live: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let destination = crate::workspace_git::tests::repository().await;
-    let destination_root = destination.path().canonicalize().unwrap();
+    let destination_root = dunce::canonicalize(destination.path()).unwrap();
     let marker = root.path().join("target-starts");
     // The source exits by itself once it reads a line: one that ends at once
     // never launched. Only the fixture replacement remains alive; the standard

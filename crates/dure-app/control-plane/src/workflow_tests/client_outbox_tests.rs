@@ -745,9 +745,7 @@ async fn a_run_records_a_parent_client() {
         &state.projects_catalog_path,
         "client-project".into(),
         "Client fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()

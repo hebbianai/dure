@@ -346,6 +346,21 @@ pub(crate) async fn agent_recovery_held_and_detail(
         .agent_recovery_held_with(attempt_id, &by_provider)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
+    // When the Agent's project has a restricted account set, that set replaces
+    // recovery groups and same-organization rules.
+    if let Ok(project_set) =
+        crate::project_accounts::effective_set_for_agent(state, attempt.agent_id()).await
+        && project_set.is_restricted()
+    {
+        let resolved = crate::project_accounts::recovery_hold_for_attempt(
+            state,
+            &attempt,
+            held,
+            observed_at_ms,
+        )
+        .await;
+        return Ok((resolved, None));
+    }
     if attempt.target().is_some()
         || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
         || matches!(
@@ -590,9 +605,17 @@ fn stopped_result(
     }
 }
 
-/// Whether the provider's recovery policy still covers this failure and
-/// still permits the attempt's plan: its target account, or continuing on
-/// the same account after the reported reset.
+fn project_accounts_recovery_error(error: crate::BackendDispatchError) -> &'static str {
+    if error.code == dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1 {
+        dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+    } else {
+        "agent_recovery_store_failed"
+    }
+}
+
+/// Whether the provider's recovery policy (and any per-project allowed account
+/// set) still covers this failure and still permits the attempt's plan: its
+/// target account, or continuing on the same account after the reported reset.
 async fn policy_allows(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
@@ -600,14 +623,28 @@ async fn policy_allows(
     if record.repairs_passing_fault() {
         return Ok(true);
     }
-    let policy = state
-        .store
-        .provider_recovery_policy(record.provider_id())
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let (project_set, effective_policy) =
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            record.agent_id(),
+            record.provider_id(),
+            observed_at_ms,
+        )
         .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    Ok(policy
-        .as_ref()
-        .is_some_and(|policy| record.permitted_by(policy)))
+        .map_err(project_accounts_recovery_error)?;
+    let policy = match effective_policy {
+        Some(policy) => Some(policy),
+        None if project_set.is_restricted() => None,
+        None => state
+            .store
+            .provider_recovery_policy(record.provider_id())
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?,
+    };
+    Ok(policy.as_ref().is_some_and(|policy| {
+        crate::project_accounts::attempt_permitted_by(record, policy, &project_set)
+    }))
 }
 
 /// Whether the attempt holds another provider's account that its person no
@@ -620,13 +657,28 @@ async fn other_provider_withdrawn(
     if record.other_provider().is_none() {
         return Ok(false);
     }
-    let policy = state
-        .store
-        .provider_recovery_policy(record.provider_id())
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let (project_set, effective_policy) =
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            record.agent_id(),
+            record.provider_id(),
+            observed_at_ms,
+        )
         .await
-        .map_err(|_| "agent_recovery_store_failed")?;
+        .map_err(project_accounts_recovery_error)?;
+    let policy = match effective_policy {
+        Some(policy) => Some(policy),
+        None if project_set.is_restricted() => None,
+        None => state
+            .store
+            .provider_recovery_policy(record.provider_id())
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?,
+    };
     Ok(policy.as_ref().is_some_and(|policy| {
-        !record.permitted_by(policy) && policy.active_at(record.failure_created_at_ms())
+        !crate::project_accounts::attempt_permitted_by(record, policy, &project_set)
+            && policy.active_at(record.failure_created_at_ms())
     }))
 }
 
@@ -641,15 +693,39 @@ pub(crate) async fn moves_at_a_limit(
     provider_id: &ProviderIdV1,
     at_ms: i64,
 ) -> Option<bool> {
-    let policy = state
-        .store
-        .provider_recovery_policy(provider_id)
+    let (project_set, effective_policy) =
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            agent_id,
+            provider_id,
+            at_ms,
+        )
         .await
         .ok()?;
-    if !policy.is_some_and(|policy| policy.enabled && policy.active_at(at_ms)) {
+    let policy = match effective_policy.as_ref() {
+        Some(policy) => Some(policy.clone()),
+        None if project_set.is_restricted() => None,
+        None => state
+            .store
+            .provider_recovery_policy(provider_id)
+            .await
+            .ok()?,
+    };
+    let Some(policy) = policy.filter(|policy| policy.enabled && policy.active_at(at_ms)) else {
+        return Some(false);
+    };
+    if project_set.is_restricted()
+        && policy.accounts.is_empty()
+        && policy.go_on_with.is_empty()
+        && policy.terminals_go_on_with.is_empty()
+    {
         return Some(false);
     }
-    let kept = state.store.agent_recovery_kept(agent_id).await.ok()?;
+    let kept = state
+        .store
+        .agent_recovery_kept_with_policy(agent_id, effective_policy.as_ref())
+        .await
+        .ok()?;
     Some(kept.is_none())
 }
 
@@ -689,10 +765,18 @@ pub(crate) async fn observe_pool(
     model: Option<&str>,
     observed_at_ms: i64,
     terminal: bool,
+    project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
     let pool = state
         .credential_profiles
-        .observe_recovery_pool(source, model, None, policy, observed_at_ms, terminal)
+        .observe_recovery_pool(
+            source,
+            model,
+            None,
+            (policy, project_set),
+            observed_at_ms,
+            terminal,
+        )
         .await?;
     for usage in &pool.usage {
         state
@@ -715,6 +799,7 @@ async fn observe_go_on_accounts(
     record: &AgentRecoveryAttemptV1,
     selection: Option<&AgentRuntimeSelectionV1>,
     observed_at_ms: i64,
+    project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Result<
     (
         AgentRecoverySetAsideV1,
@@ -725,12 +810,30 @@ async fn observe_go_on_accounts(
     let mut set_aside = AgentRecoverySetAsideV1::default();
     let mut rooms = Vec::new();
     let source = record.source_login();
-    for accounts in state
-        .store
-        .go_on_accounts(policy, record.source_interaction_profile())
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?
-    {
+    let view = record.source_interaction_profile();
+    let provider_groups: Vec<Vec<dure_app::ProviderRecoveryAccountV1>> =
+        if project_set.is_restricted() {
+            let mut by_provider: Vec<(ProviderIdV1, Vec<dure_app::ProviderRecoveryAccountV1>)> =
+                Vec::new();
+            for account in policy.goes_on_with(view) {
+                if let Some((_, list)) = by_provider
+                    .iter_mut()
+                    .find(|(provider, _)| *provider == account.profile.provider_id)
+                {
+                    list.push(account.clone());
+                } else {
+                    by_provider.push((account.profile.provider_id.clone(), vec![account.clone()]));
+                }
+            }
+            by_provider.into_iter().map(|(_, list)| list).collect()
+        } else {
+            state
+                .store
+                .go_on_accounts(policy, view)
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?
+        };
+    for accounts in provider_groups {
         let provider_id = accounts[0].profile.provider_id.clone();
         for account in &accounts {
             let login = account.execution_profile();
@@ -740,14 +843,19 @@ async fn observe_go_on_accounts(
                 set_aside.unusable.push(account.profile.clone());
             }
         }
-        // An account in a group of its own provider takes no Agent from another.
-        let groups = state
-            .store
-            .provider_recovery_policy(&provider_id)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?
-            .map(|own| own.groups)
-            .unwrap_or_default();
+        // An account in a group of its own provider takes no Agent from another
+        // (unless a project account set replaces groups).
+        let groups = if project_set.is_restricted() {
+            Vec::new()
+        } else {
+            state
+                .store
+                .provider_recovery_policy(&provider_id)
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?
+                .map(|own| own.groups)
+                .unwrap_or_default()
+        };
         let others = dure_app::ProviderRecoveryPolicyV1 {
             provider_id,
             accounts,
@@ -761,6 +869,7 @@ async fn observe_go_on_accounts(
             None,
             observed_at_ms,
             record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
+            project_set,
         )
         .await?;
         set_aside.unusable.extend(pool.set_aside.unusable);
@@ -777,17 +886,26 @@ async fn reselect(
     set_aside: &AgentRecoverySetAsideV1,
     observed_at_ms: i64,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let (_, effective_policy) = crate::project_accounts::effective_recovery_policy_for_agent(
+        state,
+        record.agent_id(),
+        record.provider_id(),
+        observed_at_ms,
+    )
+    .await
+    .map_err(project_accounts_recovery_error)?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     state
         .store
-        .reselect_agent_recovery_target(
-            record.attempt_id(),
+        .reselect_agent_recovery_target_with_policy(dure_app_sqlite::AgentRecoveryReselectInputV1 {
+            attempt_id: record.attempt_id(),
             set_aside,
-            &[],
-            None,
+            rooms: &[],
+            failure_code: None,
             observed_at_ms,
             last_turn_finished_at_ms,
-        )
+            policy_override: effective_policy.as_ref(),
+        })
         .await
         .map_err(|_| "agent_recovery_store_failed")
 }
@@ -981,15 +1099,27 @@ async fn check_target(
     state: &ServiceState,
     record: AgentRecoveryAttemptV1,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
-    let Some(policy) = state
-        .store
-        .provider_recovery_policy(record.provider_id())
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let (project_set, effective_policy) =
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            record.agent_id(),
+            record.provider_id(),
+            observed_at_ms,
+        )
         .await
-        .map_err(|_| "agent_recovery_store_failed")?
-    else {
+        .map_err(project_accounts_recovery_error)?;
+    let Some(policy) = (match effective_policy.clone() {
+        Some(policy) => Some(policy),
+        None if project_set.is_restricted() => None,
+        None => state
+            .store
+            .provider_recovery_policy(record.provider_id())
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?,
+    }) else {
         return Ok(record);
     };
-    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
     // The target goes on with the model its launch inherits.
     let model = target_model(state, record.agent_id()).await?;
     let mut pool = observe_pool(
@@ -999,19 +1129,21 @@ async fn check_target(
         model.as_deref(),
         observed_at_ms,
         record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
+        &project_set,
     )
     .await?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store
-        .reselect_agent_recovery_target(
-            record.attempt_id(),
-            &pool.set_aside,
-            &pool.rooms,
-            None,
+        .reselect_agent_recovery_target_with_policy(dure_app_sqlite::AgentRecoveryReselectInputV1 {
+            attempt_id: record.attempt_id(),
+            set_aside: &pool.set_aside,
+            rooms: &pool.rooms,
+            failure_code: None,
             observed_at_ms,
             last_turn_finished_at_ms,
-        )
+            policy_override: effective_policy.as_ref(),
+        })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let mut others_observed = false;
@@ -1024,20 +1156,29 @@ async fn check_target(
                 .agent_runtime_selection(record.agent_id())
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
-            let (set_aside, rooms) =
-                observe_go_on_accounts(state, &policy, &record, selection.as_ref(), observed_at_ms)
-                    .await?;
+            let (set_aside, rooms) = observe_go_on_accounts(
+                state,
+                &policy,
+                &record,
+                selection.as_ref(),
+                observed_at_ms,
+                &project_set,
+            )
+            .await?;
             others_observed = true;
             pool.rooms.extend(rooms);
             record = state
                 .store
-                .reselect_agent_recovery_target(
-                    record.attempt_id(),
-                    &set_aside,
-                    &pool.rooms,
-                    None,
-                    observed_at_ms,
-                    last_turn_finished_at_ms,
+                .reselect_agent_recovery_target_with_policy(
+                    dure_app_sqlite::AgentRecoveryReselectInputV1 {
+                        attempt_id: record.attempt_id(),
+                        set_aside: &set_aside,
+                        rooms: &pool.rooms,
+                        failure_code: None,
+                        observed_at_ms,
+                        last_turn_finished_at_ms,
+                        policy_override: effective_policy.as_ref(),
+                    },
                 )
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
@@ -1073,6 +1214,15 @@ async fn set_aside_target(
     rooms: &[dure_app::ProviderAccountRoomV1],
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let (_, effective_policy) = crate::project_accounts::effective_recovery_policy_for_agent(
+        state,
+        record.agent_id(),
+        record.provider_id(),
+        observed_at_ms,
+    )
+    .await
+    .map_err(project_accounts_recovery_error)?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     let set_aside = AgentRecoverySetAsideV1 {
         unusable: record
@@ -1083,14 +1233,15 @@ async fn set_aside_target(
     };
     state
         .store
-        .reselect_agent_recovery_target(
-            record.attempt_id(),
-            &set_aside,
+        .reselect_agent_recovery_target_with_policy(dure_app_sqlite::AgentRecoveryReselectInputV1 {
+            attempt_id: record.attempt_id(),
+            set_aside: &set_aside,
             rooms,
-            Some(code),
-            now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
+            failure_code: Some(code),
+            observed_at_ms,
             last_turn_finished_at_ms,
-        )
+            policy_override: effective_policy.as_ref(),
+        })
         .await
         .map_err(|_| "agent_recovery_store_failed")
 }
@@ -1585,9 +1736,32 @@ async fn advance_locked(
             }
         },
     };
+    let effective_policy = if let Some(selection) = state
+        .store
+        .agent_runtime_selection(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    {
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            agent_id,
+            &selection.provider_id,
+            observed_at_ms,
+        )
+        .await
+        .map_err(project_accounts_recovery_error)?
+        .1
+    } else {
+        None
+    };
     let prepared = state
         .store
-        .prepare_agent_recovery(agent_id, observed_at_ms, observed)
+        .prepare_agent_recovery_with_policy(
+            agent_id,
+            observed_at_ms,
+            observed,
+            effective_policy.as_ref(),
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let Some(record) = prepared else {
@@ -1941,7 +2115,20 @@ async fn advance_attempt(
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
-    match state.agent_conversations.start_recovery_turn(&record).await {
+    let turn_policy = crate::project_accounts::effective_recovery_policy_for_agent(
+        state,
+        &record.source.agent_id,
+        &record.source.provider_id,
+        observed_at_ms,
+    )
+    .await
+    .map_err(project_accounts_recovery_error)?
+    .1;
+    match state
+        .agent_conversations
+        .start_recovery_turn(&record, turn_policy.as_ref())
+        .await
+    {
         Ok(Some(receipt)) if receipt.state != AgentTurnEffectStateV1::Failed => {
             Ok(AgentRecoveryHoldV1::Owned)
         }

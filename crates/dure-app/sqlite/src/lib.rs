@@ -50,6 +50,7 @@ pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, Unconfi
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
+pub use agent_recovery::{AgentRecoveryReselectInputV1, SignedOutSwitchPoliciesV1};
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
 pub use agent_runtime_at_rest::{RestartOutcomes, RestartProcess};
@@ -67,6 +68,8 @@ mod agent_start_names;
 mod agent_start_queue;
 mod agent_timeline;
 mod agent_turn_stop;
+mod agent_unfinished;
+pub use agent_unfinished::AgentChatTurnSummaryV1;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;

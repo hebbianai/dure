@@ -68,6 +68,8 @@ export interface ChatTurnFailureRecovery {
 	 * receipt. */
 	readonly goOnWith?: {
 		readonly provider: Provider;
+		/** The login's name, once another login couldn't take the agent. */
+		readonly account?: string;
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
@@ -109,6 +111,10 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
+	/** The message that began the latest failed turn, where that turn has
+	 * nothing to send again because it held a message its sender deleted
+	 * (`failedTurnHeldDeleted`). */
+	readonly heldDeleted: string | undefined;
 	/** The messages whose delivery Dure could not confirm that the session
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
 	readonly sendAgainFor: ReadonlySet<string> | undefined;
@@ -149,6 +155,7 @@ export function ChatTurnFailureSurfaceProvider({
 	offersModelPicker = false,
 	openModelPicker,
 	resend,
+	heldDeleted,
 	goOn,
 	boxed = false,
 	sendAgainFor,
@@ -161,6 +168,7 @@ export function ChatTurnFailureSurfaceProvider({
 	/** Where a surface without a composer of the Agent chooses its model. */
 	openModelPicker?: () => void;
 	resend?: () => void;
+	heldDeleted?: string;
 	goOn?: ChatGoOn;
 	boxed?: boolean;
 	sendAgainFor?: ReadonlySet<string>;
@@ -172,8 +180,8 @@ export function ChatTurnFailureSurfaceProvider({
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sentAgain, sendAgain }),
-		[recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sentAgain, sendAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, heldDeleted, goOn, boxed, sendAgainFor, sentAgain, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, heldDeleted, goOn, boxed, sendAgainFor, sentAgain, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -448,10 +456,6 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
-	// A move Dure couldn't learn of in time is offered again after its
-	// sentence, which says to check where the agent runs first (#2662).
-	const offeredAgain =
-		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
 	const goOnWithActions = goOnWith
 		? [
 				{
@@ -459,8 +463,10 @@ export function ChatTurnFailureActions({
 					label: t(
 						moving
 							? "agents.chat.recovery.goOnWithMoving"
-							: "agents.chat.recovery.goOnWith",
-						{ provider: PROVIDERS[goOnWith.provider].label },
+							: goOnWith.account
+								? "agents.chat.recovery.goOnWithAccount"
+								: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label, account: goOnWith.account ?? "" },
 					),
 					run: goOnWith.run,
 					...(!moveFailure && {
@@ -525,12 +531,17 @@ export function ChatTurnFailureActions({
 	});
 	const actions = recovery?.answered
 		? []
-		: offeredAgain
-			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
-			: // With no account of its own left with room, the move is the
-				// step that works now.
-				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
+		: // With no account of its own left with room, the move is the step that
+			// works now. It keeps its place in every state, so that no button
+			// moves under a press.
+			[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
+	// Why no button sends the turn's message again: a sentence, so the
+	// buttons start below it.
+	const heldDeleted =
+		clientMessageId && surface?.heldDeleted === clientMessageId
+			? t("agents.chat.turnFailure.heldDeleted")
+			: undefined;
 	const notes = [
 		held &&
 			recovery?.continuesAtMs !== undefined &&
@@ -544,6 +555,7 @@ export function ChatTurnFailureActions({
 		!recovery?.answered && withModel?.waits,
 		// Why a move failed stands before the buttons, which are what to do now.
 		!recovery?.answered && moveFailure,
+		!recovery?.answered && heldDeleted,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
@@ -561,7 +573,7 @@ export function ChatTurnFailureActions({
 					key={note}
 					className={cn(
 						"text-muted-foreground",
-						(note === withModel?.waits || note === moveFailure || recovery?.continuesAtMs !== undefined) && "basis-full",
+						(note === withModel?.waits || note === moveFailure || note === heldDeleted || recovery?.continuesAtMs !== undefined) && "basis-full",
 					)}
 				>
 					{note}

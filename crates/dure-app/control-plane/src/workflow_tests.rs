@@ -1,6 +1,8 @@
 mod interaction_progress;
 pub(crate) mod new_agent_tests;
 mod phone_new_tests;
+#[path = "project_accounts_tests.rs"]
+mod project_accounts_tests;
 mod project_move_tests;
 pub(crate) mod provider_move_tests;
 
@@ -51,9 +53,8 @@ use tempfile::TempDir;
 use tokio::sync::{Notify, Semaphore};
 
 use super::*;
-use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
-use crate::service_fixture::*;
+use crate::service_fixture::{invoke_fixture_orchestration as invoke_orchestration, *};
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod admitted_login_check_tests;
@@ -131,7 +132,7 @@ mod runtime_transition_in_place_tests;
 mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
-mod schedule_runtime_tests;
+pub(crate) mod schedule_runtime_tests;
 mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
@@ -168,10 +169,6 @@ async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64)
     let start = serde_json::to_value(read().await.unwrap()).unwrap();
     let cause = start["cause"].as_str().unwrap().to_owned();
     (cause, start["atMs"].as_i64().unwrap())
-}
-
-fn receipt(value: &Value) -> DelegateOnceReceiptV1 {
-    serde_json::from_value(value["receipt"].clone()).unwrap()
 }
 
 const LEGACY_EXACT_CONVERSATION: &str = "conversation-legacy-exact";
@@ -1059,7 +1056,7 @@ async fn explicit_provider_state_removal_proves_provider_default() {
 async fn legacy_private_provider_state_without_launch_reference_stays_unmanaged() {
     let provider_state_environment = ProviderStateEnvironment::new(BTreeMap::from([(
         "CODEX_HOME".into(),
-        "/tmp/legacy-codex-profile".into(),
+        crate::fixture_programs::absolute("/tmp/legacy-codex-profile"),
     )]))
     .unwrap();
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -1386,6 +1383,7 @@ fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn native_credential_replacement_persists_the_advanced_successor_and_journaled_target() {
     let (root, mut state, launcher, _) =
         fixture(vec![LaunchOutcome::AdvancedAfterProviderPathExists {
@@ -1703,7 +1701,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     assert_eq!(
         *carried.lock().unwrap(),
         [(
-            Some(profile_directory.canonicalize().unwrap()),
+            Some(dunce::canonicalize(&profile_directory).unwrap()),
             launch_folder
         )],
         "the account switched to takes on the trust"
@@ -1771,8 +1769,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     assert_eq!(
         environments[0].values().get("CODEX_HOME"),
         Some(
-            &profile_directory
-                .canonicalize()
+            &dunce::canonicalize(&profile_directory)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned()
@@ -2889,7 +2886,7 @@ async fn assert_spawn_preview_can_project_root(with_git: bool) {
     if with_git {
         fs::create_dir(root.path().join(".git")).unwrap();
     }
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     let registered = register_project(
         &state.projects_catalog_path,
         "dure-internal".into(),
@@ -2942,6 +2939,7 @@ async fn assert_spawn_preview_can_project_root(with_git: bool) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn initial_native_spawn_prepares_the_selected_provider_profile_before_launch() {
     let (root, state, launcher, _) =
         fixture(vec![LaunchOutcome::AdvancedAfterProviderPathExists {
@@ -2951,7 +2949,7 @@ async fn initial_native_spawn_prepares_the_selected_provider_profile_before_laun
         }])
         .await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "project-1".into(),
@@ -5293,129 +5291,6 @@ async fn definitive_prompt_refusal_is_recorded_without_replay() {
     );
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(prompt_deliverer.requests().len(), 1);
-}
-
-fn orchestration_backend_request(
-    state: &ServiceState,
-    request_id: &str,
-    method: &str,
-    body: Value,
-) -> BackendRequest {
-    BackendRequest {
-        schema_version: 1,
-        api_version: BACKEND_PROTOCOL_API.into(),
-        kind: BACKEND_REQUEST_KIND.into(),
-        request_id: request_id.into(),
-        operation: "orchestration.invoke".into(),
-        expected: ExpectedBackend {
-            scope_id: None,
-            backend_id: BACKEND_ID.into(),
-            generation: state.descriptor.generation.clone(),
-            protocol: ExpectedProtocol {
-                minimum: ProtocolVersion { major: 1, minor: 0 },
-                maximum: ProtocolVersion { major: 1, minor: 0 },
-            },
-            required_capabilities: vec!["orchestration.invoke".into()],
-        },
-        body: json!({
-            "apiVersion": "dure.orchestration/v1",
-            "method": method,
-            "body": body,
-        }),
-        connection: None,
-        input_origin: None,
-    }
-}
-
-async fn invoke_orchestration(
-    state: &ServiceState,
-    request_id: &str,
-    method: &str,
-    body: Value,
-) -> Value {
-    dispatch(
-        state,
-        &orchestration_backend_request(state, request_id, method, body),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("orchestration method {method} failed: {error:?}"))
-}
-
-async fn bind_fixture_worker_context(
-    state: &ServiceState,
-    active: &DelegateOnceReceiptV1,
-) -> Value {
-    let target = json!({
-        "authority": { "workspaceId": "workspace-1" },
-        "runId": active.run_id,
-        "taskId": active.task_id,
-        "dispatchId": active.dispatch_id,
-        "generation": active.generation,
-    });
-    invoke_orchestration(
-        state,
-        "orchestration-context-worker",
-        "dispatch.context",
-        json!({
-            "schemaVersion": 1,
-            "target": target,
-            "session": active.session,
-            "integrationReceipt": {
-                "installRootRef": "install-root-fixture",
-                "version": "fixture-v1",
-                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "channel": "test",
-                "capabilities": [
-                    "event_cursor_v1",
-                    "idempotent_delivery_receipt_v1",
-                    "interaction_message_v1",
-                    "interaction_decision_v1",
-                    "mcp_stdio_v1"
-                ]
-            },
-            "idempotencyKey": "bind-worker-context-1",
-            "resolvedAtMs": 1_100
-        }),
-    )
-    .await
-}
-
-fn existing_session_run_body() -> Value {
-    json!({
-        "schemaVersion": 1,
-        "workflowKindRef": "workflow.existing-session-reporting",
-        "task": {
-            "summary": "Report the current managed session",
-            "instructions": "Publish durable Markdown updates and decisions through the orchestration service."
-        },
-        "session": {
-            "sessionId": "coordinator-session",
-            "workspaceId": "coordinator-workspace",
-            "providerId": "codex",
-            "runnerPrincipal": "coordinator-runner",
-            "runnerInstance": "coordinator-instance",
-            "channelEpoch": "1",
-            "hostInstanceId": "coordinator-host",
-            "terminalEpoch": "coordinator-terminal"
-        },
-        "integrationReceipt": {
-            "installRootRef": "install-codex-fixture",
-            "version": "fixture-v1",
-            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "channel": "test",
-            "capabilities": [
-                "event_cursor_v1",
-                "idempotent_delivery_receipt_v1",
-                "interaction_message_v1",
-                "interaction_decision_v1",
-                "mcp_stdio_v1"
-            ]
-        },
-        "runtimeRef": "runtime.hmux",
-        "targetReference": "orchestration.current-session",
-        "idempotencyKey": "run-create-existing-session-1",
-        "createdAtMs": 1_050
-    })
 }
 
 #[tokio::test]

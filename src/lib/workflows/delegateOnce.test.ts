@@ -102,6 +102,21 @@ describe("delegate-once intent", () => {
 		expect(readDelegateOnceIntents(memory)).toEqual([]);
 	});
 
+	it("keeps an intent whose coordinator works in a Windows folder", async () => {
+		const memory = storage();
+		const intent = await beginDelegateOnceIntent(
+			{
+				contributionId: "dure.core.delegate-once",
+				desktopId: "desktop-1",
+				coordinator: { ...coordinator, worktreePath: "C:\\work\\app\\.worktrees\\area" },
+				task: { summary: "Review", instructions: "Review only this change." },
+				providerId: "codex",
+			},
+			memory,
+		);
+		expect(readDelegateOnceIntents(memory)).toEqual([intent]);
+	});
+
 	it("maps legacy schema-v1 journals to the bundled core contribution", async () => {
 		const memory = storage();
 		await begin(memory);

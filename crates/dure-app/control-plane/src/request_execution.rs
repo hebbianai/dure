@@ -7,7 +7,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::{
     account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
-    client_link, client_outbox, folder_questions, signed_folder_trust, storage_api,
+    client_link, client_outbox, folder_questions, project_accounts, signed_folder_trust,
+    storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,10 +74,11 @@ pub(super) fn policy_for(
                 action: ResponseDeadlineAction::CancelWithClient,
             }
         }
-        // So may removing a batch of worktrees.
+        // So may removing a batch of worktrees or a project's old conversations.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
-        | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
+        | storage_api::RECLAIM_OPERATION
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -114,6 +116,8 @@ pub(super) fn policy_for(
         | signed_folder_trust::GIVE
         | signed_folder_trust::GIVE_PROJECTS
         | signed_folder_trust::TAKE_BACK
+        | project_accounts::SET
+        | project_accounts::CLEAR
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
@@ -121,6 +125,7 @@ pub(super) fn policy_for(
         | crate::pull_requests::review::READER
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
+        | crate::pull_requests::review::PERSON_ANSWER
         | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
@@ -344,6 +349,7 @@ mod tests {
             crate::pull_requests::review::READER,
             crate::pull_requests::review::REVIEW,
             crate::pull_requests::review::ANSWER,
+            "agent_runtime.pr_review.person_answer.v1",
             "agent_runtime.hibernate",
             "agent_runtime.wake",
             "agent_runtime.stop",

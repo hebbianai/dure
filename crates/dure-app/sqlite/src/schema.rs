@@ -2246,6 +2246,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_claims::CREATE_CLAIMS,
     crate::work_claims::ADD_PROVEN_AGENT,
     crate::work_claims::ADD_PROOF_UPDATED_AT,
+    crate::work_claims::ADD_OTHER_ISSUES,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
@@ -2264,7 +2265,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pr_review::CREATE_QUESTIONS,
     crate::pr_review::CREATE_MESSAGES,
     crate::pr_review::PENDING,
+    crate::pr_review::ADD_ANSWERED_BY,
     crate::pr_review::CREATE_READERS,
+    crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4500,20 +4503,65 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             122 => {
-                let statements: &[&str] =
-                    if table_column_exists(pool, "schedules", "removal_pause_revision").await? {
-                        &[]
-                    } else {
-                        &[ADD_SCHEDULE_REMOVAL_PAUSE]
-                    };
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     122,
                     123,
-                    statements,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
                     "migrate_v122_to_v123",
+                )
+                .await?;
+            }
+            123 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "pull_request_review_messages", "answered_by").await?
+                {
+                    statements.push(crate::pr_review::ADD_ANSWERED_BY);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    123,
+                    124,
+                    &statements,
+                    "migrate_v123_to_v124",
+                )
+                .await?;
+            }
+            124 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "work_claims", "other_issues_json").await? {
+                    statements.push(crate::work_claims::ADD_OTHER_ISSUES);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    124,
+                    125,
+                    &statements,
+                    "migrate_v124_to_v125",
+                )
+                .await?;
+            }
+            125 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "schedules", "removal_pause_revision").await? {
+                    statements.push(ADD_SCHEDULE_REMOVAL_PAUSE);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    125,
+                    126,
+                    &statements,
+                    "migrate_v125_to_v126",
                 )
                 .await?;
             }

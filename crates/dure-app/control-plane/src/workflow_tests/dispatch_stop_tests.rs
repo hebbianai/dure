@@ -114,8 +114,8 @@ fn initialize_repository(
         ],
     );
     (
-        repository.canonicalize().unwrap(),
-        checkout.canonicalize().unwrap(),
+        dunce::canonicalize(&repository).unwrap(),
+        dunce::canonicalize(&checkout).unwrap(),
         base_commit,
     )
 }

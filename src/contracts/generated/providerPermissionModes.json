@@ -18,10 +18,8 @@
     "skip_permissions"
   ],
   "cline": [
-    "default"
-  ],
-  "codebuff": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "codex": [
     "default",
@@ -32,7 +30,8 @@
     "default"
   ],
   "continue": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "copilot": [
     "default",
@@ -59,10 +58,12 @@
     "skip_permissions"
   ],
   "hermes": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "kilocode": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "kimi": [
     "default",
@@ -72,7 +73,8 @@
     "default"
   ],
   "oh-my-pi": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "openclaude": [
     "default"

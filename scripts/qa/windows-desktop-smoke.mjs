@@ -1,7 +1,8 @@
 // Goes a person's way with the Windows installer, on a hosted Windows machine:
 // installs it without choices, starts the app, opens a terminal, closes the app,
-// installs it again over that terminal and finds it still running, and uninstalls
-// it with terminals open, first cancelling at the warning about them (#1954).
+// installs it again over that terminal and finds it still running, sees that Dure
+// keeps its folder closed to other accounts, and uninstalls it with terminals
+// open, first cancelling at the warning about them (#1954).
 //
 //   node scripts/qa/windows-desktop-smoke.mjs <folder with one *-setup.exe>
 //
@@ -39,6 +40,40 @@ import {
 const { file: installer, version } = installerIn(process.argv[2]);
 
 const MARK = "installed first";
+
+const dureHome = path.join(process.env.USERPROFILE, ".dure");
+const EVERYONE = "*S-1-1-0";
+/** What Dure writes anew directly in its folder while it runs, without a list
+ * of its own: open to whoever may read the folder until Dure's next start.
+ * Nothing that signs a person in and no conversation belongs here. */
+const OPEN_UNTIL_THE_NEXT_START = new Set([
+  "client-view-identity.json",
+  "hmux-connection-diagnostics.json",
+  "usage-scan-cache-v6.json",
+]);
+
+/** Another program lets its accounts read what is in the profile, as an agent's
+ * sandbox does. When Dure starts, it closes all it has there. */
+function letOthersRead() {
+  run("icacls.exe", [dureHome, "/grant", `${EVERYONE}:(OI)(CI)(RX)`, "/Q"]);
+  expect(openToOthers().length > 0, "Nothing in Dure's folder is open, so the next step proves nothing");
+}
+
+/** The entries of Dure's folder that name everyone in their list. */
+function openToOthers() {
+  return run("icacls.exe", [path.join(dureHome, "*"), "/findsid", EVERYONE, "/T", "/C", "/L"])
+    .split(/\r?\n/)
+    .map((line) => line.indexOf(dureHome) >= 0 && line.slice(line.indexOf(dureHome) + dureHome.length + 1))
+    .filter(Boolean)
+    .map((entry) => entry.replace(/\.$/, ""));
+}
+
+const closedToOthers = () =>
+  eventually("everything in Dure's folder is closed to other accounts", () => {
+    const open = openToOthers().filter((entry) => !OPEN_UNTIL_THE_NEXT_START.has(entry));
+    if (open.length > 0) console.log(`Open to others: ${open.slice(0, 20).join(", ")}`);
+    return open.length === 0;
+  });
 
 /** Installs as an update does, over a Dure that is there and its open terminal. */
 function installAgain() {
@@ -141,8 +176,10 @@ try {
   await step("Closed", app.close);
   expect(terminalHosts().length === 1, "Closing the app ended the terminal");
   await step("Installed again over the open terminal", installAgain);
+  await step("Let another program's accounts read Dure's folder", letOthersRead);
   app = await step("Started again", start);
   await step("Found the terminal running and used it", () => findTerminalAgain(app));
+  await step("Dure closed all that is in its folder", closedToOthers);
   await step("Opened another terminal, ended it, and opened a third", async () => {
     await newTerminal(app);
     await app.type("exit");

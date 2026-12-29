@@ -48,6 +48,7 @@ mod worktree_link;
 pub use background::in_background;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
+pub use git_process::GitCheckoutScan;
 #[cfg(test)]
 use git_process::checkout_is_clean_for_plain_remove;
 #[cfg(test)]
@@ -61,11 +62,11 @@ pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
-pub use review::{changes_owned_file, clean_review_merge, review_paths};
+pub use review::{changed_owned_files, clean_review_merge, review_paths};
 pub use storage::{
-    GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
-    GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
-    inspect_checkout_storage, list_checkouts,
+    GitCheckoutHolders, GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage,
+    GitCheckoutStorageEntry, GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume,
+    git_repository_identity, inspect_checkout_storage, list_checkouts,
 };
 pub use subfolder::{same_checkout_directory, same_checkout_subfolder};
 pub use worktree_link::{
@@ -205,7 +206,15 @@ fn error(
 }
 
 fn git_line(repository: &Path, args: &[&str]) -> Result<String, GitCheckoutInstanceError> {
-    let output = git_output(repository, args)?;
+    git_line_in(repository, args, GitCheckoutScan::UNLIMITED)
+}
+
+fn git_line_in(
+    repository: &Path,
+    args: &[&str],
+    scan: GitCheckoutScan<'_>,
+) -> Result<String, GitCheckoutInstanceError> {
+    let output = git_process::git_output_with_timeout(repository, args, scan.timeout()?)?;
     let output = String::from_utf8(output).map_err(|_| {
         GitCheckoutInstanceError::new(
             "worktree_non_utf8_identity",
@@ -244,7 +253,16 @@ fn canonical_git_path(
     args: &[&str],
     label: &str,
 ) -> Result<PathBuf, GitCheckoutInstanceError> {
-    canonical(Path::new(&git_line(repository, args)?), label)
+    canonical_git_path_in(repository, args, label, GitCheckoutScan::UNLIMITED)
+}
+
+fn canonical_git_path_in(
+    repository: &Path,
+    args: &[&str],
+    label: &str,
+    scan: GitCheckoutScan<'_>,
+) -> Result<PathBuf, GitCheckoutInstanceError> {
+    canonical(Path::new(&git_line_in(repository, args, scan)?), label)
 }
 
 fn path_string(path: &Path, label: &str) -> Result<String, GitCheckoutInstanceError> {
@@ -267,21 +285,31 @@ struct RepositoryObservation {
 fn observe_repository(
     repository: &Path,
 ) -> Result<RepositoryObservation, GitCheckoutInstanceError> {
+    observe_repository_in(repository, GitCheckoutScan::UNLIMITED)
+}
+
+fn observe_repository_in(
+    repository: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<RepositoryObservation, GitCheckoutInstanceError> {
+    scan.check()?;
     let repository = canonical(repository, "repository")?;
-    let checkout_root = if git_line(&repository, &["rev-parse", "--is-bare-repository"])? == "true"
-    {
-        repository.clone()
-    } else {
-        canonical_git_path(
-            &repository,
-            &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-            "repository checkout root",
-        )?
-    };
-    let git_common_dir = canonical_git_path(
+    let checkout_root =
+        if git_line_in(&repository, &["rev-parse", "--is-bare-repository"], scan)? == "true" {
+            repository.clone()
+        } else {
+            canonical_git_path_in(
+                &repository,
+                &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+                "repository checkout root",
+                scan,
+            )?
+        };
+    let git_common_dir = canonical_git_path_in(
         &repository,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         "Git common directory",
+        scan,
     )?;
     Ok(RepositoryObservation {
         checkout_root,
@@ -361,11 +389,20 @@ fn observe_checkout(
     repository_common: &Path,
     checkout: &Path,
 ) -> Result<CheckoutObservation, GitCheckoutInstanceError> {
+    observe_checkout_in(repository_common, checkout, GitCheckoutScan::UNLIMITED)
+}
+
+fn observe_checkout_in(
+    repository_common: &Path,
+    checkout: &Path,
+    scan: GitCheckoutScan<'_>,
+) -> Result<CheckoutObservation, GitCheckoutInstanceError> {
     let canonical_path = canonical(checkout, "checkout")?;
-    let top_level = canonical_git_path(
+    let top_level = canonical_git_path_in(
         &canonical_path,
         &["rev-parse", "--path-format=absolute", "--show-toplevel"],
         "checkout top level",
+        scan,
     )?;
     if top_level != canonical_path {
         return Err(GitCheckoutInstanceError::new(
@@ -376,10 +413,11 @@ fn observe_checkout(
             ),
         ));
     }
-    let git_common_dir = canonical_git_path(
+    let git_common_dir = canonical_git_path_in(
         &canonical_path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         "Git common directory",
+        scan,
     )?;
     if git_common_dir != repository_common {
         return Err(GitCheckoutInstanceError::new(
@@ -390,10 +428,11 @@ fn observe_checkout(
             ),
         ));
     }
-    let git_dir = canonical_git_path(
+    let git_dir = canonical_git_path_in(
         &canonical_path,
         &["rev-parse", "--path-format=absolute", "--absolute-git-dir"],
         "private worktree Git directory",
+        scan,
     )?;
     let worktrees_dir = canonical(
         &git_common_dir.join("worktrees"),
@@ -723,13 +762,14 @@ fn reobserve_git_checkout_instance_at(
 /// read-only scan, reusing `worktree_link::linked_worktree_pointers` (Windows-
 /// safe `dunce::canonicalize`). Returns `Ok(None)` only when the worktree has
 /// no `dure-worktree-instance-v1` token file (`ErrorKind::NotFound`), and falls
-/// back to `reobserve_git_checkout_instance_at` on any non-standard layout.
+/// back to Git for the same path checks on a non-standard layout.
 pub(crate) fn reobserve_checkout_in_scan(
     repository_root: &Path,
     repository_common: &Path,
     worktrees_dir: Option<&Path>,
     listed_counts: &std::collections::HashMap<PathBuf, usize>,
     checkout: &Path,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<Option<GitCheckoutInstanceV1>, GitCheckoutInstanceError> {
     let expected_root = dunce::simplified(repository_root);
     let expected_common = dunce::simplified(repository_common);
@@ -741,37 +781,32 @@ pub(crate) fn reobserve_checkout_in_scan(
                 && worktrees_dir.is_some_and(|dir| git_dir.parent() == Some(dir))
         },
     );
-    if let Some((canonical_path, git_dir, git_common_dir)) = fast {
-        let token_path = git_dir.join(INSTANCE_TOKEN_FILE);
-        return match std::fs::symlink_metadata(&token_path) {
-            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(cause) => Err(error(
-                "worktree_token_unavailable",
-                &format!("could not inspect instance token {}", token_path.display()),
-                cause,
-            )),
-            Ok(_) => Ok(Some(receipt(
-                &CheckoutObservation {
-                    canonical_path,
-                    git_common_dir,
-                    git_dir,
-                },
-                read_instance_token(&token_path)?,
-            )?)),
-        };
-    }
-    match reobserve_git_checkout_instance_at(repository_root, checkout) {
-        Ok(instance) => Ok(Some(instance)),
-        Err(cause) if cause.code == "worktree_token_unavailable" => {
-            // Only treat a genuinely absent token file as a foreign worktree;
-            // permission or symlink errors on an existing token must stay Err.
-            let missing = observe_checkout(repository_common, checkout).is_ok_and(|obs| {
-                std::fs::symlink_metadata(obs.git_dir.join(INSTANCE_TOKEN_FILE))
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            });
-            if missing { Ok(None) } else { Err(cause) }
+    let observed = if let Some((canonical_path, git_dir, git_common_dir)) = fast {
+        CheckoutObservation {
+            canonical_path,
+            git_dir,
+            git_common_dir,
         }
-        Err(cause) => Err(cause),
+    } else {
+        let observed = observe_checkout_in(repository_common, checkout, scan)?;
+        ensure_repository_checkout_is_distinct(repository_root, &observed)?;
+        if listed_counts.get(dunce::simplified(&observed.canonical_path)) != Some(&1) {
+            return Err(GitCheckoutInstanceError::new(
+                "worktree_not_registered",
+                "expected one registered linked worktree",
+            ));
+        }
+        observed
+    };
+    let token_path = observed.git_dir.join(INSTANCE_TOKEN_FILE);
+    match std::fs::symlink_metadata(&token_path) {
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(cause) => Err(error(
+            "worktree_token_unavailable",
+            &format!("could not inspect instance token {}", token_path.display()),
+            cause,
+        )),
+        Ok(_) => Ok(Some(receipt(&observed, read_instance_token(&token_path)?)?)),
     }
 }
 
@@ -998,7 +1033,11 @@ fn preflight_plain_removal(
         // A clean detached checkout can hold the last reference to a commit.
         if disposable::head_branch(&current.canonical_path)?.is_none() {
             let head = git_line(&current.canonical_path, &["rev-parse", "--verify", "HEAD"])?;
-            if !reclaim::head_is_reachable(&repository.checkout_root, Some(&head))? {
+            if !reclaim::head_is_reachable(
+                &repository.checkout_root,
+                Some(&head),
+                GitCheckoutScan::UNLIMITED,
+            )? {
                 return Err(GitCheckoutInstanceError::new(
                     "worktree_remove_failed",
                     "save the detached commit on a branch or tag before removing this worktree",

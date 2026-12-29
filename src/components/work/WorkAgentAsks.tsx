@@ -5,6 +5,9 @@
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
 import { type ReactNode, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
@@ -43,7 +46,7 @@ import {
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { canResendFailedTurn, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
+import { canResendFailedTurn, failedTurnHeldDeleted, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -86,29 +89,50 @@ export function WorkAgentAsks({
 	 * while that terminal shows already: the card offers no way there. */
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const target = agent && agentSessionWindowTarget(agent);
-	if (agent && target) {
-		return target.kind === "chat" ? (
-			<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
-		) : (
-			<TerminalAgentAsks
-				agent={agent}
-				title={title}
-				line={line}
-				onOpenTerminal={onOpenTerminal}
-			/>
-		);
-	}
-	if (!agent && unlisted) {
-		return (
-			<UnlistedChatAgentAsks
-				profile={unlisted.profile}
-				agentId={unlisted.agentId}
-				line={line}
-			/>
-		);
-	}
-	return line;
+	if (!agent) return unlisted ? (
+		<UnlistedChatAgentAsks
+			profile={unlisted.profile}
+			agentId={unlisted.agentId}
+			line={line}
+		/>
+	) : line;
+	const target = agentSessionWindowTarget(agent);
+	const own = !target ? line : target.kind === "chat" ? (
+		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
+	) : (
+		<TerminalAgentAsks
+			agent={agent}
+			title={title}
+			line={line}
+			onOpenTerminal={onOpenTerminal}
+		/>
+	);
+	return <>{own}<WorkReviewAsks agent={agent} title={title} /></>;
+}
+
+/** The same place above the first message box, before a direct conversation exists. */
+export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string }) {
+	const questions = useAgentAttention(useShallow(({ waitingReviews }) =>
+		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
+	));
+	if (!questions.length) return null;
+	// A new revision restarts the press guard while the PR keeps its draft and focus.
+	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
+	return (
+		<AsksPlace>
+			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+				{questions.map((question) => (
+					<WorkWaitingReview
+						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
+						question={question}
+						author={title || agent.displayName || agent.name}
+						projectId={agent.projectId}
+						stack={stack}
+					/>
+				))}
+			</div>
+		</AsksPlace>
+	);
 }
 
 /** A terminal agent's request, as the Host reports it beside its runtime. */
@@ -151,7 +175,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const waits = state === "waiting" && goesOnElsewhere(agent.provider);
+	const waits = state === "waiting" && goesOnElsewhere(agent.provider, true);
 	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
 		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
@@ -202,7 +226,7 @@ function ChatAgentAsks({
 	const waits = useAgentAttention(
 		({ recoveryWaits, recoveryFaults }) =>
 			state === "waiting" &&
-			goesOnElsewhere(agent.provider) &&
+			goesOnElsewhere(agent.provider, false) &&
 			recoveryWaits[agent.id] !== undefined &&
 			recoveryFaults[agent.id] === undefined,
 	);
@@ -316,6 +340,7 @@ function ChatAgentFailedTurn({
 			choosesModel={launchSelection !== undefined}
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+			heldDeleted={failedTurnHeldDeleted(session)}
 			goOn={closed ? undefined : goOn}
 			clientMessageId={session.page?.rows.find(({ item }) => item.itemId === failure.itemId)?.item.clientMessageId}
 			sendAgainFor={available.size ? new Set(available.keys()) : undefined}
@@ -383,6 +408,7 @@ function FailedTurnCard({
 	move,
 	choosesModel,
 	resend,
+	heldDeleted,
 	goOn,
 	clientMessageId,
 	sendAgainFor,
@@ -398,6 +424,7 @@ function FailedTurnCard({
 	move: ReturnType<typeof useWorkFailedTurnSwitch>;
 	choosesModel: boolean;
 	resend?: () => void;
+	heldDeleted?: string;
 	goOn?: ChatGoOn;
 	clientMessageId?: string | null;
 	sendAgainFor?: ReadonlySet<string>;
@@ -411,6 +438,7 @@ function FailedTurnCard({
 			// About holds the agent's model, as it does its account.
 			openModelPicker={choosesModel ? recovery.chooseAccount : undefined}
 			resend={resend}
+			heldDeleted={heldDeleted}
 			goOn={goOn}
 			sendAgainFor={sendAgainFor}
 			sentAgain={sentAgain}

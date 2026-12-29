@@ -237,6 +237,9 @@ impl From<AgentConversationErrorV1> for AgentConversationApiErrorV1 {
 struct BoundRuntime {
     binding: AgentInteractionBindingV1,
     commands: Arc<dyn AgentProviderCommands>,
+    /// One observation per attached conversation. Retiring or reattaching
+    /// the provider drops it, even if the binding itself did not change.
+    queue_wait: Arc<crate::session_chat_runtime::QueueWait>,
 }
 
 /// Provider-neutral command lookup. Provider adapters register only a complete,
@@ -325,7 +328,11 @@ impl AgentConversationRuntimeRegistry {
         let interaction_session_id = binding.interaction_session_id.clone();
         runtimes.insert(
             interaction_session_id.clone(),
-            BoundRuntime { binding, commands },
+            BoundRuntime {
+                binding,
+                commands,
+                queue_wait: Arc::default(),
+            },
         );
         drop(runtimes);
         self.reattach_failures.registered(&interaction_session_id);
@@ -538,6 +545,18 @@ impl AgentConversationRuntimeRegistry {
             return Err(AgentConversationApiErrorV1::NotFound);
         }
         self.for_stop(binding)
+    }
+
+    pub(crate) fn queue_wait(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Arc<crate::session_chat_runtime::QueueWait>> {
+        let runtimes = self.runtimes.read().ok()?;
+        let bound = runtimes.get(&binding.interaction_session_id)?;
+        bound
+            .binding
+            .same_runtime_authority(binding)
+            .then(|| Arc::clone(&bound.queue_wait))
     }
 
     /// A close blocks new input before asking the exact runtime to stop.
@@ -823,13 +842,14 @@ where
     pub(crate) async fn start_recovery_turn(
         &self,
         record: &dure_app::AgentRecoveryRecordV1,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentRecoveryStore,
     {
         let commands = self.commands(&record.source.interaction_session_id).await?;
         self.service
-            .start_recovery_turn(commands.as_ref(), &record.attempt_id)
+            .start_recovery_turn(commands.as_ref(), &record.attempt_id, policy_override)
             .await
             .map_err(Into::into)
     }

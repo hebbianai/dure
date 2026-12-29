@@ -24,7 +24,9 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
 mod admission;
+mod unanswered;
 pub use admission::Admission;
+pub(crate) use unanswered::{STEER_UNANSWERED, steer_unanswered};
 pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
@@ -92,17 +94,6 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new(
         "steer_unsupported",
         "this provider cannot accept mid-turn input",
-    )
-}
-
-pub(crate) use dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE as STEER_UNANSWERED;
-
-/// The error of a steer that left Dure and got no answer: its provider may
-/// have taken it. [`SteerPolicy`] says what it is recorded as.
-pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
-    AgentProviderCommandErrorV1::new(
-        STEER_UNANSWERED,
-        format!("{provider} did not confirm delivery."),
     )
 }
 
@@ -1017,6 +1008,7 @@ where
         &self,
         provider: &P,
         attempt_id: &str,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -1031,7 +1023,7 @@ where
         };
         let Some(prepared) = self
             .store
-            .prepare_agent_recovery_turn(attempt_id, now_ms()?)
+            .prepare_agent_recovery_turn_with_policy(attempt_id, now_ms()?, policy_override)
             .await?
         else {
             return Ok(None);

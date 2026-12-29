@@ -361,6 +361,70 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
+async fn claim_issues_migrate_a_single_proven_claim_from_v124() {
+    let directory = tempfile::tempdir().unwrap();
+    let steps = steps::record().await;
+    let end = steps.iter().position(|step| step.from == 124).unwrap();
+    let builder = newest(directory.path(), &Rows::read(), &steps[..end])
+        .await
+        .unwrap();
+    builder.connection.close().await.unwrap();
+    let store = SqliteDomainStore::open(directory.path().join("built.sqlite"))
+        .await
+        .unwrap();
+    let (claims, complete) = store.work_claims(None).await.unwrap();
+    assert!(complete);
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].claim.issue.as_deref(), Some("2"));
+    assert_eq!(
+        claims[0].agent_id.as_ref().unwrap().as_str(),
+        "agents.agent_id"
+    );
+}
+
+#[tokio::test]
+async fn pr_review_before_person_answers_keeps_the_pending_readers_message() {
+    let rows = Rows::read();
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps::record()
+        .await
+        .iter()
+        .take_while(|step| step.to <= 123)
+    {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 123);
+    builder.connection.close().await.unwrap();
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 123 && step.to == 124 && !step.rebuilds)
+    );
+    let pending = store.pending_reviews(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let old = &pending[0].question;
+    assert_eq!(old.reader.as_str(), "agent-2");
+    assert!(!old.by_person);
+    assert_eq!(
+        old.details.reason.as_deref(),
+        Some("Please check the release build.")
+    );
+    let by: Option<String> =
+        sqlx::query_scalar("SELECT answered_by FROM pull_request_review_messages WHERE id=1")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(by, None);
+}
+
+#[tokio::test]
 async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_undecided() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
@@ -389,7 +453,7 @@ async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_und
         heard
             .steps
             .iter()
-            .any(|step| step.from == 122 && step.to == 123 && !step.rebuilds)
+            .any(|step| step.from == 125 && step.to == 126 && !step.rebuilds)
     );
     let marked: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM schedules WHERE removal_pause_revision IS NOT NULL",

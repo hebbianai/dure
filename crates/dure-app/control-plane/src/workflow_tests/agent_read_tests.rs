@@ -290,6 +290,7 @@ async fn a_terminal_agents_mark_is_held_to_the_turns_its_host_finished() {
 /// backend keeps it, held to the turns the agent finished, and announces it
 /// to the desktop; a repeated lower mark leaves the higher one.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_raises_a_mark_through_the_hub_with_no_app() {
     use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
     use dure_hub_protocol::hello::HubRequest;

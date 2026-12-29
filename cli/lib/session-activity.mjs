@@ -28,7 +28,10 @@ export function activityColumn(session) {
 // or those in a Chat's queue. An agent with such messages is not idle.
 export function heldColumn(session) {
   const held = session.heldPrompts ?? session.chatRuntime?.queuedInputs;
-  return held
-    ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
-    : "-";
+  if (!held) return "-";
+  const ageMs = session.liveness.observedAtMs - held.sinceMs;
+  const notes = [];
+  if (!session.heldPrompts && ageMs >= 2 * 60 * 60_000) notes.push("long wait");
+  if (held.turnCompletedWhileWaiting) notes.push("still queued after turn");
+  return `${held.count} for ${formatDuration(ageMs)}${notes.length ? ` (${notes.join(", ")})` : ""}`;
 }

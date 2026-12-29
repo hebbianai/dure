@@ -161,6 +161,11 @@ describe.each(GROUPS)("$group.command", ({ group, words, topLevel, refused }) =>
   });
 });
 
+it("omits the retired channel command from help and dispatch", () => {
+  expect(topLevelHelp.stdout).not.toMatch(/^\s*dure\s+channel\b/mu);
+  expect(runCli(["channel", "--help"]).status).not.toBe(0);
+});
+
 describe("dure orch", () => {
   it("is dure orchestration, its help and its refusals", () => {
     for (const args of [["--help"], ["status", "--help"], ["help", "tool"], ["no-such-command"]]) {
@@ -266,7 +271,7 @@ describe("missing option values", () => {
     "workflow show", "orch status", "orchestration health", "run text", "spawn text", "spawn status",
     "runs show AGENT", "runtime get AGENT", "resume --all", "send AGENT text", "wait AGENT", "accounts list",
     "recovery get claude", "claim AGENT", "claims", "goal show AGENT", "storage", "turn --list",
-    "channel list", "browser list", "send-keys AGENT Enter",
+    "browser list", "send-keys AGENT Enter",
   ])("refuses dure %s --backend before looking for a backend", (command) => {
     const { status, stdout, stderr } = runCli([...command.split(" "), "--backend"]);
     expect(status).toBeGreaterThan(0);
@@ -280,7 +285,7 @@ describe("missing option values", () => {
     ["ls --hide-provider", /--hide-provider.*provider ID/], ["ls --deadline-ms", /--deadline-ms.*milliseconds/],
     ["run text -p", /-p.*project/], ["run text --provider", /--provider.*provider/],
     ["skills install --global --provider", /--provider.*provider/], ["enter AGENT --window-label", /--window-label.*label/],
-    ["workflow show --generation", /--generation.*number/], ["channel post notes text --mention", /--mention.*agent/],
+    ["workflow show --generation", /--generation.*number/],
     ["environment recipes --project", /--project.*path/],
     ["client pane create --host", /--host.*app SSH host ID/], ["computer state --app", /--app.*app name/],
     ["notify --file", /--file.*file path/], ["notify --option", /--option.*label/],

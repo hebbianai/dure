@@ -13,12 +13,115 @@
 
 use super::home::HostedIdentity;
 use super::storage_failure;
-use crate::{BackendDispatchError, private_record, team};
+use crate::{BackendDispatchError, now_ms, private_record, team};
 use dure_phone_hub::signed_answers::{KEY_FILE, KeyFile, signed_bytes};
 use dure_team::identity::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const SIGNED_APP_LIFETIME: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SignedAppProof {
+    pub(crate) at_ms: u64,
+    pub(crate) key: PublicKey,
+    pub(crate) signature: Signature,
+}
+
+pub(crate) struct SignedAppCodes {
+    pub(crate) last_file: &'static str,
+    pub(crate) no_key: &'static str,
+    pub(crate) other_app: &'static str,
+    pub(crate) not_signed: &'static str,
+    pub(crate) expired: &'static str,
+    pub(crate) used: &'static str,
+    pub(crate) terminal: bool,
+}
+
+pub(crate) struct FreshSignedApp {
+    path: PathBuf,
+    last: BTreeMap<String, u64>,
+}
+
+/// Verifies a 5-minute, monotonic-timestamp request signed by the app key in
+/// `hub-answers-key.json`. Caller holds `state.folder_questions.signed`.
+pub(crate) fn verify_signed_app(
+    home: &Path,
+    signed: &SignedAppProof,
+    bytes: &[u8],
+    codes: &SignedAppCodes,
+    on_storage: fn(String) -> BackendDispatchError,
+) -> Result<FreshSignedApp, BackendDispatchError> {
+    let refuse = |code: &str, msg: &str| {
+        if codes.terminal {
+            BackendDispatchError::terminal(code).with_message(msg)
+        } else {
+            BackendDispatchError::from(code).with_message(msg)
+        }
+    };
+    match goes_by(home, &signed.key) {
+        GoesBy::ThisApp => {}
+        GoesBy::OtherApp => {
+            return Err(refuse(
+                codes.other_app,
+                "This server goes by another Dure app.",
+            ));
+        }
+        GoesBy::Nobody => {
+            return Err(refuse(
+                codes.no_key,
+                "No Dure app put its key on this server yet.",
+            ));
+        }
+    }
+    if !team::holds(&signed.key, bytes, &signed.signature) {
+        return Err(if codes.terminal {
+            BackendDispatchError::terminal(codes.not_signed)
+        } else {
+            codes.not_signed.into()
+        });
+    }
+    let now = now_ms().map_err(|e| on_storage(e.to_string()))?;
+    if u128::from(u64::try_from(now).unwrap_or(0).abs_diff(signed.at_ms))
+        > SIGNED_APP_LIFETIME.as_millis()
+    {
+        return Err(refuse(
+            codes.expired,
+            "The signed request took too long to arrive, or the clocks differ by more than 5 minutes.",
+        ));
+    }
+    let path = home.join(codes.last_file);
+    let last: BTreeMap<String, u64> = private_record::read(&path)
+        .map_err(|e| on_storage(e.to_string()))?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()
+        .map_err(|e| on_storage(e.to_string()))?
+        .unwrap_or_default();
+    if last
+        .get(&signed.key.to_string())
+        .is_some_and(|last| *last >= signed.at_ms)
+    {
+        return Err(refuse(
+            codes.used,
+            "This server already took this signed request or a later one.",
+        ));
+    }
+    Ok(FreshSignedApp { path, last })
+}
+
+impl FreshSignedApp {
+    pub(crate) fn count(
+        mut self,
+        signed: &SignedAppProof,
+        on_storage: fn(String) -> BackendDispatchError,
+    ) -> Result<(), BackendDispatchError> {
+        self.last.insert(signed.key.to_string(), signed.at_ms);
+        private_record::write(&self.path, &self.last).map_err(|e| on_storage(e.to_string()))
+    }
+}
 
 /// The last answer, in the hub's home.
 const LAST_FILE: &str = "hub-answers-last.json";

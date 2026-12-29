@@ -22,9 +22,7 @@ async fn register_preview_project(state: &ServiceState) -> TempDir {
         &state.projects_catalog_path,
         PROJECT.into(),
         "Parent claim fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()

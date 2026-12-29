@@ -218,10 +218,9 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
         // list of conversations names each agent itself. A secret goes only
         // to this computer's backend (#2843): a server's gets what the
         // connection to it relays, from whatever sent it.
-        PersonalOperation::Status
-        | PersonalOperation::Switch
-        | PersonalOperation::Agents
-        | PersonalOperation::Secret => Err(TeamError::not_allowed()),
+        PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Secret => {
+            Err(TeamError::not_allowed())
+        }
     }
 }
 
@@ -436,7 +435,7 @@ fn came_to(
             json!(part)
         }
         // None of them is sent to a server.
-        PersonalOperation::Switch | PersonalOperation::Agents | PersonalOperation::Secret => {
+        PersonalOperation::Switch | PersonalOperation::Secret => {
             return Err(TeamError::host_error());
         }
     })
@@ -876,10 +875,6 @@ mod tests {
         ] {
             refused(PersonalOperation::Secret, &secret);
         }
-        refused(
-            PersonalOperation::Agents,
-            &json!({ "agents": ["agent-1"], "principals": [] }),
-        );
         for opening in [json!({}), json!({ "agentId": "agent-1", "managers": [] })] {
             refused(PersonalOperation::Open, &opening);
         }

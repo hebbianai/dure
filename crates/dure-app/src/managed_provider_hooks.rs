@@ -1,15 +1,14 @@
-//! The managed terminal integrations of the providers whose hooks are
-//! scripts: Pi, Gemini, Qwen Code, Antigravity, Cursor, OpenClaude, OpenCode and Kilo
-//! Code. Each
-//! is a set of owner-only files in one directory, whose launcher the
+//! Managed terminal launchers and their optional activity hooks. Each
+//! integration is a set of owner-only files in one directory, whose launcher the
 //! integration document lists as a Unix wrapper or a Windows launch input. The Dure
 //! app writes them into its channel's directory, and a backend on a host
 //! without an app writes the same files into a directory of its own (#1804).
 //! The scripts import their siblings by these file names, so a directory
 //! holds one set.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -19,7 +18,7 @@ use crate::{
 
 /// The providers whose managed integration `managed_hook_integration_v1`
 /// renders, in the order a publisher writes them.
-pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
+pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 9] = [
     "pi",
     "gemini",
     "qwen-code",
@@ -28,19 +27,28 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "openclaude",
     "opencode",
     "kilocode",
+    "cline",
 ];
 
-/// Windows publishes only the providers with a native launch step.
+/// Activity is a property of the shipped integration, not the serialized
+/// command wrapper. Cline only checks a resume target before launch.
+pub fn managed_hook_reports_activity_v1(provider: &str) -> bool {
+    MANAGED_HOOK_PROVIDERS_V1.contains(&provider) && provider != "cline"
+}
+
+/// Windows publishes only the providers with a native launch step, and Codex,
+/// whose integration has a publisher of its own elsewhere.
 pub fn published_hook_providers_v1() -> impl Iterator<Item = &'static str> {
     MANAGED_HOOK_PROVIDERS_V1
         .into_iter()
+        .chain(cfg!(windows).then_some("codex"))
         .filter(|provider| !cfg!(windows) || managed_hook_step_v1(provider).is_some())
 }
 
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
 /// its managed integration: Pi and Qwen Code take their launch
-/// settings from it. The others' integrations only report activity, so a
-/// launch without one still starts. On Windows these two do too: their
+/// settings from it. Other integrations can be absent on older hosts, and
+/// a launch without one still starts. On Windows these two do too: their
 /// reports are optional and the native launcher handles the step itself.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
     cfg!(not(windows)) && takes_launch_settings(provider)
@@ -78,6 +86,8 @@ const ORCHESTRATION_LAUNCH: (&str, &str) = (
 );
 
 const PI_EXTENSION_FILE: &str = "managed-pi-extension.mjs";
+/// Names the `hmux-runtime` that Codex's driver reports to on Windows.
+const CODEX_DRIVER_FILE: &str = "managed-codex-driver.json";
 const OPENCLAUDE_HOOK_FILE: &str = "managed-openclaude-hook.mjs";
 const OPENCLAUDE_SETTINGS_FILE: &str = "managed-openclaude-settings.json";
 const OPENCODE_PLUGIN_FILE: &str = "managed-opencode-plugin.mjs";
@@ -262,9 +272,25 @@ pub enum ManagedHookActivationV1 {
         variable: &'static str,
         reporter: &'static str,
     },
+    /// The agent runs under Dure's own driver for it, which reads the file as
+    /// a [`CodexDriverV1`].
+    Driver,
+}
+
+/// What Codex's driver needs from the channel on Windows.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodexDriverV1 {
+    pub hmux_runtime: PathBuf,
 }
 
 impl ManagedHookStepV1 {
+    /// Whether nothing may start without this step. Without its driver Dure
+    /// can neither read Codex nor send to it; the others' steps only report.
+    pub fn is_required(&self) -> bool {
+        self.activation == ManagedHookActivationV1::Driver
+    }
+
     /// A channel can publish many providers. Only accept this step's own
     /// file, including when reading a document written by another version.
     pub fn published_path<'a>(
@@ -281,14 +307,15 @@ impl ManagedHookStepV1 {
     /// A missing sibling must not leave Pi trying to import a broken
     /// extension, or a hook enabled without its reporter.
     pub fn files(&self) -> impl Iterator<Item = &'static str> {
-        let installer = match self.activation {
-            ManagedHookActivationV1::Argument(_) => None,
+        let (reporter, installer) = match self.activation {
+            ManagedHookActivationV1::Driver => (None, None),
+            ManagedHookActivationV1::Argument(_) => (Some(REPORT.0), None),
             ManagedHookActivationV1::Installer { reporter, .. } => {
-                Some([HOOK_EXTENSION.0, reporter])
+                (Some(REPORT.0), Some([HOOK_EXTENSION.0, reporter]))
             }
         };
-        [self.entry, REPORT.0]
-            .into_iter()
+        std::iter::once(self.entry)
+            .chain(reporter)
             .chain(installer.into_iter().flatten())
     }
 }
@@ -307,6 +334,10 @@ pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
                 variable: QWEN.variable,
                 reporter: QWEN.hook.0,
             },
+        }),
+        "codex" => Some(ManagedHookStepV1 {
+            entry: CODEX_DRIVER_FILE,
+            activation: ManagedHookActivationV1::Driver,
         }),
         _ => None,
     }
@@ -354,7 +385,7 @@ pub fn managed_launch_selections_v1() -> impl Iterator<Item = &'static str> {
     })
 }
 
-/// The managed integration of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`,
+/// The managed integration of `provider`, one of `published_hook_providers_v1`,
 /// as files for `directory`, an owner-only directory whose absolute path the
 /// launchers and settings name. Its hooks report through `hmux_runtime`.
 /// `None` for any other provider.
@@ -366,12 +397,36 @@ pub fn managed_hook_integration_v1(
     render(provider, directory, hmux_runtime, cfg!(windows))
 }
 
+fn codex_driver(
+    directory: &Path,
+    hmux_runtime: &Path,
+) -> Result<ManagedHookIntegrationV1, ProviderRuntimeIntegrationContractErrorV1> {
+    let entry = directory.join(CODEX_DRIVER_FILE);
+    let driver = CodexDriverV1 {
+        hmux_runtime: absolute_executable(hmux_runtime)?.into(),
+    };
+    Ok(ManagedHookIntegrationV1 {
+        files: vec![ManagedHookFileV1 {
+            name: CODEX_DRIVER_FILE,
+            contents: serde_json::to_vec(&driver)
+                .map_err(|_| ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)?,
+            mode: 0o600,
+        }],
+        integration: ProviderRuntimeIntegrationV1::SettingsFile {
+            path: absolute_executable(&entry)?.to_owned(),
+        },
+    })
+}
+
 fn render(
     provider: &str,
     directory: &Path,
     hmux_runtime: &Path,
     windows: bool,
 ) -> Result<Option<ManagedHookIntegrationV1>, ProviderRuntimeIntegrationContractErrorV1> {
+    if windows && provider == "codex" {
+        return codex_driver(directory, hmux_runtime).map(Some);
+    }
     let step = managed_hook_step_v1(provider);
     if !MANAGED_HOOK_PROVIDERS_V1.contains(&provider) || (windows && step.is_none()) {
         return Ok(None);
@@ -399,6 +454,16 @@ fn render(
         .iter()
         .find(|launch| launch.provider == provider);
     let (mut files, launcher, script) = match (provider, extension_launch) {
+        // Cline 3 accepts an unknown --id and creates it on the first turn.
+        // Check the saved messages with the same binary and account first.
+        ("cline", _) => (
+            Vec::new(),
+            "managed-cline-launch.sh",
+            format!(
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\n{}exec \"$provider\" \"$@\"\n",
+                resume_check("--id", "Cline", CLINE_LOOKUP),
+            ),
+        ),
         (_, Some(launch)) => {
             let install = quote(&path(launch.extension.0));
             // A launch on a Dure account moves onto the account's folder
@@ -568,17 +633,20 @@ fn render(
             (files, "managed-openclaude-launch.sh", script)
         }
         ("opencode" | "kilocode", None) => {
-            let launch = if provider == "opencode" {
-                &OPENCODE_LAUNCH
+            let (launch, before_launch) = if provider == "opencode" {
+                // OpenCode 2 creates a missing --session on the first turn.
+                // Its export command moved under `session` in 2.x.
+                let check = resume_check("--session", "OpenCode", OPENCODE_LOOKUP);
+                (&OPENCODE_LAUNCH, check)
             } else {
-                &KILO_LAUNCH
+                (&KILO_LAUNCH, String::new())
             };
             let configuration =
                 json!({ "plugin": [file_url(&path(OPENCODE_PLUGIN_FILE))] }).to_string();
             // A value the person set stays theirs: that launch runs without
             // activity reporting rather than losing their settings.
             let script = format!(
-                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nif [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\n{before_launch}if [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
                 quote(&configuration),
                 variable = launch.variable,
             );
@@ -621,6 +689,79 @@ fn render(
             path: path(launcher),
         },
     }))
+}
+
+// Cline 2 only lists history. Cline 3 can export a session, but rendering
+// large histories as HTML is slow. Check the saved messages directly in
+// the standard store. Let Cline resolve other layouts and report errors.
+const CLINE_LOOKUP: &str = r#"read_help history
+    if advertises export; then
+      case "$argument" in
+        ''|*[!A-Za-z0-9_-]*) ;;
+        *)
+          record="${HOME:-}/.cline/data/sessions/$argument/$argument.messages.json"
+          if [ -n "${HOME:-}" ] && [ -z "${CLINE_DIR:-}${CLINE_CONFIG_DIR:-}${CLINE_SANDBOX:-}" ] &&
+             [ -z "${CLINE_DATA_DIR:-}${CLINE_SESSION_DATA_DIR:-}" ] &&
+             [ -f "$record" ] && [ -r "$record" ] && [ -s "$record" ]; then
+            break
+          fi
+          ;;
+      esac
+      check history export "$argument" --output /dev/null
+    fi"#;
+
+// A subcommand unknown to OpenCode can name a project directory instead.
+// Only run commands advertised by this executable, never try the other
+// spelling after an error from the one it supports.
+const OPENCODE_LOOKUP: &str = r#"read_help
+    if advertises 'opencode[[:space:]]+export'; then
+      # OpenCode 1 can list IDs without serializing the entire conversation.
+      # Only a positive match suffices. Older or nested sessions may be absent.
+      if advertises 'opencode[[:space:]]+session'; then
+        read_help session list
+        if advertises --format && sessions=$("$provider" session list --format json </dev/null 2>/dev/null) &&
+           printf '%s\n' "$sessions" | awk -F'"' -v id="$argument" '
+             /^[[:space:]]*"id":[[:space:]]*"/ && $4 == id { found = 1 }
+             END { exit !found }'; then
+          break
+        fi
+      fi
+      check export "$argument"
+    elif advertises '(opencode[[:space:]]+)?session'; then
+      read_help session
+      if advertises '(opencode session )?export'; then
+        check session export "$argument"
+      fi
+    fi"#;
+
+fn resume_check(flag: &str, name: &str, lookup: &str) -> String {
+    format!(
+        r#"previous=
+for argument do
+  if [ "$previous" = {flag} ]; then
+    echo "Checking {name} session…" >&2
+    failed() {{
+      echo "Could not open the requested {name} session." >&2
+      printf '%s\n' "$1" | awk 'NF {{ last=$0 }} END {{ if (length(last)) print last }}' >&2
+      exit 1
+    }}
+    read_help() {{
+      help=$("$provider" "$@" --help </dev/null 2>&1) || failed "$help"
+    }}
+    advertises() {{
+      printf '%s\n' "$help" | grep -Eq "^[[:space:]]*$1[[:space:]]"
+    }}
+    check() {{
+      error=$("$provider" "$@" </dev/null 2>&1 >/dev/null) || failed "$error"
+    }}
+    {lookup}
+    break
+  fi
+  [ "$argument" != -- ] || break
+  previous=$argument
+done
+"#
+    )
 }
 
 fn file((name, contents): (&'static str, &str)) -> ManagedHookFileV1 {
@@ -1084,6 +1225,14 @@ printf '%s|' "${DURE_GEMINI_HOOK_PATH-unset}" "${DURE_GEMINI_HOOK_V2_PATH-unset}
     }
 
     #[test]
+    fn a_launch_check_does_not_advertise_an_activity_reporter() {
+        assert!(!managed_hook_reports_activity_v1("cline"));
+        assert!(!managed_hook_reports_activity_v1("unknown"));
+        assert!(managed_hook_reports_activity_v1("opencode"));
+        assert!(managed_hook_reports_activity_v1("pi"));
+    }
+
+    #[test]
     fn every_provider_names_its_launcher_last_and_the_runtime_in_its_hook() {
         for provider in MANAGED_HOOK_PROVIDERS_V1 {
             let integration = rendered(provider);
@@ -1108,7 +1257,12 @@ printf '%s|' "${DURE_GEMINI_HOOK_PATH-unset}" "${DURE_GEMINI_HOOK_V2_PATH-unset}
             let hook = scripts
                 .iter()
                 .find(|script| script.contains("\"/opt/dure/hmux-runtime\""));
-            assert!(hook.is_some(), "{provider}");
+            if !managed_hook_reports_activity_v1(provider) {
+                assert_eq!(scripts.len(), 1);
+                assert!(hook.is_none());
+            } else {
+                assert!(hook.is_some(), "{provider}");
+            }
             assert!(
                 scripts
                     .iter()

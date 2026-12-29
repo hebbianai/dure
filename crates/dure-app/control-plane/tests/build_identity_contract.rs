@@ -61,6 +61,26 @@ fn manifest_rust_identity_and_node_projection_conform() {
 }
 
 #[test]
+fn pr_review_waiting_is_shared_but_answering_requires_desktop_peer_verification() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../cli/lib/control-plane-build-identity.json"
+    ))
+    .unwrap();
+    let identity = &manifest["identity"];
+    let shared = identity["capabilities"].as_array().unwrap();
+    let answer = json!("agent_runtime.pr_review.person_answer.v1");
+    assert!(shared.contains(&json!("agent_runtime.pr_review.waiting.v1")));
+    assert!(!shared.contains(&answer));
+    for os in ["linux", "macos", "windows"] {
+        let offered = identity["platformCapabilities"][os]
+            .as_array()
+            .is_some_and(|caps| caps.contains(&answer));
+        // Only macOS can prove the calling app by its signature.
+        assert_eq!(offered, os == "macos");
+    }
+}
+
+#[test]
 fn runtime_lifecycle_is_fully_advertised() {
     let capabilities = &control_plane_identity().capabilities;
     for operation in [

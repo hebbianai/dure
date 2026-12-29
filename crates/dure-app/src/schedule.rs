@@ -250,6 +250,7 @@ pub enum ScheduleBlockReasonV1 {
     UsageLimit,
     Question,
     FolderTrust,
+    ProjectAccounts,
     StartFailed,
     /// A later version's reason, read back after a downgrade.
     #[serde(other)]

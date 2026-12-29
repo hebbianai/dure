@@ -2,13 +2,15 @@
 // 이 페이지의 존재 이유가 "설치한 CLI로 이 앱이 무엇을 할 수 있는지"라서,
 // 열거 대상이 계정 지원 셋으로 좁혀지면 나머지 CLI는 물어볼 곳이 사라진다.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
 	openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} })),
 	refreshInstalledProviders: vi.fn(),
+	geminiExtensions: vi.fn(),
 }));
 
+vi.mock("@/lib/ipc/geminiExtension", () => ({ geminiExtensions: mocks.geminiExtensions }));
 vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn: mocks.openStartSignIn }));
 vi.mock("@/components/terminal/TerminalView", () => ({
 	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
@@ -39,11 +41,14 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 import { projectProviderCliUpdateNotice } from "@/lib/updates/providerCliUpdateSource";
 import { resetUpdateNotices } from "@/lib/updates/updateNotice";
 import { AccountsPage } from "@/components/settings/AccountsPage";
+import { resetGeminiExtensionsForTest } from "@/lib/agents/geminiExtension";
 import { availableProviders } from "@/lib/agents/agentInstalls";
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { providerPreflight, providerWiringStatus } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -51,22 +56,34 @@ const setInstalled = (providers: Provider[]) => {
 	useStore.setState({ installedAgents: providers });
 };
 
+const missingExtension = {
+	authority: testDureBackendRouteAuthority("backend", "one"),
+	source: "/dure/gemini-extensions/dure-lifecycle-v2",
+	homes: [{ key: "a".repeat(64), directory: null, home: "/home/me", dismissed: true }],
+};
+
 beforeEach(() => {
+	mocks.geminiExtensions.mockReset().mockResolvedValue(undefined);
 	mocks.refreshInstalledProviders.mockReset().mockResolvedValue(true);
 	useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" } });
 	setInstalled([]);
 });
 afterEach(() => {
 	cleanup();
+	resetGeminiExtensionsForTest();
 	useStore.setState({ installedAgents: [] });
 });
 
+const singleLoginProviders = ["goose", "droid"] as const;
+
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
-		setInstalled(["goose", "amp"]);
+		setInstalled([...singleLoginProviders, "amp"]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
-		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
+		await waitFor(() => expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy());
+		for (const id of singleLoginProviders) {
+			expect(!!screen.queryByText(PROVIDERS[id].label, { selector: "section span" })).toBe(isActiveProvider(id));
+		}
 		// core 셋은 감지와 무관하게 항상 실린다.
 		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
@@ -78,11 +95,14 @@ describe("ProvidersPage 열거", () => {
 	// 계정 분리를 못 하는 provider에 "시스템 기본값" 행을 그리면 계정 기능이
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
-		setInstalled(["goose"]);
+		const active = singleLoginProviders.filter(isActiveProvider);
+		expect(active.length).toBeGreaterThan(0);
+		setInstalled(active);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
-		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
-		expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		for (const id of active) {
+			const section = (await screen.findByText(PROVIDERS[id].label, { selector: "section span" })).closest("section") as HTMLElement;
+			expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		}
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
 		expect(within(claude).getByText(t("settings.agents.next"))).toBeTruthy();
 	});
@@ -99,6 +119,17 @@ describe("ProvidersPage 능력 표", () => {
 		}
 	});
 
+	it("names the permission choice instead of the Oh My Pi switch in Details", async () => {
+		setInstalled(["oh-my-pi"]);
+		render(<AccountsPage embedded />);
+		const label = await screen.findByText(PROVIDERS["oh-my-pi"].label, { selector: "section span" });
+		const section = label.closest("section")!;
+		fireEvent.click(within(section).getByText(t("common.details")));
+		await within(section).findByText(t("settings.providers.capability.sectionTitle"));
+		expect(section.textContent).not.toContain("--approval-mode");
+		expect(within(section).getByText(t("agents.chat.permissionSkip"))).toBeTruthy();
+	});
+
 	it("shows the command for each supported capability in Details", async () => {
 		setInstalled([]);
 		render(<AccountsPage embedded />);
@@ -113,6 +144,7 @@ describe("ProvidersPage 능력 표", () => {
 });
 
 it("does not expose installed Pro-only provider settings in Basic", async () => {
+	mocks.geminiExtensions.mockResolvedValue(missingExtension);
 	useStore.setState({
 		installedAgents: ["gemini"],
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
@@ -131,6 +163,84 @@ describe("ProvidersPage install", () => {
 		vi.mocked(providerPreflight).mockImplementation(async () => {
 			throw new Error("no backend in test");
 		});
+	});
+
+	it("omits a remote Gemini disclosure when the server has no missing homes", async () => {
+		const authority = testDureBackendRouteAuthority("backend", "one", "studio");
+		mocks.geminiExtensions.mockResolvedValue({ ...missingExtension, authority, homes: [] });
+		await act(async () => {
+			render(<AccountsPage embedded target={{ route: "providers", server: "studio", provider: "gemini" }} />);
+		});
+		expect(mocks.geminiExtensions.mock.calls[0][0]).toBe("studio");
+		expect(screen.queryByText(PROVIDERS.gemini.label)).toBeNull();
+	});
+
+	it("keeps the remote confirmation after installing the last missing Gemini home in Settings", async () => {
+		const server = { id: "studio", name: "Studio", host: "backend.example.test", port: 22, user: "dure", auth: "auto" } as const;
+		const previous = useStore.getState().sshHosts;
+		const authority = testDureBackendRouteAuthority("backend", "one", server.id);
+		useStore.setState({ sshHosts: [server] });
+		try {
+			mocks.geminiExtensions.mockResolvedValue({ ...missingExtension, authority });
+			render(<AccountsPage embedded target={{ route: "providers", server: server.id, provider: "gemini" }} />);
+			fireEvent.click(await screen.findByText(t("agents.geminiExtension.install")));
+			const exit = await screen.findByText("exit 0");
+			mocks.geminiExtensions.mockResolvedValue({ ...missingExtension, authority, homes: [] });
+			fireEvent.click(exit);
+			expect(await screen.findByText(t("agents.geminiExtension.installed"))).toBeTruthy();
+			expect(screen.queryByText(t("agents.geminiExtension.settings"))).toBeNull();
+			expect(screen.queryByRole("dialog")).toBeNull();
+		} finally {
+			cleanup();
+			useStore.setState({ sshHosts: previous });
+		}
+	});
+
+	it("keeps a dismissed Gemini offer through failure and cancellation until installation is verified", async () => {
+		setInstalled(["gemini"]);
+		mocks.geminiExtensions.mockResolvedValue(missingExtension);
+		render(<AccountsPage embedded target={{ route: "providers", provider: "gemini" }} />);
+		const offer = t("agents.geminiExtension.settings");
+		const install = t("agents.geminiExtension.install");
+		expect(await screen.findByText(offer)).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		fireEvent.click(screen.getByText(install));
+		const dialog = await screen.findByRole("dialog", { name: t("agents.geminiExtension.title") });
+		fireEvent.click(await within(dialog).findByText("exit 1"));
+		expect(mocks.openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command", command: "exec env GEMINI_CLI_HOME='/home/me' gemini extensions install '/dure/gemini-extensions/dure-lifecycle-v2'",
+		});
+		expect(await within(dialog).findByText(t("common.retry"))).toBeTruthy();
+		expect(screen.getByText(offer)).toBeTruthy();
+		fireEvent.click(within(dialog).getByText(t("common.retry")));
+		await within(dialog).findByText("exit 0");
+		fireEvent.click(within(dialog).getByText(t("common.cancel")));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		fireEvent.click(screen.getByText(install));
+		fireEvent.click(await screen.findByText("exit 0"));
+		const retry = await screen.findByText(t("common.retry"));
+		expect(screen.getByRole("dialog")).toBeTruthy();
+		expect(screen.getByText(offer)).toBeTruthy();
+		expect(screen.queryByText(t("agents.signIn.terminal.exitedWithCode", { code: 0 }))).toBeNull();
+		expect(screen.queryByText(t("agents.signIn.terminal.exitedFailed"))).toBeNull();
+		expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		fireEvent.click(retry);
+		const success = await screen.findByText("exit 0");
+		mocks.geminiExtensions.mockResolvedValue({ ...missingExtension, homes: [] });
+		fireEvent.click(success);
+		expect(await screen.findByText(t("agents.geminiExtension.installed"))).toBeTruthy();
+		expect(screen.queryByText(offer)).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		mocks.geminiExtensions.mockResolvedValue(missingExtension);
+		const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60 * 1000 + 1);
+		try {
+			await act(async () => { fireEvent(window, new Event("focus")); });
+			expect(screen.getByText(offer)).toBeTruthy();
+			expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		} finally {
+			now.mockRestore();
+		}
 	});
 
 	it("offers Install where a listed CLI is not installed, runs it over the page, and checks that CLI again after", async () => {

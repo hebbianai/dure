@@ -138,9 +138,10 @@ describe("push-gate-scope", () => {
     expect(
       classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
     ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler"]);
-    // `hmux mobile-gateway` and the runtime's state-report broker read with
-    // these, so Hmux is a consumer too.
+    // `hmux mobile-gateway`, the runtime's state-report broker and the session
+    // starter use these, so Hmux is a consumer too.
     for (const path of [
+      "crates/dure-app/code-signature/src/lib.rs",
       "crates/dure-app/hub-conversation/src/transcript.rs",
       "crates/dure-app/private-files/src/account_folder.rs",
       "crates/dure-app/provider-hooks/src/claude.rs",

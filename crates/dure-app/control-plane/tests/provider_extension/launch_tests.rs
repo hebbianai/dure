@@ -14,6 +14,18 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
         .map(|provider| (provider, ProviderPermissionModeV1::Default, None, None))
         .chain([
             (
+                "cline",
+                ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+            ),
+            (
+                "oh-my-pi",
+                ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+            ),
+            (
                 "codex",
                 ProviderPermissionModeV1::AutoEdit,
                 Some("gpt-6-astra"),
@@ -42,7 +54,12 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
         let provider = ProviderIdV1::new(provider).unwrap();
         let model = model.map(|model| AgentSpawnModelSelectionV1::parse(model).unwrap());
         let effort = effort.map(|effort| AgentSpawnEffortSelectionV1::parse(effort).unwrap());
-        for conversation in [None, Some(CONVERSATION)] {
+        let moved =
+            matches!(provider.as_str(), "cline" | "oh-my-pi").then_some((Some(CONVERSATION), true));
+        for (conversation, account_moved) in [(None, false), (Some(CONVERSATION), false)]
+            .into_iter()
+            .chain(moved)
+        {
             if provider.as_str() == "continue" && conversation.is_some() {
                 assert!(
                     registry
@@ -65,7 +82,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
                     effort: effort.as_ref(),
                     provider_conversation_ref: conversation,
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                    account_moved: false,
+                    account_moved,
                     launch_features: &BTreeSet::new(),
                 })
                 .unwrap()
@@ -118,7 +135,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
 /// agy launch is refused, while a provider whose integration only reports
 /// activity still starts.
 #[test]
-fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() {
+fn antigravity_and_codex_need_their_launcher_and_an_activity_only_one_does_not() {
     let registry = crate::provider_extension::test_unintegrated_provider_registry();
     let launch = |provider: &str| {
         registry.session_launch_plan(AgentProviderSessionLaunchRequestV1 {
@@ -132,10 +149,13 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
             launch_features: &BTreeSet::new(),
         })
     };
-    assert_eq!(
-        launch("antigravity").unwrap_err().code.as_str(),
-        "provider_runtime_integration_unavailable"
-    );
+    // Codex runs under Dure's launcher or driver, or not at all.
+    for provider in ["antigravity", "codex"] {
+        assert_eq!(
+            launch(provider).unwrap_err().code.as_str(),
+            "provider_runtime_integration_unavailable"
+        );
+    }
     assert!(launch("opencode").unwrap().is_some());
     let gemini = launch("gemini").unwrap().unwrap();
     assert_eq!(gemini.launch.executable, "gemini");
@@ -410,9 +430,11 @@ impl ProviderRuntimeIntegrationSource for NativeWrapperIntegration {
         &self,
         _: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
-        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-            path: "/fixture/channel/native-codex.sh".into(),
-        })
+        Ok(test_codex_integration(
+            ProviderRuntimeIntegrationV1::CommandWrapper {
+                path: "/fixture/channel/native-codex.sh".into(),
+            },
+        ))
     }
 }
 
@@ -439,8 +461,12 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
             launch_features: &BTreeSet::new(),
         })
         .unwrap();
-    assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
-    assert_eq!(plan.launch.arguments[0], "/fixture/pinned-codex");
+    if cfg!(windows) {
+        assert_eq!(plan.launch.executable, "/fixture/pinned-codex");
+    } else {
+        assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
+        assert_eq!(plan.launch.arguments[0], "/fixture/pinned-codex");
+    }
     let recipe = ManagedRehostRecipe::new(
         std::iter::once(plan.launch.executable)
             .chain(plan.resume_arguments.unwrap())
@@ -471,9 +497,11 @@ impl ProviderRuntimeIntegrationSource for ChangingIntegration {
         _provider_id: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
         let generation = self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ProviderRuntimeIntegrationV1::NotificationCommand {
-            command: vec![format!("/fixture/hook-{generation}.sh")],
-        })
+        Ok(test_codex_integration(
+            ProviderRuntimeIntegrationV1::NotificationCommand {
+                command: vec![format!("/fixture/hook-{generation}.sh")],
+            },
+        ))
     }
 }
 
@@ -506,10 +534,12 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
         &plan.launch.arguments,
         plan.resume_arguments.as_ref().unwrap(),
     ] {
-        assert!(
+        // On Windows its driver reports instead.
+        assert_eq!(
             arguments
                 .iter()
-                .any(|argument| argument.contains("/fixture/hook-0.sh"))
+                .any(|argument| argument.contains("/fixture/hook-0.sh")),
+            cfg!(not(windows))
         );
         assert!(
             !arguments
@@ -593,13 +623,14 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         resume_arguments: Some(vec!["DURE_APP_CHANNEL".into()]),
         first_run_prompts: Vec::new(),
     };
-    super::launch::bind_session_channel(&Channel, None, &mut plan).unwrap();
+    let provider = ProviderIdV1::new("claude").unwrap();
+    super::launch::bind_session_channel(&provider, &Channel, None, &mut plan).unwrap();
     dure_app::WorkflowSessionLaunchRequestV1 {
         runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
         launch_idempotency_key: "test-launch".into(),
         session_id: "test-session".into(),
         workspace_id: "test-workspace".into(),
-        provider_id: ProviderIdV1::new("claude").unwrap(),
+        provider_id: provider,
         provider_conversation_ref: None,
         permission_mode: ProviderPermissionModeV1::Default,
         provider_executable: plan.launch.executable.clone(),
@@ -1082,7 +1113,7 @@ fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
 }
 
 /// A launcher integration bound to a channel, as a host's published
-/// document gives it.
+/// document gives it. On Windows it is Codex's driver.
 struct ChannelLauncher(String);
 
 impl ProviderRuntimeIntegrationSource for ChannelLauncher {
@@ -1094,8 +1125,11 @@ impl ProviderRuntimeIntegrationSource for ChannelLauncher {
         &self,
         _: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
-        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-            path: self.0.clone(),
+        let path = self.0.clone();
+        Ok(if cfg!(windows) {
+            ProviderRuntimeIntegrationV1::SettingsFile { path }
+        } else {
+            ProviderRuntimeIntegrationV1::CommandWrapper { path }
         })
     }
 }
@@ -1103,7 +1137,11 @@ impl ProviderRuntimeIntegrationSource for ChannelLauncher {
 #[test]
 fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
     let root = tempfile::tempdir().unwrap();
-    let launcher = root.path().join("launcher.sh");
+    let launcher = root.path().join(if cfg!(windows) {
+        "managed-codex-driver.json"
+    } else {
+        "launcher.sh"
+    });
     write_fixture_executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
     let installed = root.path().join("codex");
     write_fixture_executable(&installed, "#!/bin/sh\nexit 0\n");

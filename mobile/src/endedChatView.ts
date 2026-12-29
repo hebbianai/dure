@@ -33,6 +33,7 @@ export interface EndedChatOptions {
   readonly copyText: CopyText;
   /** How an image's viewer takes the platform's Back while it is open. */
   readonly holdBack?: (close: () => void) => () => void;
+  readonly shutdown?: string;
   /** When the agent was last active, as its row dates it. */
   readonly activityAt?: number;
   /** Since when the agent rests, for one whose computer put it to rest. */
@@ -134,10 +135,14 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 /** Where the composer stands: the session ended, and when the agent was last
  * active; or that the agent rests, and for how long (#3928). */
 export function closedLine(
-  { activityAt, restingSinceMs, write, resume }: Pick<EndedChatOptions, "activityAt" | "restingSinceMs" | "write" | "resume">,
+  { shutdown, activityAt, restingSinceMs, write, resume }: Pick<EndedChatOptions, "shutdown" | "activityAt" | "restingSinceMs" | "write" | "resume">,
   now: number,
 ): { line: HTMLElement; listed?: () => void } {
   const line = element("p", "chat__closed");
+  if (shutdown) {
+    line.textContent = shutdown;
+    return { line };
+  }
   const resting = recoveryText({ restingSinceMs }, now);
   const state = element("span", undefined, resting ?? t("chat.ended"));
   line.append(state);

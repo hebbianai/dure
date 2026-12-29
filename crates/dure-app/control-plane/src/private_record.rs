@@ -213,7 +213,8 @@ pub(crate) fn refusal(path: &Path, entry: &Entry) -> io::Error {
 fn private_parent(path: &Path) -> io::Result<Entry> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let parent = Entry::kept_at(folder)?;
-    if !parent.metadata().is_dir() || parent.is_link() || !parent.owner_only() {
+    // Each file in it is checked by itself.
+    if !parent.metadata().is_dir() || parent.is_link() || !parent.only_owner_changes() {
         #[cfg(windows)]
         return Err(refusal(folder, &parent));
         #[cfg(unix)]
@@ -241,7 +242,7 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     let folder = dure_private_files::open_without_following(path, OpenOptions::new().write(true))?;
     let entry = Entry::of(&folder)?;
-    if !entry.metadata().is_dir() || !entry.owner_only() {
+    if !entry.metadata().is_dir() || !entry.only_owner_changes() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     folder.sync_all()

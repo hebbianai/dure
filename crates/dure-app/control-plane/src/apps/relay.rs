@@ -6,8 +6,9 @@ use super::{Connection, Connections, Job, registered};
 use crate::project_catalog::ProjectCatalog;
 use crate::{BackendRequest, ServiceState, backend_request_response};
 use dure_app::app_sign_in::relay::{
-    AnswerV1 as Answer, CAPABILITY, ISSUES_CAPABILITY, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS,
-    ServiceV1 as Service, SnapshotV1 as Snapshot,
+    AnswerV1 as Answer, CAPABILITY, CUSTOM_CAPABILITY, ISSUES_CAPABILITY, MAX_CUSTOM_ACCOUNTS,
+    MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS, MAX_QUERY_BYTES, ServiceV1 as Service,
+    SnapshotV1 as Snapshot,
 };
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
 use serde_json::json;
@@ -35,15 +36,18 @@ fn install<'a>(
     scope_id: &str,
     catalog: &ProjectCatalog,
 ) -> Option<Registered<'a>> {
-    let mailbox_count = snapshot
-        .grants
-        .iter()
-        .filter(|g| g.service.is_mail())
-        .count();
+    let count = |service| {
+        snapshot
+            .grants
+            .iter()
+            .filter(|g| g.service == service)
+            .count()
+    };
     if snapshot.schema_version != 1
         || snapshot.grants.is_empty()
-        || mailbox_count > MAX_MAIL_ACCOUNTS
-        || snapshot.grants.len() - mailbox_count > MAX_ISSUE_ACCOUNTS
+        || count(Service::Mail) > MAX_MAIL_ACCOUNTS
+        || count(Service::Issues) > MAX_ISSUE_ACCOUNTS
+        || count(Service::Custom) > MAX_CUSTOM_ACCOUNTS
     {
         return None;
     }
@@ -81,6 +85,7 @@ fn install<'a>(
 pub(crate) async fn register(
     state: &ServiceState,
     mut desktop: BufReader<LocalStream>,
+    opened: Option<&peer::Program>,
     request: BackendRequest,
 ) -> Option<()> {
     if !request
@@ -93,16 +98,24 @@ pub(crate) async fn register(
     {
         return None;
     }
-    let signed = peer::desktop(desktop.get_ref())?;
+    // The app opened this connection itself.
+    let signed = peer::desktop(desktop.get_ref())
+        .filter(|signed| opened.is_some_and(|opened| opened.runs_as(signed)))?;
     let snapshot: Snapshot = serde_json::from_value(request.body).ok()?;
-    if snapshot.grants.iter().any(|g| g.service == Service::Issues)
-        && !request
+    for grant in &snapshot.grants {
+        let capability = match grant.service {
+            Service::Mail => continue,
+            Service::Issues => ISSUES_CAPABILITY,
+            Service::Custom => CUSTOM_CAPABILITY,
+        };
+        if !request
             .expected
             .required_capabilities
             .iter()
-            .any(|c| c == ISSUES_CAPABILITY)
-    {
-        return None;
+            .any(|c| c == capability)
+        {
+            return None;
+        }
     }
     let (send, mut jobs) = super::queue();
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
@@ -148,7 +161,7 @@ pub(crate) async fn register(
 }
 
 async fn exchange(stream: &mut BufReader<LocalStream>, query: &super::Query) -> Option<Answer> {
-    let mut frame = WipedBytes::encode(query, 8192).ok()?;
+    let mut frame = WipedBytes::encode(query, MAX_QUERY_BYTES).ok()?;
     frame.0.push(b'\n');
     stream.get_mut().write_all(&frame.0).await.ok()?;
     let bytes = WipedBytes(read_bounded_line(stream).await.ok()?);
@@ -188,6 +201,13 @@ mod tests {
         assert_eq!(tracker.service, Service::Issues);
         assert_eq!(json!(tracker), value);
         value["service"] = json!("custom");
+        assert_eq!(
+            serde_json::from_value::<Grant>(value.clone())
+                .unwrap()
+                .service,
+            Service::Custom
+        );
+        value["service"] = json!("unknown");
         assert!(serde_json::from_value::<Grant>(value).is_err());
     }
 
@@ -224,6 +244,18 @@ mod tests {
                 catalog,
             )
         };
+        let custom = |count| {
+            (0..count)
+                .map(|i| Grant {
+                    service: Service::Custom,
+                    connection_id: ConnectionIdV1::parse(&format!("{i:032x}")).unwrap(),
+                    account: format!("docs-{i}.example"),
+                    ..grant(project.clone())
+                })
+                .collect()
+        };
+        assert!(register(&scope, &catalog, custom(MAX_CUSTOM_ACCOUNTS + 1)).is_none());
+        assert!(register(&scope, &catalog, custom(MAX_CUSTOM_ACCOUNTS)).is_some());
         let grants = || vec![grant(project.clone())];
         // A new local home may even point the same slug at the same directory.
         assert!(register(&switched, &catalog, grants()).is_none());

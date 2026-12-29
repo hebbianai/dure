@@ -42,13 +42,19 @@ fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
         ))
         .unwrap();
         response["backend"]["capabilities"] = json!(capabilities);
-        parse_response(
+        let reply = parse_response(
             &serde_json::to_vec(&response).unwrap(),
             "capability-bound",
             &selected,
             &[&capabilities[0]],
         )
         .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap()["commandApproval"],
+            capabilities
+                .iter()
+                .any(|capability| capability == "agent_spawn.command_approval.v1")
+        );
     }
     for extra in ["capability.extra", "capability.1", "invalid capability"] {
         let mut invalid = maximum.clone();
@@ -874,6 +880,8 @@ async fn a_complete_reply_survives_ssh_exiting_before_the_read() {
 
 #[tokio::test]
 async fn a_failed_ssh_write_before_the_newline_leaves_the_answer_unsent() {
+    use tokio::io::AsyncReadExt as _;
+
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     write_ssh_reference_fixture(root.path());
@@ -883,20 +891,37 @@ async fn a_failed_ssh_write_before_the_newline_leaves_the_answer_unsent() {
         ..RuntimeConfig::default()
     };
     let selected = selected_profile(root.path(), &config, Some("remote-a")).unwrap();
-    // Stay alive with a closed input pipe so the write itself fails.
-    write_owner_file(
-        &config.ssh_command,
-        b"#!/bin/sh\nexec 0<&-\necho ready\nexec sleep 5\n",
-        true,
-    );
+    write_owner_file(&config.ssh_command, b"#!/bin/sh\nread -r line\n", true);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut connection = PersistentConnection::connect(&selected, &config, deadline)
         .await
         .unwrap();
-    connection.read_frame().await.unwrap();
-    let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    let PersistentConnection::Ssh { stdin, .. } = &mut connection else {
+        unreachable!()
+    };
+    // A sibling fork can hold the pipe's read end until exec. Give this
+    // stream room for the body alone, then break the write of the newline.
+    let (writer, mut peer) = tokio::io::duplex(2);
+    let child_stdin = std::mem::replace(stdin, Box::new(writer));
+    let read_body = async move {
+        let mut body = [0; 2];
+        tokio::time::timeout_at(deadline, peer.read_exact(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&body, b"{}");
+        drop(peer);
+        drop(child_stdin);
+    };
+    let (result, ()) = tokio::join!(connection.exchange(b"{}\n", deadline), read_body);
     connection.close().await;
+    let error = result.unwrap_err();
     assert_eq!(error.code, "backend_transport_ssh_failed");
+    assert_eq!(
+        error.message(),
+        "the SSH backend request could not be written"
+    );
+    assert!(error.incomplete_ssh_write);
     assert!(
         error
             .unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer_question")

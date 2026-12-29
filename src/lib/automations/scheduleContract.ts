@@ -1,3 +1,5 @@
+import { ACTIVE_PROVIDER_IDS, PROVIDERS, scheduledShutdownProvider } from "@/lib/agents/providerCatalog";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import {
 	type AgentExecutionProfileV1,
 	parseAgentExecutionProfileV1,
@@ -266,6 +268,7 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 const SKIPPED_FOR_FOLDER = "schedule_skipped_folder_question";
 
 const START_FAILURES: Record<string, string> = {
+	model_selection_unsupported: "agents.startFailure.modelUnsupported",
 	antigravity_first_setup_open: "ipc.dureRun.antigravitySchedule",
 	schedule_claude_project_trust_required: "automations.projectTrustRequired",
 	[FOLDER_TRUST_DECLINED]: "automations.folderNotTrusted",
@@ -321,6 +324,7 @@ export function saysWhyNotStarted({
 	blockedReason,
 }: ScheduleOccurrence): boolean {
 	if (launchState !== "failed" || !errorCode) return false;
+	if (providerShutdownMessage(scheduledShutdownProvider(errorCode))) return true;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	if (typeof said[errorCode] === "string") return true;
 	// A previous folder hold does not explain a failure after it was released.
@@ -397,6 +401,8 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
 	const { launchState, errorCode, blockedReason } = occurrence;
+	const ended = providerShutdownMessage(scheduledShutdownProvider(errorCode));
+	if (ended) return ended;
 	// A declined folder or a skipped run says more than "folder trust".
 	if (
 		launchState === "failed" &&
@@ -447,6 +453,7 @@ export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOc
 
 /** What a refused change says in words. */
 const REFUSALS: ReadonlyMap<string, string> = new Map([
+	["model_selection_unsupported", "agents.startFailure.modelUnsupported"],
 	["schedule_revision_conflict", "automations.conflict"],
 	// Saved as on, by a resume or an edit, while its agent can't take a prompt.
 	[AGENT_ENDED, "automations.agentPrompt.notChanged"],
@@ -514,6 +521,8 @@ export function isScheduleDraftValid(draft: ScheduleDraft): boolean {
 			: draft.agentPrompt.prompt.trim())
 	);
 }
+
+export const SCHEDULE_PROVIDERS = ACTIVE_PROVIDER_IDS.filter((id) => PROVIDERS[id].workflowDelegate);
 
 export function newScheduleDraft(): Extract<
 	ScheduleDraft,

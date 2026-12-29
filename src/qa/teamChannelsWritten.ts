@@ -1,6 +1,5 @@
 // The Channels QA fixture as it is written (#1394): each conversation by its
-// id, before `teamChannelsFixture.ts` keys it under its workspace, and the
-// app's own agents and projects a scenario seeds.
+// id, before `teamChannelsFixture.ts` keys it under its workspace.
 import type {
 	PrincipalId,
 	TeamChannelsSnapshot,
@@ -11,15 +10,6 @@ import type {
 	TeamRefusedChange,
 	TeamUnsent,
 } from "@/lib/team/teamModel";
-import type { Agent, AgentActivity, Project } from "@/types";
-
-/** This computer's agents and projects as the app holds them, which the
- * personal workspace offers (#2651). */
-export interface TeamChannelsApp {
-	agents: Agent[];
-	projects: Project[];
-	agentActivity: Record<string, AgentActivity>;
-}
 
 export type WrittenListed = Omit<TeamListedConversation, "key">;
 
@@ -38,5 +28,4 @@ export interface Written {
 		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
 	};
 	start?: { organization: string; conversation?: string };
-	app?: TeamChannelsApp;
 }

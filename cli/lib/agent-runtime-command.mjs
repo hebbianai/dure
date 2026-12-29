@@ -143,8 +143,8 @@ account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
 whose provider exits as it starts is saved but not running; it reports
 agent_runtime_target_exited with the dure runs resume command that restarts it.
---provider moves an agent to another provider, now Claude to Codex, on the account
---account names there: a Chat to its Chat, a terminal to its terminal. It stays the
+--provider moves an agent to another provider, on the account --account names there:
+between Claude Code and Codex, a Chat to a Chat and a terminal to a terminal. It stays the
 same agent and goes on in a new conversation, told what was done so far. A terminal
 with unsent text, or whose conversation Dure can't read, is refused and keeps running.
 Its permission mode stays, or the nearest stricter one that provider has; the
@@ -173,8 +173,12 @@ After response loss, inspect with get before taking another action. Reusing
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 /** The backend moves an agent to another provider (#2857). */
 const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
+/** And one in a Chat to Claude's. */
+const MOVE_TO_CLAUDE_CAPABILITY = "agent_runtime.transition.provider_move.to_claude.v1";
 /** And one in a terminal to the other provider's terminal. */
 const TERMINAL_PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.v1";
+/** And back to Claude's terminal. */
+const TERMINAL_MOVE_TO_CLAUDE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.to_claude.v1";
 /** The backend keeps the login an agent still runs on, ending a switch to
  * another that waits (#3836). */
 export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
@@ -372,7 +376,8 @@ export async function collectAgentRuntimeCommand({
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] :
-            [target === "terminal" ? TERMINAL_PROVIDER_MOVE_CAPABILITY : PROVIDER_MOVE_CAPABILITY]),
+            [target !== "terminal" ? provider === "claude" ? MOVE_TO_CLAUDE_CAPABILITY : PROVIDER_MOVE_CAPABILITY
+              : provider === "claude" ? TERMINAL_MOVE_TO_CLAUDE_CAPABILITY : TERMINAL_PROVIDER_MOVE_CAPABILITY]),
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),

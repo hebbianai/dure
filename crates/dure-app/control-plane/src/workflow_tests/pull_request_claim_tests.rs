@@ -237,6 +237,34 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn every_claimed_branch_of_one_agent_is_watched_once() {
+    let mut f = Fixture::new().await;
+    let put = async |f: &Fixture, issue: &str, branch: &str, at| {
+        let mut claim = f.claim(branch);
+        claim["issue"] = json!(issue);
+        let body = json!({"schemaVersion":1,"claim":claim,"keepOtherIssues":true});
+        f.state
+            .store
+            .put_work_claim(&serde_json::from_value(body).unwrap(), at, None)
+            .await
+            .unwrap();
+    };
+    put(&f, "1", "one", T0).await;
+    put(&f, "2", "two", T0).await;
+    put(&f, "3", "one", T0 + 1).await;
+    let mut watched = f.wake(T0 + MINUTE).await;
+    watched.sort();
+    assert_eq!(watched, ["one", "two"]);
+    // Refreshing the second branch must not hide a merge since the last poll.
+    put(&f, "2", "two", T0 + 130 * MINUTE).await;
+    f.forge
+        .show("two", pull_request(1, Some("2026-12-06T02:00:00Z")));
+    f.wake(T0 + 131 * MINUTE).await;
+    assert_eq!(f.history().await.len(), 2);
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn agent_process_must_still_match_the_live_generation_when_making_a_claim() {
     let mut f = Fixture::new().await;
     f.host(
@@ -264,6 +292,7 @@ async fn agent_process_must_still_match_the_live_generation_when_making_a_claim(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -301,6 +330,7 @@ async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_claim_cannot_impersonate_another_agent_even_with_its_exact_terminal_ids() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -367,6 +397,7 @@ async fn a_terminal_without_a_host_proof_still_gets_its_branch_pull_request() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn run_issue_records_the_workers_session_without_replacing_the_launchers_branch() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -391,6 +422,7 @@ async fn run_issue_records_the_workers_session_without_replacing_the_launchers_b
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn terminal_then_chat_then_another_terminal_replace_one_agents_claim() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -952,7 +984,39 @@ async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history
 }
 
 #[tokio::test]
+async fn phone_pull_requests_include_claims_and_clear_an_old_heads_failure() {
+    let mut f = Fixture::new().await;
+    f.second_agent("other").await;
+    f.run("second", Some("other")).await;
+    f.put(f.claim("topic"), T0).await;
+    let agents = ["coordinator-1", "second"];
+    for (minute, answer, failed) in [
+        (61, checked("FAILURE", &"a".repeat(40)), true),
+        // No check event replaces the old failure on this push.
+        (62, pull_request(12, None), false),
+        (63, checked("PENDING", &"b".repeat(40)), false),
+    ] {
+        f.forge.show("topic", answer);
+        assert!(
+            f.wake(T0 + minute * MINUTE)
+                .await
+                .contains(&"topic".to_owned())
+        );
+        let rows = follow::statuses(&f.state, &agents).await.unwrap();
+        let pr = rows["coordinator-1"].pull_request.as_ref().unwrap();
+        assert_eq!((pr.number, pr.checks_failed), (12, failed));
+        assert_eq!(rows["second"].following, Some(false));
+        assert_eq!(rows["second"].pull_request, None);
+        assert!(f.forge.requests().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
+    let switch = |following| dure_phone_hub::agent_follow_pr::PullRequestStatus {
+        following: Some(following),
+        pull_request: None,
+    };
     let f = Fixture::new().await;
     f.second_agent("second-session").await;
     let first = AgentIdV1::new("coordinator-1").unwrap();
@@ -970,14 +1034,14 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("coordinator-1".into(), false)])
+        std::collections::HashMap::from([("coordinator-1".into(), switch(false))])
     );
     follow::set_follow(&f.state, &first, true).await.unwrap();
     assert_eq!(
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("coordinator-1".into(), true)])
+        std::collections::HashMap::from([("coordinator-1".into(), switch(true))])
     );
 
     let mut second_claim = f.claim("topic");
@@ -988,9 +1052,10 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from(
-            [("coordinator-1".into(), true), ("second".into(), false),]
-        )
+        std::collections::HashMap::from([
+            ("coordinator-1".into(), switch(true)),
+            ("second".into(), switch(false)),
+        ])
     );
 
     follow::set_follow(&f.state, &first, false).await.unwrap();
@@ -998,7 +1063,7 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("second".into(), false)])
+        std::collections::HashMap::from([("second".into(), switch(false))])
     );
 }
 

@@ -67,6 +67,7 @@ pub(crate) struct StructuredProviderWorkspaceOpenReceiptV1 {
 
 mod agent_id;
 mod error_kind;
+pub(crate) mod goal;
 pub(crate) use agent_id::AGENT_ID_ENVIRONMENT_KEY;
 pub(crate) use error_kind::StructuredProviderRuntimeErrorKindV1;
 
@@ -866,6 +867,11 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
         ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
+    }
+
+    /// A new Claude conversation goes on with the Agent's work (#2857).
+    fn starts_moved_conversations(&self) -> bool {
+        true
     }
 
     /// The SDK host counts each Query's background tasks.

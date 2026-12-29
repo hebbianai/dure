@@ -17,50 +17,82 @@ use crate::error::map_sqlx;
 
 /// Durable facts from the control-plane store used to attribute provider
 /// conversation files to registered projects and protect conversations still
-/// needed by living/resting agents, schedules, or unfinished handovers.
+/// needed by living/resting agents, schedules, goals, unread messages,
+/// managed children, or unfinished handovers.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ConversationStorageInventoryV1 {
-    /// Every recorded workspace and checkout root path per `project_id`,
-    /// including historical worktrees whose folders have already been removed.
+    /// Dure-created worktree checkout paths per `project_id` (from
+    /// `agent_spawn_receipts` only — never arbitrary `workspaces.root_path`
+    /// rows that may point above or outside a project).
     pub project_roots: BTreeMap<String, Vec<String>>,
     /// Known `(provider_id, conversation_id) -> project_id` associations across
     /// active and historical managed agents.
     pub conversation_projects: BTreeMap<(String, String), String>,
+    /// Latest stop timestamp (`updated_at_ms` of `agent_runtime_closes` with
+    /// `state = 'stopped'`) per `(provider_id, conversation_id)`. The 14-day
+    /// cutoff starts at the later of the last file change and this stop time.
+    pub conversation_ended_at_ms: BTreeMap<(String, String), i64>,
     /// Conversations `(provider_id, conversation_id)` that must never be
     /// counted as old or offered for removal: living agents, resting agents,
-    /// agents targeted by schedules, and agents with unfinished handovers,
-    /// transitions, recoveries, or at-rest changes.
+    /// agents targeted by schedules, agents with open (active or paused) goals
+    /// or unread messages, and agents with unfinished handovers, transitions,
+    /// recoveries, or at-rest changes.
     pub protected_conversations: BTreeSet<(String, String)>,
+    /// Conversations belonging to ended agents not yet protected by the checks
+    /// above, keyed by `agent_id`, so the control plane can apply
+    /// `agent_runtime_stake::manages` (active children) before measuring or
+    /// removing.
+    pub unprotected_agent_conversations: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl SqliteDomainStore {
     pub async fn conversation_storage_inventory(
         &self,
     ) -> Result<ConversationStorageInventoryV1, DomainStoreErrorV1> {
+        self.conversation_storage_inventory_filtered(None).await
+    }
+
+    /// Scoped mid-removal protection refresh for the exact remaining
+    /// `(provider_id, conversation_id)` candidates, skipping unrelated projects
+    /// and worktree root queries (#4898).
+    pub async fn conversation_storage_protection_for(
+        &self,
+        conversations: &BTreeSet<(String, String)>,
+    ) -> Result<ConversationStorageInventoryV1, DomainStoreErrorV1> {
+        self.conversation_storage_inventory_filtered(Some(conversations))
+            .await
+    }
+
+    async fn conversation_storage_inventory_filtered(
+        &self,
+        only_conversations: Option<&BTreeSet<(String, String)>>,
+    ) -> Result<ConversationStorageInventoryV1, DomainStoreErrorV1> {
         let mut inventory = ConversationStorageInventoryV1::default();
 
-        // 1. Project roots: workspaces + historical spawn checkout paths.
-        let workspace_rows = sqlx::query(
-            r#"
-            SELECT project_id, root_path FROM workspaces
-            UNION
-            SELECT w.project_id,
-                   json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath')
-            FROM agent_spawn_receipts AS r
-            JOIN agents AS a ON a.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
-            JOIN workspaces AS w ON w.workspace_id = a.workspace_id
-            WHERE json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath') IS NOT NULL
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("conversation_storage_project_roots", error))?;
-        for row in workspace_rows {
-            let project_id: String = row.get(0);
-            let root_path: String = row.get(1);
-            let roots = inventory.project_roots.entry(project_id).or_default();
-            if !roots.contains(&root_path) {
-                roots.push(root_path);
+        // 1. Dure-created worktree checkout paths only (never raw
+        //    `workspaces.root_path`, which may lie above or outside the project).
+        //    Skipped during mid-removal protection refreshes.
+        if only_conversations.is_none() {
+            let checkout_rows = sqlx::query(
+                r#"
+                SELECT DISTINCT w.project_id,
+                       json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath')
+                FROM agent_spawn_receipts AS r
+                JOIN agents AS a ON a.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
+                JOIN workspaces AS w ON w.workspace_id = a.workspace_id
+                WHERE json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath') IS NOT NULL
+                "#,
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("conversation_storage_project_roots", error))?;
+            for row in checkout_rows {
+                let project_id: String = row.get(0);
+                let root_path: String = row.get(1);
+                let roots = inventory.project_roots.entry(project_id).or_default();
+                if !roots.contains(&root_path) {
+                    roots.push(root_path);
+                }
             }
         }
 
@@ -168,6 +200,11 @@ impl SqliteDomainStore {
             FROM schedule_occurrences
             WHERE state = 'pending'
               AND json_extract(run_template_json, '$.agentPrompt.agentId') IS NOT NULL
+            UNION
+            -- Agents with an open goal (active or paused)
+            SELECT agent_id
+            FROM agent_goals
+            WHERE status IN ('active', 'paused')
             "#
         );
         protected_agent_ids.extend(
@@ -176,6 +213,23 @@ impl SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("conversation_storage_protected_agents", error))?,
         );
+
+        // Latest stop time per agent from `agent_runtime_closes` (`state = 'stopped'`).
+        let stop_time_rows = sqlx::query(
+            "SELECT agent_id, MAX(updated_at_ms) \
+             FROM agent_runtime_closes \
+             WHERE state = 'stopped' \
+             GROUP BY agent_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("conversation_storage_stop_times", error))?;
+        let mut agent_ended_at_ms: BTreeMap<String, i64> = BTreeMap::new();
+        for row in stop_time_rows {
+            let agent_id: String = row.get(0);
+            let ended_at_ms: i64 = row.get(1);
+            agent_ended_at_ms.insert(agent_id, ended_at_ms);
+        }
 
         // 3. All `(agent_id, project_id, provider_id, conversation_id)` records
         //    across current bindings, chat sessions, transitions, closes,
@@ -258,18 +312,57 @@ impl SqliteDomainStore {
         .await
         .map_err(|error| map_sqlx("conversation_storage_conversations", error))?;
 
+        // Apply the same unread-message check `agent_lifecycle.rs` uses before
+        // removal in one set-based query, and pre-filter potential managers so
+        // `control-plane` only runs `agent_runtime_stake::manages` on ended
+        // agents that have ever managed or spawned a child.
+        let unread_agents = self.agents_with_unread_messages().await?;
+        protected_agent_ids.extend(unread_agents);
+        let potential_managers = self.potential_manager_agents().await?;
+        let mut ambiguous_conversations: BTreeSet<(String, String)> = BTreeSet::new();
+
         for row in conversation_rows {
             let agent_id: String = row.get(0);
             let project_id: String = row.get(1);
             let provider_id: String = row.get(2);
             let conversation_id: String = row.get(3);
             let key = (provider_id, conversation_id);
-            inventory
-                .conversation_projects
-                .entry(key.clone())
-                .or_insert(project_id);
+            if let Some(filter) = only_conversations
+                && !filter.contains(&key)
+            {
+                continue;
+            }
+            if only_conversations.is_none() && !ambiguous_conversations.contains(&key) {
+                match inventory.conversation_projects.entry(key.clone()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(project_id);
+                    }
+                    std::collections::btree_map::Entry::Occupied(existing)
+                        if existing.get() != &project_id =>
+                    {
+                        existing.remove();
+                        ambiguous_conversations.insert(key.clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
+                }
+            }
+            if let Some(&ended_ms) = agent_ended_at_ms.get(&agent_id) {
+                inventory
+                    .conversation_ended_at_ms
+                    .entry(key.clone())
+                    .and_modify(|current| *current = (*current).max(ended_ms))
+                    .or_insert(ended_ms);
+            }
             if protected_agent_ids.contains(&agent_id) {
                 inventory.protected_conversations.insert(key);
+            } else if potential_managers.contains(&agent_id) {
+                let entries = inventory
+                    .unprotected_agent_conversations
+                    .entry(agent_id)
+                    .or_default();
+                if !entries.contains(&key) {
+                    entries.push(key);
+                }
             }
         }
 
@@ -642,10 +735,34 @@ mod tests {
         .await
         .unwrap();
 
+        // Record a Dure-created checkout receipt so `project_roots` includes
+        // that worktree, while arbitrary `workspaces.root_path` rows do not.
+        let checkout_receipt = serde_json::json!({
+            "plan": { "agentId": "agent-ended" },
+            "checkoutRegistration": {
+                "instance": { "canonicalPath": "/work/app/.worktrees/wt-1" }
+            }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+             VALUES ('spawn-wt-1', 'spawn-wt-1-key', 'plan-wt-1', 'succeeded', 1, ?1, 10, 10)",
+        )
+        .bind(checkout_receipt)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
         let inventory = store.conversation_storage_inventory().await.unwrap();
         assert_eq!(
             inventory.project_roots.get("app"),
             Some(&vec!["/work/app/.worktrees/wt-1".to_owned()])
+        );
+        assert_eq!(
+            inventory
+                .conversation_ended_at_ms
+                .get(&("codex".into(), "conv-ended".into())),
+            Some(&20)
         );
         assert_eq!(
             inventory
@@ -707,6 +824,246 @@ mod tests {
                 .protected_conversations
                 .contains(&("codex".into(), "conv-finished".into())),
             "a finished recovery and started occurrence of a deleted schedule do not protect an ended agent"
+        );
+    }
+
+    #[tokio::test]
+    async fn inventory_excludes_parent_and_unrelated_workspaces_and_protects_open_goals_and_unread_messages()
+     {
+        let (_dir, store) = setup_store().await;
+
+        // Point 9: workspaces above the project (`/work`) and elsewhere
+        // (`/elsewhere`) must NOT appear in `project_roots`. Only Dure-created
+        // checkout registrations appear there.
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new("ws-parent").unwrap(),
+                project_id: ProjectIdV1::new("app").unwrap(),
+                root_path: "/work".into(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new("ws-elsewhere").unwrap(),
+                project_id: ProjectIdV1::new("app").unwrap(),
+                root_path: "/elsewhere".into(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+
+        // Decision 1: ended agent with an ACTIVE goal stays protected.
+        seed_native_agent(&store, "agent-active-goal", "claude", "conv-active-goal").await;
+        mark_stopped(&store, "agent-active-goal", "claude", "conv-active-goal").await;
+        sqlx::query(
+            "INSERT INTO agent_goals (agent_id, record_json) VALUES ('agent-active-goal', ?1)",
+        )
+        .bind(r#"{"status":"active"}"#)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // Decision 1: ended agent with a PAUSED goal stays protected.
+        seed_native_agent(&store, "agent-paused-goal", "claude", "conv-paused-goal").await;
+        mark_stopped(&store, "agent-paused-goal", "claude", "conv-paused-goal").await;
+        sqlx::query(
+            "INSERT INTO agent_goals (agent_id, record_json) VALUES ('agent-paused-goal', ?1)",
+        )
+        .bind(r#"{"status":"paused"}"#)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // Ended agent with a COMPLETE goal is NOT protected.
+        seed_native_agent(
+            &store,
+            "agent-complete-goal",
+            "claude",
+            "conv-complete-goal",
+        )
+        .await;
+        mark_stopped(
+            &store,
+            "agent-complete-goal",
+            "claude",
+            "conv-complete-goal",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO agent_goals (agent_id, record_json) VALUES ('agent-complete-goal', ?1)",
+        )
+        .bind(r#"{"status":"complete"}"#)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // Decision 1: ended agent with an unread queued chat message stays protected.
+        seed_native_agent(&store, "agent-unread", "codex", "conv-unread").await;
+        mark_stopped(&store, "agent-unread", "codex", "conv-unread").await;
+        sqlx::query(
+            "INSERT INTO agent_interaction_sessions (interaction_session_id, schema_version, agent_id, provider_id, execution_profile_json, provider_conversation_ref, runtime_generation, provider_epoch, timeline_epoch, binding_revision, history_complete, created_at_ms, updated_at_ms) \
+             VALUES ('chat-unread', 1, 'agent-unread', 'codex', '{\"kind\":\"provider_default\"}', 'conv-unread', 'gen-1', 'ep-1', 'tl-1', 1, 1, 10, 20)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_queued_turns (interaction_session_id, client_message_id, queued_sequence, record_json) \
+             VALUES ('chat-unread', 'msg-1', 1, '{\"state\":\"queued\"}')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let inventory = store.conversation_storage_inventory().await.unwrap();
+        assert!(
+            !inventory.project_roots.contains_key("app"),
+            "arbitrary workspaces.root_path rows must never enter project_roots"
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-active-goal".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-paused-goal".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-unread".into()))
+        );
+        assert!(
+            !inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-complete-goal".into()))
+        );
+        // Agents that never managed or spawned a child are omitted from
+        // `unprotected_agent_conversations` so control-plane skips per-agent
+        // `manages` queries for them.
+        assert!(
+            !inventory
+                .unprotected_agent_conversations
+                .contains_key("agent-complete-goal")
+        );
+
+        // Once another agent is placed under `agent-complete-goal`, it enters
+        // `unprotected_agent_conversations` for control-plane `manages` checks,
+        // and scoped protection refresh inspects only the requested keys.
+        sqlx::query(
+            "INSERT INTO agent_manager_choices (agent_id, record_json) \
+             VALUES ('agent-child', '{\"managerChoice\":{\"agentId\":\"agent-complete-goal\"}}')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let with_manager = store.conversation_storage_inventory().await.unwrap();
+        assert!(
+            with_manager
+                .unprotected_agent_conversations
+                .contains_key("agent-complete-goal")
+        );
+        let scoped_keys = std::collections::BTreeSet::from([(
+            "claude".to_owned(),
+            "conv-complete-goal".to_owned(),
+        )]);
+        let scoped = store
+            .conversation_storage_protection_for(&scoped_keys)
+            .await
+            .unwrap();
+        assert!(scoped.project_roots.is_empty());
+        assert!(scoped.conversation_projects.is_empty());
+        assert!(
+            scoped
+                .unprotected_agent_conversations
+                .contains_key("agent-complete-goal")
+        );
+    }
+
+    #[tokio::test]
+    async fn conversation_recorded_in_two_projects_is_omitted_as_other_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(&dir.path().join("store.sqlite"))
+            .await
+            .unwrap();
+
+        for (project, root) in [("alpha", "/work/alpha"), ("beta", "/work/beta")] {
+            store
+                .upsert_project(&ProjectRecordV1 {
+                    project_id: ProjectIdV1::new(project).unwrap(),
+                    root_path: root.into(),
+                    display_name: project.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            store
+                .upsert_workspace(&WorkspaceRecordV1 {
+                    workspace_id: WorkspaceIdV1::new(format!("ws-{project}")).unwrap(),
+                    project_id: ProjectIdV1::new(project).unwrap(),
+                    root_path: root.into(),
+                    base_commit_sha: None,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+        }
+
+        for (agent_id, ws, conv_id) in [
+            ("ag-a1", "ws-alpha", "conv-shared"),
+            ("ag-b1", "ws-beta", "conv-shared"),
+            ("ag-a2", "ws-alpha", "conv-alpha-only"),
+            ("ag-a3", "ws-alpha", "conv-alpha-only"),
+        ] {
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: AgentIdV1::new(agent_id).unwrap(),
+                    workspace_id: WorkspaceIdV1::new(ws).unwrap(),
+                    provider_id: ProviderIdV1::new("claude").unwrap(),
+                    display_name: agent_id.into(),
+                    created_at_ms: 10,
+                    updated_at_ms: 10,
+                })
+                .await
+                .unwrap();
+            store
+                .upsert_session_binding(&SessionBindingRecordV1 {
+                    agent_id: AgentIdV1::new(agent_id).unwrap(),
+                    runtime_kind_id: dure_app::RuntimeKindIdV1::new("hmux").unwrap(),
+                    session_id: format!("sess-{agent_id}"),
+                    provider_conversation_id: Some(conv_id.into()),
+                    credential_reference_id: None,
+                    binding_generation: 1,
+                    bound_at_ms: 10,
+                })
+                .await
+                .unwrap();
+        }
+
+        let inventory = store.conversation_storage_inventory().await.unwrap();
+        assert!(
+            !inventory
+                .conversation_projects
+                .contains_key(&("claude".into(), "conv-shared".into())),
+            "a conversation named in two projects must stay unattributed (Other folders)"
+        );
+        assert_eq!(
+            inventory
+                .conversation_projects
+                .get(&("claude".into(), "conv-alpha-only".into()))
+                .map(String::as_str),
+            Some("alpha"),
+            "multiple records in the same project stay attributed to that project"
         );
     }
 }

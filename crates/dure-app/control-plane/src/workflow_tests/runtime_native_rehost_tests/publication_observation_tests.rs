@@ -70,11 +70,9 @@ async fn publication_never_invokes_recovery(publisher: Publisher, launch_referen
     .await;
     if launch_reference == Some("codex-account-b") {
         let accounts = root.path().join("accounts");
-        fs::create_dir(&accounts).unwrap();
-        fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&accounts).unwrap();
         let directory = accounts.join("codex-account-b");
-        fs::create_dir(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&directory).unwrap();
         state
             .credential_profiles
             .register(
