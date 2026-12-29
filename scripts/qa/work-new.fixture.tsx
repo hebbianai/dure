@@ -18,6 +18,7 @@ const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const permissions = scene.startsWith("permissions-");
 const settings = scene.startsWith("settings-");
 const provider = scene === "permissions-goose" ? "goose"
+  : scene === "permissions-oh-my-pi" ? "oh-my-pi"
   : scene === "permissions-claude" || new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
 const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
@@ -89,10 +90,13 @@ useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId:
   provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
+if (settings || permissions) useStore.setState({
+  providerLaunchDefaultsBackend: { id: "local", generation: "generation-1", commandApproval: true },
+});
 if (settings) {
   const bypass = scene === "settings-on";
   useStore.setState({
-    installedAgents: ["claude", "goose", "hermes"],
+    installedAgents: ["claude", "goose", "hermes", "cline", "oh-my-pi"],
     skipPermissions: { hermes: bypass },
     providerLaunchDefaults: { schemaVersion: 1, revision: 1, fingerprint: "sha256:" + "a".repeat(64),
       defaults: { hermes: { permissionMode: bypass ? "bypass_approvals" : "require_approvals" } } },

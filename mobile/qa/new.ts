@@ -119,13 +119,15 @@ const freshOffers: Record<string, typeof newOffer> = {
 };
 const fresh = freshOffers[scene];
 const permissionProvider = scene === "permissions-goose" ? "goose"
+	: scene === "permissions-oh-my-pi" ? "oh-my-pi"
 	: scene === "permissions-claude" ? "claude" : undefined;
 const sceneOffer: NewOffer = permissionProvider ? {
 	...newOffer,
-	providers: [...newOffer.providers, { providerId: "goose", label: "Goose" }],
+	providers: [...newOffer.providers, { providerId: "goose", label: "Goose" }, { providerId: "oh-my-pi", label: "Oh My Pi" }],
 	defaults: { providerId: permissionProvider, permissionOverride: "require_approvals" },
 	permissions: permissionProvider === "goose" ? ["require_approvals"] : newOffer.permissions,
 	commandApproval: permissionProvider === "goose" ? "does_not_ask" : "asks",
+	commandApprovalInTerminal: permissionProvider === "oh-my-pi" || undefined,
 } : fresh ?? captureOffer;
 if (inCloud) keepNew(localStorage, {
 	version: 1,
