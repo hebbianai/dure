@@ -718,16 +718,18 @@ fn sent_report(
     }
 }
 
-async fn replace_runtime(store: &SqliteDomainStore, from: u32, to: u32, at_ms: i64) {
+async fn replace_runtime(store: &SqliteDomainStore, _from: u32, to: u32, at_ms: i64) {
+    let session = interaction_binding().interaction_session_id;
+    let current = store.agent_interaction(&session).await.unwrap().unwrap();
     store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
-            interaction_session_id: interaction_binding().interaction_session_id,
-            expected_binding_revision: i64::from(from),
-            source: runtime(from),
-            source_execution_profile: interaction_binding().execution_profile,
+            interaction_session_id: session,
+            expected_binding_revision: current.binding_revision,
+            source: current.runtime,
+            source_execution_profile: current.execution_profile,
             target: runtime(to),
-            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            target_execution_profile: current.execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: at_ms,
             target_provider_id: None,
