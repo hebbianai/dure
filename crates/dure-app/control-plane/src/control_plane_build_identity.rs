@@ -47,7 +47,7 @@ static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
     // app's signature, so they reach it on every platform.
     #[cfg(test)]
     let list = {
-        let answer = crate::pull_requests::review::PERSON_ANSWER;
+        let answer = "agent_runtime.pr_review.person_answer.v1";
         let mut list = list;
         if !list.iter().any(|name| name == answer) {
             list.push(answer.into());
