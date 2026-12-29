@@ -32,7 +32,8 @@
     "default"
   ],
   "continue": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "copilot": [
     "default",
@@ -59,10 +60,12 @@
     "skip_permissions"
   ],
   "hermes": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "kilocode": [
-    "default"
+    "default",
+    "skip_permissions"
   ],
   "kimi": [
     "default",

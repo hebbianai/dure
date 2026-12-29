@@ -86,6 +86,54 @@ async fn an_agent_says_what_its_latest_turn_ran_on_and_whether_it_is_set_to_that
     }
 }
 
+#[tokio::test]
+async fn a_terminal_move_without_a_selection_launches_on_the_last_model_used() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    append_records(root.path(), &turn(NOW, NOW, "claude-opus-5-6"));
+    // The provider reports the new model only on the answer.
+    let model = "claude-sonnet-5-6";
+    let [prompt, mut reply] = turn(NOW, NOW, model);
+    reply.as_object_mut().unwrap().remove("requestedModel");
+    append_records(root.path(), &[prompt, reply]);
+
+    let plan = preview(&state, "move-after-model-change").await.unwrap()["plan"].clone();
+    assert!(plan["source"]["model"].is_null());
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+    repin(&mut state);
+    apply(&state, plan).await.unwrap();
+    let requests = launcher.requests();
+    assert_eq!(requests.len(), 1);
+    let args = &requests[0].provider_arguments;
+    for expected in [["--model", model], ["--effort", "high"]] {
+        assert!(args.windows(2).any(|pair| pair == expected), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_keeps_the_last_model_unless_a_newer_pick_replaced_it() {
+    let model = "claude-sonnet-5-6";
+    let picked = "claude-haiku-5-5";
+    for (change, expected) in [
+        (Relaunch::PermissionOnly, model),
+        (Relaunch::Picked(picked), picked),
+    ] {
+        let (root, _destination, state) = claude_agent(None).await;
+        let before = "1970-01-01T00:00:01.000Z";
+        let after = "1970-01-01T00:00:03.000Z";
+        append_records(root.path(), &turn(before, before, "claude-opus-5-6"));
+        append_records(root.path(), &turn(before, before, model));
+        let [prompt, answer] = turn(before, after, model);
+        append_records(root.path(), &[prompt]);
+        relaunched_with(&state, change, 2_000).await;
+        assert_eq!(next_model(&state).await.as_deref(), Some(expected));
+        append_records(root.path(), &[answer]);
+        assert_eq!(next_model(&state).await.as_deref(), Some(expected));
+        append_records(root.path(), &turn(after, after, model));
+        assert_eq!(next_model(&state).await.as_deref(), Some(model));
+    }
+}
+
 /// A model picked while the Agent works reaches its next call only.
 #[tokio::test]
 async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it() {
@@ -101,6 +149,21 @@ async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it()
     assert_eq!(agent["latestTurn"]["model"], "claude-opus-5-6");
     assert_eq!(agent["latestTurn"]["effort"], "high");
     assert_eq!(agent["differs"], false);
+    assert_eq!(
+        next_model(&state).await.as_deref(),
+        Some("claude-sonnet-5-6")
+    );
+}
+
+async fn next_model(state: &ServiceState) -> Option<String> {
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let selection = state
+        .store
+        .agent_runtime_selection(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    agent_runtime_transition_apply::successor_model(state, &selection).await
 }
 
 /// The answer is kept while the conversation's file stays as it was read, and

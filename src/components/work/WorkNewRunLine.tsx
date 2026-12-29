@@ -171,7 +171,7 @@ export function WorkNewRunLine({
 			return {
 				value: "inherit",
 				label: launchPermissionLabel("inherit"),
-				description: launchPermissionDescription("inherit"),
+				description: launchPermissionDescription("inherit", choices.provider),
 			};
 		}
 		const inherited = remotePermissionSummary("inherit", remotePermission, host);
@@ -479,7 +479,10 @@ export function WorkNewRunLine({
 										(value) => ({
 											value,
 											label: launchPermissionLabel(value),
-											description: launchPermissionDescription(value),
+											description: launchPermissionDescription(
+												value,
+												choices.provider,
+											),
 											...(value === "bypass_approvals"
 												? { tone: "danger" as const }
 												: {}),
@@ -613,7 +616,7 @@ function RunChoice({
 							{option.description ? (
 								<span className="flex min-w-0 flex-col">
 									<span>{option.label}</span>
-									<span className="text-meta text-muted-foreground">
+									<span className="text-meta whitespace-normal text-muted-foreground">
 										{option.description}
 									</span>
 								</span>

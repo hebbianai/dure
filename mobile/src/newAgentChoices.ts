@@ -1,4 +1,5 @@
 /** What New's sheets offer for how an agent runs, and what each choice sets. */
+import { PROVIDER_IDS, PROVIDERS } from "../../cli/lib/contracts/provider-catalog.mjs";
 import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { t } from "./i18n";
 import type { NewDraft, NewInput, NewOffer } from "./newAgent";
@@ -7,6 +8,7 @@ export type RunSetting = "provider" | "account" | "model" | "effort" | "permissi
 
 export interface RunChoice {
 	readonly label: string;
+	readonly description?: string;
 	readonly change: Partial<NewDraft>;
 	/** The computer's other offers depend on it. */
 	readonly reload?: true;
@@ -20,8 +22,20 @@ export const inherit = (): string => t("new.inherited");
 export const accountName = (account: Account): string =>
 	account.executionProfile.kind === "provider_default" ? t("new.providerDefault") : account.label;
 
-export const permissionLabel = (value: NewInput["permissionOverride"]): string =>
-	value ? t(`new.permission.${value}`) : inherit();
+export function permissionLabel(value: NewInput["permissionOverride"], offer?: NewOffer): string {
+	if (value === "require_approvals" && offer?.commandApproval !== undefined && offer.commandApproval !== "asks")
+		return t("new.permission.providerRules");
+	return value ? t(`new.permission.${value}`) : inherit();
+}
+
+function permissionDescription(offer: NewOffer | undefined, id: string | undefined) {
+	if (offer?.commandApproval !== "does_not_ask" || !id) return undefined;
+	const known = PROVIDER_IDS.find((provider) => provider === id);
+	const agent = known
+		? PROVIDERS[known].label
+		: offer.providers.find((provider) => provider.providerId === id)?.label ?? id;
+	return t("new.permission.withoutAsking", { agent });
+}
 
 /** An account with what the person should know of it before the choice. */
 function accountChoice(account: Account, providerId: string | undefined): string {
@@ -77,7 +91,8 @@ export function runChoices(
 			return [
 				{ label: inherit(), change: { permissionOverride: undefined } },
 				...(offer?.permissions ?? []).map((each) => ({
-					label: permissionLabel(each),
+					label: permissionLabel(each, offer),
+					description: each === "require_approvals" ? permissionDescription(offer, providerId) : undefined,
 					change: { permissionOverride: each },
 				})),
 			];

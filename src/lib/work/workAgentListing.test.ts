@@ -153,6 +153,9 @@ it("does not revive a removed row from the last start or publish a late result",
 	const work = list.mock.calls[0][1]?.work;
 	expect(work?.startedHere?.("/repo")).toBe(true);
 	expect(work?.startedHere?.("/another")).toBe(false);
+	useWorkNewStore.getState().setStarted({ ...started, place: "C:/work/app" });
+	expect(work?.startedHere?.("C:\\work\\app")).toBe(true);
+	useWorkNewStore.getState().setStarted(started);
 	direct.change({ rows: [row] });
 	expect(work?.current()).toBe(true);
 	direct.change({ rows: [] });

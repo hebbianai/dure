@@ -38,6 +38,8 @@ const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 /// Heavy command turn queue (#4860). A backend that predates it simply reports
 /// no waiting heavy commands.
 const HEAVY_TURN: &str = "heavy_turn.v1";
+/// Older hosts still start Gemini. They have no install offer.
+const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -262,8 +264,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
     },
+    // Back to Claude's terminal: a backend with only the entry below moves
+    // terminals to Codex alone. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            let field = |name| body.get(name).and_then(serde_json::Value::as_str);
+            field("targetProviderId") == Some("claude")
+                && field("targetInteractionProfile") == Some("native_cli")
+        },
+        capability: "agent_runtime.transition.provider_move.terminal.to_claude.v1",
+    },
     // The same from a terminal to the other provider's terminal: a backend
-    // with only the entry below refuses it. The first match wins.
+    // with only the entry below refuses it.
     BodyCapability {
         operations: &["agent_runtime.transition"],
         applies: |body| {
@@ -470,6 +483,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
                     | HEAVY_TURN
+                    | GEMINI_EXTENSION
             ) && enabled_in_build(capability)
         })
 }
@@ -922,6 +936,7 @@ mod tests {
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             super::HEAVY_TURN,
+            super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
@@ -1101,6 +1116,17 @@ mod tests {
                 })
             ),
             Some("agent_runtime.transition.provider_move.terminal.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "claude",
+                    "targetInteractionProfile": "native_cli"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.terminal.to_claude.v1")
         );
         assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),

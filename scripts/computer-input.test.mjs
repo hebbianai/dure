@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { isDureAppBundle, performComputerInput } from "../cli/lib/computer-input.mjs";
 import { runMacComputerInput } from "../cli/lib/macos-computer-input.mjs";
+import {
+  macosControlPermissionPage,
+  parseMacosProductVersion,
+  readMacosControlPermissionPage,
+} from "../cli/lib/macos-computer-permissions.mjs";
 
 const target = { pid: 42, generation: "process-one", bundle: "io.example.qa", ownerBundle: "io.example.qa", policy: 0 };
 function desktop(overrides = {}) {
@@ -253,5 +258,70 @@ describe("macOS input receipt", () => {
     expect(() => runMacComputerInput({ ...input, pid: 42 }, { platform: "darwin", run: () => ({
       status: 0, stdout: '{"ok":true,"pid":43,"action":"type"}',
     }) })).toThrow("computer_invalid_receipt");
+  });
+
+  it("explains a possible macOS permission prompt instead of raw ETIMEDOUT while keeping input-status warning for writes", () => {
+    expect(() => runMacComputerInput(input, { platform: "darwin", run: () => ({
+      status: null, error: { code: "ETIMEDOUT" },
+    }) })).toThrow(/computer_permission_prompt_open.*Input status is unknown/);
+    expect(() => runMacComputerInput({ sub: "tree", pid: 42, full: false }, { platform: "darwin", run: () => ({
+      status: null, error: { code: "ETIMEDOUT" },
+    }) })).toThrow(/computer_permission_prompt_open.*then retry\./);
+  });
+
+  it("preserves computer_permission_denied only when the action itself was refused, not on post-action reads", () => {
+    const refusedAction = desktop({
+      send: (_request, _target, beforePost) => {
+        beforePost();
+        const error = new Error("macOS does not let Dure control this app yet (-25211).");
+        error.code = "computer_permission_denied";
+        error.actionNotExecuted = true;
+        throw error;
+      },
+    });
+    expect(performComputerInput(input, refusedAction)).toMatchObject({
+      ok: false,
+      error: { code: "computer_permission_denied", inputMayHaveBeenSent: false },
+    });
+
+    const postActionRead = desktop({
+      send: (_request, _target, beforePost) => {
+        beforePost();
+        const error = new Error("macOS does not let Dure control this app yet (-25211).");
+        error.code = "computer_permission_denied";
+        throw error;
+      },
+    });
+    expect(performComputerInput(input, postActionRead)).toMatchObject({
+      ok: false,
+      error: { code: "computer_input_unconfirmed", inputMayHaveBeenSent: true },
+    });
+  });
+});
+
+describe("macOS desktop-control permission page naming", () => {
+  it.each([
+    ["15.4.1", "Accessibility"],
+    ["26.5", "Accessibility"],
+    ["27.0", "Device Control and Data Access"],
+    ["27.0.1", "Device Control and Data Access"],
+    ["27.2.4", "Device Control and Data Access"],
+    ["27.3", "System & App Protection Override"],
+    ["27.3.1", "System & App Protection Override"],
+    ["28.0.0", "System & App Protection Override"],
+  ])("maps macOS %s to %s", (version, expected) => {
+    const parsed = parseMacosProductVersion(version);
+    expect(macosControlPermissionPage(parsed?.major, parsed?.minor)).toBe(expected);
+  });
+
+  it("reads ProductVersion from SystemVersion.plist on macOS and falls back safely", () => {
+    const plist = "<dict><key>ProductVersion</key><string>27.3.0</string></dict>";
+    expect(readMacosControlPermissionPage({ platform: "darwin", readFile: () => plist })).toBe(
+      "System & App Protection Override",
+    );
+    expect(readMacosControlPermissionPage({ platform: "linux", readFile: () => plist })).toBe("Accessibility");
+    expect(readMacosControlPermissionPage({ platform: "darwin", readFile: () => { throw new Error("missing"); } })).toBe(
+      "Accessibility",
+    );
   });
 });

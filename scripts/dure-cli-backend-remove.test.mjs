@@ -126,6 +126,15 @@ describe("what dure backend remove reads on the server", () => {
     expect(written.filter((name) => !named.some((path) => name === path || name.startsWith(`${path}/`)))).toEqual([]);
   });
 
+  it.each([".dure", ".local/share/hebbian-ide-cli"])("keeps shared Gemini installations for a channel under %s", (root) => {
+    const { home, file } = serverHome();
+    const extension = ".gemini/extensions/dure-lifecycle-v2";
+    file(`${extension}/gemini-extension.json`);
+    file(`.dure/accounts/gemini-work/${extension}/gemini-extension.json`);
+    file(`${root}/channels/dev/keep`);
+    expect(factsOf(home).folders).toEqual([]);
+  });
+
   it("finds every folder a provider's launch adds to its home, in the home and in an account's", async () => {
     const { home } = serverHome();
     const account = join(home, ".dure/accounts/antigravity-work");

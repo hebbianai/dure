@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
+import { runPermissionOverride, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
@@ -1199,6 +1201,31 @@ describe("agent spawn query contract", () => {
       expect(calls.at(-1).body).not.toHaveProperty("agentNameSupplied");
       expect(calls.at(-1).requiredCapabilities).not.toContain("agent_spawn.agent_name_supplied.v1");
     }
+  });
+
+  it("passes Dure's provider rules for a Goose hand-off after command-line validation", async () => {
+    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", "goose", prompt]);
+    expect(runUsageProblem(opts, {
+      prompt, positionalPrompt: opts.rest.join(" "), mergePolicies: [], sendDeliveries: [], notifyModes: [],
+    })).toBeNull();
+    const intent = { providerId: opts.provider, agentName: "goose-1", permissionOverride: runPermissionOverride(opts) };
+    const calls = [];
+    const report = await collectAgentSpawnQuery({
+      action: "preview",
+      projectId: "dure",
+      ...intent,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: profile() },
+      requestBackend: async (_profile, query) => {
+        calls.push(query);
+        return backendResult({ schemaVersion: 1, receipt: receipt(request(intent)) });
+      },
+    });
+    expect(report.complete).toBe(true);
+    expect(calls.map(({ body }) => body.permissionOverride)).toEqual(["require_approvals"]);
+    expect(report.receipt.plan.request.permissionMode).toBe("default");
   });
 
   it.each(["codex", "claude"])(

@@ -1,4 +1,5 @@
 import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
+import { GeminiExtensionNotice } from "@/components/agents/GeminiExtension";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -578,6 +579,7 @@ export function NativeAgentPanel({
         />
       )}
 
+      {!statusCard && activity !== "exited" && activity !== "connecting" && <GeminiExtensionNotice agent={agent} />}
       <div
         className="min-h-0 flex-1"
         onKeyDownCapture={terminalFallback.onTerminalKeyDown}

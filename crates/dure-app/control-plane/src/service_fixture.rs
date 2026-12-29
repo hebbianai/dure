@@ -714,6 +714,7 @@ fn open_service(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: context.hmux_identity,
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        agent_unfinished: crate::agent_unfinished::AgentUnfinished::new(),
         folder_questions: Default::default(),
         store,
         credential_profiles,

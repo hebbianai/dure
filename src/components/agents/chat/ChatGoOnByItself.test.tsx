@@ -249,3 +249,24 @@ it("asks no backend for a move it can't make by itself", () => {
 		expect(view.container.textContent).toBe("");
 	expect(mocks.get).not.toHaveBeenCalled();
 });
+
+it("offers nothing on the way back to Claude, which Dure doesn't take by itself (#2857)", async () => {
+	backendSays([], []);
+	const { container } = render(
+		<GoOnByItself
+			list="terminalsGoOnWith"
+			backendProfileId={`backend-${backend}`}
+			from="codex"
+			to="claude"
+			stoppedBy="usage_limit"
+			executionProfile={{
+				kind: "credential_reference",
+				reference_id: "claude-work",
+				credential_generation: "generation-1",
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(container.innerHTML).toBe("");
+	expect(mocks.get).not.toHaveBeenCalled();
+});

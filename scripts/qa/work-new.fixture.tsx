@@ -1,5 +1,6 @@
 // Production Work components over read-only backend fixtures. No provider starts.
 import { createRoot } from "react-dom/client";
+import { LaunchPermissions } from "@/components/settings/AgentLaunchPreferences";
 import { WorkMain } from "@/components/work/WorkMain";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { useStore } from "@/store";
@@ -15,7 +16,10 @@ import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const serverScene = scene.startsWith("server-");
-const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" || serverScene ? "claude" : "codex";
+const permissions = scene.startsWith("permissions-");
+const settings = scene.startsWith("settings-");
+const provider = scene === "permissions-goose" ? "goose"
+  : scene === "permissions-claude" || new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" || serverScene ? "claude" : "codex";
 const accountId = provider + "-personal";
 const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
 const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
@@ -95,19 +99,39 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
     ? [{ id: "lab", name: "Build box", host: "backend.example.test", port: 22, user: "dure", auth: "key" }] : [],
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` }],
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
-  uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
+  uiPrefs: { ...state.uiPrefs, defaultProvider: provider, ...(permissions || settings ? { interfaceMode: "pro" as const } : {}) },
 }));
 useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: serverScene ? "lab" : null,
   provider, accountId: scene === "failed" || serverScene ? null : accountId, model: null, effort: null,
   permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
-createRoot(document.getElementById("root")!).render(
-  <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: 440, margin: "auto" } : undefined}>
+if (settings) {
+  const bypass = scene === "settings-on";
+  useStore.setState({
+    installedAgents: ["claude", "goose", "hermes"],
+    skipPermissions: { hermes: bypass },
+    providerLaunchDefaults: { schemaVersion: 1, revision: 1, fingerprint: "sha256:" + "a".repeat(64),
+      defaults: { hermes: { permissionMode: bypass ? "bypass_approvals" : "require_approvals" } } },
+  });
+}
+createRoot(document.getElementById("root")!).render(settings ? (
+  <main className="grid h-screen place-items-center bg-background text-foreground">
+    <div className="w-[620px]"><LaunchPermissions /></div>
+  </main>
+) : <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: 440, margin: "auto" } : undefined}>
     {!narrow && <WorkConversationList className="w-60 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />}
     <main className="relative min-w-0 flex-1"><WorkMain /></main>
   </div>,
 );
+if (settings) {
+  const expand = () => {
+    const summary = document.querySelector<HTMLElement>('[data-part="permissions"] summary');
+    if (summary) summary.click();
+    else requestAnimationFrame(expand);
+  };
+  requestAnimationFrame(expand);
+}
 if (scene === "failed") {
   // Sends the note once, then opens the details of the failure.
   let sent = false;
@@ -140,9 +164,9 @@ if (scene.startsWith("chosen")) {
 }
 if (scene.startsWith("if-possible") || scene.startsWith("computers") || scene.startsWith("always-off"))
   useWorkNewStore.getState().change({ cloudIfPossible: true });
-if (scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers") || scene.startsWith("always") || scene === "server-permissions-menu") {
-  // Opens the run menu, then the list of places, branches, computers, or permissions in it.
-  const label = t(scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : scene === "server-permissions-menu" ? "agents.chat.permissionLabel" : "work.new.computer");
+if (permissions || scene === "server-permissions-menu" || scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers") || scene.startsWith("always")) {
+  // Open the run menu and the requested submenu.
+  const label = t(permissions || scene === "server-permissions-menu" ? "agents.chat.permissionLabel" : scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : "work.new.computer");
   const enter = (element: Element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   const step = () => {
     if (document.querySelectorAll('[role="menu"]').length > 1) return;
