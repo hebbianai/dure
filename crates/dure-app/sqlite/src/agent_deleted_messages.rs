@@ -13,9 +13,10 @@
 use std::collections::BTreeMap;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1, DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentDeletedMessageV1, AgentDeletedMessageWasV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineMessageRoleV1, AgentTimelineRowV1, DomainStoreErrorV1,
 };
 use sqlx::SqliteConnection;
 
@@ -59,30 +60,19 @@ impl SqliteDomainStore {
     }
 }
 
-/// The message's own row, as a client reads it once the message was deleted:
-/// the sentence stands here.
-const MESSAGE: &str = "message";
-/// The row that said the message's delivery could not be confirmed, as a
-/// client reads it then. It draws nothing. A client still reads from it why
-/// a turn that the message began ended as failed.
-const UNCONFIRMED: &str = "unconfirmed";
-
 /// The row that says the sender of the message `id` deleted it. The delete's
 /// own row says only that, at the place in the conversation where it
 /// happened, and a client draws nothing for it. `was` names the row that a
-/// client reads as this fact instead: [`MESSAGE`] or [`UNCONFIRMED`]. The
-/// value is an object so that it can say more later, such as whether the
-/// agent was told.
-fn deleted(id: &AgentClientMessageIdV1, was: Option<&str>) -> AgentTimelineItemBodyV1 {
-    let mut value = serde_json::json!({ "clientMessageId": id.as_str() });
-    if let Some(was) = was {
-        value[was] = true.into();
+/// client reads as this fact instead.
+fn deleted(
+    id: &AgentClientMessageIdV1,
+    was: Option<AgentDeletedMessageWasV1>,
+) -> AgentTimelineItemBodyV1 {
+    AgentDeletedMessageV1 {
+        client_message_id: id.clone(),
+        was,
     }
-    AgentTimelineItemBodyV1::ProviderEvidence {
-        namespace: "dure.delivery".into(),
-        kind: "deleted".into(),
-        value,
-    }
+    .into_body()
 }
 
 /// The ID of the one row that says so of `id`. It names the rows that the
@@ -254,7 +244,10 @@ pub(crate) async fn show_on(
             AgentTimelineItemBodyV1::Error { code, message }
                 if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
             {
-                Some((message == dure_app::AGENT_INPUT_UNCONFIRMED_WORDS).then_some(UNCONFIRMED))
+                Some(
+                    (message == dure_app::AGENT_INPUT_UNCONFIRMED_WORDS)
+                        .then_some(AgentDeletedMessageWasV1::Unconfirmed),
+                )
             }
             _ => continue,
         };
@@ -265,7 +258,7 @@ pub(crate) async fn show_on(
             Some(under) => under,
             None => {
                 let again = given_again_on(connection, binding, &mut gone, id).await?;
-                (!again).then_some(MESSAGE)
+                (!again).then_some(AgentDeletedMessageWasV1::Message)
             }
         };
         row.item.body = deleted(id, was);

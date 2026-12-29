@@ -138,6 +138,7 @@ pub fn authenticate(
             chat_diffs: hello.shows_chat_diffs,
             chat_context: hello.shows_chat_context,
             cloud_changes: hello.shows_cloud_changes,
+            deleted_messages: hello.shows_deleted_messages,
             chat_alerts: hello.answers_chat_alerts,
         },
         agent_load_v1: hello.agent_load_v1,

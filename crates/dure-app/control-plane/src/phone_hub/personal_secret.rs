@@ -285,11 +285,14 @@ pub(crate) struct TestComputer {
 }
 
 /// Whether this build serves [`OPERATION`]: it advertises it once Dure's
-/// Work screen draws the card (#2843).
+/// Work screen draws the card (#2843). Not on Windows: the process that asks
+/// isn't read there yet (`peer_of`), so no agent could fetch a value, and the
+/// memory that would hold one isn't locked (`waiting::Pages`).
 pub(crate) fn served() -> bool {
-    crate::control_plane_capabilities()
-        .iter()
-        .any(|capability| capability == CAPABILITY)
+    cfg!(not(windows))
+        && crate::control_plane_capabilities()
+            .iter()
+            .any(|capability| capability == CAPABILITY)
 }
 
 /// The values this backend holds, and what became of each card given.

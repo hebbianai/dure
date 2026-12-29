@@ -31,6 +31,8 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 	listProviderConversations: mocks.listProviderConversations,
 }));
 
+import { ChooseAnotherFolder } from "@/lib/spaces/registerBackendProject";
+import { SharedProjectQuestion } from "./SharedProjectQuestion";
 import { SpacesAddLocationMenu } from "@/components/spaces/SpacesAddLocationMenu";
 import { t } from "@/lib/i18n";
 import { resetRecentSessionHistoryForTests } from "@/lib/sessions/recentSessionHistoryResource";
@@ -172,6 +174,32 @@ describe("SpacesAddLocationMenu", () => {
 		await vi.waitFor(() =>
 			expect(mocks.addLocalProject).toHaveBeenCalledWith("/picked/folder"),
 		);
+	});
+
+	it.each([true, false])("shows the exact folder and answers once, allow=%s", (allow) => {
+		const answer = vi.fn();
+		const path = "D:\\work\\app";
+		render(<SharedProjectQuestion path={path} answer={answer} />);
+		expect(screen.getByRole("dialog", { name: t("ipc.dureBackend.sharedProjectWarning") })).toBeTruthy();
+		expect(screen.getByText(path)).toBeTruthy();
+		const [use, choose] = screen.getAllByRole("button");
+		expect(use.textContent).toBe(t("ipc.dureBackend.sharedProjectUse"));
+		expect(document.activeElement).toBe(choose);
+		const name = allow ? t("ipc.dureBackend.sharedProjectUse") : t("ipc.dureBackend.sharedProjectChoose");
+		fireEvent.click(screen.getByRole("button", { name }));
+		expect(answer.mock.calls).toEqual([[allow]]);
+	});
+
+	it("returns to the folder picker without an error after declining", async () => {
+		mocks.listProviderConversations.mockResolvedValue([]);
+		mocks.openDialog.mockResolvedValueOnce("/shared").mockResolvedValueOnce("/own");
+		mocks.addLocalProject.mockRejectedValueOnce(new ChooseAnotherFolder());
+		useStore.setState({ addLocalProject: mocks.addLocalProject });
+		render(<SpacesAddLocationMenu onManageLocations={vi.fn()} />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: t("spaces.locations.openLocalFolder") }));
+		await vi.waitFor(() => expect(mocks.addLocalProject.mock.calls).toEqual([["/shared"], ["/own"]]));
+		expect(mocks.messageDialog).not.toHaveBeenCalled();
 	});
 
 	it("offers each SSH host and the location manager", async () => {

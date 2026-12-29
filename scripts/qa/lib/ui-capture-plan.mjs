@@ -13,6 +13,12 @@ const schedulePauses = {
   about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
 };
 
+const workCorner = {
+  page: "scripts/qa/work-goes-on.fixture.html",
+  scenes: ["limit-corner"],
+  about: "A folder question in the corner above a Work conversation's last message and account switch",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -101,6 +107,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "shared-project": {
+    page: "scripts/qa/shared-project.fixture.html",
+    viewport: { width: 720, height: 480 },
+    about: "Adding a Windows project folder other accounts can change",
   },
   "accounts-setup": {
     ...accountsSetup,
@@ -467,6 +478,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
+  "work-corner-1440": { ...workCorner, viewport: { width: 1440, height: 800 } },
+  "work-corner-1000": { ...workCorner, viewport: { width: 1000, height: 800 } },
+  "work-corner-720": { ...workCorner, viewport: { width: 720, height: 800 } },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },

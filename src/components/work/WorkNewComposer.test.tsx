@@ -10,6 +10,7 @@ import {
 	screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChooseAnotherFolder } from "@/lib/spaces/registerBackendProject";
 import { WorkNewComposer } from "./WorkNewComposer";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import {
@@ -75,6 +76,7 @@ vi.mock("./useWorkNew", async () => {
 				limited: fixture.limited,
 				offline: fixture.offline,
 				isRepo: fixture.isRepo,
+				inspectChosenFolder: fixture.inspectLocalProject,
 				show: vi.fn(),
 			};
 		},
@@ -829,6 +831,23 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 			folderIsRepo: true,
 		});
 		expect(document.activeElement).toBe(box());
+	});
+
+	it("opens the picker again, without an error, after \"Choose another folder\"", async () => {
+		fixture.tauri = true;
+		fixture.openFolderDialog.mockResolvedValueOnce("D:\\shared").mockResolvedValueOnce("D:\\own");
+		fixture.inspectLocalProject
+			.mockRejectedValueOnce(new ChooseAnotherFolder())
+			.mockImplementationOnce(async (path) => ({ id: "own", name: "own", path, kind: "local", isRepo: false }));
+		render(<WorkNewComposer />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("work.new.chooseFolder") }));
+		});
+
+		expect(fixture.inspectLocalProject.mock.calls).toEqual([["D:\\shared"], ["D:\\own"]]);
+		expect(useWorkNewStore.getState().choices).toMatchObject({ folderPath: "D:\\own", folderIsRepo: false });
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
 	it("returns focus without changing folder when native folder picker is cancelled", async () => {
