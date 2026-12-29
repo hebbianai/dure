@@ -136,7 +136,7 @@ async fn actual_clipboard_permissions_authority_isolation_and_receipt_recovery()
         let control = &view["result"]["control"];
         let identity = &view["result"]["pages"][0]["page"];
         let lost = json!({"kind":"action","caller":"clipboard-proof","authority":{"lease":control["controller"],"page":identity,"command_sequence":control["next_command_sequence"],"operation_id":"clipboard-lost-response"},"action":{"kind":"evaluate","script":"navigator.clipboard.writeText('lost-original').then(()=>({written:'lost-original'}))"}});
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
         socket.write_all(format!("{}\n", envelope(&endpoint, "browser.resource", lost.clone())).as_bytes()).await.map_err(|error| error.to_string())?;
         drop(socket);
         let receipt = timeout(Duration::from_secs(10), async {

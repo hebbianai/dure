@@ -11,8 +11,7 @@ async fn recovery_reclaims_closed_failed_create_slots_before_reopening_profile()
         .unwrap();
     let native = fixture
         .service
-        .root
-        .address_for(fixture.service.root.durable())
+        .storage_directory()
         .unwrap()
         .join("browser-profiles");
     dure_private_files::create_private_directory(&native).unwrap();

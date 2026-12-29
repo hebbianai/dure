@@ -247,18 +247,20 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
                 integrations: BTreeMap::new(),
             }),
         );
-        let launch = missing.launch_plan(
+        let without = missing.launch_plan(
             &provider,
             &ProviderPermissionModeV1::Default,
             None,
             None,
             None,
         );
-        if provider.as_str() == "gemini" {
-            assert_eq!(launch.unwrap().executable, executable);
+        if cfg!(windows) || provider.as_str() == "gemini" {
+            // Nothing is published for these on Windows, and Gemini's hook
+            // extension is optional, so they start by themselves.
+            assert_eq!(without.unwrap().executable, executable);
         } else {
             assert_eq!(
-                launch.unwrap_err().as_str(),
+                without.unwrap_err().as_str(),
                 "provider_runtime_integration_unavailable"
             );
         }
@@ -703,7 +705,7 @@ fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
     // stand-in launcher runs the current version, as the real one does after
     // verifying it.
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(temporary.path()).unwrap();
     for version in ["0.2.81", "0.2.85"] {
         let bin = root.join("versions").join(version).join("bin");
         std::fs::create_dir_all(&bin).unwrap();

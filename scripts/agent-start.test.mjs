@@ -61,7 +61,8 @@ it.each(["home", "folder"])("starts from an unregistered %s through the shared o
   });
   await listen(backend.server, socketPath);
   try {
-    const result = await run(root, ["run", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json", prompt], cwd);
+    const args = ["run", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside"];
+    const result = await run(root, [...args, "--json", prompt], cwd);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     const report = JSON.parse(result.stdout);
     expect(report.receipt.plan.request.agentName).toBe("write-release-notes");
@@ -73,6 +74,16 @@ it.each(["home", "folder"])("starts from an unregistered %s through the shared o
     expect(backend.requests[0].body.name).toBeUndefined();
     expect(backend.requests[1].body).toEqual({ ...backend.requests[0].body, prepareOnly: false });
     expect(backend.requests.map(({ operation }) => operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
+    expect(result.stdout + result.stderr).not.toContain("Works in your checkout");
+    const text = await run(root, [...args, prompt], cwd);
+    expect(text.status, text.stderr + text.stdout).toBe(0);
+    if (selection === "folder") {
+      expect(text.stdout.split("\n")).toContain(`Works in your checkout, ${cwd}. For its own: --worktree.`);
+      expect((text.stdout + text.stderr).split(cwd)).toHaveLength(2);
+    } else {
+      expect(text.stdout + text.stderr).not.toContain("Works in your checkout");
+      expect(text.stderr).toContain(`Folder: ${place.path}`);
+    }
   } finally { await new Promise((resolve) => backend.server.close(resolve)); }
 });
 

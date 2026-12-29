@@ -39,7 +39,7 @@ async fn real_cli_traces_and_recovers_profiler_output_after_a_lost_stop_connecti
             "authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"profiler-stop-lost","command_sequence":control["next_command_sequence"]},
             "action":{"kind":"tracing","action":{"kind":"stop","recording":profiler["result"]["response"]["data"]["interval"]["operation_id"]}}
         }));
-        let mut disconnected = UnixStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
+        let mut disconnected = LocalStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
         disconnected.write_all(format!("{request}\n").as_bytes()).await.map_err(|error| error.to_string())?;
         drop(disconnected);
         let lost = timeout(Duration::from_secs(15), async {

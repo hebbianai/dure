@@ -97,6 +97,7 @@ impl Line {
 type ConnectionCell = Arc<Mutex<Option<CachedConnection>>>;
 
 pub struct DureBackendTransportState {
+    pub(crate) shared_project: StdMutex<Option<crate::folder_trust::SharedRefusal>>,
     queue_slots: Arc<Semaphore>,
     queue_bytes: Arc<Semaphore>,
     connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
@@ -111,6 +112,7 @@ pub struct DureBackendTransportState {
 impl Default for DureBackendTransportState {
     fn default() -> Self {
         Self {
+            shared_project: StdMutex::default(),
             queue_slots: Arc::new(Semaphore::new(MAX_QUEUE_COUNT)),
             queue_bytes: Arc::new(Semaphore::new(MAX_QUEUE_KIB)),
             connections: StdMutex::new(BTreeMap::new()),
@@ -999,15 +1001,23 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
     body: Value,
     input_origin: Option<AgentInputOriginV1>,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-    sent_by_windows(
-        &operation,
-        &route,
-        crate::full_window::caller(&webview).is_some(),
-    )?;
+    let caller = crate::full_window::caller(&webview);
+    sent_by_windows(&operation, &route, caller.is_some())?;
     let root = app_root()?;
-    state
+    let registration = (cfg!(windows)
+        && operation == "projects.register"
+        && caller.as_deref() == Some(crate::full_window::MAIN_WINDOW_LABEL)
+        && matches!(&route, DureBackendRouteV1::Exact { .. })
+        && route.profile_id() == Some("local")
+        && !dure_backend_client::names_server(&root, &state.config, route.profile_id()))
+    .then(|| body.clone());
+    let mut result = state
         .request(&root, &route, &operation, body, input_origin)
-        .await
+        .await;
+    if let (Some(body), Err(error)) = (registration, &mut result) {
+        crate::folder_trust::hold_shared_refusal(&state, &root, route, body, error);
+    }
+    result
 }
 
 #[tauri::command]

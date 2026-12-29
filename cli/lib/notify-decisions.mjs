@@ -15,17 +15,14 @@ import { workspaceOffers } from "./workspace-features.mjs";
  *  (`CONVERSATIONS_DECISIONS` in crates/dure-app/team/src/host/feature.rs). */
 const DECISIONS_FEATURE = "conversations.decisions.v1";
 
-export const DECISIONS_HELP = `--permission marks a question with --option or --field that asks leave: to
-spend money, delete, publish, give access or sign in. The person answers it
-each time.
-
-The person can keep an answer to a question as decided for its project, for
-every agent there ("Do it this way from now on"). A question in a project with
-decisions you have not read is not sent: it exits 3 and prints them, with the
-command that sends it anyway (--decisions-read N added). If one of them answers
-your question, go on as decided and say so instead of asking. A decision is
-never a permission: a question with --permission always goes out, and so does
-one with --file.`;
+export const DECISIONS_HELP = `  --permission         Ask each time before spending, deleting, publishing,
+                       granting access or signing in. Use --option or --field
+                       without --otherwise. A decision never grants permission.
+  --decisions-read N   Use the command printed on exit 3 if no saved project
+                       decision answers the question. Otherwise follow the
+                       decision and say so.
+  Unread decisions for all agents in this project hold a question unless
+  it carries --permission or --file.`;
 
 /** The newest decision `--decisions-read` says the agent read: `{ read }`,
  *  `{}` without it, or `{ usage }`. */
