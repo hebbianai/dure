@@ -1,4 +1,4 @@
-import { exitedAtSignIn } from "@/lib/sessions/managed/resumeEndedAgent";
+import { exitedAtSignIn } from "@/lib/sessions/managed/exitedAtSignIn";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
