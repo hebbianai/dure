@@ -7,7 +7,7 @@ use tempfile::tempdir;
 
 use crate::catalog::*;
 #[cfg(unix)]
-use crate::owner_write_access::{SystemAccounts, tests::Accounts};
+use crate::owner_write_access::{SystemAccounts, account_fixture::Accounts};
 use dure_private_files::Entry;
 use dure_provider_profile::shared_project::{SHARED_ROOT, SharedProject};
 use std::fs;
