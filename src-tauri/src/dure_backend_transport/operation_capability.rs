@@ -582,6 +582,14 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
     .then_some(PROGRESS)
 }
 
+/// Removal-paused state is independent of the target and runtime forms of
+/// `schedule.list` (#5213). Older backends omit it.
+pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
+    (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
+        .then_some(REMOVAL_PAUSE)
+}
+
 /// The missed word to continue a stopped turn (#4621), in every answer that
 /// carries a runtime's receipt. A backend without it says nothing of it.
 pub(super) fn turn_notice(operation: &str, declared: &[String]) -> Option<&'static str> {
@@ -1321,6 +1329,50 @@ mod tests {
                 selected.profile.expected.capabilities.push(progress.into());
                 if !matches!(name, "schedule.put" | "schedule.run_once") {
                     expected.push(progress);
+                }
+                assert_eq!(
+                    operation.required(&selected, &body).unwrap(),
+                    expected,
+                    "{name} {body}"
+                );
+                selected.profile.expected.capabilities.pop();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn schedule_removal_pause_is_optional_and_adds_to_the_read_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let removal_pause = "schedule.removal_pause_v1";
+        assert!(!super::requestable_capabilities().any(|name| name == removal_pause));
+        for (name, body) in [
+            ("schedule.list", json!({})),
+            ("schedule.inspect", json!({})),
+            ("schedule.occurrences", json!({})),
+            ("schedule.put", json!({})),
+            ("schedule.run_once", json!({})),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            for primary in [operation.capability, super::AGENT_TARGETS] {
+                selected.profile.expected.capabilities.push(primary.into());
+                let mut expected = operation.required(&selected, &body).unwrap();
+                assert!(expected.contains(&primary));
+                assert!(!expected.contains(&removal_pause));
+                selected
+                    .profile
+                    .expected
+                    .capabilities
+                    .push(removal_pause.into());
+                if name == "schedule.list" {
+                    expected.push(removal_pause);
                 }
                 assert_eq!(
                     operation.required(&selected, &body).unwrap(),

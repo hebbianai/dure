@@ -150,6 +150,14 @@ impl DureBackendTransportError {
 
 impl From<PeerRefused> for DureBackendTransportError {
     fn from(refused: PeerRefused) -> Self {
+        // On Windows a backend takes a new pipe name at every start, so the
+        // recorded name is no longer the backend's: it ended, or it is starting.
+        if cfg!(windows) && refused == PeerRefused::OtherAccount {
+            return Self::new(
+                "backend_transport_unavailable",
+                "the local backend is not at its recorded address",
+            );
+        }
         let mut error = Self::untrusted_peer();
         // The one reason a person can end.
         if refused == PeerRefused::OtherRights {
@@ -191,9 +199,19 @@ mod tests {
         assert_eq!(error.code, DureBackendTransportError::untrusted_peer().code);
         assert!(error.message.contains("start both the same way"));
         assert_eq!(
-            DureBackendTransportError::from(PeerRefused::OtherAccount),
+            DureBackendTransportError::from(PeerRefused::Unknown),
             DureBackendTransportError::untrusted_peer()
         );
+    }
+
+    #[test]
+    fn a_recorded_pipe_that_is_not_ours_is_no_backend_and_such_a_socket_is_refused() {
+        let code = DureBackendTransportError::from(PeerRefused::OtherAccount).code;
+        let expected = match cfg!(windows) {
+            true => "backend_transport_unavailable",
+            false => "backend_transport_peer_untrusted",
+        };
+        assert_eq!(code, expected);
     }
 
     #[test]

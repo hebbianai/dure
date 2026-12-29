@@ -21,7 +21,7 @@ export async function prepareIssue({ issue, root, backend, requestBackend, regis
     return async (report, fresh) => {
       const result = { number: issue, owners };
       // A replay must not replace a claim the worker has since changed.
-      if (!fresh || report.receipt?.state !== "succeeded") return result;
+      if (!fresh || !["succeeded", "prompt_delivery_uncertain"].includes(report.receipt?.state)) return result;
       const { sessionId, workspaceId } = runReceiptSummary(report);
       // A Chat receipt lacks the Session that the worker's own claim will use.
       if (!sessionId) return result;

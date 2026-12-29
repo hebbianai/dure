@@ -260,6 +260,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-setup-paused": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+  },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
@@ -596,7 +603,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-pull-requests": {

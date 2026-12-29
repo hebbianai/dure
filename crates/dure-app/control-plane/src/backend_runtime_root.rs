@@ -67,6 +67,24 @@ impl BackendRuntimeRoot {
         Ok(())
     }
 
+    /// Where the backend `generation` serves once it starts.
+    pub(crate) fn socket_to_serve(&self, generation: &str) -> Result<PathBuf, ControlPlaneError> {
+        // The schema a backend writes now. A test program takes this file in alone,
+        // without the crate's constant.
+        self.control_plane_socket(5, generation)
+    }
+
+    /// Whether `socket`, from a backend's record, is that backend's.
+    pub(crate) fn may_serve_at(
+        &self,
+        schema_version: u16,
+        generation: &str,
+        socket: &Path,
+    ) -> bool {
+        self.control_plane_socket(schema_version, generation)
+            .is_ok_and(|expected| expected == socket)
+    }
+
     pub(crate) fn control_plane_socket(
         &self,
         schema_version: u16,
@@ -93,6 +111,15 @@ impl BackendRuntimeRoot {
         }
         Ok(socket)
     }
+}
+
+/// Where the backend `generation` serves, of which `recorded` is kept.
+pub(crate) fn socket_served(
+    root: &Path,
+    generation: &str,
+    recorded: Option<PathBuf>,
+) -> Option<PathBuf> {
+    recorded.or_else(|| from_durable(root).ok()?.socket_to_serve(generation).ok())
 }
 
 pub(crate) fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {

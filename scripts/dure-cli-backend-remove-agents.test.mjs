@@ -84,10 +84,30 @@ describe("dure backend remove --stop-agents", () => {
     expect((await removeBackend({ profileId: "build", token }, f.given)).kind).toBe("dure.backend.remove.done");
   });
 
+  it("retries only an older backend's rejected removal marker with the same revision", async () => {
+    const daily = schedule("daily");
+    const puts = [];
+    const f = server({ schedules: [daily], answers: {
+      "schedule.put": (body) => {
+        puts.push(body);
+        if (body.pausedByRemoval) return { refused: "schedule_request_invalid" };
+        daily.enabled = false;
+        daily.revision++;
+        return { schemaVersion: 1, schedule: daily };
+      },
+    } });
+    expect(await f.plan(true)).toMatchObject({ refusal: null, pausedSchedules: ["daily"] });
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toMatchObject({ pausedByRemoval: true, enabled: false, expectedRevision: 3 });
+    expect(puts[1]).toMatchObject({ enabled: false, expectedRevision: 3 });
+    expect(puts[1]).not.toHaveProperty("pausedByRemoval");
+  });
+
   it("stops before touching an agent when the backend refuses a pause", async () => {
     const f = server({ schedules: [schedule("daily")], answers: { "schedule.put": { refused: "schedule_revision_conflict" } } });
     const plan = await f.plan(true);
     expect(plan.stopError).toContain("schedule_revision_conflict");
+    expect(f.asked.filter((op) => op === "schedule.put")).toHaveLength(1);
     expect(f.steps).toEqual(["schedules"]);
     expect(f.stopped).toEqual([]);
     expect(removalToken(plan)).toBeNull();

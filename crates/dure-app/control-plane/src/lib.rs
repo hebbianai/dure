@@ -10,6 +10,7 @@ mod account_sharing_log;
 mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
+mod activity;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 mod agent_compaction;
@@ -1339,11 +1340,13 @@ fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
 }
 
 fn descriptor_socket_path_is_valid(root: &Path, descriptor: &ServiceDescriptor) -> bool {
-    backend_runtime_root::from_durable(root)
-        .and_then(|runtime_root| {
-            runtime_root.control_plane_socket(descriptor.schema_version, &descriptor.generation)
-        })
-        .is_ok_and(|expected| descriptor.socket_path == expected)
+    backend_runtime_root::from_durable(root).is_ok_and(|runtime_root| {
+        runtime_root.may_serve_at(
+            descriptor.schema_version,
+            &descriptor.generation,
+            &descriptor.socket_path,
+        )
+    })
 }
 
 fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolchainIdentity> {
@@ -4730,7 +4733,18 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
-        work_claim::PUT | "work_claim.list" | "work_claim.release" => {
+        work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
+            if request.operation == "work_claim.progress"
+                && !request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|c| c == dure_app::WORK_CLAIM_PROGRESS_CAPABILITY)
+            {
+                return Err(BackendDispatchError::terminal(
+                    "backend_capability_required",
+                ));
+            }
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }
