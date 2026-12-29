@@ -669,7 +669,7 @@ mod tests {
             complete: true,
             ..Scan::default()
         };
-        let mut add = |id: &str, model: &str, at, n, origin| {
+        let mut add = |id: &str, model: &str, at, n: u64, origin| {
             scan.calls.push(Call {
                 provider: "claude",
                 account: None,
