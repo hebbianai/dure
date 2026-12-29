@@ -1221,6 +1221,10 @@ describe("public CI workflow wiring", () => {
     const sensitive = [
       "crates/dure-app/sqlite/src/schema/migration.rs",
       "crates/dure-app/src/agent_runtime_close.rs",
+      "crates/dure-app/provider-runtime/src/private_record.rs",
+      "crates/dure-app/provider-runtime/src/codex_app_server_protocol.rs",
+      "crates/dure-app/provider-runtime/src/provider_sign_in.rs",
+      "crates/dure-app/provider-runtime/src/managed_provider_connection.rs",
       "crates/dure-app/team/src/wire.rs",
       "cli/lib/updater-signature.mjs",
       "hmux/crates/hmux-cli/src/key_removal.rs",

@@ -38,6 +38,6 @@ do
   DURE_HMUX_RUNTIME_BIN="$hmux_target_root/debug/hmux-runtime" \
   DURE_CLAUDE_PROCESS_RELAY_BIN="$app_target_root/debug/dure-claude-process-relay" \
     cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
-      --package dure-control-plane --lib \
+      --package dure-provider-runtime --lib \
       "claude_structured_runtime::$test" -- --ignored --exact --nocapture
 done

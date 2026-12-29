@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, private_record};
 
-#[path = "backend_endpoint.rs"]
-mod endpoint;
+use dure_provider_runtime::backend_runtime_root as endpoint;
 pub(crate) use endpoint::endpoint_in;
 use endpoint::pipe_named;
 

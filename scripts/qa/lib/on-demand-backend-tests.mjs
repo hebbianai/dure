@@ -5,7 +5,8 @@
 // main runs all of them (#4006), so a new one is covered the day it is written.
 // Only what needs something that run hasn't, or measures instead of testing, is
 // named here, by the test's full name, with the reason.
-export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime", "dure-backend-client"]);
+export const CONTROL_PLANE_LIBRARIES = Object.freeze(["dure-control-plane", "dure-provider-runtime"]);
+export const LIBRARIES = Object.freeze([...CONTROL_PLANE_LIBRARIES, "dure-session-runtime", "dure-backend-client"]);
 export const TEST_FILES = Object.freeze(["claude_*", "ssh_route"]);
 // The tests of the control plane's library with these words in their names run
 // against a provider's own program and a stand-in model, which the script beside

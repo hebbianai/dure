@@ -6307,12 +6307,14 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
             .unwrap();
         socket.next().await
     });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
+    let (client, incoming) = crate::timeline_bridge_test_support::JsonRpcSocketClient::connect(
+        &path,
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+        crate::timeline_bridge_test_support::CodexTimelineBridge::new(
             binding.clone(),
             client,
             binding.provider_conversation_ref.clone().unwrap(),
@@ -6328,7 +6330,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
         .await
         .unwrap(),
     );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+    let handler = bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
         early: vec![],
         incoming,
     });

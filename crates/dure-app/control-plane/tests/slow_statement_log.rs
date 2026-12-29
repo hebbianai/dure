@@ -2,7 +2,7 @@
 //! log by its shape alone. Its own test process, as the log takes the
 //! process's reports.
 
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 use std::fs;

@@ -1,8 +1,7 @@
 use super::*;
-use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::fixture_executable::write_fixture_executable;
 use crate::hmux_session_inspection::AgentBusyReason;
-use crate::json_rpc_socket_client::JsonRpcSocketClient;
+use crate::timeline_bridge_test_support::{CodexTimelineBridge, JsonRpcSocketClient};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -673,7 +672,7 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         Arc::clone(&slot),
         binding.clone(),
         bridge.clone(),
-        bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+        bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
             early: Vec::new(),
             incoming,
         }),
@@ -839,7 +838,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
             Arc::clone(&slot),
             binding,
             bridge.clone(),
-            bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+            bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
                 early: Vec::new(),
                 incoming,
             }),

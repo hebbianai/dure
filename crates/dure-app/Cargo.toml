@@ -24,6 +24,7 @@ members = [
     "provider-adapter",
     "provider-hooks",
     "provider-profile",
+    "provider-runtime",
     "provider-transcript",
     "session-runtime",
     "source-control",

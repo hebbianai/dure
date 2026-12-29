@@ -38,13 +38,15 @@ async fn check(child: bool, reply: Reply) {
             .await
             .unwrap()
     });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
+    let (client, incoming) = crate::timeline_bridge_test_support::JsonRpcSocketClient::connect(
+        &path,
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let mut socket = accept.await.unwrap();
     let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+        crate::timeline_bridge_test_support::CodexTimelineBridge::new(
             binding.clone(),
             client.clone(),
             binding.provider_conversation_ref.clone().unwrap(),
@@ -60,7 +62,7 @@ async fn check(child: bool, reply: Reply) {
         .await
         .unwrap(),
     );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+    let handler = bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
         early: vec![],
         incoming,
     });
