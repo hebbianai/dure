@@ -1,9 +1,14 @@
 //! What a served hub says is wrong with it, when `dure backend status` asks.
 
+// This test lowers RLIMIT_NOFILE before exec.
+#![cfg(unix)]
+
 // Shared with the library's tests; this binary only writes scripts.
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 #[path = "support/served_hub.rs"]
 mod served_hub;
 

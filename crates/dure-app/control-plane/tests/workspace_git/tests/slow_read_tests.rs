@@ -56,9 +56,7 @@ async fn a_read_that_timed_out_once_is_asked_again_and_makes_one_checkout() {
         .expect("a read that timed out once must be asked again");
 
         assert!(asked.load(Ordering::SeqCst) > 1);
-        let target = root
-            .path()
-            .canonicalize()
+        let target = dunce::canonicalize(root.path())
             .unwrap()
             .join(".worktrees/feature-x");
         assert_eq!(handle.root, target);

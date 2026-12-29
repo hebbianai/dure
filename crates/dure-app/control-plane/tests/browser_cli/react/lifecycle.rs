@@ -23,7 +23,7 @@ async fn retained_react_start_survives_response_loss_handoff_and_reload_without_
         let control=&shown["result"]["control"];
         let body=json!({"kind":"action","caller":"react-owner","authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"react-start-lost","command_sequence":control["next_command_sequence"]},"action":{"kind":"react","action":{"kind":"renders_start"}}});
         let request=envelope(&endpoint,"browser.resource",body.clone());
-        let mut socket=UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+        let mut socket=LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
         socket.write_all(format!("{request}\n").as_bytes()).await.map_err(|e|e.to_string())?;
         drop(socket);
         let receipt=timeout(Duration::from_secs(15),async {

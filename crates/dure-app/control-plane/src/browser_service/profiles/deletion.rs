@@ -67,10 +67,7 @@ impl BrowserService {
         if let Some(error) = failure {
             return Err(super::super::runtime_error(error));
         }
-        let directory = self
-            .root
-            .address_for(self.root.durable())
-            .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))?;
+        let directory = self.storage_directory()?;
         let selected = profile.clone();
         tokio::task::spawn_blocking(move || {
             dure_browser_engine::retire_profile_storage(&directory, &selected)

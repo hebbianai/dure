@@ -182,7 +182,7 @@ async fn actual_cli_credentials_replace_reset_and_isolate_basic_authorization() 
         let control = &current["result"]["control"];
         let current_page = current["result"]["pages"].as_array().and_then(|pages|pages.iter().find(|entry|entry["page"]["page_id"]==page)).ok_or("current page missing")?["page"].clone();
         let lost = json!({"kind":"action","caller":"credentials-proof","authority":{"lease":control["controller"],"page":current_page,"operation_id":"credentials-lost-client","command_sequence":control["next_command_sequence"]},"action":{"kind":"environment","action":{"kind":"headers","headers":{"authorization":format!("Basic {}",STANDARD.encode("old:lost"))}}}});
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{}\n",envelope(&endpoint,"browser.resource",lost.clone())).as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         timeout(Duration::from_secs(10),async {
