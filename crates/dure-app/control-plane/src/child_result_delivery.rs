@@ -648,7 +648,7 @@ pub(crate) async fn tick(
 
 /// Hands each child's newest outcome to its parent, and each Chat parent's
 /// changes to its notice, a conversation at a time.
-async fn deliver_outcomes(
+pub(crate) async fn deliver_outcomes(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
@@ -1232,16 +1232,22 @@ async fn deliver_outcome(
         LinkedParent::Here(original) if !question => original.clone(),
         _ => parent,
     };
-    if pending.is_none()
-        && !question
-        && state
+    if pending.is_none() && !question {
+        let id = interaction_id(operation_id, &parent, &observed.marker);
+        // A moved part has its own durable retry ID. Only resume may
+        // send it, even if the destination reappears during this pass.
+        if transfers::waiting(state, &id).await? {
+            return Ok(None);
+        }
+        if state
             .store
-            .terminal_child_outcome_read(&interaction_id(operation_id, &parent, &observed.marker))
+            .terminal_child_outcome_read(&id)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?
-    {
-        child.sent(&observed);
-        return Ok(None);
+        {
+            child.sent(&observed);
+            return Ok(None);
+        }
     }
     if first_reading && moved {
         child.note_old_news(&observed, now);
@@ -1596,6 +1602,15 @@ async fn maybe_deliver_unfinished(
         interaction_id: format!("message.child-unfinished.{digest}"),
         input_id: format!("{run_prefix}{digest}"),
     };
+    if transfers::waiting(state, &ids.interaction_id).await?
+        || state
+            .store
+            .terminal_child_outcome_read(&ids.interaction_id)
+            .await
+            .map_err(crate::orchestration_store_error)?
+    {
+        return Ok(());
+    }
     let title = format!("{} ended without a result", child.name);
     let mut markdown = format!(
         "Your child Run **{}** ended without a result.\n",
@@ -1616,6 +1631,22 @@ async fn maybe_deliver_unfinished(
     let Some(_delivery) = child.committing(state).await? else {
         return Ok(());
     };
+    if matches!(inbox, AgentInbox::Session(_) | AgentInbox::Resting(_)) {
+        let part = dure_app_sqlite::TerminalPart {
+            run: operation_id.clone(),
+            outcome_id: ids.interaction_id.clone(),
+            marker: unfinished.episode.clone(),
+            outcome: None,
+            name: child.name.clone(),
+            title: title.clone(),
+            markdown: markdown.clone(),
+        };
+        state
+            .store
+            .link_child_message(&[part], &ids.interaction_id)
+            .await
+            .map_err(crate::orchestration_store_error)?;
+    }
     inbox
         .deliver(
             state,
@@ -1703,7 +1734,7 @@ async fn send_message(
             run: operation_id.clone(),
             outcome_id: id.clone(),
             marker: observed.marker.clone(),
-            outcome: observed.outcome,
+            outcome: Some(observed.outcome),
             name: child.name.clone(),
             title: title.clone(),
             markdown: markdown.clone(),

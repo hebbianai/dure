@@ -800,3 +800,458 @@ async fn agent_manager_keeps_the_recipient_when_the_starting_parent_is_gone() {
     );
     assert_eq!(children(&state, next.as_str()).await.len(), 1);
 }
+
+#[tokio::test]
+async fn client_parent_keeps_results_on_all_person_moves() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let _repo = register_child_project(&state).await;
+    let run = spawn_registered_child(
+        &state,
+        json!({"parentClient":{
+            "clientId":super::client_outbox_tests::COMPUTER, "agentId":"remote-lead"
+        }}),
+    )
+    .await;
+    let id = &run.plan.agent_id;
+    let local = known_agent(&state, "local", "project-one").await;
+    for choice in [
+        json!({"agentId":local}),
+        json!({"topLevel":true}),
+        json!({"runParent":true}),
+    ] {
+        let err = change(&state, id, choice.clone(), json!({"agentId":local}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "agent_manager_client_link");
+        let answer = change(&state, id, choice, Value::Null).await.unwrap();
+        assert_eq!(answer["unchangedResults"], json!([id]));
+        assert!(answer.get("listingOnly").is_none());
+        assert!(state.store.notice_parents().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn dispatch_stop_releases_workers_but_a_readable_stop_keeps_them() {
+    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    for dispatch in [true, false] {
+        let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+        let busy = BusyLead::start(&state, &["worker", "delegate"]).await;
+        let id = &busy.runs[0].plan.agent_id;
+        let delegate = &busy.runs[1];
+        let to = &delegate.plan.agent_id;
+        change(&state, id, json!({"agentId":to}), Value::Null)
+            .await
+            .unwrap();
+        finish_chat_turn(&mut state, to).await;
+        if dispatch {
+            let preview = stop_via_api(
+                &state,
+                "preview",
+                "dispatch.stop.preview",
+                json!({
+                    "schemaVersion":1, "spawnOperationId":delegate.operation_id,
+                    "workspaceDisposition":"preserve"
+                }),
+            )
+            .await
+            .unwrap();
+            let receipt = &preview["receipt"];
+            stop_via_api(
+                &state,
+                "apply",
+                "dispatch.stop.apply",
+                json!({
+                    "schemaVersion":1, "operationId":receipt["plan"]["operationId"],
+                    "planToken":receipt["plan"]["planToken"],
+                    "expectedJournalRevision":receipt["journalRevision"]
+                }),
+            )
+            .await
+            .unwrap();
+        } else {
+            stop_via_api(
+                &state,
+                "keep",
+                "agent_runtime.stop",
+                json!({"schemaVersion":1,"agentId":to}),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            state.store.notice_parents().await.unwrap().get(id),
+            (!dispatch).then_some(to)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_timed_out_move_cannot_commit_late() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+    let busy = BusyLead::start(&state, &["worker", "delegate"]).await;
+    let id = &busy.runs[0].plan.agent_id;
+    let delivery = state.agent_manager_lock.read().await;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        change(
+            &state,
+            id,
+            json!({"agentId":busy.runs[1].plan.agent_id}),
+            Value::Null,
+        ),
+    )
+    .await
+    .expect("a move cannot wait for the caller to give up");
+    drop(delivery);
+    assert_eq!(result.unwrap_err().code, "agent_manager_steer_pending");
+    assert!(state.store.notice_parents().await.unwrap().is_empty());
+    assert!(
+        state
+            .store
+            .agent_manager_choices(std::slice::from_ref(id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn hand_off_waits_for_a_steer_receipt() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 3],
+    )
+    .await;
+    let busy = BusyLead::start(&state, &["worker"]).await;
+    let run = &busy.runs[0];
+    busy.report(&state, 0, "waiting", ("none", None), "1");
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let part = state
+        .store
+        .child_result_notice(&run.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let input = part.heard_part.unwrap().input_id;
+    let req = json!({
+        "schemaVersion":1, "caller":{"agentId":"chat-coordinator"}, "retryKey":"steer",
+        "brief":"Review", "workers":[run.plan.agent_id], "reporters":[]
+    });
+    let apply = crate::agent_compaction::hand_off::apply;
+    let plan = apply(&state, &req).await.unwrap();
+    let next = apply_registered_child(
+        &state,
+        json!({
+            "parentAgent":{"agentId":"chat-coordinator"}, "agentName":"reviewer",
+            "idempotencyKey":plan["key"], "permissionOverride":"require_approvals"
+        }),
+        Some("Review"),
+    )
+    .await;
+    let pool = sql(&state).await;
+    let changed = sqlx::query(
+        "UPDATE agent_turn_effects SET state='prepared'
+         WHERE client_message_id=?1 AND state='accepted'",
+    )
+    .bind(input.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let finish = apply(&state, &req);
+    tokio::pin!(finish);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), &mut finish)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE agent_turn_effects SET state='accepted' WHERE client_message_id=?1")
+        .bind(input.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let answer = finish.await.unwrap();
+    assert_eq!(answer["workers"], 1, "{answer}");
+    assert_eq!(
+        state
+            .store
+            .notice_parents()
+            .await
+            .unwrap()
+            .get(&run.plan.agent_id),
+        Some(&next.plan.agent_id)
+    );
+}
+
+// The worker starts under one terminal but reports its turn to a
+// different terminal. Both have durable, independent inboxes.
+async fn back_to_terminal(state: &ServiceState, read: bool) -> (TempDir, Value) {
+    let (context, _) = prepare_exact_session_run(state).await;
+    let recipient = manage_coordinator(state).await;
+    let repo = register_child_project(state).await;
+    let start =
+        spawn_registered_child(state, json!({"agentName":"start","idempotencyKey":"start"})).await;
+    let start_host = state
+        .store
+        .agent_checkpoint_binding_authority(&start.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(state, &start_host, "ready", "waiting", ("none", None), "0");
+    let mut body = existing_session_run_body();
+    body["session"] = json!(WorkflowSessionGenerationV1::from_checkpoint_authority(
+        &start_host,
+        &ProviderIdV1::new("codex").unwrap()
+    ));
+    body["idempotencyKey"] = json!("start-inbox");
+    let created = invoke_orchestration(state, "start-inbox", "run.create", body).await;
+    let run = spawn_registered_child(
+        state,
+        json!({"parentAgent":{"agentId":start.plan.agent_id}}),
+    )
+    .await;
+    let worker = &run.plan.agent_id;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(worker)
+        .await
+        .unwrap()
+        .unwrap();
+    change(state, worker, json!({"agentId":recipient}), Value::Null)
+        .await
+        .unwrap();
+    report_child(state, &host, "ready", "waiting", ("none", None), "1");
+    tick(state, &mut ChildResultDeliveries::new(state))
+        .await
+        .unwrap();
+    if read {
+        parent_reads_inbox(state, &context, "first-read").await;
+    }
+    change(state, worker, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        state.store.waiting_child_results().await.unwrap().len(),
+        usize::from(!read)
+    );
+    (repo, created["receipt"]["context"].clone())
+}
+
+#[tokio::test]
+async fn a_read_result_never_repeats_at_the_starting_terminal() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (_repo, context) = back_to_terminal(&state, true).await;
+    assert_eq!(wakes.requests().len(), 1);
+    for _ in 0..2 {
+        tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+    }
+    assert_eq!(wakes.requests().len(), 1);
+    assert!(messages(&state, &context, "after-return").await.is_empty());
+}
+
+async fn remove_record(state: &ServiceState, id: &AgentIdV1) {
+    let pool = sql(state).await;
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes
+         (operation_id,idempotency_key,agent_id,state,journal_revision,record_json,
+          removal_json,created_at_ms,updated_at_ms)
+         VALUES ('removed','removed',?,'stopped',2,'{}','{}',1,1)",
+    )
+    .bind(id.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    state
+        .store
+        .finish_agent_runtime_removal(&OperationIdV1::new("removed").unwrap(), now_ms().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn removal_tells_the_old_inbox_the_starting_parents_name() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 3],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let busy = BusyLead::start(&state, &["worker"]).await;
+    let id = &busy.runs[0].plan.agent_id;
+    sqlx::query("UPDATE agents SET given_name='Sam' WHERE agent_id='chat-coordinator'")
+        .execute(&sql(&state).await)
+        .await
+        .unwrap();
+    change(&state, id, json!({"agentId":terminal}), Value::Null)
+        .await
+        .unwrap();
+    busy.report(
+        &state,
+        0,
+        "working",
+        ("input_required", Some("prompt-1")),
+        "1",
+    );
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    remove_record(&state, &terminal).await;
+    let inbox = messages(&state, &context, "withdrawn").await;
+    assert_eq!(inbox[0]["title"], "Sam handles it now.");
+}
+
+async fn waiting_turn(state: &ServiceState, terminal: &AgentIdV1) -> BusyLead {
+    let busy = BusyLead::start(state, &["worker"]).await;
+    let worker = &busy.runs[0].plan.agent_id;
+    change(state, worker, json!({"agentId":terminal}), Value::Null)
+        .await
+        .unwrap();
+    busy.report(state, 0, "waiting", ("none", None), "1");
+    tick(state, &mut ChildResultDeliveries::new(state))
+        .await
+        .unwrap();
+    change(state, worker, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap();
+    change(state, worker, json!({"agentId":terminal}), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(state.store.waiting_child_results().await.unwrap().len(), 1);
+    busy
+}
+
+#[tokio::test]
+async fn only_transfer_retries_a_waiting_result() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (_repo, context) = back_to_terminal(&state, false).await;
+    // Resume found the destination away. The ordinary half of the same
+    // pass now finds it reachable, with the same turn still on screen.
+    let mut deliveries = ChildResultDeliveries::with_runs_from(&state, now_ms().unwrap()).await;
+    crate::child_result_delivery::deliver_outcomes(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(messages(&state, &context, "no-first-id").await.is_empty());
+    for _ in 0..2 {
+        tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+    }
+    assert_eq!(messages(&state, &context, "delivered-once").await.len(), 1);
+}
+
+#[tokio::test]
+async fn removal_keeps_the_last_destination_until_transfer_finishes() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let busy = waiting_turn(&state, &terminal).await;
+    let worker = &busy.runs[0].plan.agent_id;
+    remove_record(&state, worker).await;
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert!(busy.provider.steered().is_empty());
+    assert_eq!(
+        messages(&state, &context, "last-destination").await.len(),
+        1
+    );
+    assert!(
+        state
+            .store
+            .waiting_child_results()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(state.store.notice_parents().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unread_unfinished_notice_follows_the_worker() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let (coordinator, chat) = chat_coordinator(&state).await;
+    let _repo = register_child_project(&state).await;
+    let run = apply_registered_child(
+        &state,
+        json!({"parentAgent":{"agentId":terminal}}),
+        Some("Review"),
+    )
+    .await;
+    let id = &run.plan.agent_id;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &host, "ready", "waiting", ("none", None), "0");
+    let selection = state
+        .store
+        .agent_runtime_selection(id)
+        .await
+        .unwrap()
+        .unwrap();
+    let inspection = crate::agent_final_response::inspect_terminal(&state, &selection, &host)
+        .await
+        .unwrap()
+        .unwrap();
+    state.agent_unfinished.observe_inspection(
+        id,
+        &inspection,
+        now_ms().unwrap() - crate::agent_unfinished::REST_AFTER_MS - 100,
+    );
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    tick(&state, &mut deliveries).await.unwrap();
+    assert!(
+        state
+            .store
+            .terminal_child_unfinished_already_sent(&run.operation_id)
+            .await
+            .unwrap()
+    );
+    change(
+        &state,
+        id,
+        json!({"agentId":coordinator.binding.agent_id}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert!(
+        messages(&state, &context, "unfinished-left")
+            .await
+            .is_empty()
+    );
+    tick(&state, &mut deliveries).await.unwrap();
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    crate::agent_conversation::continuation::advance(&state, &coordinator.binding.agent_id, None)
+        .await
+        .unwrap();
+    assert_eq!(chat.inputs().len(), 1);
+    assert!(chat.inputs()[0].contains("ended without a result"));
+}

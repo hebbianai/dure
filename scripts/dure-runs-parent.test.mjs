@@ -345,3 +345,17 @@ it("names the current parent and worker by name and ID in a refusal", async () =
   const { report } = await runsParent(["worker-1","--no-parent"],fixture);
   expect(report.error.message).toBe("Only batch-lead (agent-lead) or the person in Work can move worker-1 (agent-w1).");
 });
+
+it("keeps a client parent's destination with every placement", async () => {
+  for (const [args, managerChoice] of [
+    [["--parent", "batch-lead"], { agentId: "agent-lead" }],
+    [["--no-parent"], { topLevel: true }],
+    [["--run-parent"], { runParent: true }],
+  ]) {
+    const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice,
+      agents: [{ agentId: "agent-w1", changed: true }], unchangedResults: ["agent-w1"] } });
+    const { report } = await runsParent(["worker-1", ...args], fixture);
+    expect(formatRunsCommand(report)).toContain("Only the listing changed. Its results still go where they went before.");
+    expect(formatRunsCommand(report)).not.toContain("follow the new parent");
+  }
+});

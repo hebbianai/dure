@@ -217,6 +217,7 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       const result = await managerRequest(CHOOSE_OPERATION,
         { agentIds, managerChoice: choice, ...(route ? { caller } : {}) }, { ...asked, requestBackend });
       for (const id of result?.listingOnly ?? []) listing.set(id, "unsent");
+      for (const id of result?.unchangedResults ?? []) listing.set(id, "unchanged");
       for (const id of result?.leadsNotTold ?? []) quiet.add(id);
       for (const entry of receiptAgents(result, agentIds, choice)) {
         if (entry.changed) changed.add(entry.agentId);

@@ -38,7 +38,7 @@ pub(super) async fn stop(state: &ServiceState, agent: &AgentIdV1) {
         .unwrap();
 }
 
-pub(super) async fn finish_chat_turn(
+pub(in crate::workflow_tests) async fn finish_chat_turn(
     state: &mut ServiceState,
     agent: &AgentIdV1,
 ) -> ChatConversation {
@@ -941,7 +941,7 @@ async fn under_attention_a_resting_childs_stop_leaves_nothing_for_the_other_comp
     assert_eq!(after["entries"], json!([]));
 }
 
-pub(super) async fn stop_via_api(
+pub(in crate::workflow_tests) async fn stop_via_api(
     state: &ServiceState,
     request_id: &str,
     operation: &str,

@@ -394,7 +394,7 @@ pub(super) async fn deliver_batch(
                 run: run.clone(),
                 outcome_id: interaction_id(run, &entry.recorded_parent, &entry.observed.marker),
                 marker: entry.observed.marker.clone(),
-                outcome: entry.observed.outcome,
+                outcome: Some(entry.observed.outcome),
                 name: entry.name.clone(),
                 title: entry.title.clone(),
                 markdown: entry.markdown.clone(),

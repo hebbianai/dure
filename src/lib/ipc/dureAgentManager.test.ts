@@ -179,6 +179,31 @@ describe("readAgentManagerLinks", () => {
 });
 
 describe("chooseAgentManager", () => {
+	it("distinguishes a client parent from a worker without a Run parent", async () => {
+		for (const managerChoice of [
+			{ agentId: "lead" },
+			{ topLevel: true },
+			{ runParent: true },
+		] as const) {
+			const invoke = vi.fn().mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice,
+					agents: [{ agentId: "worker", changed: true }],
+					unchangedResults: ["worker"],
+				}),
+			);
+			const result = await chooseAgentManager(
+				"local",
+				["worker"],
+				managerChoice,
+				false,
+				invoke,
+			);
+			expect(result?.get("worker")).toBe("unchanged");
+		}
+	});
+
 	it("reports disabled notices separately from listing-only moves", async () => {
 		const managerChoice = { agentId: "lead" };
 		const invoke = vi

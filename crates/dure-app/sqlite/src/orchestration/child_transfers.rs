@@ -22,7 +22,8 @@ pub struct TerminalPart {
     pub outcome_id: String,
     pub marker: String,
     pub name: String,
-    pub outcome: ChildOutcomeV1,
+    /// An unfinished-work notice has an episode instead of a turn outcome.
+    pub outcome: Option<ChildOutcomeV1>,
     pub title: String,
     pub markdown: String,
 }
@@ -57,6 +58,11 @@ impl crate::SqliteDomainStore {
         tx.commit().await.map_err(failed)
     }
 
+    pub async fn child_transfer_waiting(&self, outcome: &str) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM child_result_terminal_deliveries WHERE outcome_id=?1 AND waiting=1)")
+            .bind(outcome).fetch_one(&self.pool).await.map_err(failed)
+    }
+
     pub async fn waiting_child_results(
         &self,
     ) -> Result<Vec<(TerminalPart, i64)>, DomainStoreErrorV1> {
@@ -69,9 +75,27 @@ impl crate::SqliteDomainStore {
         part: &TerminalPart,
         generation: i64,
     ) -> Result<(), DomainStoreErrorV1> {
+        let mut tx = self
+            .begin_immediate_with_retry("finish_child_transfer")
+            .await?;
         sqlx::query("UPDATE child_result_terminal_deliveries SET waiting=0 WHERE outcome_id=?1 AND generation=?2")
-            .bind(&part.outcome_id).bind(generation).execute(&self.pool).await.map_err(failed)?;
-        Ok(())
+            .bind(&part.outcome_id).bind(generation).execute(&mut *tx).await.map_err(failed)?;
+        // A removed worker keeps its destination until its last waiting
+        // part has a receipt. A resumable stop never releases a route.
+        let removed = crate::agent_runtime_close::REMOVAL_OWNS_CLOSE;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM agent_notice_parents WHERE agent_id IN (
+                SELECT closes.agent_id FROM agent_spawn_receipts AS runs
+                JOIN agent_runtime_closes AS closes ON closes.agent_id=runs.planned_agent_id
+                WHERE runs.operation_id=?1 AND closes.state='stopped' AND {removed})
+             AND NOT EXISTS (SELECT 1 FROM child_result_terminal_deliveries
+                 WHERE operation_id=?1 AND waiting=1)"
+        )))
+        .bind(part.run.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)
     }
 }
 
@@ -126,10 +150,12 @@ pub(crate) async fn detach_on(
                     .map_err(transaction_error)?;
             let parts = siblings
                 .iter()
-                .map(|p| ChildResultSummaryPart {
-                    name: &p.name,
-                    outcome: p.outcome,
-                    markdown: &p.markdown,
+                .filter_map(|p| {
+                    Some(ChildResultSummaryPart {
+                        name: &p.name,
+                        outcome: p.outcome?,
+                        markdown: &p.markdown,
+                    })
                 })
                 .collect::<Vec<_>>();
             let (title, markdown) = if parts.is_empty() {

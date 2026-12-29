@@ -97,6 +97,7 @@ pub(super) async fn receiving(
 pub(super) struct Plan {
     pub moves: Vec<NoticeMove>,
     pub listing_only: Vec<AgentIdV1>,
+    pub unchanged_results: Vec<AgentIdV1>,
     pub quiet: Vec<AgentIdV1>,
     pub retained: BTreeMap<AgentIdV1, AgentIdV1>,
     pub names: BTreeMap<AgentIdV1, Option<String>>,
@@ -144,7 +145,11 @@ pub(super) async fn plan(
             continue;
         };
         if run.plan.request.parent_client.is_some() {
-            return Err(BackendDispatchError::terminal("agent_manager_client_link"));
+            if caller.is_some() {
+                return Err(BackendDispatchError::terminal("agent_manager_client_link"));
+            }
+            plan.unchanged_results.push(child.clone());
+            continue;
         }
         let start = starting(store, child).await?;
         let current = parents.moved(child).or(start.as_ref());

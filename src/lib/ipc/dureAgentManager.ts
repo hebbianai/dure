@@ -339,8 +339,13 @@ async function recordChoice(
 		const notice = listing;
 		return new Map(agentIds.map((id) => [id, notice] as const));
 	}
+	const notes = new Map<string, MoveNotice>();
+	if (Array.isArray(receipt.unchangedResults)) {
+		for (const id of agentIds) {
+			if (receipt.unchangedResults.includes(id)) notes.set(id, "unchanged");
+		}
+	}
 	if (!("topLevel" in managerChoice)) {
-		const notes = new Map<string, MoveNotice>();
 		for (const id of agentIds) {
 			if (
 				Array.isArray(receipt.listingOnly) &&
@@ -355,17 +360,19 @@ async function recordChoice(
 		}
 		return notes.size ? notes : undefined;
 	}
-	if (!receipt.noticeParents) return;
+	if (!receipt.noticeParents) return notes.size ? notes : undefined;
 	const parents = readNoticeParents(receipt.noticeParents);
 	const names = asRecord(receipt.names);
-	const retained = new Map<string, MoveNotice>();
 	for (const id of agentIds) {
 		const agentId = parents?.get(id);
 		if (!agentId) continue;
 		const name = names?.[agentId];
-		retained.set(id, { agentId, ...(typeof name === "string" && name.trim() ? { name } : {}) });
+		notes.set(id, {
+			agentId,
+			...(typeof name === "string" && name.trim() ? { name } : {}),
+		});
 	}
-	return retained;
+	return notes;
 }
 
 export interface AgentNameChangeV1 {

@@ -2,7 +2,7 @@ mod compaction;
 mod endings;
 mod late_inputs;
 mod login_wait;
-mod stops;
+pub(super) mod stops;
 mod terminal_requests;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};

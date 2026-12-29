@@ -43,6 +43,7 @@ pub(crate) use notices::{caller, entrusted};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
+use tokio::time::{Duration, Instant, sleep, timeout_at};
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_spawn_parents::{self, RunParent, RunParents};
@@ -456,21 +457,43 @@ async fn choose_own(
     Ok(changed)
 }
 
+// Leave time for the caller to receive the answer. A queued writer
+// also keeps new readers (including Chat Stop) behind it.
+const MOVE_WAIT: Duration = Duration::from_secs(4);
+
+async fn retry_move<T, F: Future<Output = Result<T, BackendDispatchError>>>(
+    state: &ServiceState,
+    deadline: Instant,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, BackendDispatchError> {
+    let pending = || BackendDispatchError::from("agent_manager_steer_pending");
+    loop {
+        // Check both graphs and commit under the same guard. A timeout
+        // cancels only acquisition, never a transaction already started.
+        let guard = timeout_at(deadline, state.agent_manager_lock.write())
+            .await
+            .map_err(|_| pending())?;
+        let result = attempt().await;
+        drop(guard);
+        if !matches!(&result, Err(e) if e.code == "agent_manager_steer_pending")
+            || Instant::now() >= deadline
+        {
+            return result;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Records where a person put these Agents, all in one change, and names
 /// each Agent whose choice changed to the clients that show it.
 pub(crate) async fn choose(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    for _ in 0..80 {
-        match choose_once(state, body).await {
-            Err(e) if e.code == "agent_manager_steer_pending" => {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await
-            }
-            result => return result,
-        }
-    }
-    choose_once(state, body).await
+    retry_move(state, Instant::now() + MOVE_WAIT, || {
+        choose_once(state, body)
+    })
+    .await
 }
 
 async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
@@ -479,9 +502,6 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
     let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     let agent_ids = requested(body.schema_version, body.agent_ids)?;
     let choice = body.manager_choice;
-    // One choice at a time: two crossing moves checked side by side could
-    // each pass and together store a loop.
-    let _serial = state.agent_manager_lock.write().await;
     let mut plan = notices::Plan::default();
     let changed = match &body.profile_id {
         Some(_) if route => {
@@ -527,6 +547,9 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
     if !plan.listing_only.is_empty() {
         answer["listingOnly"] = json!(plan.listing_only);
     }
+    if !plan.unchanged_results.is_empty() {
+        answer["unchangedResults"] = json!(plan.unchanged_results);
+    }
     if !plan.quiet.is_empty() {
         answer["leadsNotTold"] = json!(plan.quiet);
     }
@@ -550,28 +573,31 @@ pub(crate) async fn hand_off_workers(
     if workers.is_empty() {
         return Ok(());
     }
-    let _serial = state.agent_manager_lock.write().await;
-    let mut moved = state
-        .store
-        .hand_off_workers(from, key)
-        .await
-        .map_err(|_| unavailable())?;
+    let deadline = Instant::now() + MOVE_WAIT;
+    let mut moved = 0;
     let choice = AgentManagerChoiceV1::Agent(to.clone());
     let mut failed = Vec::new();
     let mut quiet = Vec::new();
     for worker in workers {
-        if moved.contains(worker) {
-            continue;
-        }
         let ids = std::slice::from_ref(worker);
-        let attempt = async {
+        let attempt = retry_move(state, deadline, || async {
+            // A concurrent retry may have finished while we were waiting.
+            if state
+                .store
+                .hand_off_workers(from, key)
+                .await
+                .map_err(|_| unavailable())?
+                .contains(worker)
+            {
+                return Ok(Vec::new());
+            }
             if notices::receiving(&state.store, worker).await?.as_ref() == Some(to) {
                 state
                     .store
                     .record_handed_worker(from, key, to, worker)
                     .await
                     .map_err(|_| unavailable())?;
-                return Ok(());
+                return Ok(Vec::new());
             }
             check_choice(&state.store, ids, &choice).await?;
             let plan = notices::plan(state, ids, &choice, Some(from)).await?;
@@ -579,19 +605,19 @@ pub(crate) async fn hand_off_workers(
                 return Err(request_invalid());
             }
             choose_own(state, ids, &choice, &plan.moves, Some((from, key))).await?;
-            quiet.extend(plan.quiet);
-            Ok(())
-        }
+            Ok(plan.quiet)
+        })
         .await;
-        if attempt.is_ok() {
-            moved.push(worker.clone());
+        if let Ok(not_told) = attempt {
+            quiet.extend(not_told);
+            moved += 1;
             state.agent_manager_changes.announce(worker);
         } else {
             failed.push(worker);
         }
     }
-    if !moved.is_empty() {
-        answer["workers"] = json!(moved.len());
+    if moved > 0 {
+        answer["workers"] = json!(moved);
         state.agent_runtime_changes.announce(from);
     }
     if !failed.is_empty() {

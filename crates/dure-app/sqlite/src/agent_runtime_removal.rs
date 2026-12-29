@@ -208,6 +208,21 @@ impl crate::SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agent_runtime_removal", error))
     }
 
+    /// The dispatch owns a stopped close, but has no removal plan.
+    pub async fn finish_dispatch_stop_links(
+        &self,
+        operation: &OperationIdV1,
+        at: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut tx = self
+            .begin_immediate_with_retry("finish_dispatch_stop_links")
+            .await?;
+        forget_links_on(&mut tx, operation, at).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sqlx("finish_dispatch_stop_links", e))
+    }
+
     /// Called only after all frozen runtime roots and checkout cleanup finish.
     /// The Agent's read marks and its mute go with it.
     pub async fn finish_agent_runtime_removal(
@@ -305,8 +320,12 @@ pub(crate) async fn forget_links_on(
     // Only the moving workers leave this parent's queue. Receipts
     // already taken by a turn remain evidence of delivery.
     let runs: Vec<(String,Option<String>)> = sqlx::query_as(
-            "SELECT operation_id,json_extract(receipt_json,'$.plan.request.parentAgent.agentId') FROM agent_notice_parents AS moved
+            "SELECT runs.operation_id, coalesce(start.given_name, original.planned_agent_name, start.display_name,
+                json_extract(runs.receipt_json,'$.plan.request.parentAgent.agentId'))
+             FROM agent_notice_parents AS moved
              JOIN agent_spawn_receipts AS runs ON moved.agent_id = runs.planned_agent_id
+             LEFT JOIN agents AS start ON start.agent_id = json_extract(runs.receipt_json,'$.plan.request.parentAgent.agentId')
+             LEFT JOIN agent_spawn_receipts AS original ON original.planned_agent_id=start.agent_id
              WHERE moved.active = 1 AND moved.parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)"
         ).bind(operation.as_str()).fetch_all(&mut *connection).await
             .map_err(|error|map_sqlx("removed_notice_parent",error))?;
@@ -325,7 +344,12 @@ pub(crate) async fn forget_links_on(
     }
     for statement in [
             "DELETE FROM agent_notice_parents WHERE
-             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1) IN (agent_id, parent_id)",
+             parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             OR (agent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+                 AND (active=0 OR NOT EXISTS (
+                    SELECT 1 FROM child_result_terminal_deliveries AS parts
+                    JOIN agent_spawn_receipts AS runs USING (operation_id)
+                    WHERE parts.waiting=1 AND runs.planned_agent_id=agent_notice_parents.agent_id)))",
             "DELETE FROM agent_manager_choices WHERE
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
              IN (agent_id, json_extract(record_json, '$.managerChoice.agentId'))",

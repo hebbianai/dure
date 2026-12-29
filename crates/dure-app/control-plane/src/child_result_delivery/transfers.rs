@@ -3,6 +3,14 @@
 use super::*;
 use dure_app_sqlite::TerminalPart;
 
+pub(super) async fn waiting(state: &ServiceState, id: &str) -> Result<bool, BackendDispatchError> {
+    state
+        .store
+        .child_transfer_waiting(id)
+        .await
+        .map_err(crate::orchestration_store_error)
+}
+
 pub(super) async fn resume(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
@@ -50,6 +58,10 @@ pub(super) async fn resume(
             .await
             .map_err(crate::orchestration_store_error)?;
         if let Some(child) = deliveries.children.get_mut(&part.run) {
+            if part.outcome.is_none() {
+                child.unfinished_delivered = Some(part.marker);
+                continue;
+            }
             if let Some(notice) = state
                 .store
                 .child_result_notice(&part.run)
@@ -73,7 +85,9 @@ async fn deliver(
     inbox: AgentInbox,
 ) -> Result<(), BackendDispatchError> {
     let input_id = input_id(&part.run, original, &part.marker);
-    if let AgentInbox::Conversation(binding) = inbox {
+    if let Some(outcome) = part.outcome
+        && let AgentInbox::Conversation(binding) = inbox
+    {
         let update = NoticeUpdate {
             operation_id: part.run.clone(),
             heard_turn: None,
@@ -82,7 +96,7 @@ async fn deliver(
                 terminal_message_id: part.outcome_id.clone(),
                 old_news: false,
                 marker: part.marker.clone(),
-                outcome: part.outcome,
+                outcome,
                 agent_id: child.clone(),
                 name: part.name.clone(),
                 markdown: part.markdown.clone(),
@@ -97,6 +111,18 @@ async fn deliver(
             return Err("child_result_notice_moved_on".into());
         }
     } else {
+        let input_id = match part.outcome {
+            Some(_) => input_id,
+            None => format!(
+                "{}{}",
+                unfinished_run_prefix(&part.run),
+                outcome_digest(
+                    &part.run,
+                    original,
+                    crate::agent_unfinished::notice_episode_key(&part.marker)
+                )
+            ),
+        };
         let message = InboxMessage {
             ids: InboxMessageIds {
                 interaction_id: format!("{}.{generation}", part.outcome_id),
@@ -104,7 +130,9 @@ async fn deliver(
             },
             title: part.title.clone(),
             markdown: part.markdown.clone(),
-            from: requests::sender(child, &part.run, part.outcome),
+            from: part
+                .outcome
+                .and_then(|outcome| requests::sender(child, &part.run, outcome)),
             hearing: Hearing::NextStep,
             chat_notice: None,
         };
