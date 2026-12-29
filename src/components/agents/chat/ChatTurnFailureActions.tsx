@@ -24,6 +24,7 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
@@ -54,6 +55,9 @@ export interface ChatTurnFailureRecovery {
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
+	/** The other provider it goes on with then, since that one's limit resets
+	 * before its own (#2857). */
+	readonly continuesOn?: { readonly from: Provider; readonly to: Provider };
 	/** The backend repairs the latest failed turn by itself after a passing
 	 * fault (#4529): the wait, once it has set one. */
 	readonly repairs?: { readonly atMs?: number; readonly fault?: RecoveryFault };
@@ -549,9 +553,15 @@ export function ChatTurnFailureActions({
 				? `${t(HELD_CHAT_TEXT[held.reason], { account: held.account })} ${held.detail}`
 				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
 		recovery?.continuesAtMs !== undefined &&
-			t("agents.chat.recovery.continuesAt", {
-				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
-			}),
+			(recovery.continuesOn
+				? t("agents.chat.recovery.continuesOn", {
+						from: PROVIDERS[recovery.continuesOn.from].label,
+						to: PROVIDERS[recovery.continuesOn.to].label,
+						time: momentLabelIn(currentLang(), recovery.continuesAtMs, Date.now()),
+					})
+				: t("agents.chat.recovery.continuesAt", {
+						time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
+					})),
 		!recovery?.answered && withModel?.waits,
 		// Why a move failed stands before the buttons, which are what to do now.
 		!recovery?.answered && moveFailure,

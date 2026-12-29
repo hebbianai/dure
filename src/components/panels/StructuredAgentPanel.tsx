@@ -23,6 +23,7 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	isSwitchReplaceable,
@@ -525,6 +526,9 @@ export function StructuredAgentPanel({
 				},
 			}),
 	});
+	// Its backend's list names the other provider and the time together.
+	const resumesOn = useAgentAttention((state) => state.recoveryResumesOn[agent.id]);
+	const resumesAtMs = useAgentAttention((state) => state.recoveryWaits[agent.id]);
 	const handoffDecision =
 		handoffView.kind === "decided" ||
 		handoffView.kind === "failed" ||
@@ -643,7 +647,10 @@ export function StructuredAgentPanel({
 						answered: handoffView.kind === "handled" && handoffView.answered,
 						...(limit && { limit }),
 						continuesAtMs:
-							handoffView.kind === "continues" ? handoffView.atMs : null,
+							handoffView.kind === "continues"
+								? ((resumesOn && resumesAtMs) ?? handoffView.atMs)
+								: null,
+						...(handoffView.kind === "continues" && resumesOn && { continuesOn: resumesOn }),
 						held: handoffView.kind === "continues" && held ? held : null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 						goOnWith: providerMove

@@ -53,6 +53,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
+	/** The other provider it goes on with then (#2857). */
+	readonly continuesOn?: Provider;
 	/** Why recovery keeps the conversation on its own account instead of
 	 * moving it, and that account's name. */
 	readonly held: StructuredAgentPaneRecoveryHeld | null;
@@ -289,6 +291,7 @@ function parseRecovery(
 			"answered",
 			"limit",
 			"continuesAtMs",
+			"continuesOn",
 			"held",
 			"moves",
 			"goOnWith",
@@ -300,6 +303,7 @@ function parseRecovery(
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
 		(candidate.limit !== undefined && !failureLimit(candidate.limit)) ||
+		(candidate.continuesOn !== undefined && !provider(candidate.continuesOn)) ||
 		(candidate.goOnWithModel !== undefined && !goOnWithModel(candidate.goOnWithModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
@@ -327,6 +331,9 @@ function parseRecovery(
 			limit: candidate.limit as FailureLimit,
 		}),
 		continuesAtMs: candidate.continuesAtMs as number | null,
+		...(candidate.continuesOn !== undefined && {
+			continuesOn: candidate.continuesOn as Provider,
+		}),
 		held,
 		moves,
 		goOnWith,

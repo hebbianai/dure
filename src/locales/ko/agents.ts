@@ -402,6 +402,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.signInToOn": "{host}에서 ‘{account}’ 다시 로그인…",
 	"agents.chat.recovery.chooseModel": "다른 모델 선택…",
 	"agents.chat.recovery.continuesAt": "한도가 초기화되면 {time}에 이어서 진행합니다.",
+	"agents.chat.recovery.continuesOn": "{from}와 {to} 모두 사용량 한도에 도달했습니다. {time}에 {to} 한도가 초기화되면 {to}로 이어서 진행합니다.",
 	"agents.chat.recovery.heldOutsideGroup": "{account}에서 기다립니다 (복구 그룹 설정으로 이 계정에 유지).",
 	"agents.chat.recovery.heldOtherOrganization": "{account}에서 기다립니다 (다른 계정은 다른 조직 소속입니다).",
 	"agents.chat.recovery.heldPinned": "{account}에서 기다립니다 (이 계정에 고정됨).",

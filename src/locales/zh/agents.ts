@@ -399,6 +399,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.signInToOn": "在 {host} 上重新登录“{account}”…",
 	"agents.chat.recovery.chooseModel": "选择其他模型…",
 	"agents.chat.recovery.continuesAt": "将在上限重置后于 {time} 继续。",
+	"agents.chat.recovery.continuesOn": "{from} 和 {to} 都已达到上限。{to} 的上限于 {time} 重置后，将用 {to} 继续。",
 	"agents.chat.recovery.heldOutsideGroup": "在 {account} 上等待（受恢复组限制留在此账户）。",
 	"agents.chat.recovery.heldOtherOrganization": "在 {account} 上等待（其他账户属于不同的组织）。",
 	"agents.chat.recovery.heldPinned": "在 {account} 上等待（固定在此账户）。",

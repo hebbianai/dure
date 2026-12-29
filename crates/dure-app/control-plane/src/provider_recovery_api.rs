@@ -91,6 +91,10 @@ pub(crate) const PIN_PUT_OPERATION: &str = "agent_recovery.pin.put";
 struct Waits {
     schema_version: u16,
     limit_episode: Option<LimitEpisode>,
+    /// Whether the answer names the other provider an Agent goes on with
+    /// (#2857).
+    #[serde(default)]
+    resume_on: bool,
 }
 
 #[derive(Deserialize)]
@@ -381,7 +385,7 @@ pub(crate) async fn invoke(
             if request.schema_version != 1 {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let recovery = state
+            let mut recovery = state
                 .store
                 .latest_agent_recovery(&request.agent_id)
                 .await
@@ -394,6 +398,14 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?
                 .into_iter()
                 .find(|wait| wait.agent_id == request.agent_id);
+            // Both name one time.
+            if let Some(recovery) = &mut recovery
+                && let Some(wait) = &wait
+                && wait.attempt_id == recovery.attempt_id
+                && recovery.resume_at_ms.is_some()
+            {
+                recovery.resume_at_ms = Some(wait.resume_at_ms);
+            }
             // Why the attempt keeps the Agent on its own account, when it
             // does; omitted otherwise. A stopped native attempt (such as a
             // signed-out login, which has no reset to wait for) is also read
@@ -714,6 +726,7 @@ pub(crate) async fn invoke(
             // where that provider's limit resets before its own.
             let resume_on: Vec<_> = waits
                 .iter()
+                .filter(|_| request.resume_on)
                 .filter_map(|wait| {
                     let other = state.other_resets.ahead(
                         &wait.agent_id,

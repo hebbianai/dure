@@ -1277,8 +1277,8 @@ async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
             super::request_over_test_connection(
                 Arc::clone(&state),
                 "agent_recovery.waits",
-                "account_recovery.waits.v1",
-                json!({ "schemaVersion": 1 }),
+                "account_recovery.waits.resume_on.v1",
+                json!({ "schemaVersion": 1, "resumeOn": true }),
             )
             .await["result"]
                 .clone()
@@ -1291,6 +1291,15 @@ async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
             3,
             "older clients read a wait's keys exactly: {listed}"
         );
+        let unasked = super::request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.waits",
+            "account_recovery.waits.v1",
+            json!({ "schemaVersion": 1 }),
+        )
+        .await;
+        assert_eq!(unasked["result"]["waits"], listed["waits"]);
+        assert!(unasked["result"].get("resumeOn").is_none(), "{unasked}");
 
         // Its reset comes.
         let since_ms = match then {

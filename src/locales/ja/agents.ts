@@ -399,6 +399,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.signInToOn": "{host} で「{account}」に再度サインイン…",
 	"agents.chat.recovery.chooseModel": "別のモデルを選択…",
 	"agents.chat.recovery.continuesAt": "上限がリセットされたら {time} に続行します。",
+	"agents.chat.recovery.continuesOn": "{from}と{to}は両方とも上限に達しています。{time} に{to}の上限がリセットされたら、{to}で続行します。",
 	"agents.chat.recovery.heldOutsideGroup": "{account} で待機しています（復旧グループの設定でこのアカウントに固定）。",
 	"agents.chat.recovery.heldOtherOrganization": "{account} で待機しています（他のアカウントは別の組織に属しています）。",
 	"agents.chat.recovery.heldPinned": "{account} で待機しています（このアカウントに固定）。",

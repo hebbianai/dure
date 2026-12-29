@@ -398,6 +398,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.signInToOn": "Entrar novamente em “{account}” ({host})…",
 	"agents.chat.recovery.chooseModel": "Escolher outro modelo…",
 	"agents.chat.recovery.continuesAt": "Continua às {time}, depois que o limite for redefinido.",
+	"agents.chat.recovery.continuesOn": "{from} e {to} atingiram o limite. Continua com {to} às {time}, quando esse limite for redefinido.",
 	"agents.chat.recovery.heldOutsideGroup": "Aguardando em {account} (mantido nesta conta pelos grupos de recuperação).",
 	"agents.chat.recovery.heldOtherOrganization": "Aguardando em {account} (as outras contas pertencem a outra organização).",
 	"agents.chat.recovery.heldPinned": "Aguardando em {account} (mantido nesta conta).",
