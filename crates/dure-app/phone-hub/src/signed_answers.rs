@@ -94,6 +94,46 @@ pub fn folder_take_back_bytes(
     bytes
 }
 
+/// One account entry in a signed remote project account set request.
+#[derive(Clone, Copy, Debug)]
+pub struct SignedProjectAccount<'a> {
+    pub provider_id: &'a str,
+    pub account_id: &'a str,
+    pub provider_identity: Option<&'a str>,
+}
+
+/// The person sets the allowed accounts for `project_id` on `server` (#4643,
+/// #3734). An empty slice means NO account is allowed for that project.
+#[must_use]
+pub fn project_accounts_set_bytes(
+    server: &str,
+    project_id: &str,
+    accounts: &[SignedProjectAccount<'_>],
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = tagged(b"dure-project-accounts-set:1\0", &[server, project_id]);
+    bytes.extend((accounts.len() as u64).to_be_bytes());
+    for account in accounts {
+        let identity = account.provider_identity.unwrap_or_default();
+        bytes.extend(tagged(
+            b"",
+            &[account.provider_id, account.account_id, identity],
+        ));
+        bytes.push(u8::from(account.provider_identity.is_some()));
+    }
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
+/// The person removes the allowed account restriction for `project_id` on
+/// `server`, returning it to unrestricted.
+#[must_use]
+pub fn project_accounts_clear_bytes(server: &str, project_id: &str, at_ms: u64) -> Vec<u8> {
+    let mut bytes = tagged(b"dure-project-accounts-clear:1\0", &[server, project_id]);
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +198,52 @@ mod tests {
         let all = || given.iter().chain(&others).chain(&projects);
         let signed: std::collections::BTreeSet<_> = all().collect();
         assert_eq!(signed.len(), all().count());
+    }
+
+    #[test]
+    fn each_part_of_a_project_accounts_answer_changes_what_is_signed() {
+        let a = SignedProjectAccount {
+            provider_id: "claude",
+            account_id: "work-1",
+            provider_identity: Some("u1\0org1"),
+        };
+        let b = SignedProjectAccount {
+            provider_id: "claude",
+            account_id: "work-1",
+            provider_identity: None,
+        };
+        let c = SignedProjectAccount {
+            provider_id: "claude",
+            account_id: "work-1",
+            provider_identity: Some(""),
+        };
+        let d = SignedProjectAccount {
+            provider_id: "codex",
+            account_id: "work-1",
+            provider_identity: Some("u1\0org1"),
+        };
+        let e = SignedProjectAccount {
+            provider_id: "claude",
+            account_id: "work-2",
+            provider_identity: Some("u1\0org1"),
+        };
+        let cases = [
+            project_accounts_set_bytes("host", "proj-a", &[], 7),
+            project_accounts_set_bytes("host", "proj-a", &[a], 7),
+            project_accounts_set_bytes("hosts", "proj-a", &[a], 7),
+            project_accounts_set_bytes("host", "proj-b", &[a], 7),
+            project_accounts_set_bytes("host", "proj-a", &[a], 8),
+            project_accounts_set_bytes("host", "proj-a", &[b], 7),
+            project_accounts_set_bytes("host", "proj-a", &[c], 7),
+            project_accounts_set_bytes("host", "proj-a", &[d], 7),
+            project_accounts_set_bytes("host", "proj-a", &[e], 7),
+            project_accounts_set_bytes("host", "proj-a", &[a, e], 7),
+            project_accounts_clear_bytes("host", "proj-a", 7),
+            project_accounts_clear_bytes("hosts", "proj-a", 7),
+            project_accounts_clear_bytes("host", "proj-b", 7),
+            project_accounts_clear_bytes("host", "proj-a", 8),
+        ];
+        let unique: std::collections::BTreeSet<_> = cases.iter().collect();
+        assert_eq!(unique.len(), cases.len());
     }
 }

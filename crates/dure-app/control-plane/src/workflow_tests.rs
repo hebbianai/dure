@@ -1,6 +1,8 @@
 mod interaction_progress;
 pub(crate) mod new_agent_tests;
 mod phone_new_tests;
+#[path = "project_accounts_tests.rs"]
+mod project_accounts_tests;
 mod project_move_tests;
 pub(crate) mod provider_move_tests;
 

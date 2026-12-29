@@ -2245,6 +2245,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_claims::CREATE_CLAIMS,
     crate::work_claims::ADD_PROVEN_AGENT,
     crate::work_claims::ADD_PROOF_UPDATED_AT,
+    crate::work_claims::ADD_OTHER_ISSUES,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
@@ -4528,6 +4529,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     124,
                     &statements,
                     "migrate_v123_to_v124",
+                )
+                .await?;
+            }
+            124 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "work_claims", "other_issues_json").await? {
+                    statements.push(crate::work_claims::ADD_OTHER_ISSUES);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    124,
+                    125,
+                    &statements,
+                    "migrate_v124_to_v125",
                 )
                 .await?;
             }

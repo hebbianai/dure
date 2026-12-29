@@ -21,10 +21,44 @@ pub(crate) const ADD_PROVEN_AGENT: &str = "ALTER TABLE work_claims ADD COLUMN pr
 pub(crate) const ADD_PROOF_UPDATED_AT: &str =
     "ALTER TABLE work_claims ADD COLUMN proof_updated_at_ms INTEGER";
 
-// Older writers replace only record_json. A proof belongs to the version
-// of the claim that the backend verified, not to the holder forever.
-const PROVEN_AGENT: &str = "CASE WHEN work_claims.proof_updated_at_ms =
-    json_extract(work_claims.record_json,'$.updatedAtMs') THEN work_claims.proven_agent_id END";
+pub(crate) const ADD_OTHER_ISSUES: &str =
+    "ALTER TABLE work_claims ADD COLUMN other_issues_json TEXT";
+
+// The newest put stays in the old, strict format. Bind the other records
+// to its exact bytes and proof, since older writers leave this column alone
+// and two puts can have the same timestamp. An identical rewrite is invisible.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct OtherIssues {
+    primary: String,
+    agent: Option<AgentIdV1>,
+    claims: Vec<WorkClaimRecordV1>,
+}
+
+// All readers, including the branch observer, see the same individual claims.
+// A legacy write may also have left the primary's timestamped proof behind.
+const CLAIMS: &str = r#"
+    WITH claims AS (
+        SELECT repository, holder, record_json, 0 AS position,
+            CASE WHEN proof_updated_at_ms = json_extract(record_json,'$.updatedAtMs')
+                AND (other_issues_json IS NULL
+                    OR json_extract(other_issues_json,'$.primary') = record_json
+                    OR json_extract(other_issues_json,'$.agent') IS NOT proven_agent_id
+                    OR json_extract(json_extract(other_issues_json,'$.primary'),'$.updatedAtMs') <> proof_updated_at_ms)
+                THEN proven_agent_id END AS proof
+        FROM work_claims
+        UNION ALL
+        SELECT repository, holder, item.value, item.key + 1, json_extract(item.value,'$.agentId')
+        FROM work_claims, json_each(other_issues_json,'$.claims') item
+        WHERE json_extract(other_issues_json,'$.primary') = record_json
+          AND json_extract(other_issues_json,'$.agent') IS proven_agent_id
+    )"#;
+
+// Without a current proof, keep the unique historical terminal lookup.
+const CLAIM_AGENT: &str = "coalesce(claims.proof, (SELECT min(history.agent_id)
+    FROM agent_runtime_session_history history
+    WHERE history.session_id = json_extract(claims.record_json,'$.claim.sessionId')
+      AND history.runtime_workspace_id = json_extract(claims.record_json,'$.claim.workspaceId')
+    HAVING count(*) = 1))";
 
 type ClaimRow = (String, Option<String>);
 
@@ -38,115 +72,225 @@ fn decode((source, agent): ClaimRow) -> Result<WorkClaimRecordV1, DomainStoreErr
     Ok(record)
 }
 
-async fn repository_claims_on(
-    connection: &mut SqliteConnection,
-    repository: &str,
-) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
-    sqlx::query_as::<_, ClaimRow>(sqlx::AssertSqlSafe(format!(
-        "SELECT record_json, {PROVEN_AGENT} FROM work_claims WHERE repository = ?1 ORDER BY holder"
-    )))
-    .bind(repository)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_work_claims", error))?
-    .into_iter()
-    .map(decode)
-    .collect()
-}
-
-// Without a current proof, keep the unique historical terminal lookup.
-fn claim_agent() -> String {
-    format!("coalesce({PROVEN_AGENT}, (SELECT min(history.agent_id)
-        FROM agent_runtime_session_history history
-        WHERE history.session_id = json_extract(work_claims.record_json,'$.claim.sessionId')
-          AND history.runtime_workspace_id = json_extract(work_claims.record_json,'$.claim.workspaceId')
-        HAVING count(*) = 1))")
-}
-
-/// The agent's other default claims: rows held under its agent ID or their
-/// own session. A claim under a given name stands alone, so one agent can
-/// claim for several others. A release has only a holder. If that session has
-/// not written a row yet, it must identify one agent across all workspaces.
-async fn other_agent_claims_on(
+async fn write_holder_on(
     connection: &mut SqliteConnection,
     repository: &str,
     holder: &str,
-    record: Option<&WorkClaimRecordV1>,
-    dry_run: bool,
-) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
-    let (agent, session, workspace) = match record.map(|row| (&row.agent_id, &row.claim)) {
-        Some((id, claim))
-            if claim.session_id.as_deref() != Some(holder)
-                && id.as_ref().is_none_or(|id| id.as_str() != holder) =>
-        {
-            return Ok(Vec::new());
-        }
-        Some((Some(id), _)) => (Some(id.as_str()), None, None),
-        Some((None, claim)) => {
-            let (Some(session), Some(workspace)) =
-                (claim.session_id.as_deref(), claim.workspace_id.as_deref())
-            else {
-                return Ok(Vec::new());
-            };
-            (None, Some(session), Some(workspace))
-        }
-        None => (None, Some(holder), None),
-    };
-    let caller = "WITH caller(agent) AS (SELECT coalesce(?5, (
-            SELECT min(agent_id) FROM agent_runtime_session_history
-            WHERE session_id=?3 AND (?4 IS NULL OR runtime_workspace_id=?4)
-            HAVING count(DISTINCT agent_id)=1)))";
-    let matching = format!(
-        "FROM work_claims WHERE repository=?1 AND holder<>?2
-        AND {} = (SELECT agent FROM caller)
-        AND holder IN ((SELECT agent FROM caller), json_extract(record_json,'$.claim.sessionId'))",
-        claim_agent()
-    );
-    let query = if dry_run {
-        format!("{caller} SELECT record_json, {PROVEN_AGENT} {matching}")
+    mut records: Vec<WorkClaimRecordV1>,
+) -> Result<(), DomainStoreErrorV1> {
+    if records.is_empty() {
+        sqlx::query("DELETE FROM work_claims WHERE repository=?1 AND holder=?2")
+            .bind(repository)
+            .bind(holder)
+            .execute(connection)
+            .await
+            .map_err(|e| map_sqlx("delete_work_claim", e))?;
+        return Ok(());
+    }
+    let mut primary = records.remove(0);
+    let agent = primary.agent_id.take();
+    let record = serde_json::to_string(&primary).map_err(|e| serialization("work claim", e))?;
+    let others = if records.is_empty() {
+        None
     } else {
-        format!("{caller} DELETE {matching} RETURNING record_json, {PROVEN_AGENT}")
+        Some(
+            serde_json::to_string(&OtherIssues {
+                primary: record.clone(),
+                agent: agent.clone(),
+                claims: records,
+            })
+            .map_err(|e| serialization("other work claims", e))?,
+        )
     };
-    sqlx::query_as::<_, ClaimRow>(sqlx::AssertSqlSafe(query))
+    sqlx::query(
+        "INSERT INTO work_claims (repository, holder, record_json, proven_agent_id, proof_updated_at_ms, other_issues_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(repository, holder) DO UPDATE SET record_json = excluded.record_json,
+             proven_agent_id = excluded.proven_agent_id,
+             proof_updated_at_ms = excluded.proof_updated_at_ms,
+             other_issues_json = excluded.other_issues_json",
+    )
+    .bind(repository)
+    .bind(holder)
+    .bind(record)
+    .bind(agent.as_ref().map(AgentIdV1::as_str))
+    .bind(agent.map(|_| primary.updated_at_ms))
+    .bind(others)
+    .execute(connection)
+    .await
+    .map_err(|e| map_sqlx("write_work_claim", e))?;
+    Ok(())
+}
+
+// A given name stands alone. Only default holders (an agent ID or its
+// session) can pick up that agent's other sessions. A release from a new
+// session has no workspace, so require one agent across all workspaces.
+async fn default_agent_on(
+    connection: &mut SqliteConnection,
+    holder: &str,
+    record: Option<&WorkClaimRecordV1>,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let workspace = if let Some(record) = record {
+        let session = record.claim.session_id.as_deref() == Some(holder);
+        if let Some(id) = &record.agent_id {
+            return Ok((session || id.as_str() == holder).then(|| id.as_str().to_owned()));
+        }
+        if !session || record.claim.workspace_id.is_none() {
+            return Ok(None);
+        }
+        record.claim.workspace_id.as_deref()
+    } else {
+        None
+    };
+    sqlx::query_scalar(
+        "SELECT min(agent_id) FROM agent_runtime_session_history
+         WHERE session_id=?1 AND (?2 IS NULL OR runtime_workspace_id=?2)
+         HAVING count(DISTINCT agent_id)=1",
+    )
+    .bind(holder)
+    .bind(workspace)
+    .fetch_optional(connection)
+    .await
+    .map_err(|e| map_sqlx("work_claims_of_agent", e))
+}
+
+struct RepositoryClaims {
+    owned: Vec<WorkClaimRecordV1>,
+    others: Vec<WorkClaimRecordV1>,
+}
+
+impl RepositoryClaims {
+    async fn read(
+        connection: &mut SqliteConnection,
+        repository: &str,
+        holder: &str,
+        incoming: Option<&WorkClaimRecordV1>,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            sqlx::AssertSqlSafe(format!(
+                "{CLAIMS} SELECT record_json, proof, {CLAIM_AGENT}
+                 FROM claims WHERE repository=?1 ORDER BY holder, position"
+            )),
+        )
         .bind(repository)
-        .bind(holder)
-        .bind(session)
-        .bind(workspace)
-        .bind(agent)
         .fetch_all(&mut *connection)
         .await
-        .map_err(|e| map_sqlx("work_claims_of_agent", e))?
+        .map_err(|e| map_sqlx("read_work_claims", e))?
         .into_iter()
-        .map(decode)
-        .collect()
+        .map(|(source, proof, agent)| Ok((decode((source, proof))?, agent)))
+        .collect::<Result<Vec<_>, DomainStoreErrorV1>>()?;
+        let current = rows.iter().find(|(row, _)| row.claim.holder == holder);
+        let caller = default_agent_on(
+            connection,
+            holder,
+            incoming.or_else(|| current.map(|(row, _)| row)),
+        )
+        .await?;
+        let mut owned = Vec::new();
+        let mut others = Vec::new();
+        for (row, agent) in rows {
+            let default = row.claim.session_id.as_ref() == Some(&row.claim.holder)
+                || agent.as_ref() == Some(&row.claim.holder);
+            if row.claim.holder == holder || (default && caller.is_some() && agent == caller) {
+                owned.push(row);
+            } else {
+                others.push(row);
+            }
+        }
+        // Keep the legacy release answer: this holder first, then the
+        // newest other session. Position zero is the last put for a holder.
+        owned.sort_by_key(|row| {
+            (row.claim.holder != holder).then_some(std::cmp::Reverse(row.updated_at_ms))
+        });
+        Ok(Self { owned, others })
+    }
+
+    fn for_put(&self, new: &WorkClaimRecordV1, per_issue: bool) -> Vec<WorkClaimRecordV1> {
+        let mut records = vec![new.clone()];
+        if !per_issue {
+            return records;
+        }
+        // Older sessions can have duplicate issues. Prefer the current
+        // holder's record, then the newest of the other sessions.
+        let mut seen = std::collections::BTreeSet::from([None, new.claim.issue.as_ref()]);
+        for old in &self.owned {
+            if !seen.insert(old.claim.issue.as_ref()) {
+                continue;
+            }
+            let mut carried = old.clone();
+            if carried.claim.holder != new.claim.holder {
+                carried.claim.holder.clone_from(&new.claim.holder);
+                // Each issue keeps its own proof. A terminal claim moved
+                // to Chat may still need its historical session lookup.
+                if new.claim.session_id.is_some() || carried.agent_id.is_some() {
+                    carried.claim.session_id.clone_from(&new.claim.session_id);
+                    carried
+                        .claim
+                        .workspace_id
+                        .clone_from(&new.claim.workspace_id);
+                }
+            }
+            records.push(carried);
+        }
+        records
+    }
+
+    // Only rewrite affected holders. An alias may also contain a claim
+    // whose proof or session identifies a different agent.
+    async fn replace(
+        &self,
+        connection: &mut SqliteConnection,
+        repository: &str,
+        replacement: Vec<WorkClaimRecordV1>,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut changed = std::collections::BTreeMap::<String, Vec<_>>::new();
+        for record in &self.owned {
+            changed.entry(record.claim.holder.clone()).or_default();
+        }
+        for record in replacement {
+            changed
+                .entry(record.claim.holder.clone())
+                .or_default()
+                .push(record);
+        }
+        for record in &self.others {
+            if let Some(records) = changed.get_mut(&record.claim.holder) {
+                records.push(record.clone());
+            }
+        }
+        for (holder, records) in changed {
+            write_holder_on(connection, repository, &holder, records).await?;
+        }
+        Ok(())
+    }
 }
 
 fn branch_claim_query() -> String {
     use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
     format!(
         r#"
-            SELECT work_claims.repository, json_extract(work_claims.record_json,'$.claim.branch') AS branch,
-                   json_extract(work_claims.record_json,'$.updatedAtMs') AS updated,
-                   json_extract(work_claims.record_json,'$.claimedAtMs') AS first,
+            {CLAIMS}
+            SELECT claims.repository, json_extract(claims.record_json,'$.claim.branch') AS branch,
+                   json_extract(claims.record_json,'$.updatedAtMs') AS updated,
+                   json_extract(claims.record_json,'$.claimedAtMs') AS first,
                    a.agent_id, w.root_path, r.operation_id
-            FROM work_claims
-            CROSS JOIN agents a ON a.agent_id = {}
+            FROM claims
+            CROSS JOIN agents a ON a.agent_id = {CLAIM_AGENT}
             JOIN workspaces w ON w.workspace_id = a.workspace_id
             LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id = a.agent_id AND r.state = 'succeeded'
             LEFT JOIN agent_runtime_selections selections ON selections.agent_id = a.agent_id
-            WHERE json_extract(work_claims.record_json,'$.updatedAtMs') >= ?1
+            WHERE json_extract(claims.record_json,'$.updatedAtMs') >= ?1
               AND (?2 IS NULL OR a.agent_id = ?2)
               AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes closes
                   WHERE {EFFECTIVE_CLOSE} AND {REMOVAL_OWNS_CLOSE})
-            ORDER BY updated DESC, a.agent_id, work_claims.repository, work_claims.holder"#,
-        claim_agent()
+            ORDER BY updated DESC, a.agent_id, claims.repository, claims.holder, claims.position"#
     )
 }
 
 impl SqliteDomainStore {
     /// A session remains attributable after a restart only if exactly one
-    /// registered agent has used it. Return the newest row per agent and
-    /// repository, with its original claim time. The caller checks the folder.
+    /// registered agent has used it. Return each branch once per agent and
+    /// repository, newest claim first. The caller checks the folder.
     pub async fn branch_claim_candidates(
         &self,
         since_ms: i64,
@@ -169,7 +313,8 @@ impl SqliteDomainStore {
             .filter_map(|row| {
                 let agent_id = AgentIdV1::new(row.get::<String, _>("agent_id")).ok()?;
                 let repository: String = row.get("repository");
-                if !seen.insert((agent_id.clone(), repository.clone())) {
+                let branch = row.get::<Option<String>, _>("branch")?;
+                if !seen.insert((agent_id.clone(), repository.clone(), branch.clone())) {
                     return None;
                 }
                 let updated = row.get("updated");
@@ -186,7 +331,7 @@ impl SqliteDomainStore {
                         agent_id,
                         checkout_path: row.get("root_path"),
                         git_common_dir: repository,
-                        branch: row.get::<Option<String>, _>("branch")?,
+                        branch,
                         started_at_ms: updated,
                     },
                     first,
@@ -195,9 +340,7 @@ impl SqliteDomainStore {
             .collect())
     }
 
-    /// Replace this holder's claim in the repository and, for a default claim,
-    /// the agent's other default ones. Report the claims it overlaps, read in
-    /// the same transaction as the write.
+    /// Read overlaps and replace the holder's issue or whole set atomically.
     pub async fn put_work_claim(
         &self,
         request: &WorkClaimPutRequestV1,
@@ -225,49 +368,25 @@ impl SqliteDomainStore {
                 claimed_at_ms: observed_at_ms,
                 updated_at_ms: observed_at_ms,
             };
-            let previous = other_agent_claims_on(
-                &mut connection,
-                &request.claim.repository,
-                &request.claim.holder,
-                Some(&claim),
-                request.dry_run,
-            )
-            .await?;
-            let mut held = repository_claims_on(&mut connection, &request.claim.repository).await?;
-            if request.dry_run && !previous.is_empty() {
-                // Preview the same overlaps without deleting the superseded rows.
-                let replaced: std::collections::BTreeSet<_> =
-                    previous.iter().map(|old| &old.claim.holder).collect();
-                held.retain(|row| !replaced.contains(&row.claim.holder));
-            }
-            if let Some(current) = held
-                .iter()
-                .find(|record| record.claim.holder == request.claim.holder)
-            {
+            let repository = &request.claim.repository;
+            let holder = &request.claim.holder;
+            let held =
+                RepositoryClaims::read(&mut connection, repository, holder, Some(&claim)).await?;
+            let per_issue = request.keep_other_issues && request.claim.issue.is_some();
+            if let Some(current) = held.owned.iter().find(|old| {
+                if per_issue {
+                    old.claim.issue == request.claim.issue
+                } else {
+                    old.claim.holder == *holder
+                }
+            }) {
                 claim.claimed_at_ms = current.claimed_at_ms;
                 claim.updated_at_ms = observed_at_ms.max(current.updated_at_ms);
             }
-            let overlaps = work_claim_overlaps(&request.claim, &held);
+            let overlaps = work_claim_overlaps(&request.claim, &held.others);
             if !request.dry_run {
-                // Older readers reject any extra field in the record JSON.
-                let agent = claim.agent_id.take();
-                let record = serde_json::to_string(&claim).map_err(|e| serialization("work claim", e))?;
-                claim.agent_id = agent;
-                sqlx::query(
-                    "INSERT INTO work_claims (repository, holder, record_json, proven_agent_id, proof_updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(repository, holder) DO UPDATE SET record_json = excluded.record_json,
-                         proven_agent_id = excluded.proven_agent_id,
-                         proof_updated_at_ms = excluded.proof_updated_at_ms",
-                )
-                .bind(&claim.claim.repository)
-                .bind(&claim.claim.holder)
-                .bind(record)
-                .bind(claim.agent_id.as_ref().map(AgentIdV1::as_str))
-                .bind(claim.agent_id.as_ref().map(|_| claim.updated_at_ms))
-                .execute(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("write_work_claim", error))?;
+                let records = held.for_put(&claim, per_issue);
+                held.replace(&mut connection, repository, records).await?;
             }
             Ok(WorkClaimPutReceiptV1 {
                 schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
@@ -288,8 +407,8 @@ impl SqliteDomainStore {
     ) -> Result<(Vec<WorkClaimRecordV1>, bool), DomainStoreErrorV1> {
         let limit = i64::try_from(MAX_WORK_CLAIMS_LISTED_V1 + 1).unwrap_or(i64::MAX);
         let rows = sqlx::query_as::<_, ClaimRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT record_json, {PROVEN_AGENT} FROM work_claims WHERE ?1 IS NULL OR repository = ?1 \
-            ORDER BY repository, holder LIMIT ?2"
+            "{CLAIMS} SELECT record_json, proof FROM claims WHERE ?1 IS NULL OR repository = ?1 \
+            ORDER BY repository, holder, position LIMIT ?2"
         )))
         .bind(repository)
         .bind(limit)
@@ -312,6 +431,21 @@ impl SqliteDomainStore {
         repository: &str,
         holder: &str,
     ) -> Result<Option<WorkClaimRecordV1>, DomainStoreErrorV1> {
+        Ok(self
+            .release_work_claims(repository, holder, None)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    /// Return every released record, with the legacy answer first. A scoped
+    /// release must not drop a different issue held under an earlier session.
+    pub async fn release_work_claims(
+        &self,
+        repository: &str,
+        holder: &str,
+        issue: Option<&str>,
+    ) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -319,20 +453,16 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("release_work_claim", error))?;
         begin_immediate(&mut connection, "release_work_claim").await?;
         let result = async {
-            let current = sqlx::query_as::<_, ClaimRow>(sqlx::AssertSqlSafe(format!(
-                "DELETE FROM work_claims WHERE repository = ?1 AND holder = ?2 RETURNING record_json, {PROVEN_AGENT}"
-            )))
-            .bind(repository)
-            .bind(holder)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|error| map_sqlx("delete_work_claim", error))?
-            .map(decode)
-            .transpose()?;
-            let previous =
-                other_agent_claims_on(&mut connection, repository, holder, current.as_ref(), false)
-                    .await?;
-            Ok(current.or_else(|| previous.into_iter().max_by_key(|row| row.updated_at_ms)))
+            let held = RepositoryClaims::read(&mut connection, repository, holder, None).await?;
+            let (released, kept): (Vec<_>, _) = held
+                .owned
+                .iter()
+                .cloned()
+                .partition(|record| issue.is_none() || record.claim.issue.as_deref() == issue);
+            if !released.is_empty() {
+                held.replace(&mut connection, repository, kept).await?;
+            }
+            Ok(released)
         }
         .await;
         finish_transaction(&mut connection, "release_work_claim", result).await
@@ -438,6 +568,7 @@ mod tests {
                 note: None,
             },
             dry_run: false,
+            keep_other_issues: false,
         }
     }
 
@@ -477,6 +608,182 @@ mod tests {
         .await
         .unwrap();
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn claim_issues_follow_the_agent_and_keep_their_own_time_and_proof() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        let agent = || Some(AgentIdV1::new("a").unwrap());
+        let put = async |holder: &str, issue: &str, at, proof| {
+            let mut request = session(holder);
+            request.keep_other_issues = true;
+            request.claim.issue = Some(issue.into());
+            request.claim.branch = Some(format!("topic-{issue}"));
+            store.put_work_claim(&request, at, proof).await.unwrap()
+        };
+        let first = put("one", "7", 10, agent()).await;
+        assert_eq!(first.claim.claimed_at_ms, 10);
+        put("one", "8", 20, None).await;
+        let refreshed = put("new", "8", 30, None).await;
+        assert!(refreshed.overlaps.is_empty());
+        assert_eq!(refreshed.claim.claimed_at_ms, 20);
+        assert_eq!(refreshed.claim.updated_at_ms, 30);
+        let rows = store.work_claims(Some(repo)).await.unwrap().0;
+        assert!(
+            rows.iter()
+                .all(|r| !matches!(r.claim.holder.as_str(), "one" | "two"))
+        );
+        let carried = rows
+            .iter()
+            .find(|r| r.claim.issue.as_deref() == Some("7"))
+            .unwrap();
+        assert_eq!(carried.claim.holder, "new");
+        assert_eq!(carried.agent_id, agent());
+        assert_eq!(carried.updated_at_ms, 10);
+        assert_eq!(refreshed.claim.agent_id, None);
+        let conflict = put("other", "7", 40, None).await;
+        assert_eq!(conflict.overlaps.len(), 1);
+        assert_eq!(&conflict.overlaps[0].held, carried);
+        let released = store
+            .release_work_claims(repo, "two", Some("8"))
+            .await
+            .unwrap();
+        assert_eq!(released, [refreshed.claim]);
+        assert!(
+            store
+                .work_claims(Some(repo))
+                .await
+                .unwrap()
+                .0
+                .contains(carried)
+        );
+        let released = store
+            .release_work_claim(repo, "two")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&released, carried);
+        assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn each_named_issue_needs_its_own_proof_or_unique_session() {
+        let (_root, store) = rebound_claims().await;
+        for (branch, proof) in [
+            ("hidden", None),
+            ("first", Some("a")),
+            ("second", Some("b")),
+        ] {
+            let mut claim = session("shared");
+            claim.claim.holder = "named".into();
+            claim.claim.branch = Some(branch.into());
+            claim.claim.issue = Some(branch.into());
+            claim.keep_other_issues = true;
+            let agent = proof.map(|id| AgentIdV1::new(id).unwrap());
+            store.put_work_claim(&claim, 10, agent).await.unwrap();
+        }
+        let runs = store.branch_claim_candidates(0, None).await.unwrap();
+        assert_eq!(
+            runs.iter()
+                .map(|(run, _)| (run.agent_id.as_str(), run.branch.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "first"), ("b", "second")]
+        );
+        let repo = "/work/repo/.git";
+        store
+            .release_work_claims(repo, "named", Some("second"))
+            .await
+            .unwrap();
+        let promoted = store
+            .release_work_claim(repo, "named")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted.agent_id.unwrap().as_str(), "a");
+        assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn claim_issues_obey_the_list_limit_even_for_one_holder() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        for n in 0..=MAX_WORK_CLAIMS_LISTED_V1 {
+            let mut claim = request("lead", &n.to_string(), &[]);
+            claim.keep_other_issues = true;
+            store.put_work_claim(&claim, 1, None).await.unwrap();
+        }
+        let (claims, complete) = store.work_claims(None).await.unwrap();
+        assert!(!complete);
+        assert_eq!(claims.len(), MAX_WORK_CLAIMS_LISTED_V1);
+        let mut reset = request("lead", "1", &["src/**"]);
+        reset.claim.issue = None;
+        let only = store.put_work_claim(&reset, 2, None).await.unwrap();
+        assert!(only.overlaps.is_empty());
+        assert_eq!(
+            store.work_claims(None).await.unwrap(),
+            (vec![only.claim], true)
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_issues_disappear_on_an_older_writers_same_time_upsert_or_delete() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        let agent = || Some(AgentIdV1::new("a").unwrap());
+        let read = async || {
+            store
+                .work_claims(Some(repo))
+                .await
+                .unwrap()
+                .0
+                .into_iter()
+                .filter(|r| r.claim.holder == "named")
+                .collect::<Vec<_>>()
+        };
+        for delete in [false, true] {
+            for issue in ["7", "8"] {
+                let mut claim = request("named", issue, &[]);
+                claim.keep_other_issues = true;
+                claim.claim.branch = Some(issue.into());
+                store.put_work_claim(&claim, 10, agent()).await.unwrap();
+            }
+            let rows = read().await;
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.agent_id == agent()));
+            let old: String =
+                sqlx::query_scalar("SELECT record_json FROM work_claims WHERE holder='named'")
+                    .fetch_one(&store.pool)
+                    .await
+                    .unwrap();
+            let mut current: WorkClaimRecordV1 = serde_json::from_str(&old).unwrap();
+            assert_eq!(current.agent_id, None);
+            assert_eq!(current.claim.issue.as_deref(), Some("8"));
+            if delete {
+                sqlx::query("DELETE FROM work_claims WHERE repository=?1 AND holder='named'")
+                    .bind(repo)
+                    .execute(&store.pool)
+                    .await
+                    .unwrap();
+                assert!(read().await.is_empty());
+            } else {
+                current.claim = request("named", "9", &[]).claim;
+                sqlx::query("INSERT INTO work_claims (repository, holder, record_json) VALUES (?1,'named',?2)
+                    ON CONFLICT(repository, holder) DO UPDATE SET record_json=excluded.record_json")
+                    .bind(repo).bind(serde_json::to_string(&current).unwrap()).execute(&store.pool).await.unwrap();
+                assert_eq!(read().await, [current]);
+                store.release_work_claim(repo, "named").await.unwrap();
+            }
+            assert!(
+                store
+                    .branch_claim_candidates(0, None)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[tokio::test]
@@ -587,7 +894,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mixed_claims_choose_one_newest_row_and_release_only_its_agent() {
+    async fn mixed_claims_watch_each_branch_and_release_only_its_agent() {
         let (_root, store) = rebound_claims().await;
         let repo = "/work/repo/.git";
         // A legacy terminal row and a newer Chat row of A already coexist.
@@ -621,7 +928,7 @@ mod tests {
                 .iter()
                 .map(|(run, _)| (run.agent_id.as_str(), run.branch.as_str()))
                 .collect::<Vec<_>>(),
-            [("a", "a"), ("b", "outside")]
+            [("a", "a"), ("b", "outside"), ("a", "one"), ("b", "other")]
         );
         store.release_work_claim(repo, "a").await.unwrap();
         assert_eq!(
