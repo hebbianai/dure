@@ -1,73 +1,7 @@
-//! Which census rows are agent CLIs: the executable table and the
-//! command-line rules that classify one row.
+//! Which census rows are agent CLIs: the command-line rules that classify one
+//! row.
 
 use crate::AgentProvider;
-
-/// Executable name → provider. These are the real executable names, not
-/// package names. `testdata/agent-executables-v1.json` holds this table and the
-/// app's provider catalog (each launch command's first word plus
-/// `detectNames`) to the same list.
-struct AgentBinary {
-    provider: AgentProvider,
-    name: &'static str,
-    /// 에이전트 말고 다른 용도로도 쓰는 실행 파일은 이 토큰이 같이 있어야 에이전트로 본다.
-    /// (`acli jira …`는 Rovo Dev가 아니다)
-    requires: Option<&'static str>,
-}
-
-const fn binary(provider: AgentProvider, name: &'static str) -> AgentBinary {
-    AgentBinary {
-        provider,
-        name,
-        requires: None,
-    }
-}
-
-const fn binary_with(
-    provider: AgentProvider,
-    name: &'static str,
-    requires: &'static str,
-) -> AgentBinary {
-    AgentBinary {
-        provider,
-        name,
-        requires: Some(requires),
-    }
-}
-
-const AGENT_BINARIES: &[AgentBinary] = &[
-    binary(AgentProvider::Claude, "claude"),
-    binary(AgentProvider::Codex, "codex"),
-    binary(AgentProvider::Kimi, "kimi"),
-    binary(AgentProvider::Kimi, "kimi-code"),
-    binary(AgentProvider::Gemini, "gemini"),
-    binary(AgentProvider::Cursor, "cursor-agent"),
-    binary(AgentProvider::Copilot, "copilot"),
-    binary(AgentProvider::Opencode, "opencode"),
-    binary(AgentProvider::Amp, "amp"),
-    binary(AgentProvider::Goose, "goose"),
-    binary(AgentProvider::Droid, "droid"),
-    binary(AgentProvider::Auggie, "auggie"),
-    binary(AgentProvider::Grok, "grok"),
-    binary(AgentProvider::Hermes, "hermes"),
-    binary(AgentProvider::QwenCode, "qwen"),
-    binary(AgentProvider::Cline, "cline"),
-    binary(AgentProvider::Continue, "cn"),
-    binary(AgentProvider::Charm, "crush"),
-    binary(AgentProvider::Codebuff, "codebuff"),
-    binary(AgentProvider::Kilocode, "kilo"),
-    binary(AgentProvider::Kiro, "kiro"),
-    binary(AgentProvider::Kiro, "kiro-cli"),
-    binary_with(AgentProvider::RovoDev, "acli", "rovodev"),
-    binary(AgentProvider::MistralVibe, "vibe"),
-    binary(AgentProvider::MistralVibe, "vibe-acp"),
-    binary(AgentProvider::Antigravity, "agy"),
-    binary(AgentProvider::Openclaude, "openclaude"),
-    binary(AgentProvider::Pi, "pi"),
-    binary(AgentProvider::OhMyPi, "omp"),
-    binary(AgentProvider::CommandCode, "cmd"),
-    binary(AgentProvider::CommandCode, "command-code"),
-];
 
 pub(crate) fn classify_agent(command: &str) -> Option<AgentProvider> {
     let mut tokens = command.split_whitespace();
@@ -121,12 +55,15 @@ fn lookup_executable(executable: &str, command: Option<&str>) -> Option<AgentPro
     if cfg!(windows) && basename == "cmd" {
         return None;
     }
-    let entry = AGENT_BINARIES.iter().find(|spec| spec.name == basename)?;
-    match entry.requires {
-        None => Some(entry.provider),
+    let provider = AgentProvider::ALL
+        .iter()
+        .copied()
+        .find(|provider| provider.programs().contains(&basename))?;
+    match provider.required_argument() {
+        None => Some(provider),
         Some(token) => command
             .is_some_and(|line| line.split_whitespace().any(|part| part == token))
-            .then_some(entry.provider),
+            .then_some(provider),
     }
 }
 
@@ -134,6 +71,13 @@ fn lookup_executable(executable: &str, command: Option<&str>) -> Option<AgentPro
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+
+    fn programs() -> impl Iterator<Item = (AgentProvider, &'static str)> {
+        AgentProvider::ALL.iter().flat_map(|provider| {
+            let programs = provider.programs().iter();
+            programs.map(|program| (*provider, *program))
+        })
+    }
 
     #[test]
     fn hermes_python_entrypoint_is_an_agent_but_a_python_argument_is_not() {
@@ -205,15 +149,12 @@ mod tests {
         ] {
             assert_eq!(classify_agent(command), None, "{command}");
         }
-        for spec in AGENT_BINARIES {
-            if matches!(
-                spec.provider,
-                AgentProvider::Hermes | AgentProvider::MistralVibe
-            ) {
+        for (provider, program) in programs() {
+            if matches!(provider, AgentProvider::Hermes | AgentProvider::MistralVibe) {
                 continue;
             }
             for prefix in ["python", "Python -E"] {
-                let command = format!("{prefix} /tmp/{} rovodev", spec.name);
+                let command = format!("{prefix} /tmp/{program} rovodev");
                 assert_eq!(classify_agent(&command), None, "{command}");
             }
         }
@@ -239,31 +180,22 @@ mod tests {
     }
 
     #[test]
-    fn every_agent_binary_is_classified_and_every_provider_has_one() {
-        for spec in AGENT_BINARIES {
-            if cfg!(windows) && spec.name == "cmd" {
+    fn every_program_of_an_agent_is_classified() {
+        for (provider, program) in programs() {
+            if cfg!(windows) && program == "cmd" {
                 continue;
             }
-            let command = format!(
-                "/opt/agents/{}{}",
-                spec.name,
-                spec.requires
-                    .map_or(String::new(), |token| format!(" {token}")),
-            );
-            assert_eq!(classify_agent(&command), Some(spec.provider), "{command}");
+            let argument = provider.required_argument().unwrap_or_default();
+            let command = format!("/opt/agents/{program} {argument}");
+            assert_eq!(classify_agent(&command), Some(provider), "{command}");
         }
-        for provider in AgentProvider::ALL {
-            assert!(
-                AGENT_BINARIES.iter().any(|spec| spec.provider == *provider),
-                "{provider:?} has no executable"
-            );
-        }
+        assert_eq!(classify_agent("/opt/agents/acli jira"), None);
     }
 
     /// The app checks its provider catalog against the same vector in
     /// `src/lib/agents/agentDetection.test.ts`.
     #[test]
-    fn agent_binaries_match_the_shared_executable_vector() {
+    fn programs_match_the_shared_executable_vector() {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Vector {
@@ -275,11 +207,11 @@ mod tests {
         assert_eq!(vector.schema_version, 1);
 
         let mut actual = BTreeMap::<String, BTreeSet<String>>::new();
-        for spec in AGENT_BINARIES {
+        for (provider, program) in programs() {
             actual
-                .entry(spec.provider.as_str().to_string())
+                .entry(provider.as_str().to_string())
                 .or_default()
-                .insert(spec.name.to_string());
+                .insert(program.to_string());
         }
         assert_eq!(actual, vector.providers);
     }

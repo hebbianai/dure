@@ -3,7 +3,6 @@
 //! `watch_chat_tests.rs` covers the phones and the agents on chat.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,10 +67,7 @@ impl Terminal {
                 )),
             ));
         let account = home.join("accounts").join(format!("{provider}-account-a"));
-        fs::create_dir_all(&account).unwrap();
-        for directory in [account.parent().unwrap(), &account] {
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        dure_private_files::create_private_folders(&account).unwrap();
         let login = hosts
             .state
             .credential_profiles

@@ -243,12 +243,15 @@ impl TerminalReplay {
     pub fn record_controller_non_inserting_key(
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        self.record_controller_write();
+        if !self.startup_dialog_open() {
+            self.record_controller_write();
+        }
         self.record_unfollowed_draft_key();
         // Ctrl+C or the Host's own answer may have closed a dialog.
+        let now = Instant::now();
         self.program_status.dialog_may_be_answered();
         self.past_start_question = true;
-        self.republish_presentation(Instant::now())
+        self.republish_presentation(now)
     }
 
     /// Whether a decision about the draft `expected_revision` names may be
