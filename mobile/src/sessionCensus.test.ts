@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ServerReport } from "./census";
 import type { HubProbe, HubProbeSession, ServerRow } from "./ipc";
 import { createSessionCensus } from "./sessionCensus";
+import { QUEUE_CAPABILITY } from "./workQueue";
+import { createWorkQueueController } from "./workQueueController";
 
 const native = vi.hoisted(() => ({
   hubOpen: vi.fn(),
@@ -43,6 +45,9 @@ async function settle(): Promise<void> {
 let root: HTMLElement;
 let state: State;
 let epoch: number;
+let home: boolean;
+let incoming: boolean;
+const hubAnswered = vi.fn();
 let census: ReturnType<typeof createSessionCensus>;
 let publish: ReturnType<typeof vi.fn<Options["publish"]>>;
 let reconcile: ReturnType<typeof vi.fn<Options["reconcile"]>>;
@@ -52,11 +57,13 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.replaceChildren(root);
   epoch = 0;
+  home = true;
+  incoming = false;
   state = { hubs, hubSessions: {}, hubErrors: {}, hubLayouts: {}, serverListings: {}, hostChecks: {}, censusBusy: false };
   publish = vi.fn((patch) => { state = { ...state, ...patch }; });
   reconcile = vi.fn(async () => {});
   census = createSessionCensus({
-    root, current: () => state, epoch: () => epoch, home: () => true,
+    root, current: () => state, epoch: () => epoch, home: () => home, incoming: () => incoming, hubAnswered,
     detached: () => census.dispose(), publish, reconcile,
   });
   native.hubOpen.mockResolvedValue(probe);
@@ -266,6 +273,87 @@ it("arms the background poll two seconds after an explicit read ends, not when i
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(1);
   expect(native.hubOpen).toHaveBeenCalledTimes(4);
+});
+
+it("reads for the incoming card ten seconds after the last Hub answers, without running the list", async () => {
+  const start = Date.now();
+  const timed = { ...probe, now_unix_ms: start, sessions: [{ ...session, presentation: { workingSinceMs: start } }] };
+  native.hubOpen.mockResolvedValue(timed);
+  await census.hubs();
+  const clock = state.hubSessions.fast.turnClock!;
+  const slow = deferred<HubProbe>();
+  native.hubOpen.mockResolvedValueOnce(timed).mockReturnValueOnce(slow.promise);
+  census.finishAt(start + 3_000);
+  home = false;
+  incoming = true;
+  census.sync();
+  publish.mockClear();
+  hubAnswered.mockClear();
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(publish).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  slow.resolve({ ...timed, sessions: [] });
+  await settle();
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({ hubSessions: state.hubSessions }), true, false);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(6);
+  expect(clock.now()).toBe(start);
+  expect(hubAnswered).not.toHaveBeenCalled();
+});
+
+it("switches a pending read both ways from the same answer and keeps Home on two seconds", async () => {
+  state.hubs = [hubs[0]];
+  await census.hubs();
+  await vi.advanceTimersByTimeAsync(1_500);
+  home = false;
+  incoming = true;
+  census.sync();
+  await vi.advanceTimersByTimeAsync(8_499);
+  census.sync();
+  expect(native.hubOpen).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(4_000);
+  home = true;
+  incoming = false;
+  census.sync();
+  expect(native.hubOpen).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1_000);
+  home = false;
+  incoming = true;
+  census.sync();
+  await vi.advanceTimersByTimeAsync(500);
+  home = true;
+  incoming = false;
+  census.sync();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(native.hubOpen).toHaveBeenCalledTimes(5);
+});
+
+it("cancels a pending card read while the page is hidden", async () => {
+  home = false;
+  incoming = true;
+  census.sync();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  try {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  } finally {
+    visibility.mockRestore();
+  }
 });
 
 it("reconciles a refusal an older ask brings back after a newer answer was shown", async () => {
@@ -562,4 +650,119 @@ it("reloads stored hubs and servers level-triggered without clearing banner or r
   expect(state.hubSessions.host.hubLabel).toBe("Final Name");
   expect(state.hubSessions.host.sessions[0].box_label).toBe("Final Name");
   expect(state.reports?.[0].server_label).toBe("Final Name");
+});
+
+it("refreshes the waiting queue on every catalog poll even when the catalog is unchanged, on app return, and while the detail sheet is open", async () => {
+  census.dispose();
+  const quietHub = { id: "studio", box_label: "Studio", endpoint: "qa", relay_offered: true };
+  const quietProbe: HubProbe = {
+    ...probe,
+    id: "studio",
+    box_label: "Studio",
+    agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1", QUEUE_CAPABILITY] },
+  };
+  native.hubOpen.mockResolvedValue(quietProbe);
+  state = {
+    hubs: [quietHub],
+    hubSessions: {},
+    hubErrors: {},
+    hubLayouts: {},
+    serverListings: {},
+    hostChecks: {},
+    censusBusy: false,
+  };
+
+  const baseRoom = {
+    workingAgents: 4,
+    maxWorking: 4,
+    configuredMaxWorking: null,
+    autoMaxWorking: 4,
+    loadLevel: "normal",
+    memoryLevel: "normal",
+  };
+  const makeQueued = (queueId: string, position: number, title: string) => ({
+    queueId,
+    idempotencyKey: `key-${queueId}`,
+    position,
+    title,
+    projectName: "atlas",
+    providerId: "claude",
+    accountName: "Work",
+    model: "claude-sonnet-4-5",
+    effort: null,
+    permissionMode: "require_approvals",
+    notePreview: "Task body",
+    createdAtMs: 1_700_000_000_000,
+    updatedAtMs: 1_700_000_000_000,
+    waitReason: { kind: "computer_busy", workingAgents: 4, maxWorking: 4, loadCritical: false, memoryCritical: false },
+    canStartNow: true,
+    unreadable: false,
+  });
+
+  let queueAnswer = [makeQueued("q-1", 1, "First"), makeQueued("q-2", 2, "Second")];
+  const queueList = vi.fn(async () => ({
+    hub_agent_spawn_version: 1 as const,
+    result: { schemaVersion: 1, items: queueAnswer, room: baseRoom },
+  }));
+  const queueGet = vi.fn(async () => ({
+    hub_agent_spawn_version: 1 as const,
+    result: { schemaVersion: 1, item: { ...queueAnswer[1], note: "Full second task" }, room: baseRoom },
+  }));
+  const queue = createWorkQueueController({
+    list: queueList,
+    get: queueGet,
+    startNow: vi.fn(),
+    reorder: vi.fn(),
+    remove: vi.fn(),
+    undo: vi.fn(),
+    refreshHubs: vi.fn(async () => {}),
+    showFolderQuestion: vi.fn(),
+    report: vi.fn(),
+    error: vi.fn(),
+    changed: vi.fn(),
+  });
+
+  // Wire ONLY through createSessionCensus (never calling queue.observe directly).
+  census = createSessionCensus({
+    root,
+    current: () => state,
+    epoch: () => epoch,
+    home: () => true,
+    detached: () => census.dispose(),
+    publish,
+    reconcile,
+    hubAnswered: (sessions, errors, force) => queue.observe(Object.values(sessions), errors, force),
+  });
+
+  await census.hubs();
+  await settle();
+  expect(queueList).toHaveBeenCalledTimes(1);
+  expect(queue.entries().map((entry) => entry.item.queueId)).toEqual(["q-1", "q-2"]);
+
+  // Open the detail sheet on #2; on a quiet computer the catalog stays identical,
+  // yet the next 2s census poll refreshes the queue and updates the open sheet to #1.
+  const secondKey = queue.entries()[1].key;
+  queue.openDetail(secondKey);
+  await settle();
+  expect(queue.openDetailModel()?.entry.item.position).toBe(2);
+
+  publish.mockClear();
+  queueAnswer = [makeQueued("q-2", 1, "Second")];
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle();
+  expect(publish).not.toHaveBeenCalled();
+  expect(queueList).toHaveBeenCalledTimes(2);
+  expect(queue.openDetailModel()?.entry.item.position).toBe(1);
+
+  // Returning to the app via visibilitychange refreshes the queue immediately.
+  queueAnswer = [makeQueued("q-2", 1, "Second"), makeQueued("q-3", 2, "Added while away")];
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  expect(queueList).toHaveBeenCalledTimes(3);
+  expect(queue.entries().map((entry) => entry.item.queueId)).toEqual(["q-2", "q-3"]);
+
+  queue.dispose();
 });

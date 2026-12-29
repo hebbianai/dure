@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
-use crate::hmux_session_inspection::AgentBusyReason;
+use crate::activity::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, replace_runtime,
     replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_boundaries,
@@ -446,6 +446,23 @@ async fn sync(bridge: &PiTimelineBridge<crate::SqliteDomainStore>) {
         .unwrap();
 }
 
+fn turn_intent(
+    binding: &AgentInteractionBindingV1,
+    turn: &str,
+    message: &str,
+    input: &str,
+) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(message).unwrap(),
+        input: input.into(),
+        requested_at_ms: now_ms().unwrap(),
+    }
+}
+
 /// Sends a prompt from Chat, whose turn is `number`.
 async fn send(
     service: &ConversationService,
@@ -453,15 +470,12 @@ async fn send(
     bridge: &PiTimelineBridge<crate::SqliteDomainStore>,
     number: usize,
 ) -> Result<(), String> {
-    let intent = AgentStartTurnIntentV1 {
-        schema_version: 1,
-        interaction_session_id: binding.interaction_session_id.clone(),
-        runtime: binding.runtime.clone(),
-        turn_id: AgentTurnIdV1::new(format!("turn-{number}")).unwrap(),
-        client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
-        input: "Prompt".into(),
-        requested_at_ms: now_ms().unwrap(),
-    };
+    let intent = turn_intent(
+        binding,
+        &format!("turn-{number}"),
+        &format!("client-{number}"),
+        "Prompt",
+    );
     service
         .start_turn(bridge, &intent, None)
         .await
@@ -861,15 +875,7 @@ async fn a_prompt_no_one_heard_of_is_confirmed_by_the_pi_that_took_it() {
         let store = crate::SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
             .await
             .unwrap();
-        let intent = AgentStartTurnIntentV1 {
-            schema_version: 1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            runtime: binding.runtime.clone(),
-            turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
-            client_message_id: AgentClientMessageIdV1::new("client-1").unwrap(),
-            input: "Prompt".into(),
-            requested_at_ms: now_ms().unwrap(),
-        };
+        let intent = turn_intent(&binding, "turn-1", "client-1", "Prompt");
         store.record_agent_turn_intent(&intent, None).await.unwrap();
         let context = TurnContext {
             turn_id: intent.turn_id.clone(),
@@ -1198,9 +1204,7 @@ async fn an_unanswered_permission_refreshes_the_list_without_another_change_even
 async fn a_pi_slash_command_ends_on_its_reply_and_releases_the_queue() {
     let (root, service, binding) = conversation_fixture("pi", SESSION).await;
     let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
-    let intent = |id: &str, input: &str| {
-        crate::agent_inbox::input_intent(&binding, id.into(), input.into()).unwrap()
-    };
+    let intent = |id: &str, input: &str| turn_intent(&binding, id, id, input);
     let commands = attached.commands.as_ref();
     let receipt = service
         .start_turn(commands, &intent("command", "/work"), None)
@@ -1236,8 +1240,7 @@ async fn a_pi_slash_command_ends_on_its_reply_and_releases_the_queue() {
 async fn a_pi_that_stops_answering_changes_mid_turn_is_eventually_replaced() {
     let (root, service, binding) = conversation_fixture("pi", SESSION).await;
     let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
-    let intent =
-        crate::agent_inbox::input_intent(&binding, "turn".into(), "silent".into()).unwrap();
+    let intent = turn_intent(&binding, "turn", "turn", "silent");
     service
         .start_turn(attached.commands.as_ref(), &intent, None)
         .await

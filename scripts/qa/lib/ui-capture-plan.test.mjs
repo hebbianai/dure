@@ -12,6 +12,23 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows removal pauses after setup in both modes, languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
+    for (const lang of ["en", "ko"]) {
+      for (const state of ["pro-one", "pro-many", "basic-one", "basic-many"]) {
+        const scene = `setup-paused-${state}-${lang}`;
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
+    for (const scene of ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures provider rules and a saved Hermes bypass in both themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
     for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"]) {
@@ -92,6 +109,13 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures given and declined secret replies in English and Korean", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-secret"]);
+    for (const scene of ["held", "declined", "held-ko", "declined-ko"]) {
+      expect(views).toContainEqual({ scene, theme: "dark" });
+    }
+  });
+
   it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
     for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
       const fixture = UI_CAPTURE_FIXTURES[name];
@@ -268,6 +292,17 @@ it("shows project readers and Team reviews at both widths", () => {
     expect(fixture.viewport.width).toBe(width);
     for (const scene of ["settings-en", "team-en", "settings-ko", "team-ko"]) {
       expect(fixture.scenes).toContain(scene);
+    }
+  }
+});
+
+it("covers Add by address at both widths in English and Korean", () => {
+  for (const fixture of ["apps-custom", "apps-custom-narrow"]) {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+    for (const state of ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"]) {
+      for (const scene of [state, state + "-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
     }
   }
 });

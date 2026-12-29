@@ -29,6 +29,9 @@
  * - `unconfirmed`: the list alone with two rows of which nobody knows whether
  *   their agent has the person's message (#4301), one running and one not;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
+ * - `incoming`, `incoming-plain`: a waiting or plain message over that conversation.
+ * - `incoming-approval`, `incoming-terminal`, `incoming-question`, `incoming-long`:
+ *   another agent's request over Chat or a terminal.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
@@ -38,12 +41,17 @@ import { noChoices } from "@/lib/work/workSections";
 import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
 import { renderRemoveAgentConfirm } from "../src/agentRemove";
 import { renderFailedStart } from "../src/workFailedStart";
+import { phoneQueueKey, type PhoneQueuedEntry } from "../src/workQueue";
+import { renderWorkQueueDetailSheet } from "../src/workQueueView";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
+import type { AttachedSession } from "../src/ipc";
+import { renderSessionScreen } from "../src/sessionScreen";
+import { TERMINAL_KEYS } from "../src/terminalKeys";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { placeId } from "../src/personalPlaces";
@@ -59,10 +67,16 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
+const queueScene =
+	scene === "queue" ||
+	scene === "queue-attention" ||
+	scene === "queue-multi" ||
+	scene === "queue-detail" ||
+	scene === "queue-detail-limit" ||
+	scene === "queue-detail-away";
 const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
 const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
-/** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
-const alone = scene === "open" || scene === "match" || scene === "incoming" || scene === "incoming-plain";
+const alone = scene === "open" || scene === "match" || scene.startsWith("incoming");
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
@@ -80,6 +94,12 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
 const fixture = workFixture(ko, now,
+	scene === "incoming-long" ? { "image-resize": { name: "release-review-and-publishing-assistant-for-mobile-and-desktop" } } :
+	scene === "incoming-question" ? {
+		"invoice-export": { ...ASKING["invoice-export"], said: {
+			en: ASKING["invoice-export"].question!.en.ask, ko: ASKING["invoice-export"].question!.ko.ask,
+		} },
+	} :
 	scene === "finished" ? {
 		"certificate-check": { minutes: 1440, settled: "terminal" },
 		"help-ko": { minutes: 1500, settled: "chat" },
@@ -110,8 +130,152 @@ const sheet = sheetComputers({
 });
 /** The conversation the list stands over. */
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
+const queueEntries: PhoneQueuedEntry[] = queueScene
+	? [
+			{
+				key: phoneQueueKey("laptop", "queue-1"),
+				hubId: "laptop",
+				computer: "MacBook Pro",
+				reachable: scene !== "queue-detail-away",
+				item: {
+					queueId: "queue-1",
+					idempotencyKey: "qa-q1",
+					position: 1,
+					title: ko ? "결제 내보내기 테스트 점검" : "Audit invoice export tests",
+					projectName: "billing",
+					providerId: "claude",
+					accountName: "Work",
+					model: "claude-sonnet-4-5",
+					effort: "medium",
+					permissionMode: "require_approvals",
+					notePreview: ko
+						? "1,000건 넘는 청구서 내보내기에서 시간 초과가 나는 원인을 찾아 수정해 주세요."
+						: "Find why invoice exports over 1,000 rows time out and add a regression test.",
+					createdAtMs: now - 14 * MINUTE,
+					updatedAtMs: now - 2 * MINUTE,
+					waitReason: {
+						kind: "computer_busy",
+						workingAgents: 4,
+						maxWorking: 4,
+						loadCritical: false,
+						memoryCritical: false,
+					},
+					canStartNow: true,
+					unreadable: false,
+				},
+			},
+			{
+				key: phoneQueueKey("laptop", "queue-2"),
+				hubId: "laptop",
+				computer: "MacBook Pro",
+				reachable: scene !== "queue-detail-away",
+				item: {
+					queueId: "queue-2",
+					idempotencyKey: "qa-q2",
+					position: 2,
+					title: ko ? "릴리스 노트 초안 작성" : "Draft release notes",
+					projectName: "atlas",
+					providerId: "claude",
+					accountName: "Work",
+					model: "claude-opus-4-1",
+					effort: null,
+					permissionMode: "auto_edit",
+					notePreview: ko
+						? "이번 주에 병합된 주요 변경 사항을 요약해 초안을 작성해 주세요."
+						: "Summarize this week's merged changes for the release draft.",
+					createdAtMs: now - 8 * MINUTE,
+					updatedAtMs: now - MINUTE,
+					waitReason: {
+						kind: "usage_limit",
+						providerId: "claude",
+						accountName: "Work",
+						resetsAtMs: now + 95 * MINUTE,
+						fromLaunch: false,
+					},
+					canStartNow: false,
+					unreadable: false,
+				},
+			},
+			...(scene === "queue-multi"
+				? [
+						{
+							key: phoneQueueKey("studio", "queue-3"),
+							hubId: "studio",
+							computer: "Studio",
+							reachable: true,
+							item: {
+								queueId: "queue-3",
+								idempotencyKey: "qa-q3",
+								position: 1,
+								title: ko ? "문서 검색 색인 다시 만들기" : "Rebuild docs search index",
+								projectName: "docs",
+								providerId: "codex",
+								accountName: "Personal",
+								model: "gpt-5-codex",
+								effort: "high",
+								permissionMode: "require_approvals",
+								notePreview: ko
+									? "새 API 문서를 포함하도록 검색 색인을 갱신해 주세요."
+									: "Refresh the search index to include the new API docs.",
+								createdAtMs: now - 5 * MINUTE,
+								updatedAtMs: now - MINUTE,
+								waitReason: {
+									kind: "account_removed" as const,
+									providerId: "codex",
+									accountName: "Personal",
+									fromLaunch: false,
+								},
+								canStartNow: false,
+								unreadable: false,
+							},
+						},
+					]
+				: [
+						{
+							key: phoneQueueKey("laptop", "queue-3"),
+							hubId: "laptop",
+							computer: "MacBook Pro",
+							reachable: true,
+							item: {
+								queueId: "queue-3",
+								idempotencyKey: "qa-q3",
+								position: 3,
+								title: ko ? "API 인증 키 정리" : "Rotate staging API keys",
+								projectName: "atlas",
+								providerId: "codex",
+								accountName: "Personal",
+								model: "gpt-5-codex",
+								effort: null,
+								permissionMode: "require_approvals",
+								notePreview: ko
+									? "스테이징 환경의 만료된 키를 교체하고 체크리스트를 업데이트해 주세요."
+									: "Replace expired staging keys and update the rollout checklist.",
+								createdAtMs: now - 4 * MINUTE,
+								updatedAtMs: now - MINUTE,
+								waitReason:
+									scene === "queue"
+										? {
+												kind: "computer_busy" as const,
+												workingAgents: 4,
+												maxWorking: 4,
+												loadCritical: false,
+												memoryCritical: false,
+											}
+										: {
+												kind: "folder_unavailable" as const,
+												trustRequired: true,
+												fromLaunch: true,
+											},
+								canStartNow: true,
+								unreadable: false,
+							},
+						},
+					]),
+		]
+	: [];
 let model: CensusModel = {
 	...fixture,
+	...(queueScene ? { queued: queueEntries } : {}),
 	...(failed ? { said: fixture.said?.map((source) => source.id !== "laptop" ? source : {
 		...source,
 		...(scene === "failed-away" ? { reachable: false } : {}),
@@ -259,17 +423,38 @@ function conversation(): HTMLElement {
 	);
 	// Open, it reads its messages; under the list it stays as it was drawn.
 	if (alone) view.setVisible(true);
-	// A message from another conversation, over this one (`incomingBanner.ts`).
-	const items = workItems(projectWork(model).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
-	const came =
-		scene === "incoming-plain"
-			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
-			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
-	if ((scene === "incoming" || scene === "incoming-plain") && came) {
-		// Drawn as it arrives: at the time of its message.
-		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
-	}
 	return page;
+}
+
+/** The same agent's terminal, with a fixed transcript under the card. */
+function terminal(): HTMLElement {
+	const list = projectWork(model).list;
+	const session = workItems(list).find((item) => item.talk?.key === open.talk)!.view!.row.source.session;
+	const transcript = element("pre", "terminal session__terminal", [
+		"$ pnpm test login", "", "Running login.test.ts", "", "  ✓ sign in", "  ✓ refresh token", "  × concurrent sign in",
+		"", "Expected a refresh token", "Received undefined", "", "  at login.test.ts:82", "", "$ ",
+	].join("\n"));
+	return renderSessionScreen({
+		session, attached: { role: "controller" } as AttachedSession, machineLabel: "MacBook Pro",
+		waiting: waitingElsewhere(list, open), panel: "none", history: [], haptics: false,
+		tray: TERMINAL_KEYS.filter((key) => ["shift-tab", "?", "/", "esc", "tab", "ctrl"].includes(key.id)),
+	}, {
+		transcript: () => transcript, draft: () => "", back: () => {}, enableInput: () => {}, press: () => {},
+		type: () => {}, paste: () => {}, nativeKey: () => {}, submit: () => {}, togglePanel: () => {},
+		runCommand: () => {}, openSourceControl: () => {},
+	});
+}
+
+function incoming(page: HTMLElement): void {
+	const items = workItems(projectWork(model).list);
+	const came = items.find((item) => {
+		if (scene === "incoming-plain") return item.talk && workItemName(item) === "docs lead" && !incomingWaits(item);
+		if (scene === "incoming") return item.talk && item.waits && workItemName(item) === "atlas lead";
+		return scene === "incoming-question" ? item.card?.question : item.card?.approval;
+	});
+	if (!came) throw new Error(`No Work row for ${scene}`);
+	const at = came.card ? now : came.talk?.row.newest.atMs ?? now;
+	page.querySelector(".session__header")?.after(renderIncoming(came, at, { open: () => {}, dismiss: () => {} }));
 }
 
 model = withChatDiff(model, query);
@@ -291,7 +476,13 @@ const actions: CensusActions = {
 	dismissPhoneUpdate: () => {},
 	search: (search) => {
 		model = { ...model, search };
-		draw();
+		if (queueScene) localStorage.removeItem("dure.work.foldedGroups");
+draw();
+if (queueScene && query.has("open")) {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="waiting-in-line"]');
+	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
+	localStorage.removeItem("dure.work.foldedGroups");
+}
 		if (search) root.querySelector<HTMLInputElement>(".work-search__input")?.focus();
 	},
 	typed: (search) => {
@@ -303,12 +494,14 @@ function draw(): void {
 	const view = element("div", "view");
 	if (alone) {
 		const workspace = createWorkspace();
-		workspace.showScreen([conversation()]);
+		const page = scene === "incoming-terminal" ? terminal() : conversation();
+		if (scene.startsWith("incoming")) incoming(page);
+		workspace.showScreen([page]);
 		view.append(workspace.node);
 		root.replaceChildren(view);
 		return;
 	}
-	const under = !failed && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed";
+	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed";
 	const workspace = createWorkspace();
 	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));
@@ -331,9 +524,42 @@ function draw(): void {
 		if (scene === "failed-remove" || scene === "declined-remove") sheet.querySelector<HTMLButtonElement>("[data-remove]")!.click();
 	}
 	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
+	if (scene === "queue-detail" || scene === "queue-detail-limit" || scene === "queue-detail-away") {
+		const target =
+			scene === "queue-detail-limit"
+				? queueEntries[1]
+				: scene === "queue-detail-away"
+					? { ...queueEntries[2], reachable: false }
+					: queueEntries[0];
+		view.append(
+			renderWorkQueueDetailSheet(
+				{
+					entry: target,
+					detail: {
+						...target.item,
+						note: target.item.notePreview,
+					},
+					now,
+				},
+				{
+					dismiss: () => {},
+					startNow: () => {},
+					moveUp: () => {},
+					moveToFront: () => {},
+					takeOut: () => {},
+				},
+			),
+		);
+	}
 	root.replaceChildren(view);
 }
+if (queueScene) localStorage.removeItem("dure.work.foldedGroups");
 draw();
+if (queueScene && query.has("open")) {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="waiting-in-line"]');
+	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
+	localStorage.removeItem("dure.work.foldedGroups");
+}
 if (scene === "finished") {
 	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
 	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();

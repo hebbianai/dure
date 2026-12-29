@@ -102,6 +102,48 @@ afterEach(() => {
 });
 
 describe("workStartQueueActions", () => {
+	it.each(["undo", "account"])(
+		"keeps the removed issue on %s",
+		async (action) => {
+			const saved = { ...restore, issue: "8" };
+			mocks.removeQueuedAgentStart.mockResolvedValueOnce({
+				queueId: summary.queueId,
+				removed: summary,
+				restore: saved,
+				routeAuthority: route,
+			});
+			mocks.enqueueAgentStart.mockResolvedValueOnce({
+				kind: "queued",
+				item: { ...summary, queueId: "queue-restored" },
+				routeAuthority: route,
+			});
+			if (action === "undo") {
+				await removeQueuedWorkItemWithUndo(entry);
+				mocks.showToast.mock.calls[0][1].action.run();
+				await vi.waitFor(() =>
+					expect(mocks.enqueueAgentStart).toHaveBeenCalledTimes(1),
+				);
+			} else {
+				const executionProfile = {
+					kind: "credential_reference" as const,
+					reference_id: "another-login",
+					credential_generation: "gen-new",
+				};
+				await replaceQueuedWorkItemField(
+					"local",
+					{ ...summary, note: summary.notePreview, restore: saved },
+					{ kind: "account", executionProfile },
+				);
+				expect(
+					mocks.enqueueAgentStart.mock.calls[0][1].start.executionProfile,
+				).toEqual(executionProfile);
+			}
+			const request = mocks.enqueueAgentStart.mock.calls[0][1];
+			expect(request.issue).toBe("8");
+			expect(request.start).not.toHaveProperty("issue");
+		},
+	);
+
 	it("removes an item and offers a single-fire Undo toast that re-enqueues the saved task", async () => {
 		mocks.removeQueuedAgentStart.mockResolvedValue({
 			queueId: "queue-1",

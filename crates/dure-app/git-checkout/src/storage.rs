@@ -10,6 +10,7 @@
 //! rest. It changes nothing a person or session sees; the merged check's trial
 //! merge leaves only unreferenced tree objects, which Git collects itself.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -22,9 +23,12 @@ use super::disk_usage::{Measure, measure};
 use super::reclaim::{
     CheapClassification, GitCheckoutReclaimCandidate, ListedWorktree, Occupants,
     RepositoryScanContext, RepositoryWorktrees, classify_cheap, finish_classify, in_parallel,
-    repository_worktrees, settle_removable,
+    repository_worktrees_in, settle_removable,
 };
-use super::{GitCheckoutInstanceError, observe_repository, path_string};
+use super::{GitCheckoutInstanceError, GitCheckoutScan, observe_repository_in, path_string};
+
+/// Active checkout and directory claim IDs by canonical worktree path. Never serialized.
+pub type GitCheckoutHolders = BTreeMap<String, BTreeSet<dure_app_protocol::OperationIdV1>>;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +131,7 @@ pub enum GitCheckoutReclaimReason {
 /// its main checkout, its linked worktrees and any folder inside them, and
 /// different for a separate repository nested in one of them.
 pub fn git_repository_identity(path: &Path) -> Result<PathBuf, GitCheckoutInstanceError> {
-    Ok(observe_repository(path)?.git_common_dir)
+    GitCheckoutScan::UNLIMITED.repository_identity(path)
 }
 
 /// A repository's checkouts as Git lists them, before any is measured.
@@ -145,16 +149,30 @@ pub fn list_checkouts(
     repository: &Path,
     protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutListing, GitCheckoutInstanceError> {
-    let observed = observe_repository(repository)?;
-    let root = observed.checkout_root;
-    let worktrees = repository_worktrees(&root)?;
-    Ok(GitCheckoutListing {
-        repository_path: path_string(&root, "repository checkout root")?,
-        occupants: worktrees.occupants(protected_roots),
-        worktrees,
-        root,
-        git_common_dir: observed.git_common_dir,
-    })
+    GitCheckoutScan::UNLIMITED.list_checkouts(repository, protected_roots)
+}
+
+impl GitCheckoutScan<'_> {
+    pub fn repository_identity(self, path: &Path) -> Result<PathBuf, GitCheckoutInstanceError> {
+        Ok(observe_repository_in(path, self)?.git_common_dir)
+    }
+
+    pub fn list_checkouts(
+        self,
+        repository: &Path,
+        protected_roots: &[PathBuf],
+    ) -> Result<GitCheckoutListing, GitCheckoutInstanceError> {
+        let observed = observe_repository_in(repository, self)?;
+        let root = observed.checkout_root;
+        let worktrees = repository_worktrees_in(&root, self)?;
+        Ok(GitCheckoutListing {
+            repository_path: path_string(&root, "repository checkout root")?,
+            occupants: worktrees.occupants(protected_roots),
+            worktrees,
+            root,
+            git_common_dir: observed.git_common_dir,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -178,28 +196,63 @@ impl GitCheckoutListing {
     /// worktree whose size walk did not finish before `stopped` stays in
     /// `checkouts` with `size_bytes: None` and is still offered; checkouts not
     /// checked at all before `stopped` are named under `unmeasured`.
-    pub fn measure(&self, stopped: impl Fn() -> bool + Sync) -> GitCheckoutStorage {
-        self.measure_with_scope(MeasureScope::All, stopped)
+    pub fn measure(
+        &self,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
+        self.measure_with_scope(
+            MeasureScope::All,
+            GitCheckoutScan::new(None, &stopped),
+            None,
+        )
     }
 
     /// Checks every worktree first and measures sizes only for those that can
     /// go, skipping build-output walks for kept checkouts (#4806).
-    pub fn measure_reclaim(&self, stopped: impl Fn() -> bool + Sync) -> GitCheckoutStorage {
-        self.measure_with_scope(MeasureScope::ReclaimOnly, stopped)
+    pub fn measure_reclaim(
+        &self,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
+        self.measure_with_scope(
+            MeasureScope::ReclaimOnly,
+            GitCheckoutScan::new(None, &stopped),
+            None,
+        )
+    }
+
+    /// A bounded inspection. Only a full report needs to resolve holder names.
+    pub fn measure_for_inspection(
+        &self,
+        scan: GitCheckoutScan<'_>,
+        reclaim_only: bool,
+    ) -> Result<(GitCheckoutStorage, GitCheckoutHolders), GitCheckoutInstanceError> {
+        let mut holders = GitCheckoutHolders::new();
+        let storage = if reclaim_only {
+            self.measure_with_scope(MeasureScope::ReclaimOnly, scan, None)?
+        } else {
+            self.measure_with_scope(MeasureScope::All, scan, Some(&mut holders))?
+        };
+        Ok((storage, holders))
     }
 
     pub(super) fn measure_worktrees_only(
         &self,
         stopped: impl Fn() -> bool + Sync,
-    ) -> GitCheckoutStorage {
-        self.measure_with_scope(MeasureScope::WorktreesOnly, stopped)
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
+        self.measure_with_scope(
+            MeasureScope::WorktreesOnly,
+            GitCheckoutScan::new(None, &stopped),
+            None,
+        )
     }
 
     fn measure_with_scope(
         &self,
         scope: MeasureScope,
-        stopped: impl Fn() -> bool + Sync,
-    ) -> GitCheckoutStorage {
+        scan: GitCheckoutScan<'_>,
+        mut holders: Option<&mut GitCheckoutHolders>,
+    ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
+        let stopped = || scan.stopped();
         let include_main = scope != MeasureScope::WorktreesOnly;
         let listed: Vec<(&ListedWorktree, bool)> = self
             .worktrees
@@ -215,19 +268,27 @@ impl GitCheckoutListing {
             checkouts: Vec::new(),
             unmeasured: Vec::new(),
         };
-        if stopped() {
-            storage.unmeasured = listed
-                .iter()
-                .map(|&(w, main)| unmeasured_entry(w, main, 0))
-                .collect();
-            return storage;
-        }
-        let ctx = RepositoryScanContext::load(
+        // If the batch read stops because the scan deadline or cancellation
+        // fired, leave every checkout unmeasured. A real read failure while
+        // time remains must surface as an error rather than an empty list or
+        // a false timeout (#5270).
+        let ctx = match RepositoryScanContext::load(
             &self.root,
             &self.git_common_dir,
             &self.worktrees,
             &self.occupants,
-        );
+            scan,
+        ) {
+            Ok(ctx) => ctx,
+            Err(error) if scan.stopped() || error.code == "worktree_scan_stopped" => {
+                storage.unmeasured = listed
+                    .iter()
+                    .map(|&(w, main)| unmeasured_entry(w, main, 0))
+                    .collect();
+                return Ok(storage);
+            }
+            Err(error) => return Err(error),
+        };
         type Observed = Result<Option<super::GitCheckoutInstanceV1>, GitCheckoutInstanceError>;
         struct Item<'a> {
             worktree: &'a ListedWorktree,
@@ -253,7 +314,7 @@ impl GitCheckoutListing {
         let mut need_git = Vec::new();
         for (index, &(worktree, main)) in listed.iter().enumerate() {
             if stopped() {
-                continue;
+                break;
             }
             let path = checkout_path(worktree);
             if main {
@@ -267,7 +328,11 @@ impl GitCheckoutListing {
                 });
                 continue;
             }
-            match classify_cheap(&ctx, worktree) {
+            let classified = classify_cheap(&ctx, worktree, holders.as_deref_mut());
+            if stopped() {
+                break;
+            }
+            match classified {
                 CheapClassification::NotCreated(obs) => {
                     let entry = make(worktree, &path, false, None, None);
                     checked[index] = Some(Item {
@@ -300,7 +365,7 @@ impl GitCheckoutListing {
             finish_classify(&ctx, worktree, instance.clone())
         });
         for ((index, worktree, path, _), result) in need_git.into_iter().zip(git_checked) {
-            if let Some(candidate) = result {
+            if let Some(candidate) = result.flatten() {
                 let entry = make(worktree, &path, false, Some(candidate), None);
                 checked[index] = Some(Item {
                     worktree,
@@ -336,25 +401,24 @@ impl GitCheckoutListing {
                 .collect();
             let reasons = in_parallel(&removable, &stopped, |&i| {
                 let item = &items[i];
-                if ctx
+                let merged = ctx
                     .default_branch
                     .head_is_merged(
                         &self.root,
                         &item.path,
                         item.worktree.head.as_deref(),
                         item.worktree.branch.is_some(),
+                        scan,
                     )
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                (!stopped()).then_some(if merged {
                     GitCheckoutReclaimReason::Merged
                 } else {
                     GitCheckoutReclaimReason::NoSession
-                }
+                })
             });
             for (i, reason) in removable.into_iter().zip(reasons) {
-                if let Some(reason) = reason {
-                    items[i].entry.reclaim_reason = Some(reason);
-                }
+                items[i].entry.reclaim_reason = reason.flatten();
             }
         }
         // Phase 2a: sizes afterwards, first for worktrees that can go
@@ -373,7 +437,7 @@ impl GitCheckoutListing {
             .collect();
         let whole_walks = in_parallel(&walkable, &stopped, |&i| {
             let item = &items[i];
-            let walk = measure(&item.path, Measure::Everything, &stopped);
+            let walk = measure(&item.path, Measure::Everything, stopped);
             match walk {
                 Ok(usage) => {
                     let reclaimable_build_outputs = if scope != MeasureScope::WorktreesOnly
@@ -388,7 +452,11 @@ impl GitCheckoutListing {
                             item.worktree.head.as_deref(),
                             item.worktree.branch.is_some(),
                         ) {
-                        collect_reclaimable_build_outputs(&item.path, &usage.build_output_sizes)
+                        collect_reclaimable_build_outputs(
+                            &item.path,
+                            &usage.build_output_sizes,
+                            scan,
+                        )
                     } else {
                         Vec::new()
                     };
@@ -436,12 +504,16 @@ impl GitCheckoutListing {
                 ) {
                     return None;
                 }
-                match measure(&item.path, Measure::BuildOutput, &stopped) {
+                match measure(&item.path, Measure::BuildOutput, stopped) {
                     Ok(usage) => {
                         let candidates = if usage.incomplete {
                             Vec::new()
                         } else {
-                            collect_reclaimable_build_outputs(&item.path, &usage.build_output_sizes)
+                            collect_reclaimable_build_outputs(
+                                &item.path,
+                                &usage.build_output_sizes,
+                                scan,
+                            )
                         };
                         Some(Ok((usage, candidates)))
                     }
@@ -471,7 +543,7 @@ impl GitCheckoutListing {
                 .filter_map(|(i, item)| (!item.measured).then_some(i))
                 .collect();
             let walks = in_parallel(&remaining, &stopped, |&i| {
-                measure(&items[i].path, Measure::BuildOutput, &stopped)
+                measure(&items[i].path, Measure::BuildOutput, stopped)
             });
             for (i, walk) in remaining.into_iter().zip(walks) {
                 match walk {
@@ -486,13 +558,11 @@ impl GitCheckoutListing {
                 }
             }
         }
-        if scope == MeasureScope::All {
-            for item in &mut items {
-                item.entry.build_output_incomplete = !item.measured;
-            }
+        for item in &mut items {
+            item.entry.build_output_incomplete = !item.measured;
         }
         storage.checkouts = items.into_iter().map(|item| item.entry).collect();
-        storage
+        Ok(storage)
     }
 }
 
@@ -501,7 +571,7 @@ pub fn inspect_checkout_storage(
     repository: &Path,
     protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
-    Ok(list_checkouts(repository, protected_roots)?.measure(|| false))
+    list_checkouts(repository, protected_roots)?.measure(|| false)
 }
 
 fn checkout_path(worktree: &ListedWorktree) -> PathBuf {

@@ -604,7 +604,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
 #[cfg_attr(windows, ignore = "a process's parent isn't read yet (#1954)")]
 async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents() {
     use crate::workflow_launch::HmuxWorkflowSessionLauncher;
-    use crate::workflow_launch::started_hosts::Generation;
+    use dure_session_runtime::workflow_launch::started_hosts::Generation;
     let launcher = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
     let lead_terminal = format!("terminal-{LEAD}");
     let generation = Generation::new("lead-workspace", "lead-session", "host", &lead_terminal);
@@ -640,7 +640,8 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
 #[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
     use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
-    use crate::workflow_launch::{HmuxWorkflowSessionLauncher, started_hosts::Generation};
+    use crate::workflow_launch::HmuxWorkflowSessionLauncher;
+    use dure_session_runtime::workflow_launch::started_hosts::Generation;
     let (_root, mut state) = backend().await;
     state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     let (chat, _) = super::child_result_delivery_tests::chat_agent(
@@ -718,10 +719,10 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
     if !test_support::exact_peers() {
         return;
     }
-    use crate::workflow_launch::started_hosts::Generation;
     use crate::workflow_launch::{
         CredentialAwareWorkflowSessionLauncher as _, HmuxWorkflowSessionLauncher,
     };
+    use dure_session_runtime::workflow_launch::started_hosts::Generation;
     let before = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
     let lead_terminal = format!("terminal-{LEAD}");
     let generation = Generation::new("lead-workspace", "lead-session", "host", &lead_terminal);
@@ -1051,7 +1052,7 @@ async fn recent_dms(state: &ServiceState) -> Value {
 async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
     use crate::replacement::handover::{self, test_support};
     use crate::workflow_launch::HmuxWorkflowSessionLauncher;
-    use crate::workflow_launch::started_hosts::Generation;
+    use dure_session_runtime::workflow_launch::started_hosts::Generation;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let (root, mut state) = backend().await;
     let launcher = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());

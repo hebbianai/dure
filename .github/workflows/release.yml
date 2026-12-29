@@ -670,9 +670,19 @@ jobs:
       # Compile the frontend and `dure` once in parallel with `macos-backend`,
       # before the signing certificate is imported into the job keychain (#5257).
       # Bundling below uses `tauri bundle` and never invokes Cargo again.
+      # `crates/dure-app/dictation/src/helper/launch.rs` selects the released
+      # dictation helper (`io.hebbian.ade.dictation`) at compile time from the
+      # `Developer ID Application: ` prefix on `APPLE_SIGNING_IDENTITY` without
+      # embedding the string or needing a keychain; exporting a non-secret
+      # marker inside a subshell alongside `--no-bundle --no-sign` keeps
+      # `secrets.APPLE_SIGNING_IDENTITY` strictly in the protected signing steps
+      # below and works across older release sources too.
       - name: Compile frontend and desktop app
         env:
           DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
+          # Without the signing identity this step would build an app that
+          # opens a checkout's dictation helper, which the release refuses.
+          DURE_DICTATION_HELPER: released
         run: |
           test "$(uname -m)" = arm64
           test -n "$DURE_TELEMETRY_KEY" || { echo 'DURE_TELEMETRY_KEY is required'; exit 1; }
@@ -683,7 +693,10 @@ jobs:
           package=src-tauri/tauri.macos-package.conf.json
           if [ -f "$package" ]; then set -- --config "$package"; fi
           set -- "$@" --config '{"build":{"beforeBuildCommand":""}}'
-          node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle
+          (
+            export APPLE_SIGNING_IDENTITY='Developer ID Application: release'
+            node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle --no-sign
+          )
       # A disposable hosted runner has no signing identity: import it into a
       # keychain owned by this job, from the protected workflow checkout. Only
       # this step sees the certificate.

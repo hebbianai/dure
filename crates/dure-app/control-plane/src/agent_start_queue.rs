@@ -163,11 +163,28 @@ pub(crate) async fn invoke(
     authority: &BackendRequestAuthority,
     req: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    da::invoke_agent_start_queue(
-        &QueueHost { state, authority },
+    invoke_operation(
+        state,
+        authority,
         &req.operation,
         &req.expected.required_capabilities,
         &req.body,
+    )
+    .await
+}
+
+pub(crate) async fn invoke_operation(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    operation: &str,
+    required_capabilities: &[String],
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    da::invoke_agent_start_queue(
+        &QueueHost { state, authority },
+        operation,
+        required_capabilities,
+        body,
     )
     .await
 }
@@ -199,6 +216,21 @@ impl QueuedStartHost for QueueHost<'_> {
     }
     fn wake(&self) {
         self.state.start_queue.wake.notify_one();
+    }
+    fn issue_changed(&self) {
+        self.state.agent_unfinished.claims_changed(None);
+    }
+    fn issue_repository(&self, root: std::path::PathBuf) -> QueueFuture<'_, Option<String>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                dure_git_checkout::locate_checkout(&root)
+                    .ok()
+                    .map(|c| c.git_common_dir)
+            })
+            .await
+            .ok()
+            .flatten()
+        })
     }
     fn config(&self) -> da::QueueHostStaticConfig<'_> {
         da::QueueHostStaticConfig {
@@ -287,6 +319,12 @@ impl QueuedStartHost for QueueHost<'_> {
                 .any(|id| id == &core.provider_id),
         })
         .map_err(|m| bad(m.map(str::to_owned)))?;
+        if let Some(batch) = incoming.start.get("notifyBatchMs")
+            && (!batch.as_i64().is_some_and(crate::inbox_wake_policy::valid)
+                || incoming.start["interactionPreference"] != "native_cli")
+        {
+            return Err(bad(None));
+        }
         agent_start::validate_prompt(&core.note, &core.attachments)?;
         if let Some(c) = &ex.parent_claim {
             c.validate()?;

@@ -10,6 +10,9 @@ use dure_app::{
 use serde_json::json;
 
 use crate::BackendFailureDispositionV1;
+use crate::agent_conversation::{
+    AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
+};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
@@ -440,6 +443,213 @@ async fn a_refused_way_back_leaves_what_waits() {
             "{start_fails}"
         );
     }
+}
+
+/// What a provider is given, which refuses while `refuses` is set.
+#[derive(Default)]
+struct Given {
+    inputs: std::sync::Mutex<Vec<String>>,
+    refuses: std::sync::atomic::AtomicBool,
+}
+
+impl AgentProviderCommands for Given {
+    fn start_turn<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async move {
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(AgentProviderCommandErrorV1::new("refused", "not now"));
+            }
+            self.inputs.lock().unwrap().push(intent.input.clone());
+            Ok(json!({}))
+        })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        _: &'a dure_app::AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        unreachable!()
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        _: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        unreachable!()
+    }
+}
+
+/// An agent at rest that moves starts nothing: the Chat shows the move, and
+/// the new provider is given the handover once, ahead of the next message it
+/// takes. The record keeps that message as it was sent.
+#[tokio::test]
+async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    let session = &binding.interaction_session_id;
+    let given = Given::default();
+    let conversations =
+        crate::agent_conversation::AgentConversationService::new(state.store.clone());
+
+    let drained = conversations.start_queued_turn(&given, &binding).await;
+    assert!(drained.unwrap().is_none());
+    assert!(given.inputs.lock().unwrap().is_empty());
+    assert!(!state.store.has_queued_agent_turns(session).await.unwrap());
+
+    let send = async |id: &str, input: &str| {
+        let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "interactionSessionId": session,
+            "runtime": binding.runtime,
+            "turnId": format!("turn-{id}"),
+            "clientMessageId": id,
+            "input": input,
+            "requestedAtMs": crate::now_ms().unwrap(),
+        }))
+        .unwrap();
+        conversations.start_turn(&given, &sent, None).await
+    };
+    // A provider that took nothing has read nothing.
+    given.refuses.store(true, Ordering::SeqCst);
+    assert!(send("person-1", "Then add the totals.").await.is_err());
+    assert_eq!(
+        state
+            .store
+            .unread_handovers(session, "")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    given.refuses.store(false, Ordering::SeqCst);
+    let started = send("person-2", "Add the totals.").await.unwrap();
+    assert_eq!(started.intent.input, "Add the totals.");
+    let inputs = given.inputs.lock().unwrap().clone();
+    let [first] = inputs.as_slice() else {
+        panic!("{inputs:?}");
+    };
+    assert!(first.contains("the person moved it to Codex"), "{first}");
+    assert!(first.contains("Export as CSV."), "{first}");
+    assert!(
+        first.contains("Do what you are asked at the end of this message"),
+        "{first}"
+    );
+    assert!(
+        first.ends_with("--- What you are asked now ---\nAdd the totals."),
+        "{first}"
+    );
+    assert!(
+        state
+            .store
+            .unread_handovers(session, "")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Until its next message, a Chat that moved at rest is the only place its
+/// handover is in: it isn't opened as a terminal. A command of Claude Code's
+/// own goes as it was written, and the handover with the message after it.
+#[tokio::test]
+async fn a_resting_handover_waits_for_a_message_claude_reads() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    let conversations =
+        crate::agent_conversation::AgentConversationService::new(state.store.clone());
+    let given = Given::default();
+    let settle = async || {
+        let binding = state.store.agent_interaction_for_agent(&agent()).await;
+        let binding = binding.unwrap().unwrap();
+        let drained = conversations.start_queued_turn(&given, &binding).await;
+        assert!(drained.unwrap().is_none());
+        binding
+    };
+    let claude_login = selection().await.execution_profile;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    settle().await;
+    let revision = Some(selection().await.revision);
+    let as_terminal = AgentRuntimeTransitionApplyBodyV1 {
+        target_interaction_profile: dure_app::AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: revision,
+        target_provider_id: None,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let refused = agent_runtime_transition_apply::apply(state, "as-terminal", as_terminal)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert!(
+        refused.message.contains("Send the agent a message"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 0);
+
+    let to_claude = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: revision,
+        target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+        ..go_on_with_codex(&claude_login)
+    };
+    agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude)
+        .await
+        .unwrap();
+    let binding = settle().await;
+    let session = &binding.interaction_session_id;
+    let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": session,
+        "runtime": binding.runtime,
+        "turnId": "turn-person-1",
+        "clientMessageId": "person-1",
+        "input": "/review the export",
+        "requestedAtMs": crate::now_ms().unwrap(),
+    }))
+    .unwrap();
+    conversations.start_turn(&given, &sent, None).await.unwrap();
+    assert_eq!(*given.inputs.lock().unwrap(), ["/review the export"]);
+    let unread = async |input| state.store.unread_handovers(session, input).await.unwrap();
+    assert_eq!(unread("/compact").await.len(), 0);
+    assert_eq!(unread("/tmp/export.csv is empty").await.len(), 2);
+    assert_eq!(unread("Add the totals.").await.len(), 2);
+
+    // On the next provider the command is still one that Claude Code was
+    // given alone.
+    let to_codex = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    agent_runtime_transition_apply::apply(state, "move-to-codex-again", to_codex)
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(unread("Add the totals.").await.len(), 3);
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either

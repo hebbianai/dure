@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::agent_start_queue;
 use crate::provider_credential_profile::{
@@ -29,6 +30,9 @@ use dure_app::{
     AgentIdV1, AgentSpawnJournalStore, ProviderIdV1, ProviderLaunchDefaultV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
 };
+use dure_hub_protocol::agent_spawn::{Ask, Failure};
+use dure_phone_hub::agent_spawn::AgentSpawnBackend;
+use dure_phone_hub::permission::{Asks, PhonePermission};
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -37,9 +41,40 @@ use tempfile::TempDir;
 /// host `$HOME` while keeping native usage-snapshot observation in the temp root.
 struct QueueTestLaunchPreparer {
     delegate: NativeProviderCredentialProfileLaunchPreparer,
+    /// Whether starts wait for the folder answer in the provider's record.
+    reads_trust: bool,
+}
+
+impl QueueTestLaunchPreparer {
+    fn new(home: &Path, reads_trust: bool) -> Self {
+        Self {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                home.to_path_buf(),
+                Some(home.to_path_buf()),
+            ),
+            reads_trust,
+        }
+    }
 }
 
 impl ProviderCredentialProfileLaunchPreparer for QueueTestLaunchPreparer {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        if !self.reads_trust {
+            return Err("workspace_trust_unavailable");
+        }
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
+    fn takes_folder_trust(&self, provider_id: &ProviderIdV1, directory: Option<&Path>) -> bool {
+        self.reads_trust && self.delegate.takes_folder_trust(provider_id, directory)
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.delegate.platform_home()
     }
@@ -263,12 +298,7 @@ async fn queue_backend(
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         state.store.clone(),
-        Arc::new(QueueTestLaunchPreparer {
-            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
-                root.path().to_path_buf(),
-                Some(root.path().to_path_buf()),
-            ),
-        }),
+        Arc::new(QueueTestLaunchPreparer::new(root.path(), false)),
     ));
     (root, state, launcher, deliverer)
 }
@@ -977,6 +1007,7 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
 
     let queue_id = dure_app::QueueItemIdV1::new("queue-auto-edit").unwrap();
     let req = dure_app::QueuedStartRequestV1 {
+        issue: None,
         schema_version: 1,
         start_body: json!({
             "schemaVersion": 1,
@@ -1395,6 +1426,7 @@ async fn get_and_remove_return_restore_payload_for_undo_and_single_field_recover
     .await
     .unwrap();
     let restore = &detail["item"]["restore"];
+    assert!(restore.get("issue").is_none());
     assert_eq!(restore["permissionInherited"], true);
     assert_eq!(restore["start"]["permissionOverride"], "require_approvals");
     assert_eq!(restore["start"]["note"], "Keep every field on undo");
@@ -2115,4 +2147,746 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     assert_eq!(items[1]["queueId"], helper_b_id);
     assert_eq!(items[1]["waitReason"]["kind"], "usage_limit");
     assert_eq!(items[1]["waitReason"]["providerId"], "claude");
+}
+
+async fn enqueue_issue(state: &ServiceState, root: &Path) -> dure_app::QueueItemIdV1 {
+    let repo = dure_git_checkout::locate_checkout(root)
+        .unwrap()
+        .git_common_dir;
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "issue-project".into(),
+        "Issue project".into(),
+        dunce::canonicalize(root).unwrap().to_str().unwrap().into(),
+    )
+    .unwrap();
+    let request = serde_json::from_value(json!({"schemaVersion":1,"claim":{
+        "repository":repo,"holder":"coordinator-1","issue":"8"
+    }}))
+    .unwrap();
+    state
+        .store
+        .put_work_claim(&request, 1, Some(AgentIdV1::new("coordinator-1").unwrap()))
+        .await
+        .unwrap();
+    set_load(
+        state,
+        Some(ProcessorLoad {
+            one_minute: Some(40.0),
+            logical_cores: Some(8),
+        }),
+    );
+    let mut start = start_body("q-issue", "codex", "Secret task");
+    start["place"] = json!({"kind":"project","projectId":"issue-project"});
+    start["interactionPreference"] = json!("native_cli");
+    start["parentAgent"] = json!({"agentId":"coordinator-1"});
+    let result = call_with_caps(
+        state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion":1,"idempotencyKey":"q-issue","issue":"8","start":start
+        }),
+        vec![CAPABILITY.into(), "work_claim.progress.v1".into()],
+    )
+    .await
+    .unwrap();
+    dure_app::QueueItemIdV1::new(result["item"]["queueId"].as_str().unwrap()).unwrap()
+}
+
+async fn issue_progress(state: &ServiceState) -> Value {
+    let result = crate::work_claim::invoke(
+        state,
+        "work_claim.progress",
+        &json!({"schemaVersion":1}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!result.to_string().contains("Secret task"));
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    result["items"][0].clone()
+}
+
+#[tokio::test]
+async fn progress_tracks_an_interrupted_queue_entry_and_the_worker_that_starts() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    crate::service_fixture::trust_in_codex(&state.home, root.path());
+    let repo = dure_git_checkout::locate_checkout(root.path())
+        .unwrap()
+        .git_common_dir;
+    let id = enqueue_issue(&state, root.path()).await;
+    let progress = || issue_progress(&state);
+    let waiting = progress().await;
+    assert_eq!(waiting["state"], "waiting_for_room", "{waiting}");
+    assert_eq!(waiting["owner"], Value::Null);
+    assert_eq!(
+        waiting["evidence"][1],
+        json!({"kind":"queued_start","queueId":id,"reason":"computer_busy","interrupted":false})
+    );
+    let login = dure_app::QueuedStartWaitReasonV1::SignInRequired {
+        provider_id: Some("codex".into()),
+        account_name: Some("private-login".into()),
+        from_launch: false,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&login), now_ms().unwrap())
+        .await
+        .unwrap();
+    let blocked = progress().await;
+    assert_eq!(blocked["evidence"][1]["reason"], "sign_in_required");
+    assert!(!blocked.to_string().contains("private-login"));
+    let reason = dure_app::QueuedStartWaitReasonV1::StartBlocked {
+        code: "agent_spawn_failed".into(),
+        from_launch: true,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&reason), now_ms().unwrap())
+        .await
+        .unwrap();
+    let stopped = progress().await;
+    assert_eq!(stopped["state"], "no_worker", "{stopped}");
+    assert_eq!(stopped["owner"], Value::Null);
+    assert_eq!(stopped["evidence"][1]["interrupted"], true);
+    assert!(launcher.requests().is_empty());
+    set_load(&state, None);
+    state
+        .store
+        .update_queued_agent_start_wait(&id, None, now_ms().unwrap())
+        .await
+        .unwrap();
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let claims = state.store.work_claims(Some(&repo)).await.unwrap().0;
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    let worker = claims
+        .iter()
+        .find(|c| c.claim.holder != "coordinator-1")
+        .unwrap();
+    assert_eq!(worker.claim.issue.as_deref(), Some("8"));
+    assert_eq!(worker.claim.session_id.as_ref(), Some(&worker.claim.holder));
+    assert!(worker.claim.workspace_id.is_some());
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    // The fake launcher starts no Host. A receipt alone cannot prove liveness.
+    let started = progress().await;
+    assert_eq!(started["state"], "unknown", "{started}");
+    assert_eq!(started["owner"], Value::Null);
+    assert!(
+        started["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "run")
+    );
+    let agent = worker.agent_id.as_ref().unwrap();
+    assert_running(&state, agent).await;
+}
+
+async fn assert_running(state: &ServiceState, agent: &AgentIdV1) {
+    use dure_app::DomainStore;
+    let auth = state
+        .store
+        .agent_checkpoint_binding_authority(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut runtime = crate::host_pass::tests::resting(1);
+    runtime["terminal_epoch"] = json!(auth.terminal_epoch);
+    runtime["activity"] = json!("working");
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(crate::service_fixture::PROBE_RECEIPT),
+        json!({"results":[{
+            "sessionId":auth.binding.session_id,"workspaceId":auth.runtime_workspace_id,
+            "runnerPrincipal":auth.runner_principal,"runnerInstance":auth.runner_instance,
+            "hostInstanceId":auth.host_instance_id,"channelEpoch":auth.channel_epoch,
+            "terminalEpoch":auth.terminal_epoch,"status":"healthy","agentRuntimeState":runtime
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let running = issue_progress(state).await;
+    assert_eq!(running["state"], "running", "{running}");
+    assert_eq!(running["owner"], json!(agent));
+}
+
+#[tokio::test]
+async fn an_unconfirmed_first_prompt_still_claims_the_queued_issue_once() {
+    use dure_app::{AgentSpawnJournalStateV1, AgentStartQueueStore};
+    let (_root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    state.credential_aware_workflow_launcher = Arc::new(new_agent_tests::StartedLauncher(
+        launcher,
+        crate::workflow_launch::LaunchPromptObservation::InputRequired(None),
+    ));
+    let root = crate::workspace_git::tests::repository().await;
+    crate::service_fixture::trust_in_codex(&state.home, root.path());
+    let id = enqueue_issue(&state, root.path()).await;
+    let entry = state.store.queued_agent_start(&id).await.unwrap().unwrap();
+    let item = entry.as_ready().unwrap();
+    assert_eq!(issue_progress(&state).await["state"], "waiting_for_room");
+    set_load(&state, None);
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("q-issue")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receipt.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    assert_running(&state, &receipt.plan.agent_id).await;
+    let claims = state.store.work_claims(None).await.unwrap().0;
+    assert_eq!(claims.len(), 2);
+    let worker = claims
+        .iter()
+        .find(|c| c.agent_id.as_ref() == Some(&receipt.plan.agent_id))
+        .unwrap();
+    assert_eq!(worker.claim.issue.as_deref(), Some("8"));
+    let claim = &worker.claim;
+    state
+        .store
+        .release_work_claim(&claim.repository, &claim.holder)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .finish_queued_agent_start(item, &receipt)
+        .await
+        .unwrap();
+    assert_eq!(issue_progress(&state).await["state"], "no_worker");
+
+    // Reconcile a receipt recorded before queue removal, after the worker
+    // has already described its own work.
+    state
+        .store
+        .enqueue_agent_start(&id, &item.idempotency_key, &item.request, None, 1)
+        .await
+        .unwrap();
+    let mut specific = claim.clone();
+    specific.paths.push("src/**".into());
+    let request = serde_json::from_value(json!({"schemaVersion":1,"claim":specific})).unwrap();
+    state
+        .store
+        .put_work_claim(&request, now_ms().unwrap(), worker.agent_id.clone())
+        .await
+        .unwrap();
+    let claimed = state.store.work_claims(None).await.unwrap().0;
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    assert_eq!(state.store.work_claims(None).await.unwrap().0, claimed);
+}
+
+enum FolderStart {
+    Automatic,
+    StartNowThenRestart,
+    Reconcile,
+}
+
+async fn folder_answer(outcome: &str, start: FolderStart, launch: LaunchOutcome) -> Value {
+    use crate::folder_questions;
+    use crate::service_fixture::{make_fixture_mutation_authority, reopen_fixture_service_state};
+
+    let (_root, mut state, launcher, _) = queue_backend(vec![launch.clone()]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        state.home.clone(),
+        state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer::new(&state.home, true)),
+    ));
+    let app = state.folder_questions.changes().feed();
+    if matches!(start, FolderStart::StartNowThenRestart) {
+        call(
+            &state,
+            START_NOW_OPERATION,
+            json!({"schemaVersion":1,"queueId":id}),
+        )
+        .await
+        .unwrap();
+    } else {
+        if matches!(start, FolderStart::Reconcile) {
+            // The journal recorded the question before the queue could finish.
+            let entry = state.store.queued_agent_start(&id).await.unwrap().unwrap();
+            let request = &entry.as_ready().unwrap().request;
+            let authority = BackendRequestAuthority {
+                backend_id: state.descriptor.backend_id.clone(),
+                generation: state.descriptor.generation.clone(),
+            };
+            crate::agent_start::start(
+                &state,
+                &authority,
+                crate::agent_start::Source::DesktopOrCli,
+                &request.start_body,
+            )
+            .await
+            .unwrap();
+        }
+        set_load(&state, None);
+        agent_start_queue::tick(&state, now_ms().unwrap())
+            .await
+            .unwrap();
+    }
+    let questions = folder_questions::list(&state, &json!({"schemaVersion":1}))
+        .await
+        .unwrap();
+    assert_eq!(
+        questions["questions"].as_array().unwrap().len(),
+        1,
+        "{questions}"
+    );
+    assert!(launcher.requests().is_empty());
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    let waiting = issue_progress(&state).await;
+    assert_eq!(waiting["state"], "waiting_for_room", "{waiting}");
+    assert_eq!(
+        waiting["evidence"][1],
+        json!({
+            "kind":"queued_start","queueId":id,"reason":"folder_unavailable","interrupted":false
+        })
+    );
+    assert_eq!(state.store.work_claims(None).await.unwrap().0.len(), 1);
+    assert!(
+        state
+            .store
+            .remove_queued_agent_start(&id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(app);
+    if matches!(start, FolderStart::StartNowThenRestart) {
+        state.phone_hub.shutdown().await;
+        state.store.close().await;
+        state.descriptor.generation = "restarted-generation".into();
+        let (mut reopened, next) =
+            reopen_fixture_service_state(&state, state.store.database_path()).await;
+        make_fixture_mutation_authority(&mut reopened);
+        reopened
+            .phone_hub
+            .host(std::sync::Weak::new())
+            .await
+            .unwrap();
+        next.outcomes.lock().unwrap().push_back(launch);
+        reopened.credential_aware_workflow_launcher = Arc::new(new_agent_tests::StartedLauncher(
+            next,
+            crate::workflow_launch::LaunchPromptObservation::TakenUp,
+        ));
+        state = reopened;
+        folder_questions::forget_ended(&state).await.unwrap();
+        assert_eq!(issue_progress(&state).await, waiting);
+    }
+    if outcome == "go_on" {
+        crate::service_fixture::trust_in_codex(&state.home, root.path());
+    }
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let body = json!({
+        "schemaVersion":1, "operationId":questions["questions"][0]["operationId"], "outcome":outcome
+    });
+    let answer = folder_questions::settle(&state, &authority, &body)
+        .await
+        .unwrap();
+    let receipt: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(answer["receipt"].clone()).unwrap();
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+    assert!(
+        state
+            .store
+            .queued_issue_starts(None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let claims = state.store.work_claims(None).await.unwrap().0;
+    if answer["receipt"]["state"] == "succeeded" {
+        assert_running(&state, &receipt.plan.agent_id).await;
+        assert_eq!(claims.len(), 2);
+    } else {
+        assert_eq!(issue_progress(&state).await["state"], "no_worker");
+        assert_eq!(claims.len(), 1);
+    }
+    folder_questions::settle_held(&state, &receipt)
+        .await
+        .unwrap();
+    assert_eq!(state.store.work_claims(None).await.unwrap().0, claims);
+    answer["receipt"].clone()
+}
+
+#[tokio::test]
+async fn trusting_the_folder_starts_the_queued_issue_worker() {
+    let receipt = folder_answer("go_on", FolderStart::Automatic, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn reconciling_an_existing_folder_question_keeps_the_issue() {
+    let receipt = folder_answer("go_on", FolderStart::Reconcile, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn the_folder_question_keeps_the_issue_across_a_backend_restart() {
+    let receipt = folder_answer(
+        "go_on",
+        FolderStart::StartNowThenRestart,
+        LaunchOutcome::Succeed,
+    )
+    .await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn declining_the_folder_leaves_no_issue_worker() {
+    let receipt = folder_answer("end", FolderStart::Automatic, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["terminalCode"], crate::folder_questions::DECLINED);
+}
+
+#[tokio::test]
+async fn a_failed_launch_after_trust_leaves_no_issue_worker() {
+    let receipt = folder_answer(
+        "go_on",
+        FolderStart::Automatic,
+        LaunchOutcome::Fail("launch_failed"),
+    )
+    .await;
+    assert_eq!(
+        receipt["recovery"]["error_code"], "launch_failed",
+        "{receipt}"
+    );
+}
+
+async fn ask_bridge(
+    bridge: Arc<dyn AgentSpawnBackend>,
+    kind: Ask,
+    body: Value,
+    permission: PhonePermission,
+) -> Result<Value, Failure> {
+    tokio::task::spawn_blocking(move || {
+        bridge.request(
+            kind,
+            body,
+            None,
+            Duration::from_secs(30),
+            if kind.is_write() {
+                Asks::Writes(&permission)
+            } else {
+                Asks::Reads
+            },
+        )
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn queued_issue_is_restored_on_desktop_get_and_remove_only_in_the_enqueue_envelope() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    let body = json!({"schemaVersion":1,"queueId":id});
+    let detail = call(&state, GET_OPERATION, body.clone()).await.unwrap();
+    let removed = call(&state, REMOVE_OPERATION, body).await.unwrap();
+    assert_eq!(removed["restore"], detail["item"]["restore"]);
+    assert_eq!(removed["restore"]["issue"], "8");
+    assert!(removed["restore"]["start"].get("issue").is_none());
+}
+
+#[tokio::test]
+async fn phone_queue_undo_restores_the_waiting_issue_without_sending_it_to_the_phone() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let state = Arc::new(state);
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    let bridge: Arc<dyn AgentSpawnBackend> =
+        Arc::new(crate::phone_hub::test_support::new_agents(&state));
+    let ask = |kind, body| ask_bridge(Arc::clone(&bridge), kind, body, PhonePermission::always());
+    let body = json!({"schemaVersion":1,"queueId":id});
+    let detail = ask(Ask::QueueGet, body.clone()).await.unwrap();
+    assert!(detail["item"].get("restore").is_none());
+    assert!(detail["item"].get("issue").is_none());
+    assert_eq!(issue_progress(&state).await["state"], "waiting_for_room");
+    let removed = ask(Ask::QueueRemove, body).await.unwrap();
+    assert!(removed.get("restore").is_none());
+    assert!(removed.get("issue").is_none());
+    assert_eq!(issue_progress(&state).await["state"], "no_worker");
+    let undone = ask(
+        Ask::QueueUndo,
+        json!({"schemaVersion":1,"idempotencyKey":"undo-issue","undoToken":removed["undoToken"]}),
+    )
+    .await
+    .unwrap();
+    assert!(undone["item"].get("issue").is_none());
+    assert!(undone["item"].get("restore").is_none());
+    let progress = issue_progress(&state).await;
+    assert_eq!(progress["state"], "waiting_for_room", "{progress}");
+    assert_eq!(
+        progress["evidence"][1]["queueId"],
+        undone["item"]["queueId"]
+    );
+}
+
+#[tokio::test]
+async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idempotently() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let state = Arc::new(state);
+    assert!(crate::phone_hub::test_support::new_agents(&state).queue_offered());
+
+    // Start with a looser provider default (`bypass_approvals`) before enqueueing an
+    // inherited-permission item, then tighten it before phone Remove + Undo.
+    let codex = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "phone-queue-defaults-wide".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    // Enqueue two desktop items, the first with inherited permissions so we can
+    // prove phone Undo preserves `permissionInherited` and never widens it.
+    let mut queued_ids = Vec::new();
+    for (idx, title) in ["First task", "Second task"].iter().enumerate() {
+        let body = json!({
+            "schemaVersion": 1,
+            "idempotencyKey": format!("desktop-queue-{idx}"),
+            "permissionInherited": idx == 0,
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": format!("desktop-queue-{idx}"),
+                "note": format!("Do {title} carefully"),
+                "name": title,
+                "providerId": "codex",
+                "place": { "kind": "no_project" },
+            },
+        });
+        let enqueued = call(&state, ENQUEUE_OPERATION, body).await.unwrap();
+        queued_ids.push(enqueued["item"]["queueId"].as_str().unwrap().to_string());
+    }
+
+    let bridge: Arc<dyn AgentSpawnBackend> =
+        Arc::new(crate::phone_hub::test_support::new_agents(&state));
+
+    // List returns both items in FIFO order.
+    let listed = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueList,
+        json!({ "schemaVersion": 1 }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["queueId"], queued_ids[0]);
+    assert_eq!(items[1]["queueId"], queued_ids[1]);
+
+    // Get returns full note and strips internal desktop `restore`.
+    let detail = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueGet,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[0] }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["item"]["note"], "Do First task carefully");
+    assert!(detail["item"].get("restore").is_none());
+
+    // Reorder moves second item to front.
+    let moved = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueReorder,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[1], "move": "first" }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["position"], 1);
+    assert_eq!(moved["items"][0]["queueId"], queued_ids[1]);
+
+    // Tighten provider default before removing the inherited-permission item (#1 is now #2).
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "phone-queue-defaults-tight".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    // Remove item 0 (currently position 2) -> strips `restore`, returns `undoToken`.
+    let removed = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueRemove,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[0] }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert!(removed.get("restore").is_none());
+    let undo_token = removed["undoToken"].as_str().unwrap().to_string();
+
+    // Lost-answer retry of the same Remove within the 10-minute window returns
+    // the exact same answer and Undo token instead of losing the task.
+    let removed_again = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueRemove,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[0] }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed_again, removed);
+
+    // Revoked phone cannot Undo.
+    let revoked = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::told_by(|| false),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(revoked.code, "phone_not_paired");
+
+    // Undo restores the item, preserves `permissionInherited`, and does not widen permissions.
+    let undone = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    let restored_id = undone["item"]["queueId"].as_str().unwrap().to_string();
+    assert_eq!(undone["item"]["permissionMode"], "require_approvals");
+    let stored = state
+        .store
+        .queued_agent_start(&dure_app::QueueItemIdV1::new(&restored_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.as_ready().unwrap().request.permission_inherited);
+
+    // Lost-answer retry with the EXACT SAME idempotencyKey converges idempotently.
+    let retried = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried["item"]["queueId"], restored_id);
+
+    // After a backend restart (fresh bridge with empty in-memory undo table),
+    // retrying the same Undo answers from the persisted queue item itself.
+    let restarted_bridge: Arc<dyn AgentSpawnBackend> =
+        Arc::new(crate::phone_hub::test_support::new_agents(&state));
+    let retried_after_restart = ask_bridge(
+        Arc::clone(&restarted_bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried_after_restart["item"]["queueId"], restored_id);
+    assert!(retried_after_restart["item"].get("restore").is_none());
+
+    // A different idempotencyKey for the already-used undoToken is refused.
+    let second_key = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-2", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(second_key.code, "agent_start_queue_not_found");
+
+    // The un-tightened item (#2, originally captured under bypass_approvals) is
+    // refused by Start now with `permission_removed`.
+    let blocked = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueStartNow,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[1] }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(blocked.code, "agent_start_queue_start_blocked");
+    assert_eq!(
+        blocked
+            .details
+            .as_ref()
+            .and_then(|d| d.pointer("/waitReason/kind"))
+            .and_then(Value::as_str),
+        Some("permission_removed")
+    );
+
+    // Start now on the Undo'd item (tightened to require_approvals) launches
+    // cleanly and returns a compact phone response without internal receipt blobs.
+    let started = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueStartNow,
+        json!({ "schemaVersion": 1, "queueId": restored_id }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["queueId"], restored_id);
+    assert_eq!(started["alreadyStarted"], false);
+    assert!(started["agentId"].as_str().is_some());
+    assert!(started.get("started").is_none());
+    assert_eq!(launcher.requests().len(), 1);
+
+    // After the Undo'd item has already started AND the backend restarts, a late
+    // Undo retry still converges as `alreadyStarted: true` instead of `not_found`.
+    let late_retry = ask_bridge(
+        restarted_bridge,
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late_retry["alreadyStarted"], true);
+    assert_eq!(late_retry["queueId"], restored_id);
+    assert_eq!(late_retry["agentId"], started["agentId"]);
 }

@@ -21,12 +21,16 @@ import {
 	useAgentToolbarGroupPresentation,
 } from "@/components/agents/useAgentToolbarControls";
 import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { occupiedFolderConflictOffer } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
 	agentProjectMoveWaits,
 	offersAgentProjectMove,
@@ -47,8 +51,16 @@ import {
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { agentRuntimeTransitionRefusalError } from "@/lib/ipc/dureAgentRuntime";
+import {
+	isProjectAccountsNotAllowed,
+	PROVIDER_DEFAULT_ACCOUNT_ID,
+	type ProjectAccountsManualMoveOverrideV1,
+	projectAccountsGoesByOtherApp,
+	runWithManualMoveOverride,
+} from "@/lib/ipc/dureProjectAccounts";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { AgentToolbarSurface } from "@/lib/workspace/pane/agentToolbarControls";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS, type Provider } from "@/types";
 
 const WINDOW_ACTION_CONTROL_IDS = [
 	"diff-window",
@@ -67,6 +79,13 @@ export interface StructuredAgentViewRuntime {
 	readonly pane: StructuredAgentPaneSurface;
 	readonly presentFork: AgentForkPresenter;
 	readonly projectMove: AgentProjectMovePort;
+	/** Main-window-only callback to run a confirmed manual account or
+	 * cross-provider move outside the project's allowed account set (#4643). */
+	readonly confirmManualAccountMove?: (request: {
+		readonly accountId: string | null;
+		readonly targetProviderId?: Provider;
+		readonly override: ProjectAccountsManualMoveOverrideV1;
+	}) => Promise<void>;
 	/** A move this surface started that the pane's presentation does not
 	 * already report. */
 	readonly transitioning: boolean;
@@ -141,6 +160,13 @@ function StructuredAgentViewContent({
 		readonly scope: "account" | "conversation";
 		readonly message: string;
 	}>();
+	const [outsideProjectConfirm, setOutsideProjectConfirm] = useState<{
+		readonly accountId: string | null;
+		readonly targetProviderId?: Provider;
+		readonly accountName?: string;
+		readonly busy?: boolean;
+		readonly otherApp?: boolean;
+	}>();
 	const { presentation, run } = runtime.pane;
 	const repairs = useChatRepairs(agent.id, session.page);
 	const { sourceUnavailableTitle } = runtime;
@@ -150,12 +176,84 @@ function StructuredAgentViewContent({
 		scope: "account" | "conversation",
 	) => {
 		setLocalFailure(undefined);
-		void run(command).catch((error: unknown) =>
+		setOutsideProjectConfirm(undefined);
+		void run(command).catch((error: unknown) => {
+			if (isProjectAccountsNotAllowed(error)) {
+				if (!isMainWindow() || !runtime.confirmManualAccountMove) {
+					setLocalFailure({
+						scope: "account",
+						message: t("agents.projectAccounts.mainWindowOnly"),
+					});
+					return;
+				}
+				if (command.kind === "switch_account") {
+					setOutsideProjectConfirm({ accountId: command.accountId });
+					return;
+				}
+				if (
+					command.kind === "recovery_switch_account" &&
+					presentation.recovery?.switchAccountTargetId
+				) {
+					setOutsideProjectConfirm({
+						accountId: presentation.recovery.switchAccountTargetId,
+						accountName:
+							presentation.recovery.switchAccountTarget ?? undefined,
+					});
+					return;
+				}
+				if (
+					command.kind === "recovery_move_provider" &&
+					presentation.recovery?.goOnWith
+				) {
+					setOutsideProjectConfirm({
+						accountId: presentation.recovery.goOnWith.accountId ?? null,
+						targetProviderId: presentation.recovery.goOnWith.provider,
+						accountName: presentation.recovery.goOnWith.accountName,
+					});
+					return;
+				}
+			}
 			setLocalFailure({
 				scope,
 				message: error instanceof Error ? error.message : String(error),
-			}),
-		);
+			});
+		});
+	};
+	const confirmOutsideProjectMove = async (replace = false) => {
+		if (!outsideProjectConfirm || !runtime.confirmManualAccountMove) return;
+		const pending = outsideProjectConfirm;
+		setOutsideProjectConfirm({ ...pending, busy: true });
+		try {
+			const profileId =
+				agentRuntimeTransitionBackendProfileId(agent, project) ?? "local";
+			await runWithManualMoveOverride(
+				profileId,
+				agent.id,
+				{
+					kind: "account",
+					providerId: pending.targetProviderId ?? agent.provider,
+					accountId: pending.accountId ?? PROVIDER_DEFAULT_ACCOUNT_ID,
+				},
+				(override) =>
+					runtime.confirmManualAccountMove!({
+						accountId: pending.accountId,
+						targetProviderId: pending.targetProviderId,
+						override,
+					}),
+				{ replace },
+			);
+			setOutsideProjectConfirm(undefined);
+		} catch (error) {
+			if (projectAccountsGoesByOtherApp(error)) {
+				setOutsideProjectConfirm({ ...pending, otherApp: true });
+				return;
+			}
+			setOutsideProjectConfirm(undefined);
+			setLocalFailure({
+				scope: "account",
+				message: error instanceof Error ? error.message : String(error),
+			});
+		}
 	};
 
 	const currentAccount = accountChoices.current(
@@ -418,6 +516,70 @@ function StructuredAgentViewContent({
 						/>,
 					)}
 			</AgentPanelToolbarFrame>
+			{outsideProjectConfirm && (
+				<div className="border-b border-border px-2 py-1.5">
+					{(() => {
+						const choice = outsideProjectConfirm.targetProviderId
+							? undefined
+							: accountChoices.current(outsideProjectConfirm.accountId);
+						const accountLabel =
+							outsideProjectConfirm.accountName ??
+							(choice
+								? accountChoiceLabel(choice)
+								: (outsideProjectConfirm.accountId ??
+									t("agents.account.defaultCli")));
+						const otherAppServer =
+							hostName ??
+							agentRuntimeTransitionBackendProfileId(agent, project) ??
+							"";
+						const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+							server: otherAppServer,
+						});
+						return (
+							<InlineConfirmRow
+								wholeQuestion
+								confirmVariant="default"
+								busy={outsideProjectConfirm.busy}
+								question={
+									outsideProjectConfirm.otherApp
+										? otherAppQuestion
+										: t("agents.projectAccounts.switchConfirm", {
+												account: accountLabel,
+												project: project?.name ?? agent.projectId,
+												agent: agentDisplayName(agent),
+											})
+								}
+								confirmLabel={
+									outsideProjectConfirm.otherApp
+										? outsideProjectConfirm.targetProviderId
+											? t("agents.projectAccounts.replaceAndGoOn")
+											: t("agents.projectAccounts.replaceAndSwitch")
+										: outsideProjectConfirm.targetProviderId
+											? t("agents.projectAccounts.goOnWithButton", {
+													provider:
+														PROVIDERS[outsideProjectConfirm.targetProviderId]
+															.label,
+													account: accountLabel,
+												})
+											: t("work.new.switchAccount", {
+													account: accountLabel,
+												})
+								}
+								onCancel={() => setOutsideProjectConfirm(undefined)}
+								onConfirm={() =>
+									void confirmOutsideProjectMove(
+										outsideProjectConfirm.otherApp === true,
+									)
+								}
+							>
+								{outsideProjectConfirm.otherApp ? (
+									<KeepWhole text={otherAppQuestion} name={otherAppServer} />
+								) : undefined}
+							</InlineConfirmRow>
+						);
+					})()}
+				</div>
+			)}
 			<div className="relative min-h-0 flex-1">
 				{body ?? (
 					<StructuredAgentChatSurface

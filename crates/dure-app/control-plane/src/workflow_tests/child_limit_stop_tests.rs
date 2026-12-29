@@ -3,7 +3,7 @@
 //! whether account recovery continues the Run by itself.
 use super::child_result_delivery_tests::{
     ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, parent_message,
-    report_child, report_claude_child, spawn_child_linked_to,
+    report_child, spawn_child_linked_to,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -111,12 +111,20 @@ impl LimitedChild {
         )
         .await;
         let (context, _) = prepare_exact_session_run(&state).await;
-        if provider == "claude" {
-            state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-                provider,
-                crate::fixture_programs::shell().to_str().unwrap(),
-                false,
-            ));
+        let executable = crate::fixture_programs::shell();
+        let executable = executable.to_str().unwrap();
+        match provider {
+            "claude" => {
+                state.agent_providers = Arc::new(
+                    provider_extension::test_bundled_provider_registry(provider, executable, false),
+                );
+            }
+            "opencode" | "kilocode" => {
+                state.agent_providers = Arc::new(
+                    provider_extension::test_launcher_provider_registry(provider, executable),
+                );
+            }
+            _ => {}
         }
         let (child, repository) = spawn_child_linked_to(
             &state,
@@ -147,19 +155,19 @@ impl LimitedChild {
             .unwrap()
     }
 
-    /// The Host of the Claude child shows a turn that settled on a provider
-    /// error; its outcome's marker.
-    async fn shows_a_provider_error(&self) -> String {
+    /// Show a settled terminal failure and return its outcome marker.
+    async fn shows_failure(&self, reason: &str) -> String {
         let authority = self.authority().await;
         let attention = ("error", Some("attention-3"));
-        report_claude_child(&self.state, &authority, "3", attention, "0");
+        report_child(&self.state, &authority, "ready", "waiting", attention, "0");
         let shown = self
             .state
             .hmux_identity
             .discovery_root
             .join(format!("session-{}.json", authority.binding.session_id));
         let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
-        host["agentRuntimeState"]["turn_failure"] = json!("provider_error");
+        host["provider_id"] = json!(self.child.plan.request.provider_id);
+        host["agentRuntimeState"]["turn_failure"] = json!(reason);
         host["capabilities"] =
             json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]);
         fs::write(&shown, host.to_string()).unwrap();
@@ -307,12 +315,31 @@ async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
     );
 }
 
+#[tokio::test]
+async fn a_lead_hears_once_for_repeated_observations_of_a_terminal_limit() {
+    for provider in ["opencode", "kilocode"] {
+        for reason in ["usage_limit", "rate_limit"] {
+            let mut run = LimitedChild::of(provider).await;
+            let marker = run.shows_failure(reason).await;
+            run.tick().await;
+            run.tick().await;
+            let (title, body) = run.message(&marker).await;
+            assert_eq!(title, "fix-12 stopped at its provider's limit");
+            assert!(
+                body.contains("When the limit resets is not known here."),
+                "{body}"
+            );
+            assert_eq!(run.told(), 1, "{provider} {reason}");
+        }
+    }
+}
+
 /// A Claude terminal's provider error may be one recovery goes on after, so
 /// its lead hears of it only once recovery had the time to take it up.
 #[tokio::test]
 async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
     let mut run = LimitedChild::of("claude").await;
-    let marker = run.shows_a_provider_error().await;
+    let marker = run.shows_failure("provider_error").await;
     run.tick().await;
     assert_eq!(run.told(), 0);
     run.deliveries.minutes_later(1);
@@ -327,7 +354,7 @@ async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
 #[tokio::test]
 async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
     let mut run = LimitedChild::of("claude").await;
-    let marker = run.shows_a_provider_error().await;
+    let marker = run.shows_failure("provider_error").await;
     run.tick().await;
     let now = now_ms().unwrap();
     let failure = AgentNativeTurnFailureV1 {

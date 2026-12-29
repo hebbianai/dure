@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fnv1a32Hex } from "@/lib/platform/hash";
 import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import type { Project } from "@/types";
 
@@ -33,6 +34,32 @@ describe("pluginWorkspaceContext", () => {
 			watchKey: "local:local:nested",
 			source: "local",
 		});
+	});
+
+	it("returns the nearest registered Windows root in its original spelling", () => {
+		const result = pluginWorkspaceContext(
+			{ cwd: "c:/work/app/UI/src", source: "local" },
+			[
+				{ ...projects[0], path: "\\\\?\\C:\\Work\\App" },
+				{ ...projects[1], path: "C:\\Work\\App\\ui\\" },
+			],
+		);
+		expect(result).toMatchObject({
+			root: "C:\\Work\\App\\ui",
+			projectId: "nested",
+			watchKey: "local:local:nested",
+		});
+	});
+
+	it("shares a watch key across unregistered Windows spellings without rewriting the root", () => {
+		const context = (cwd: string) => pluginWorkspaceContext({ cwd, source: "local" }, []);
+		const verbatim = context("\\\\?\\UNC\\Server\\Share\\App\\");
+		expect(verbatim?.root).toBe("\\\\?\\UNC\\Server\\Share\\App");
+		expect(verbatim?.watchKey).toBe(context("//server/share/app")?.watchKey);
+		expect(context("C:\\")?.root).toBe("C:\\");
+		expect(context("/Work/Odd\\Name/")?.watchKey).toBe(
+			`local:local:unregistered:${fnv1a32Hex("/Work/Odd\\Name")}`,
+		);
 	});
 
 	it("does not match an SSH project from a different host", () => {

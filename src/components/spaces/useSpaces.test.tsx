@@ -23,6 +23,7 @@ import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { usePaneTitleOverrides } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 
 const detailCalls = () => vi.mocked(spaceRowDetail).mock.calls.length;
@@ -76,6 +77,70 @@ afterEach(() => {
 		agents: [],
 	});
 	vi.clearAllMocks();
+});
+
+describe("useSpaces project paths", () => {
+	it("locates an agent's worktree when its session has no reported cwd", () => {
+		seedStore();
+		const worktreePath = "\\\\?\\C:\\Work\\App\\.worktrees\\Feat\\UI";
+		const agent = agentFixture({ projectId: "p-root", worktreePath });
+		useStore.setState({
+			projects: [{ ...PROJECTS[0], path: "c:/work/app/" }],
+			agents: [agent],
+			layouts: {
+				"desk-1": {
+					panels: {
+						[`agent:${agent.id}`]: { contentComponent: "agent", params: {} },
+					},
+				},
+			},
+		});
+		const { result } = renderHook(() => useSpaces());
+		expect(result.current[0]).toMatchObject({
+			agentId: agent.id,
+			cwd: worktreePath,
+			relativePath: "worktree/Feat/UI",
+		});
+	});
+
+	it.each([
+		["C:\\Work\\App", "\\\\?\\C:\\Work\\App", ""],
+		["C:\\Work\\App", "C:\\Work\\App\\.worktrees\\Feat", "worktree/Feat"],
+		["\\\\?\\C:\\Work\\App", "c:/work/app/Src/UI", "Src/UI"],
+		["C:\\", "c:\\Work\\App", "Work/App"],
+		["//server/share", "\\\\?\\UNC\\Server\\Share\\App\\UI", "App/UI"],
+		["/repo", "/repo", ""],
+		["/", "/Work/App", "Work/App"],
+		["/repo", "/repo/.worktrees/Feat/src", "worktree/Feat/src"],
+		["/repo", "/repo/.worktrees/Feat//src/", "worktree/Feat//src/"],
+		["/work/odd\\name", "/work/odd\\name/Dir\\File/src", "Dir\\File/src"],
+	])("shows the original names below %s for %s", (path, cwd, relativePath) => {
+		seedStore();
+		useStore.setState({
+			projects: [{ ...PROJECTS[0], path }],
+			sessionCwd: { "session-1": cwd },
+		});
+		const { result } = renderHook(() => useSpaces());
+		expect(result.current.find((row) => row.key === "term:one")).toMatchObject({
+			projectId: "p-root",
+			cwd,
+			relativePath,
+		});
+	});
+
+	it("keeps the copy's folder prefix when two local copies share a heading", () => {
+		seedStore();
+		const repositoryKey = "git.example.com/owner/app";
+		useStore.setState({
+			projects: [
+				{ ...PROJECTS[0], path: "/one/App", repositoryKey },
+				{ ...PROJECTS[1], path: "/two/App", repositoryKey },
+			],
+			sessionCwd: { "session-1": "/two/App/.worktrees/Feat" },
+		});
+		const { result } = renderHook(() => useSpaces());
+		expect(result.current[0].relativePath).toBe("two/App/worktree/Feat");
+	});
 });
 
 describe("useSpaces rows derivation cost", () => {

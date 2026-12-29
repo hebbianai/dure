@@ -44,6 +44,8 @@ import {
   type WorkRowsModel,
 } from "./workListView";
 import { placeWaits, renderComputerAsks, waitShown } from "./workWaits";
+import type { PendingPhoneQueueUndo, PhoneQueuedEntry } from "./workQueue";
+import { renderWorkQueueBand } from "./workQueueView";
 
 export interface CensusModel {
   /**
@@ -104,10 +106,17 @@ export interface CensusModel {
    * the name of what doesn't when it is one thing (`footComputers`). Without
    * it, those that listed their sessions. */
   readonly computers?: WorkFootModel["computers"];
+  /** Waiting new-agent starts across paired computers (`workQueue.ts`). */
+  readonly queued?: readonly PhoneQueuedEntry[];
+  /** Failed Undo actions waiting for retry or dismissal. */
+  readonly pendingQueueUndos?: readonly PendingPhoneQueueUndo[];
 }
 
 export interface CensusActions extends PhoneUpdateActions, WorkRowGestures {
   readonly openFailedStart?: (key: string) => void;
+  readonly openQueued?: (key: string) => void;
+  readonly retryQueueUndo?: (id: string) => void;
+  readonly discardQueueUndo?: (id: string) => void;
   readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
   readonly openTalk?: (talk: RecentListRow) => void;
@@ -218,7 +227,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     if (!search) return;
     const next = { ...search, query };
     const show = (found?: WorkMatches) => {
-      const draw = () => results.replaceChildren(...renderSearchResults(next, rowsModel, actions, found));
+      const draw = () => results.replaceChildren(...renderSearchResults(next, rowsModel, actions, found, model.queued));
       if (results.isConnected && actions.redrawResults) actions.redrawResults(draw);
       else draw();
     };
@@ -230,7 +239,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     drawResults(query);
     body.scrollTop = 0;
   }));
-  if (search) screen.append(renderScopes(list, search, searching));
+  if (search) screen.append(renderScopes(list, search, searching, model.queued));
   // Rows that scroll under the bar fade at the edge rather than being cut,
   // and the foot fades while there is more (`fadeWhileScrollable`).
   fadeWhileScrollable(body, { start: "scroll-fade--start", end: "scroll-fade--end" }, "y");
@@ -261,8 +270,29 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
   if (search) {
     drawResults(search.query);
     body.append(results);
-  } else body.append(...renderWorkList(rowsModel, { ...actions, fold: saveWorkFold }));
-  const listed = workItems(list).length;
+  } else {
+    body.append(
+      ...renderWorkQueueBand(
+        {
+          entries: model.queued ?? [],
+          pendingUndos: model.pendingQueueUndos,
+          now,
+          folded: rowsModel.folded,
+        },
+        {
+          open: (key) => actions.openQueued?.(key),
+          fold: saveWorkFold,
+          retryUndo: actions.retryQueueUndo,
+          discardUndo: actions.discardQueueUndo,
+        },
+      ),
+      ...renderWorkList(rowsModel, { ...actions, fold: saveWorkFold }),
+    );
+  }
+  const listed =
+    workItems(list).length +
+    (model.queued?.length ?? 0) +
+    (model.pendingQueueUndos?.length ?? 0);
   if (!search && listed === 0) {
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no

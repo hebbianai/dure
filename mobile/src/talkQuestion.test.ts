@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { t } from "./i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { QuestionDraft } from "./talkQuestion";
 import { createTalkView } from "./talkView";
 import type { TalkController } from "./talkViewOptions";
@@ -418,10 +419,42 @@ describe("talkQuestion", () => {
 		view!.told();
 		await settle();
 		expect(card().textContent).toBe("");
-		expect(host.textContent).toContain("npm token: given, once");
+		expect(host.textContent).toContain(`npm token: ${t("team.secret.given")}`);
 		query.mockResolvedValue(page(asking({ kind: "secret" }, "withdrawn")));
 		view!.told();
 		await settle();
 		expect(note()).toBe(t("team.question.withdrawn"));
+	});
+
+	it.each([
+		["en", true, "npm token: given, once", "npm token: Given once"],
+		["en", false, "npm token: not given", "npm token: Declined"],
+		["en", undefined, "npm token: given, once", "npm token: given, once"],
+		["ko", true, "npm token: given, once", "npm token: 한 번 줬습니다"],
+		["ko", false, "npm token: not given", "npm token: 거절했습니다"],
+		["ko", undefined, "npm token: given, once", "npm token: given, once"],
+	] as const)("shows and copies the secret reply in %s (given: %s)", async (language, given, body, expected) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			const copyText = vi.fn(async () => true);
+			const answers = given === undefined ? { seq: 2 } : { seq: 2, value: { kind: "secret", given } };
+			// Localizes without the question on the page or any extra label field.
+			query.mockResolvedValue(page(mine(3, body, { answers })));
+			await open({ copyText });
+			const reply = host.querySelector('[data-seq="3"]')!;
+			expect(reply.textContent).toContain(expected);
+			reply.querySelector<HTMLButtonElement>(".talk__copy")!.click();
+			await settle();
+			expect(copyText).toHaveBeenCalledWith(expected);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it("keeps a secret reply as written when its ending does not match", async () => {
+		const reply = mine(3, "original words", { answers: { seq: 2, value: { kind: "secret", given: true } } });
+		query.mockResolvedValue(page(asking({ kind: "secret" }, "answered"), reply));
+		await open();
+		expect(host.textContent).toContain("original words");
 	});
 });

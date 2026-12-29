@@ -41,16 +41,30 @@ async function sessionsThere({ profile, request: requestBackend }) {
 export const runningAmong = (sessions) =>
   sessions.filter(({ liveness, provider }) => liveness.state !== "exited" && provider.id !== "local-shell");
 
-/** The schedules that would no longer run; null when they can't be read. */
-export async function activeSchedules({ profile, request: requestBackend }) {
+async function listedSchedules({ profile, request: requestBackend }) {
   const report = await collectScheduleCommand({
     action: "list",
     backend: { profile },
     requestBackend,
     deadlineMs: REQUEST_DEADLINE_MS,
   });
-  if (!Array.isArray(report.schedules) || report.complete !== true) return null;
-  return report.schedules.filter(({ enabled }) => enabled);
+  return report.complete ? report.schedules : null;
+}
+
+/** The schedules that would no longer run; null when they can't be read. */
+export async function activeSchedules(backend) {
+  const schedules = await listedSchedules(backend);
+  return schedules?.filter(({ enabled }) => enabled) ?? null;
+}
+
+/** An incomplete reading must never suggest that only one schedule needs attention. */
+export async function removalPausedSchedules(backend) {
+  if (!backend.profile.expected.capabilities.includes("schedule.list")) return { count: 0 };
+  const schedules = await listedSchedules(backend).catch(() => null);
+  const paused = schedules?.filter((item) => item.pausedByRemoval && item.deletedAtMs === undefined) ?? [];
+  if (paused.length !== 1) return { count: paused.length };
+  const [{ scheduleId, revision }] = paused;
+  return { count: 1, scheduleId, revision };
 }
 
 /** Pause the revisions we saw, just as schedule set --disabled does. Keep
@@ -58,10 +72,15 @@ export async function activeSchedules({ profile, request: requestBackend }) {
 export async function pauseSchedules({ profile, request }, enabled) {
   const pausedSchedules = [];
   for (const { scheduleId, revision } of enabled) {
-    const report = await collectScheduleUpdate({
+    const pause = (changes) => collectScheduleUpdate({
       backend: { profile }, requestBackend: request, deadlineMs: REQUEST_DEADLINE_MS,
-      scheduleId, expectedRevision: revision, idempotencyKey: randomUUID(), changes: { enabled: false },
+      scheduleId, expectedRevision: revision, idempotencyKey: randomUUID(), changes,
     });
+    let report = await pause({ enabled: false, pausedByRemoval: true });
+    // Older backends reject unknown put fields before applying the change.
+    if (report.action === "put" && report.error?.remoteCode === "schedule_request_invalid") {
+      report = await pause({ enabled: false });
+    }
     if (report.schedule?.enabled !== false || report.schedule.revision <= revision) {
       const { message, remoteCode, code } = report.error ?? {};
       const reason = message ?? code ?? "the backend did not confirm the pause";

@@ -258,6 +258,54 @@ describe("recent session projection", () => {
 		});
 	});
 
+	it("keeps the closest Windows worktree and transcript paths in a registration decision", () => {
+		const cwd = "c:/work/APP/UI/src";
+		const worktreePath = "C:\\Work\\App\\ui";
+		const result = projectRecentWork({
+			entries: [conversation("nested", "Nested", NOW, cwd)],
+			agents: [{ ...agent("source"), worktreePath }],
+			projects: [{ ...localProject, path: "\\\\?\\C:\\Work\\App" }],
+			activity: {},
+			nowSeconds: NOW,
+		});
+		expect(result.groups[0].items[0]).toMatchObject({
+			cwd,
+			workspaceRoot: worktreePath,
+			action: { decision: { cwd, workspaceRoot: worktreePath } },
+		});
+	});
+
+	it("finds an exact Windows folder by project name without splitting POSIX names", () => {
+		const result = projectRecentWork({
+			entries: [
+				conversation("windows", "Windows", NOW, "\\\\?\\C:\\Work\\App"),
+				conversation("posix", "POSIX", NOW, "/work/app\\sub"),
+			],
+			agents: [],
+			projects: [
+				{ ...localProject, path: "c:/work/app" },
+				{ ...localProject, id: "other", path: "/work/app/sub" },
+			],
+			activity: {},
+			query: localProject.name,
+			nowSeconds: NOW,
+		});
+		expect(result.total).toBe(1);
+		expect(result.groups[0].items[0].conversationId).toBe("windows");
+	});
+
+	it("keeps a POSIX backslash in the folder name when choosing the workspace", () => {
+		const cwd = "/repo\\other/src";
+		const result = projectRecentWork({
+			entries: [conversation("posix", "POSIX", NOW, cwd)],
+			agents: [],
+			projects: [localProject],
+			activity: {},
+			nowSeconds: NOW,
+		});
+		expect(result.groups[0].items[0].workspaceRoot).toBe(cwd);
+	});
+
 	it("applies the 7-day default and 30-day visibility policy in the pure planner", () => {
 		const day = 24 * 60 * 60;
 		const result = projectRecentWork({

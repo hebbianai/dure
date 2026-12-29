@@ -19,6 +19,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { setWorkRowPinned, type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWorkConversations";
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
 import { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
+import { WorkGoOnWithItem } from "@/components/work/WorkGoOnWithItem";
 import { WorkTitleAgentItems } from "@/components/work/WorkTitleAgentItems";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
@@ -285,6 +286,7 @@ function WorkRowMenuBody({
 			{slots?.label}
 			{lead}
 			{slots?.renameAndRestart}
+			{agent && <WorkGoOnWithItem agent={agent} dropdown={dropdown} />}
 			{more}
 			{slots?.forkItems}
 			{footer}

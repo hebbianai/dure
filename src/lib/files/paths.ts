@@ -33,6 +33,21 @@ export function pathKey(path: string): string {
 		.toLowerCase();
 }
 
+/** Whether a folder key (`pathKey`) is `folder` itself or inside it. */
+export function pathKeyInFolder(path: string, folder: string): boolean {
+	if (!folder || !path) return false;
+	if (path === folder) return true;
+	return folder === "/"
+		? path.startsWith("/") && !path.startsWith("//")
+		: path.startsWith(`${folder}/`);
+}
+
+/** Whether `path` is `folder` itself or inside it, regardless of how a
+ *  Windows path is written. */
+export function pathInFolder(path: string, folder: string): boolean {
+	return pathKeyInFolder(pathKey(path), pathKey(folder));
+}
+
 /** 경로의 마지막 세그먼트(빈 세그먼트·trailing slash 무시). 세그먼트가 없으면
  *  fallback(기본: 원본 경로). */
 export function pathBasename(path: string, fallback: string = path): string {

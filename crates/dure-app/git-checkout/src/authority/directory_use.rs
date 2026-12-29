@@ -29,15 +29,26 @@ pub(super) struct DirectoryUseGuard {
 
 impl DirectoryUseGuard {
     pub(super) fn open() -> Result<Self, GitCheckoutUseError> {
+        Self::at(Self::root()?)
+    }
+
+    fn root() -> Result<PathBuf, GitCheckoutUseError> {
         // All app channels and runtime namespaces for this OS user share this
         // authority. DURE_HOME and discovery-root overrides must not split it.
         let root = dirs::home_dir()
             .ok_or_else(|| state_error("directory retention home is unavailable"))?
             .join(".dure/state/checkout-directory-use-v1");
-        Self::at(root)
+        Ok(root)
     }
 
     fn at(root: PathBuf) -> Result<Self, GitCheckoutUseError> {
+        Self::open_with(root, |lock| lock.lock_exclusive().map_err(storage_error))
+    }
+
+    fn open_with(
+        root: PathBuf,
+        acquire: impl FnOnce(&File) -> Result<(), GitCheckoutUseError>,
+    ) -> Result<Self, GitCheckoutUseError> {
         fs::create_dir_all(&root).map_err(storage_error)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -47,7 +58,7 @@ impl DirectoryUseGuard {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let lock = options.open(root.join("lock")).map_err(storage_error)?;
-        lock.lock_exclusive().map_err(storage_error)?;
+        acquire(&lock)?;
         let state: DirectoryUses = match File::open(root.join("state.json")) {
             Ok(file) => {
                 let mut bytes = Vec::new();
@@ -220,10 +231,28 @@ pub fn read_working_directory_claims(
 
 /// One read of all retained working directories for a read-only repository scan,
 /// avoiding one exclusive file lock and JSON parse per worktree.
-pub(super) fn snapshot_retained_directories() -> Result<Vec<PathBuf>, GitCheckoutInstanceError> {
-    DirectoryUseGuard::open()
-        .map(|guard| guard.state.claims.into_values().collect())
-        .map_err(use_error_as_instance)
+pub(super) fn snapshot_retained_directories(
+    scan: crate::GitCheckoutScan<'_>,
+) -> Result<BTreeMap<String, PathBuf>, GitCheckoutInstanceError> {
+    let root = DirectoryUseGuard::root().map_err(use_error_as_instance)?;
+    DirectoryUseGuard::open_with(root, |lock| {
+        loop {
+            if scan.stopped() {
+                return Err(state_error("directory retention scan stopped"));
+            }
+            match lock.try_lock_exclusive() {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(storage_error(error)),
+            }
+        }
+    })
+    .map(|guard| guard.state.claims)
+    .map_err(use_error_as_instance)
 }
 
 /// Called only after the lifecycle has durably closed launch admission and

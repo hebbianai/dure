@@ -742,6 +742,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
     assert!(room.has_included_room(15.0));
+    assert_eq!(ROOM_PERCENT, 15.0);
+    assert!(measured(Some(&room), NOW_MS));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");
@@ -1052,6 +1054,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             plan: Some("claude_team".into()),
             kind: Some(ProviderOrganizationKindV1::Company),
         }),
+        provider_identity: None,
     };
     let served: Value = serde_json::from_str(include_str!(
         "../../testdata/registered-login-observation-v1.json"
@@ -1153,6 +1156,7 @@ fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
         renewed_at_ms: Some((NOW_S - 60) * 1000),
         usage: None,
         organization: None,
+        provider_identity: None,
     };
     assert_eq!(
         serde_json::to_value(&login).unwrap()["loginExpiresAtMs"],

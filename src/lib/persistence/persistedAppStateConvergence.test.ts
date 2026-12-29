@@ -810,7 +810,7 @@ describe("Project and SSH-host removal convergence", () => {
 			const change = { ...base, layouts: { "space-a": movedLayout } };
 			const unrelated = {
 				...base,
-				stats: { ...base.stats, activeMs: base.stats.activeMs + 1 },
+				terminalFontSize: base.terminalFontSize + 1,
 			};
 
 			const merged =
@@ -1992,7 +1992,7 @@ describe("Project and SSH-host removal convergence", () => {
 				...base,
 				pinnedProjects: [orphanProject.id],
 				pinnedPanes: { "space-a:file:unrelated": true },
-				stats: { ...base.stats, agentsStarted: base.stats.agentsStarted + 1 },
+				terminalFontSize: base.terminalFontSize + 1,
 			};
 
 			const merged = convergeOrder(base, change, removal, order);
@@ -2003,7 +2003,7 @@ describe("Project and SSH-host removal convergence", () => {
 			expect(merged.pinnedPanes).toEqual({
 				"space-a:file:unrelated": true,
 			});
-			expect(merged.stats.agentsStarted).toBe(base.stats.agentsStarted + 1);
+			expect(merged.terminalFontSize).toBe(base.terminalFontSize + 1);
 		},
 	);
 });

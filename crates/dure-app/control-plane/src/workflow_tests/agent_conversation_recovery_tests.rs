@@ -612,7 +612,7 @@ impl RelaunchingRuntime {
             );
         }
         if attempt <= self.failed_launches.load(Ordering::SeqCst) {
-            return Err(crate::managed_structured_runtime::launch_failed()
+            return Err(crate::managed_provider_connection::launch_failed()
                 .with_detail(Some(format!("thread/resume refused attempt {attempt}")))
                 .after_relaunch(&relaunched));
         }

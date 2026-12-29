@@ -3,6 +3,7 @@
 pub(crate) mod goal_provider_smoke;
 mod launch;
 mod prompt;
+pub(crate) mod rehost;
 mod requests;
 mod structured;
 
@@ -767,10 +768,14 @@ fn open_service(
 
 /// The address of the generation `descriptor` names, below `root`.
 pub(crate) fn served_at(root: &Path, descriptor: &ServiceDescriptor) -> PathBuf {
-    crate::backend_runtime_root::from_durable(root)
-        .unwrap()
-        .control_plane_socket(descriptor.schema_version, &descriptor.generation)
-        .unwrap()
+    let runtime_root = crate::backend_runtime_root::from_durable(root).unwrap();
+    #[cfg(unix)]
+    let socket =
+        runtime_root.control_plane_socket(descriptor.schema_version, &descriptor.generation);
+    // A backend for Windows takes a new pipe name at every start.
+    #[cfg(windows)]
+    let socket = runtime_root.socket_to_serve(&descriptor.generation);
+    socket.unwrap()
 }
 
 pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {

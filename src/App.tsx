@@ -5,6 +5,7 @@ import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/Lazy
 import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
 import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
+import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
 import { SharedProjectQuestion } from "@/components/spaces/SharedProjectQuestion";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
@@ -27,6 +28,7 @@ import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgent
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installWorkStartQueueRuntime } from "@/lib/work/workStartQueueRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
+import { installAgentUnfinishedSync } from "@/lib/agents/agentUnfinishedSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
@@ -352,6 +354,8 @@ export default function App() {
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.
   useEffect(() => installAgentReadMarkSync(), []);
+  // Agents that ended, stopped, or rested without finishing (#4859).
+  useEffect(() => installAgentUnfinishedSync(), []);
   // turn 완료 뒤 credential 교체는 durable intent를 소비하는 메인 창 한 곳만
   // 실행한다. 보조 WebView는 rehost sync receipt만 적용한다.
   useEffect(() => {
@@ -517,6 +521,7 @@ export default function App() {
       </div>
       <AgentRemovalDialogHost />
       <AgentProjectMoveDialogHost />
+      <AgentProviderMoveDialogHost />
       <TeamFlowsDialogsHost />
       <WorkImportSessionDialogHost />
       {sharedProject && isMainWindow() && <SharedProjectQuestion {...sharedProject} />}
