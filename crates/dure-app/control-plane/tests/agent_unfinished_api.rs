@@ -822,7 +822,7 @@ async fn explicit_stop_reports_only_with_dirty_worktree_and_excludes_pr_merged()
             project_id,
             provider_id: provider_id.clone(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            agent_name: "Stopped".into(),
+            agent_name: "stopped-wt".into(),
             worktree: AgentSpawnWorktreePolicyV1::Dedicated {
                 base_commit_sha: base_sha,
                 branch: branch.into(),
