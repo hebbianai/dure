@@ -37,7 +37,7 @@ use dure_hub_protocol::{
         AgentChatTimelineOutcome,
     },
     hello::HubRequest,
-    notice::{HubNoticeAnswer, NoticeStatus},
+    notice::{is_answer_notice, HubNoticeAnswer, NoticeReply, NoticeStatus},
     push::{
         PushAlertContext, PushApproval, PushId, PushKind, PUSH_APPROVAL_CATEGORY,
         PUSH_CHAT_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
@@ -62,6 +62,9 @@ pub struct AlertText {
     /// approval or a message. Any other alert keeps its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<&'static str>,
+    /// Kept by the extension beside the original identifiers, only with Reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<NoticeReply>,
     /// The conversation a message is in: the system puts its alerts in one
     /// stack, the newest on top with how many more there are.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -451,12 +454,15 @@ fn command_alert(answer: HubNoticeAnswer, actions: &AlertActions) -> Option<Aler
         subtitle: None,
         body: notice_body(&text)?,
         category: None,
+        reply: None,
         thread: None,
     })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct MessageText {
+    reply: Option<NoticeReply>,
+    takes_reply: bool,
     group_title: Option<String>,
     subtitle: Option<String>,
     body: String,
@@ -471,6 +477,16 @@ fn message_said(
 ) -> Option<MessageText> {
     let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
     let mut answer = ask(notice.as_str())?;
+    let takes_reply = answer.summary_count.is_none()
+        && answer.limit_count.is_none()
+        && answer.limit_facts.is_none()
+        && context.approval.is_none()
+        && context.reply.is_none();
+    let reply = answer.reply.take().filter(|_| {
+        takes_reply
+            && is_answer_notice(notice.as_str())
+            && matches!(answer.status, NoticeStatus::Found { server: None, .. })
+    });
     let group_title = if context.opens_work() {
         split_group_title(&mut answer, actions)
     } else {
@@ -482,6 +498,8 @@ fn message_said(
     }
     let (subtitle, body) = shown_notice(answer, actions, session.as_str())?;
     Some(MessageText {
+        reply,
+        takes_reply,
         group_title,
         subtitle,
         body,
@@ -531,7 +549,7 @@ fn message_alert(
     row: &HubProbeSession,
     context: &PushAlertContext,
     generic: String,
-    said: Option<MessageText>,
+    mut said: Option<MessageText>,
 ) -> Option<AlertText> {
     if context.opens_work() {
         let words = said?;
@@ -541,16 +559,24 @@ fn message_alert(
                 subtitle: words.subtitle,
                 body: words.body,
                 category: None,
+                reply: None,
                 thread: None,
             }),
             None => alert_saying(probe, row, None, words.subtitle, words.body),
         };
     }
     let talk = context.message().filter(|_| probe.personal);
-    let category = said.as_ref().and(talk).map(|_| PUSH_REPLY_CATEGORY);
+    let reply = said
+        .as_mut()
+        .and_then(|words| words.reply.take())
+        .filter(|target| crate::push::takes_answer_reply(row, target));
+    let category = (reply.is_some()
+        || (talk.is_some() && said.as_ref().is_some_and(|words| words.takes_reply)))
+    .then_some(PUSH_REPLY_CATEGORY);
     let (subtitle, body) = said.map_or((None, generic), |words| (words.subtitle, words.body));
     Some(AlertText {
         category,
+        reply,
         thread: talk.map(|(conversation, _)| conversation.to_string()),
         ..alert_saying(probe, row, None, subtitle, body)?
     })
@@ -650,6 +676,7 @@ fn alert_saying(
         subtitle,
         body,
         category,
+        reply: None,
         thread: None,
     })
 }
@@ -908,6 +935,7 @@ pub(super) mod tests {
                 subtitle: Some("An agent is waiting for your approval.".into()),
                 body: "Bash: npm test".into(),
                 category: None,
+                reply: None,
                 thread: None,
             })
         );
@@ -995,6 +1023,7 @@ pub(super) mod tests {
             subtitle: None,
             body: "Bash: npm test".into(),
             category,
+            reply: None,
             thread: None,
         };
         assert_eq!(
@@ -1104,6 +1133,7 @@ pub(super) mod tests {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1140,6 +1170,7 @@ pub(super) mod tests {
                 subtitle: Some("via Build box".into()),
                 body: "Tests pass.".into(),
                 category: None,
+                reply: None,
                 thread: None,
             })
         );
@@ -1179,6 +1210,7 @@ pub(super) mod tests {
                     subtitle: None,
                     body: words.into(),
                     category: None,
+                    reply: None,
                     thread: None,
                 })
             );
@@ -1199,6 +1231,7 @@ pub(super) mod tests {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1237,6 +1270,8 @@ pub(super) mod tests {
         assert_eq!(
             message_said(&context(r#","notice":"n.7f3a""#), &message_actions(""), ask),
             Some(MessageText {
+                reply: None,
+                takes_reply: true,
                 group_title: None,
                 subtitle: None,
                 body: "Tests pass.".into()
@@ -1259,6 +1294,127 @@ pub(super) mod tests {
         );
     }
 
+    #[test]
+    fn answer_reply_requires_the_matching_direct_words_and_a_capable_row() {
+        let id = "t.0123456789abcdef0123456789abcdef";
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        for (chat, target) in [
+            (false, json!({"terminalEpoch":"7"})),
+            (true, json!({"interactionSessionId":"i-1"})),
+        ] {
+            let show = |kind, notice, changes: Value, capable: bool| {
+                // An unchanged service sends only the ordinary message identifiers.
+                let payload =
+                    json!({"dure":{"session":"managed_1","hub":hub,"kind":kind,"notice":notice}});
+                let context =
+                    PushAlertContext::from_payload(&serde_json::to_vec(&payload).unwrap());
+                let mut wire = json!({"hub_notice_version":1,"status":"found","key":"managed_1","text":"Done","reply":target});
+                wire.as_object_mut()
+                    .unwrap()
+                    .extend(changes.as_object().unwrap().clone());
+                let said = message_said(&context, &message_actions("via {server}"), |asked| {
+                    assert_eq!(asked, notice);
+                    serde_json::from_value(wire).ok()
+                });
+                let mut probe = probe(vec![entry(
+                    "managed_1",
+                    Some("Build"),
+                    SessionPresentation::default(),
+                )]);
+                probe.sessions[0].agent_chat = chat && capable;
+                probe.sessions[0].conversation = !chat && capable;
+                let text = message_alert(
+                    &probe,
+                    &probe.sessions[0],
+                    &context,
+                    "Fixed sentence".into(),
+                    said,
+                );
+                serde_json::to_value(text).unwrap()
+            };
+            for changes in [
+                json!({"reply":null}),
+                json!({"key":"other"}),
+                json!({"status":"gone"}),
+                json!({"server":"remote"}),
+                json!({"summary_count":2}),
+                json!({"limit_count":3}),
+                json!({"reply":{"terminalEpoch":"bad id"}}),
+                json!({"text":"  "}),
+            ] {
+                let text = show("message", id, changes, true);
+                assert!(text["category"].is_null() && text["reply"].is_null());
+            }
+            for kind in ["done", "failure", "input", "approval"] {
+                assert!(show(kind, id, json!({}), true)["category"].is_null());
+            }
+            for notice in ["n.1", "w.0123456789abcdef0123456789abcdef"] {
+                assert!(show("message", notice, json!({}), true)["category"].is_null());
+            }
+            assert!(show("message", id, json!({}), false)["category"].is_null());
+            let shown = show("message", id, json!({}), true);
+            assert_eq!(shown["body"], "Done");
+            assert_eq!(shown["category"], "dure.reply");
+            assert_eq!(shown["reply"], target);
+        }
+    }
+
+    #[test]
+    fn answer_reply_on_an_old_service_push_needs_details_and_this_computers_words() {
+        let id = "t.0123456789abcdef0123456789abcdef";
+        for (catalog, key, target) in [
+            (
+                chat_catalog("waiting"),
+                "agent-1",
+                json!({"interactionSessionId":"session"}),
+            ),
+            (
+                catalog_asking(Value::Null),
+                "managed_1",
+                json!({"terminalEpoch":"7"}),
+            ),
+        ] {
+            for current in [false, true] {
+                let mut notice =
+                    json!({"hub_notice_version":1,"status":"found","text":"Tests pass.","key":key});
+                if current {
+                    notice["reply"] = target.clone();
+                }
+                let (relay, hub, served) = computer_storing(catalog.clone(), notice, 2);
+                let payload = serde_json::to_vec(&json!({
+                    "aps":{"alert":{"title":"Dure","body":"An agent sent you a message."},"mutable-content":1},
+                    "dure":{"session":key,"kind":"message","notice":id,"hub":hub},
+                })).unwrap();
+                let root = tempfile::tempdir().unwrap();
+                paired_with(root.path(), &relay, &hub, false);
+                assert_eq!(read(&payload, root.path()), None);
+                paired_with(root.path(), &relay, &hub, true);
+                let shown = read(&payload, root.path()).unwrap();
+                assert_eq!(shown.body, "Tests pass.");
+                assert_eq!(shown.category, current.then_some(PUSH_REPLY_CATEGORY));
+                assert_eq!(
+                    serde_json::to_value(shown.reply).unwrap(),
+                    if current { target.clone() } else { Value::Null }
+                );
+                assert_eq!(
+                    served.join().unwrap(),
+                    ["catalog".to_owned(), format!("notice {id}")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answer_reply_extension_keeps_the_original_on_expiry_and_strips_actions_without_previews() {
+        let source = include_str!("../gen/apple/NotificationService/NotificationService.m");
+        assert!(source.contains("[self finish:delivered]"));
+        assert!(source.contains("BOOL answersRequest = [category hasSuffix:@\".request\"] || [category hasSuffix:@\".request.whole\"]"));
+        assert!(source
+            .contains("BOOL answersTurn = [text[@\"reply\"] isKindOfClass:[NSDictionary class]]"));
+        assert!(source.contains("!previews && (answersRequest || answersTurn) ? @\"\" : category"));
+        assert!(source.contains("content.userInfo =") && source.contains("info[@\"answerReply\"]"));
+    }
+
     /// A message kept in a conversation joins that conversation's alerts, and
     /// takes a typed answer once its words are shown, where the computer still
     /// keeps it. Any other message is an alert of its own, with no action.
@@ -1279,6 +1435,8 @@ pub(super) mod tests {
             let context = PushAlertContext::from_payload(payload.as_bytes());
             let generic = "An agent sent you a message.".to_string();
             let said = said.map(|words| MessageText {
+                reply: None,
+                takes_reply: true,
                 group_title: None,
                 subtitle: None,
                 body: words.to_string(),
@@ -1348,6 +1506,7 @@ pub(super) mod tests {
                     subtitle: None,
                     body: body.into(),
                     category,
+                    reply: None,
                     thread: Some("cnv-0b".into()),
                 })
             );
@@ -1376,6 +1535,7 @@ pub(super) mod tests {
                 subtitle: None,
                 body: "An agent finished its turn.".into(),
                 category: None,
+                reply: None,
                 thread: None,
             })
         );
@@ -2533,6 +2693,7 @@ pub(super) mod tests {
                     subtitle: None,
                     body: "Tests pass.".into(),
                     category: None,
+                    reply: None,
                     thread: None,
                 })
             );
@@ -2895,6 +3056,7 @@ pub(super) mod tests {
                     subtitle: server.map(|name| format!("via {name}")),
                     body: shown.into(),
                     category: None,
+                    reply: None,
                     thread: None,
                 })
             );
@@ -2962,6 +3124,7 @@ pub(super) mod tests {
                 subtitle: None,
                 body: canary.into(),
                 category: None,
+                reply: None,
                 thread: None,
             })
         );

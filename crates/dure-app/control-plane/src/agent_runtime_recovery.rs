@@ -555,7 +555,12 @@ async fn answer_stable_request(state: &ServiceState, agent_id: &AgentIdV1, start
         return;
     }
     let unrecovered = match state.store.agent_interaction_for_agent(agent_id).await {
-        Ok(Some(binding)) if state.agent_conversation_runtimes.resolve(&binding).is_err() => {
+        Ok(Some(binding))
+            if !state
+                .agent_conversation_runtimes
+                .resolve(&binding)
+                .is_ok_and(|commands| commands.connection_open()) =>
+        {
             Some(binding.runtime)
         }
         _ => None,

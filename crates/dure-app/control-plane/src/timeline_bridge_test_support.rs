@@ -39,6 +39,35 @@ pub(crate) async fn leave_inputs() {
     let store = SqliteDomainStore::open(path).await.unwrap();
     let binding =
         serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
+    let count = std::env::var("DURE_EFFECT_TEST_QUEUED_START")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    if count > 0 {
+        for i in 1..=count {
+            let input = turn_intent(&binding, &format!("delivery-{i}"), "Prompt 1");
+            let route = if count > 1 && i == 1 {
+                AgentQueuedInputRouteV1::Sent
+            } else {
+                AgentQueuedInputRouteV1::Backend(None)
+            };
+            store.queue_agent_input(&input, None, route).await.unwrap();
+        }
+        let prepared = store
+            .prepare_queued_agent_turn(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            prepared.intent.input.contains("queued messages arrived"),
+            count > 1
+        );
+        return;
+    }
     let start = turn_intent(&binding, "start", "Start");
     store.record_agent_turn_intent(&start, None).await.unwrap();
     let steer = |name| {
@@ -80,11 +109,24 @@ pub(crate) async fn leave_inputs() {
 
 /// Leave prepared inputs in the database from a different backend process.
 pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {
+    leave_effects(path, binding, 0).await;
+}
+
+pub(crate) async fn abandon_queued_start(
+    path: &std::path::Path,
+    binding: &AgentInteractionBindingV1,
+    count: usize,
+) {
+    leave_effects(path, binding, count).await;
+}
+
+async fn leave_effects(path: &std::path::Path, binding: &AgentInteractionBindingV1, count: usize) {
     // Let the parent finish releasing its SQLite connections while the
     // other process opens the same database.
     let child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .arg("leaves_inputs_for_the_process_that_asked")
         .env("DURE_EFFECT_TEST_DATABASE", path)
+        .env("DURE_EFFECT_TEST_QUEUED_START", count.to_string())
         .env(
             "DURE_EFFECT_TEST_BINDING",
             serde_json::to_string(binding).unwrap(),
