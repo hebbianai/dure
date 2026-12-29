@@ -19,7 +19,7 @@
     "continue": ["cn"],
     "charm": ["crush"],
     "codebuff": ["codebuff"],
-    "kilocode": ["kilo"],
+    "kilocode": ["kilo", "kilocode"],
     "kiro": ["kiro", "kiro-cli"],
     "rovo-dev": ["acli"],
     "mistral-vibe": ["vibe", "vibe-acp"],
