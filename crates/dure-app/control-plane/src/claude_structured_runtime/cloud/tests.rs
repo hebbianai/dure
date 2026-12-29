@@ -17,7 +17,7 @@ fn fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
 
 #[tokio::test]
 async fn claude_cloud_reattach_recovers_an_abandoned_background_steer() {
-    use crate::timeline_bridge_test_support::{abandon_inputs, assert_steer_unconfirmed};
+    use crate::timeline_bridge_test_support::{abandon_inputs, assert_cloud_steer_unconfirmed};
 
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let path = dir.path().join("domain.sqlite");
@@ -38,7 +38,7 @@ async fn claude_cloud_reattach_recovers_an_abandoned_background_steer() {
         .register_attached(&service, &binding, Arc::new(commands))
         .await
         .unwrap();
-    assert_steer_unconfirmed(&service, &binding).await;
+    assert_cloud_steer_unconfirmed(&service, &binding).await;
 }
 
 #[tokio::test]

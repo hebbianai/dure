@@ -750,7 +750,7 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
 #[tokio::test]
 async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() {
     use crate::timeline_bridge_test_support::{
-        abandon_inputs, assert_steer_unconfirmed, replace_runtime,
+        abandon_inputs, assert_cloud_steer_unconfirmed, replace_runtime,
     };
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -773,7 +773,7 @@ async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() 
         .unwrap();
     abandon_inputs(store.database_path(), &binding).await;
     let next = replace_runtime(&service, &binding, "replacement").await;
-    assert_steer_unconfirmed(&service, &next).await;
+    assert_cloud_steer_unconfirmed(&service, &next).await;
 }
 
 /// While no runtime is registered (the backend just started, or attaching

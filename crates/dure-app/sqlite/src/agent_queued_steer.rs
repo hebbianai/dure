@@ -29,8 +29,7 @@ use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
 /// The oldest input that waits and can join a running turn, of those `$only`
 /// keeps. A steer its provider refused waits under its second ID for a new
-/// turn instead, and an unconfirmed or unanswered steer fallback is never
-/// eligible to join a running turn.
+/// turn instead, and is left out.
 macro_rules! next_input {
     ($only:literal) => {
         concat!(
@@ -40,9 +39,7 @@ macro_rules! next_input {
             " AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
                 WHERE failed.interaction_session_id = queued.interaction_session_id \
                   AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
-                  AND substr(queued.client_message_id, -7) = '-queued' \
-                  AND (failed.state = 'failed' \
-                    OR json_extract(failed.provider_receipt_json, '$.errorCode') IN (?2, ?3)))"
+                  AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed')"
         )
     };
 }
@@ -90,8 +87,6 @@ pub(crate) async fn next_on(
 ) -> Result<Option<String>, DomainStoreErrorV1> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(waiting.next()))
         .bind(session.as_str())
-        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_optional(connection)
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))
@@ -263,14 +258,12 @@ impl Candidate {
         let mut ahead = 0;
         for &waiting in self.order {
             let sql = format!(
-                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?4) FROM \
+                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?2) FROM \
                  (SELECT client_message_id, ROW_NUMBER() OVER (ORDER BY queued_sequence) - 1 AS place {})",
                 waiting.eligible()
             );
             let (total, position): (i64, Option<i64>) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(self.queued.intent.interaction_session_id.as_str())
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
                 .bind(message.as_str())
                 .fetch_one(&mut *connection)
                 .await

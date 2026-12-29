@@ -611,38 +611,10 @@ async fn settle_prepared_on(
         // where the old provider took its input, even after an update.
         Recovery::Replace { continues } => {
             let cloud = crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-            (cloud || binding.provider_id.as_str() == "claude", continues)
+            (cloud, continues)
         }
     };
     let session = &binding.interaction_session_id;
-    if queues_steers {
-        // Older controllers left a retry for an unanswered steer or an
-        // abandoned claim. Replay has first say. Where neither it nor a
-        // refusal settled the original, keep the receipt unconfirmed so
-        // every queue reader excludes that copy, even after replacement.
-        sqlx::query(
-            r#"
-            UPDATE agent_turn_effects
-            SET state = 'uncertain', provider_receipt_json = json_object('errorCode', ?2),
-                updated_at_ms = MAX(updated_at_ms, ?3)
-            WHERE interaction_session_id = ?1 AND state = 'failed'
-              AND client_message_id IN (
-                SELECT substr(client_message_id, 1, length(client_message_id) - 7)
-                FROM agent_queued_turns
-                WHERE interaction_session_id = ?1 AND state = 'queued'
-                  AND substr(client_message_id, -7) = '-queued')
-              AND (provider_receipt_json IS NULL
-                   OR json_extract(provider_receipt_json, '$.errorCode') = ?4)
-            "#,
-        )
-        .bind(session.as_str())
-        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .bind(at_ms)
-        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("recover_agent_turn_effects", error))?;
-    }
     let rows = sqlx::query_as::<_, (String, Option<bool>)>(
         r#"
         SELECT client_message_id, json_extract(provider_receipt_json, '$.background')

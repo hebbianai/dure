@@ -3145,7 +3145,7 @@ async fn a_steer_the_host_never_answered_says_so() {
     host_ends.await.unwrap();
     assert_eq!(
         unanswered.code,
-        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        crate::agent_conversation::STEER_UNANSWERED,
         "{unanswered:?}"
     );
 

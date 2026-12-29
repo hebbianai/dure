@@ -1193,16 +1193,20 @@ fn accept_event(
 }
 
 /// The sender read a refused steer, but the provider's acceptance can be
-/// committed before the sender writes the fallback under its second ID.
+/// committed before the sender writes the fallback under its second ID. Only
+/// an accepted original stops the second copy (#5208).
 #[tokio::test]
-async fn a_stale_fallback_cannot_resubmit_an_accepted_or_unconfirmed_message() {
+async fn an_accepted_original_rejects_a_late_queued_copy() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("late-queue.sqlite")).await;
     store
         .record_agent_turn_intent(&start_turn(), None)
         .await
         .unwrap();
-    for index in 1..=2 {
+    for (index, route) in [
+        (1, dure_app::AgentQueuedInputRouteV1::Sent),
+        (2, dure_app::AgentQueuedInputRouteV1::Backend(None)),
+    ] {
         let steer = AgentStartTurnIntentV1 {
             turn_id: start_turn().turn_id,
             ..queued_input(index)
@@ -1212,34 +1216,27 @@ async fn a_stale_fallback_cannot_resubmit_an_accepted_or_unconfirmed_message() {
             .await
             .unwrap();
         let mut outcome = left_unconfirmed(&steer);
-        if index == 1 {
-            outcome.provider_receipt = Some(json!({"errorCode": "turn_not_running"}));
-        }
+        outcome.provider_receipt = Some(json!({"errorCode": "turn_not_running"}));
         store.complete_agent_turn_effect(&outcome).await.unwrap();
-        if index == 1 {
-            store
-                .apply_agent_provider_event(&accept_event(
-                    1,
-                    steer.runtime.clone(),
-                    &steer.client_message_id,
-                    210,
-                ))
-                .await
-                .unwrap();
-        }
+        store
+            .apply_agent_provider_event(&accept_event(
+                index as u64,
+                steer.runtime.clone(),
+                &steer.client_message_id,
+                210 + index as i64,
+            ))
+            .await
+            .unwrap();
         let effect = store
             .agent_input_effect(&steer.interaction_session_id, &steer.client_message_id)
             .await
             .unwrap()
             .unwrap();
-        if index == 1 {
-            assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
-            assert_eq!(effect.provider_receipt.unwrap()["acceptedEventSequence"], 1);
-        } else {
-            assert!(dure_app::agent_input_is_unconfirmed(
-                effect.provider_receipt.as_ref()
-            ));
-        }
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+        assert_eq!(
+            effect.provider_receipt.unwrap()["acceptedEventSequence"],
+            index
+        );
         let id = dure_app::refused_steer_queue_id(steer.client_message_id.as_str());
         let retry = AgentStartTurnIntentV1 {
             turn_id: AgentTurnIdV1::new(&id).unwrap(),
@@ -1247,11 +1244,8 @@ async fn a_stale_fallback_cannot_resubmit_an_accepted_or_unconfirmed_message() {
             ..steer
         };
         assert!(
-            store
-                .queue_agent_input(&retry, None, dure_app::AgentQueuedInputRouteV1::Sent)
-                .await
-                .is_err(),
-            "a second ID must not bypass the original receipt"
+            store.queue_agent_input(&retry, None, route).await.is_err(),
+            "an accepted original must reject a late second copy"
         );
         assert!(
             store
@@ -1262,6 +1256,65 @@ async fn a_stale_fallback_cannot_resubmit_an_accepted_or_unconfirmed_message() {
         );
     }
     assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+}
+
+/// An old queued retry whose original steer got no answer stays in the queue
+/// across recovery/replacement rather than being silently taken out (#5208).
+#[tokio::test]
+async fn an_old_unanswered_queued_copy_stays_queued_after_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("old-unanswered.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    for (index, receipt) in [
+        (1, None),
+        (
+            2,
+            Some(json!({"errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE})),
+        ),
+    ] {
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: start_turn().turn_id,
+            ..queued_input(index)
+        };
+        store
+            .record_agent_steer_intent_from(&steer, None, None)
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentTurnEffectReceiptV1 {
+                schema_version: 1,
+                intent: steer.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_turn_id: None,
+                provider_receipt: receipt,
+                updated_at_ms: 205 + index as i64,
+            })
+            .await
+            .unwrap();
+        let id = dure_app::refused_steer_queue_id(steer.client_message_id.as_str());
+        let retry = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(&id).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(&id).unwrap(),
+            ..steer
+        };
+        store
+            .queue_agent_input(
+                &retry,
+                None,
+                dure_app::AgentQueuedInputRouteV1::Backend(None),
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .recover_agent_turn_effects(&interaction_binding(), 230, false)
+        .await
+        .unwrap();
+    let queued = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(queued.len(), 2);
 }
 
 #[tokio::test]

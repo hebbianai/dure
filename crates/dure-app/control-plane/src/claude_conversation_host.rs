@@ -2463,9 +2463,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_reattach_never_resends_an_abandoned_background_steer() {
+    async fn claude_reattach_recovers_an_abandoned_background_steer() {
         use crate::timeline_bridge_test_support::{
-            abandon_inputs, assert_steer_unconfirmed, conversation_with_reference,
+            abandon_inputs, assert_background_recovered, conversation_with_reference,
         };
 
         let (home, service, binding) = conversation_with_reference("claude", None).await;
@@ -2481,33 +2481,13 @@ mod tests {
         }
         .unwrap();
         assert!(host.runtime_registry.for_stop(&binding).is_ok());
-        assert_steer_unconfirmed(&service, &binding).await;
-    }
-
-    #[tokio::test]
-    async fn claude_replacement_cannot_replay_a_steer_with_no_answer_even_after_an_old_recovery() {
-        use crate::timeline_bridge_test_support::{
-            abandon_inputs, assert_background_recovered, assert_steer_unconfirmed,
-            conversation_with_reference, replace_runtime,
-        };
-
-        for old_recovery in [false, true] {
-            let (home, service, binding) = conversation_with_reference("claude", None).await;
-            abandon_inputs(&home.path().join("domain.sqlite"), &binding).await;
-            if old_recovery {
-                // Older controllers treated a missing reply as a refusal.
-                service.recover_turn_effects(&binding, false).await.unwrap();
-                assert_background_recovered(&service, &binding).await;
-            }
-            let next = replace_runtime(&service, &binding, "replacement").await;
-            assert_steer_unconfirmed(&service, &next).await;
-        }
+        assert_background_recovered(&service, &binding).await;
     }
 
     #[tokio::test]
     async fn claude_recovery_store_failure_leaves_the_query_for_the_next_attach() {
         use crate::timeline_bridge_test_support::{
-            abandon_inputs, assert_steer_unconfirmed, conversation_with_reference,
+            abandon_inputs, assert_background_recovered, conversation_with_reference,
         };
         let (home, service, binding) = conversation_with_reference("claude", None).await;
         let path = home.path().join("domain.sqlite");
@@ -2546,7 +2526,7 @@ mod tests {
         }
         .unwrap();
         assert!(host.runtime_registry.for_stop(&binding).is_ok());
-        assert_steer_unconfirmed(&service, &binding).await;
+        assert_background_recovered(&service, &binding).await;
     }
 
     #[tokio::test]

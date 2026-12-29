@@ -1013,17 +1013,16 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     "this input already has a turn effect",
                 ));
             }
-            // A provider event may have confirmed the original between
-            // the caller's receipt read and this write under its second ID.
-            // A backend returning a previously queued message after an
-            // unread cut has a queue receipt of its own (#3633). Direct
-            // steers never do. A client cannot give itself that exemption.
+            // A provider event may have accepted the original between the
+            // caller's receipt read and this write under its second ID. Only
+            // an accepted original stops the second copy; unconfirmed or
+            // unanswered deliveries from agents and Dure must still retry
+            // rather than vanish silently (#5208). A backend returning a
+            // previously queued message after an unread cut has a queue
+            // receipt of its own (#3633). Direct steers never do.
             if let Some(original) = original_effect_on(&mut tx, intent).await?
                 && original.intent.input == intent.input
-                && (original.state != AgentTurnEffectStateV1::Failed
-                    || dure_app::agent_input_is_unconfirmed(original.provider_receipt.as_ref())
-                    || (matches!(route, AgentQueuedInputRouteV1::Sent)
-                        && dure_app::agent_input_is_unanswered(original.provider_receipt.as_ref())))
+                && original.state == AgentTurnEffectStateV1::Accepted
                 && (matches!(route, AgentQueuedInputRouteV1::Sent)
                     || receipt_on(
                         &mut tx,
@@ -1035,7 +1034,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             {
                 return Err(conflict(
                     &intent.client_message_id,
-                    "the provider did not refuse the original input",
+                    "the provider already accepted the original input",
                 ));
             }
             let place = if matches!(route, AgentQueuedInputRouteV1::First(_)) {

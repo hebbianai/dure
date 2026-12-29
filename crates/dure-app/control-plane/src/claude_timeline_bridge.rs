@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationService, AgentProviderCommandErrorV1,
-    AgentProviderCommandFuture, AgentProviderCommands,
+    AgentProviderCommandFuture, AgentProviderCommands, steer_unanswered,
 };
 use crate::claude_sdk_host_client::{
     ClaudeDch1Client, ClaudeDch1EventFrame, ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity,
@@ -960,15 +960,11 @@ where
                     }),
                 )
                 .await
-                .map_err(input_error)
+                .map_err(start_error)
         })
     }
 
     fn steers(&self) -> bool {
-        true
-    }
-
-    fn queues_steers(&self) -> bool {
         true
     }
 
@@ -991,7 +987,7 @@ where
                     }),
                 )
                 .await
-                .map_err(input_error)
+                .map_err(steer_error)
         })
     }
 
@@ -1914,14 +1910,24 @@ fn provider_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandError
     AgentProviderCommandErrorV1::new("claude_dch1", error.to_string())
 }
 
-/// The host can queue both starts and steers before answering. Only
-/// provider evidence can resolve a lost answer, including for inbox input.
-fn input_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
+/// A start the host never answered may have reached Claude too. Whoever sent
+/// it decides whether to send it again, as for Codex and Pi (#4797).
+fn start_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
     if error.unanswered {
         AgentProviderCommandErrorV1::new(
             dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
             dure_app::AGENT_INPUT_UNCONFIRMED_WORDS,
         )
+    } else {
+        provider_error(error)
+    }
+}
+
+/// A steer the host never answered may have reached Claude
+/// ([`steer_unanswered`]).
+fn steer_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
+    if error.unanswered {
+        steer_unanswered("Claude")
     } else {
         provider_error(error)
     }
