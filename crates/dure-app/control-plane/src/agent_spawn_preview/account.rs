@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::ServiceState;
 use crate::agent_start::proven_environment;
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Choice {
+pub(crate) enum Choice {
     /// Nobody picked the account for this agent: the one Dure takes first
     /// among the listed ones, which can be the selected one.
     Automatic,
@@ -60,6 +60,8 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+    /// Read-only observations (`agent_spawn.queue.*`) must not write recovery rows.
+    pub(crate) read_only: bool,
     /// A preview can change the login, but its environment is already fixed.
     default_only: bool,
 }
@@ -182,7 +184,7 @@ pub(super) async fn choose(
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now, root),
+            alternative(state, request, model, now, root, false),
         )
         .await
         {
@@ -235,6 +237,7 @@ pub(super) async fn after_task_limit(
                 root,
                 may_stay: false,
                 included_room: Some(crate::agent_start::ROOM_PERCENT),
+                read_only: false,
                 default_only: true,
             }),
         )
@@ -263,7 +266,7 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let choice = chosen(state, request, model, now, root, true);
+    let choice = chosen(state, request, model, now, root, true, false);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
     with_week(state, request, profile, model, now).await
@@ -294,8 +297,9 @@ pub(crate) async fn alternative(
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false).await
+    chosen(state, request, model, now, root, false, read_only).await
 }
 
 async fn chosen(
@@ -305,6 +309,7 @@ async fn chosen(
     now: i64,
     root: &std::path::Path,
     may_stay: bool,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
@@ -327,6 +332,7 @@ async fn chosen(
             root,
             may_stay,
             included_room: None,
+            read_only,
             default_only: false,
         }),
     )
@@ -353,6 +359,7 @@ pub(crate) async fn for_cloud(
         root,
         may_stay,
         included_room: Some(included_room),
+        read_only: false,
         default_only: false,
     };
     candidate(
@@ -493,8 +500,8 @@ pub(crate) async fn candidate(
             .accounts
             .retain(|account| account.profile == *offered);
     }
-    let mut pool = if launch.is_none() {
-        // Offering a move must not reconcile or update the recovery journal.
+    let mut pool = if launch.is_none_or(|launch| launch.read_only) {
+        // Offering a move or observing the queue must not reconcile or update the recovery journal.
         state
             .credential_profiles
             .observe_recovery_pool(

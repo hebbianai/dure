@@ -26,6 +26,7 @@ mod agent_runtime_close;
 mod agent_runtime_rehost;
 mod agent_runtime_transition;
 mod agent_spawn;
+mod agent_start_queue;
 mod agent_timeline;
 pub mod app_sign_in;
 mod backend_observation;
@@ -153,6 +154,7 @@ pub use agent_spawn::{
     structured_prompt_identity, valid_agent_name, validate_agent_spawn_plan_intent_v1,
     worktree_directory_name,
 };
+pub use agent_start_queue::*;
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{

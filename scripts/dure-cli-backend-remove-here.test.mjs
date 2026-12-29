@@ -28,6 +28,63 @@ const codeOf = (attempt) => attempt.then(() => null, ({ code }) => code ?? "no c
 const record = (there) => there.at(".dure/backend/removal.json");
 
 describe.skipIf(process.platform === "win32")("the removal that runs on the server", () => {
+  it("pauses the schedules in the checked plan before shutdown and keeps them off across setup", async () => {
+    let saved = { ...nightly };
+    const there = server({ answers: {
+      "schedule.list": () => ({ schemaVersion: 1, complete: true, schedules: [saved] }),
+      "schedule.show": () => ({ schemaVersion: 1, schedule: saved }),
+      "schedule.put": ({ expectedRevision, enabled }) => {
+        expect(expectedRevision).toBe(saved.revision);
+        saved = { ...saved, enabled, revision: saved.revision + 1 };
+        return { schemaVersion: 1, schedule: saved };
+      },
+    } });
+    const stops = stopsDigest({ schedules: ["nightly"], phones: [], teams: [] });
+    await there.remove({ stops });
+    expect(there.asked.indexOf("schedule.put")).toBeGreaterThan(there.asked.indexOf("phone_hub.disable"));
+    expect(there.asked.indexOf("schedule.put")).toBeLessThan(there.asked.indexOf("backend.shutdown"));
+    there.start();
+    const { result } = await there.request(null, { operation: "schedule.list" });
+    expect(result.schedules).toEqual([{ ...nightly, revision: 2, enabled: false }]);
+  });
+
+  it("leaves the backend running if a schedule cannot be paused and resumes from a fresh plan", async () => {
+    const there = server({ answers: {
+      "schedule.list": { schemaVersion: 1, complete: true, schedules: [nightly] },
+      "schedule.show": { schemaVersion: 1, schedule: nightly },
+      "schedule.put": { schemaVersion: 1, schedule: nightly },
+    } });
+    const stops = stopsDigest({ schedules: ["nightly"], phones: [], teams: [] });
+    await expect(there.remove({ stops })).rejects.toThrow(/nightly/);
+    expect(there.asked).not.toContain("backend.shutdown");
+    there.answers["schedule.list"].schedules = [{ ...nightly, enabled: false }];
+    await there.remove();
+    expect(there.asked.filter((op) => op === "schedule.put")).toHaveLength(1);
+    expect(there.state.runs).toBe(false);
+  });
+
+  it("resumes after pausing just one schedule and being cut off before shutdown", async () => {
+    const saved = [{ ...nightly }, { ...nightly, scheduleId: "weekly" }];
+    const there = server({ answers: {
+      "schedule.list": () => ({ schemaVersion: 1, complete: true, schedules: saved }),
+      "schedule.show": ({ scheduleId }) => ({ schemaVersion: 1, schedule: saved.find((s) => s.scheduleId === scheduleId) }),
+      "schedule.put": ({ scheduleId }) => {
+        if (scheduleId === "weekly" && there.steps.filter((s) => s === "backend").length === 1) return {};
+        const entry = saved.find((s) => s.scheduleId === scheduleId);
+        entry.enabled = false;
+        entry.revision++;
+        return { schemaVersion: 1, schedule: entry };
+      },
+    } });
+    const attempt = (schedules) => there.remove({ stops: stopsDigest({ schedules, phones: [], teams: [] }) });
+    await expect(attempt(["nightly", "weekly"])).rejects.toThrow(/weekly/);
+    expect(there.asked).not.toContain("backend.shutdown");
+    expect(saved.map((s) => s.enabled)).toEqual([false, true]);
+    await attempt(["weekly"]);
+    expect(saved.map((s) => s.revision)).toEqual([2, 2]);
+    expect(there.state.runs).toBe(false);
+  });
+
   it("takes out what Dure put there and leaves everything else as it was", async () => {
     const there = server({ answers: {
       "phone_hub.devices": async () => ({ devices: there.asked.includes("phone_hub.disable") ? [] : [{ label: "Pixel" }, { label: "iPad" }] }),
@@ -37,10 +94,15 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     there.file(".dure/runtimes/mine/notes.txt", "mine");
     there.file(".dure/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
     there.file(".dure/managed-backend-hooks/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
+    there.file(".dure/gemini-extensions/dure-lifecycle-v2/gemini-extension.json", "{}");
+    there.file(".dure/managed-backend-hooks/gemini-extensions/dure-lifecycle-v2/gemini-extension.json", "{}");
+    there.file(".gemini/extensions/dure-lifecycle-v1/gemini-extension.json", "{}");
+    there.file(".gemini/extensions/dure-lifecycle-v2/.gemini-extension-install.json", "{}");
+    there.file(".gemini/extensions/mine/gemini-extension.json", "{}");
     there.file(".cursor/mcp.json", '{"mcpServers":{"mine":{}}}');
     const mine = [
       ".config/systemd/user/dure-backend.service.d/mine.conf", ".dure/backend/application-state.sqlite3", "work/shop/file.txt",
-      ".dure/runtimes/mine/notes.txt", ".cursor/mcp.json",
+      ".dure/runtimes/mine/notes.txt", ".cursor/mcp.json", ".gemini/extensions/mine/gemini-extension.json",
     ];
 
     const report = await there.remove({ stops: stopsDigest({ schedules: [], phones: ["iPad", "Pixel"], teams: [] }) });
@@ -57,6 +119,7 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     for (const path of mine) expect(existsSync(at(path))).toBe(true);
     // The folder Dure made for its plugins goes with them.
     expect(existsSync(at(".gemini/config/plugins"))).toBe(false);
+    expect(existsSync(at(".dure/gemini-extensions"))).toBe(false);
     expect(JSON.parse(readFileSync(at(".claude.json"), "utf8"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
     expect(JSON.parse(readFileSync(at(".gemini/settings.json"), "utf8"))).toEqual({ theme: "mine" });
   });

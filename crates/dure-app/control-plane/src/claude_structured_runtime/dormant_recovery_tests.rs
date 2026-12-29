@@ -40,7 +40,7 @@ async fn dormant_replacement(move_workspace: bool) {
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite"))
@@ -156,7 +156,7 @@ async fn dormant_replacement(move_workspace: bool) {
         .await
         .unwrap();
 
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root.path());
     let configuration = ClaudeStructuredRuntimeConfiguration {
         backend_generation: "backend-crash-cut".into(),
         hmux_runtime: executable.clone(),
@@ -301,8 +301,7 @@ async fn dormant_replacement(move_workspace: bool) {
         fs::create_dir(&destination).unwrap();
         let mut workspace = store.workspace(&workspace_id).await.unwrap().unwrap();
         workspace.workspace_id = WorkspaceIdV1::new("moved-workspace").unwrap();
-        workspace.root_path = destination
-            .canonicalize()
+        workspace.root_path = dunce::canonicalize(&destination)
             .unwrap()
             .to_string_lossy()
             .into_owned();

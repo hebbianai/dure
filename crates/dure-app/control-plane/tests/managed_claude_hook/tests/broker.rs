@@ -12,20 +12,26 @@ fn fake_runtime(directory: &Path, response: Value) -> (PathBuf, PathBuf) {
     let runtime = directory.join("hmux-runtime");
     let record = directory.join("requests.jsonl");
     let answer = directory.join("response.json");
-    fs::write(&answer, serde_json::to_vec(&response).unwrap()).unwrap();
+    let response = serde_json::to_vec(&response).unwrap();
+    let mut frame = u32::try_from(response.len())
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    frame.extend(response);
+    fs::write(&answer, frame).unwrap();
     write_fixture_executable(
         &runtime,
         format!(
-            r#"#!/usr/bin/env python3
-import sys
-assert sys.argv[1:] == ["--no-autostart", "internal-hmux-managed-agent-state-report"], sys.argv
-size = int.from_bytes(sys.stdin.buffer.read(4), "big")
-open({record}, "ab").write(sys.stdin.buffer.read(size) + b"\n")
-body = open({answer}, "rb").read()
-sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
+            r#"#!/bin/sh
+set -e
+[ "$#:$*" = "2:--no-autostart internal-hmux-managed-agent-state-report" ]
+size=$(dd bs=1 count=4 2>/dev/null | od -An -tu1 | awk '{{ print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }}')
+dd bs=1 count="$size" 2>/dev/null >> '{record}'
+echo >> '{record}'
+cat '{answer}'
 "#,
-            record = serde_json::to_string(&record).unwrap(),
-            answer = serde_json::to_string(&answer).unwrap(),
+            record = record.display(),
+            answer = answer.display(),
         ),
     );
     (runtime, record)

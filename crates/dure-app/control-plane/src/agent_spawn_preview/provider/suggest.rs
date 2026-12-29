@@ -17,17 +17,17 @@ const CAPABILITY: &str = "agent_spawn.suggest_provider.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Settings {
-    schema_version: u16,
+pub(crate) struct Settings {
+    pub(crate) schema_version: u16,
     #[serde(default)]
-    pub(super) project_id: Option<dure_app::ProjectIdV1>,
-    pub(super) model: Option<AgentSpawnModelSelectionV1>,
-    pub(super) effort: Option<AgentSpawnEffortSelectionV1>,
-    pub(super) interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
-    pub(super) send_delivery: Option<AgentSpawnSendDeliveryV1>,
-    pub(super) permission_override: Option<ProviderLaunchPermissionOverrideV1>,
+    pub(crate) project_id: Option<dure_app::ProjectIdV1>,
+    pub(crate) model: Option<AgentSpawnModelSelectionV1>,
+    pub(crate) effort: Option<AgentSpawnEffortSelectionV1>,
+    pub(crate) interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
+    pub(crate) send_delivery: Option<AgentSpawnSendDeliveryV1>,
+    pub(crate) permission_override: Option<ProviderLaunchPermissionOverrideV1>,
     #[serde(default)]
-    pub(super) has_setup_command: bool,
+    pub(crate) has_setup_command: bool,
 }
 
 impl From<&AgentSpawnPreviewIntentV1> for Settings {

@@ -522,9 +522,10 @@ function sameText(left: string, right: string): boolean {
  * not its words: a prompt sent with pictures comes back with a line naming
  * each (`splitPromptAttachments`).
  */
-function userMatches(transcript: ChatTranscript | undefined, text: string): number {
+export function userMatches(transcript: ChatTranscript | undefined, text: string, title?: string): number {
   return (transcript?.entries ?? []).filter(
-    (entry) => entry.role === "user" && sameText(splitPromptAttachments(entry.text).body, text),
+    (entry) => entry.role === "user" && ((title !== undefined && entry.text.startsWith(title) && sameText(entry.text.slice(title.length), text)) ||
+      sameText(splitPromptAttachments(entry.text).body, text)),
   ).length;
 }
 

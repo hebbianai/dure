@@ -31,7 +31,7 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
         fs::create_dir(directory).unwrap();
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.as_path().join("domain.sqlite3"))
             .await
@@ -160,10 +160,8 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
             shell_path(&relay)
         ),
     );
-    let entrypoint = fixture
-        .join("claude-actual-query-retirement-fixture.mjs")
-        .canonicalize()
-        .unwrap();
+    let entrypoint =
+        dunce::canonicalize(fixture.join("claude-actual-query-retirement-fixture.mjs")).unwrap();
     let host_configuration = || {
         ClaudeSdkHostSupervisorConfiguration::new(
             &node,
@@ -492,9 +490,10 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
 }
 
 fn required_executable(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} required")))
-        .canonicalize()
-        .unwrap()
+    dunce::canonicalize(PathBuf::from(
+        std::env::var_os(name).unwrap_or_else(|| panic!("{name} required")),
+    ))
+    .unwrap()
 }
 
 fn shell_path(path: &Path) -> String {

@@ -615,6 +615,9 @@ fn remove_git_checkout_with_permit_using(
         &authority,
         &request.instance,
     )?;
+    if result.is_ok() {
+        creation::retire_execution_lease(&authority);
+    }
     result
 }
 

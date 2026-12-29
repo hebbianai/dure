@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 #[cfg(unix)]
 use std::fs;
@@ -594,7 +593,6 @@ async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn invalid_stop_authority_is_pre_effect_and_contextually_projected() {
     let root = tempfile::tempdir().unwrap();

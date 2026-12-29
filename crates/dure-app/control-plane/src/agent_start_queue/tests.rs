@@ -1,0 +1,1331 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::agent_start_queue;
+use crate::provider_credential_profile::{
+    NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
+    ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
+};
+use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
+use crate::workflow_tests::{FakeLauncher, FakePromptDeliverer, LaunchOutcome, new_agent_tests};
+use crate::{
+    BACKEND_PROTOCOL_API, BACKEND_REQUEST_KIND, BackendDispatchError, BackendRequest,
+    BackendRequestAuthority, ExpectedBackend, ExpectedProtocol, ProtocolVersion, ServiceState,
+    dispatch_authorized, now_ms, provider_extension,
+};
+use dure_app::{
+    AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY as PROVIDER_CHOICE_CAPABILITY,
+    AGENT_START_QUEUE_CAPABILITY as CAPABILITY,
+    AGENT_START_QUEUE_ENQUEUE_OPERATION as ENQUEUE_OPERATION,
+    AGENT_START_QUEUE_GET_OPERATION as GET_OPERATION,
+    AGENT_START_QUEUE_LIMIT_SET_OPERATION as LIMIT_SET_OPERATION,
+    AGENT_START_QUEUE_LIST_OPERATION as LIST_OPERATION,
+    AGENT_START_QUEUE_REMOVE_OPERATION as REMOVE_OPERATION,
+    AGENT_START_QUEUE_REORDER_OPERATION as REORDER_OPERATION,
+    AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION, AgentExecutionProfileV1,
+    AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionModeV1,
+};
+use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// Isolates queue tests from host `$PATH` (`program_missing` stays false) and
+/// host `$HOME` while keeping native usage-snapshot observation in the temp root.
+struct QueueTestLaunchPreparer {
+    delegate: NativeProviderCredentialProfileLaunchPreparer,
+}
+
+impl ProviderCredentialProfileLaunchPreparer for QueueTestLaunchPreparer {
+    fn platform_home(&self) -> Option<&Path> {
+        self.delegate.platform_home()
+    }
+
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        self.delegate.check_links(provider_id, directory)
+    }
+
+    fn prepare(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        ProviderCredentialLaunchFailureV1,
+    > {
+        self.delegate.prepare(provider_id, directory)
+    }
+
+    fn observe_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        reference_ids: &[String],
+        observed_at_ms: i64,
+    ) -> ProviderLoginObservationV1 {
+        self.delegate
+            .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a hmux_client::ProviderStateEnvironment,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = StoredLoginV1> + Send + 'a>> {
+        self.delegate.stored_login(provider_id, environment)
+    }
+}
+
+fn queue_request(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+    required_capabilities: Vec<String>,
+) -> BackendRequest {
+    BackendRequest {
+        schema_version: 1,
+        api_version: BACKEND_PROTOCOL_API.into(),
+        kind: BACKEND_REQUEST_KIND.into(),
+        request_id: "req-queue-test".into(),
+        operation: operation.into(),
+        expected: ExpectedBackend {
+            scope_id: None,
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+            protocol: ExpectedProtocol {
+                minimum: ProtocolVersion { major: 1, minor: 0 },
+                maximum: ProtocolVersion { major: 1, minor: 0 },
+            },
+            required_capabilities,
+        },
+        body,
+        connection: None,
+        input_origin: None,
+    }
+}
+
+async fn call_with_caps(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+    required_capabilities: Vec<String>,
+) -> Result<Value, BackendDispatchError> {
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let request = queue_request(state, operation, body, required_capabilities);
+    agent_start_queue::invoke(state, &authority, &request).await
+}
+
+async fn call(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    call_with_caps(state, operation, body, vec![CAPABILITY.into()]).await
+}
+
+fn start_body(key: &str, provider: &str, note: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "idempotencyKey": key,
+        "note": note,
+        "place": { "kind": "no_project" },
+        "providerId": provider,
+    })
+}
+
+fn write_claude_default_limit(home: &Path, now_secs: i64, used_percent: f64, resets_at_secs: i64) {
+    fs::write(
+        home.join("claude-usage-snapshots.json"),
+        json!({
+            "schemaVersion": 1,
+            "snapshots": [{
+                "credentialId": null,
+                "capturedAt": now_secs - 10,
+                "attemptedAt": now_secs - 10,
+                "error": null,
+                "windows": [{
+                    "id": "five_hour",
+                    "kind": "fiveHour",
+                    "usedPercent": used_percent,
+                    "resetsAt": resets_at_secs
+                }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn set_computer_load(state: &ServiceState, processor: ProcessorLoad, memory: MemoryPressure) {
+    let load = hmux_local_platform::processor_load::ComputerLoad { processor, memory };
+    state
+        .start_queue
+        .tracker
+        .set_load_override(Some(dure_app::ObservedComputerLoad {
+            logical_cores: load.processor.logical_cores,
+            physical_memory_bytes: load.memory.physical_memory_bytes,
+            load_level: load.processor.level(),
+            memory_level: load.memory.level(),
+            is_busy: load.is_busy(),
+        }));
+}
+
+fn set_load(state: &ServiceState, load: Option<ProcessorLoad>) {
+    let processor = load.unwrap_or(ProcessorLoad {
+        one_minute: Some(1.0),
+        logical_cores: Some(8),
+    });
+    let memory = state.start_queue.tracker.load_override().map_or(
+        MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        },
+        |prev| MemoryPressure {
+            compressed_bytes: Some(if prev.memory_level == "critical" {
+                24 * 1024 * 1024 * 1024
+            } else {
+                8 * 1024 * 1024 * 1024
+            }),
+            physical_memory_bytes: prev.physical_memory_bytes,
+            linux_full_avg10: None,
+        },
+    );
+    set_computer_load(state, processor, memory);
+}
+
+fn set_memory(state: &ServiceState, memory: Option<MemoryPressure>) {
+    let processor = state.start_queue.tracker.load_override().map_or(
+        ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        },
+        |prev| ProcessorLoad {
+            one_minute: Some(if prev.load_level == "critical" {
+                17.0
+            } else {
+                1.0
+            }),
+            logical_cores: prev.logical_cores,
+        },
+    );
+    let memory = memory.unwrap_or(MemoryPressure {
+        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+        linux_full_avg10: None,
+    });
+    set_computer_load(state, processor, memory);
+}
+
+fn set_working_terminals(state: &ServiceState, agents: BTreeSet<AgentIdV1>) {
+    if state.start_queue.tracker.replace_working_terminals(agents) {
+        state.start_queue.wake.notify_one();
+    }
+}
+
+async fn queue_backend(
+    outcomes: Vec<LaunchOutcome>,
+) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
+    let (root, mut state, launcher, deliverer) = new_agent_tests::backend_launching(outcomes).await;
+    // Pin calm processor load and memory pressure so host state never makes tests flaky.
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
+    // Register codex and claude backed by the fixture executable matching FakeLauncher,
+    // and isolate credential/usage observation to the temp root without touching host $PATH.
+    let fixture_bin = root.path().join("codex-fixture");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_providers_registry(
+        &["codex", "claude"],
+        fixture_bin.to_str().unwrap(),
+    ));
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
+    (root, state, launcher, deliverer)
+}
+
+#[tokio::test]
+async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
+    let (_root, state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
+    // Cap working agents at 1 and simulate 1 busy terminal agent.
+    let limit = call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(limit["room"]["maxWorking"], 1);
+    assert_eq!(limit["room"]["configuredMaxWorking"], 1);
+
+    let busy = AgentIdV1::new("agent-busy-1").unwrap();
+    set_working_terminals(&state, [busy].into());
+
+    let first = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-key-1",
+            "start": start_body("q-key-1", "codex", "First task"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["item"]["position"], 1);
+    assert_eq!(first["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(first["item"]["canStartNow"], true);
+
+    let second = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-key-2",
+            "start": start_body("q-key-2", "codex", "Second task"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["item"]["position"], 2);
+    let second_id = second["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Tick while full starts nothing.
+    let now = now_ms().unwrap();
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+
+    // Move second item up ahead of first.
+    let reordered = call(
+        &state,
+        REORDER_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": second_id, "move": "up" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reordered["position"], 1);
+    assert_eq!(reordered["items"][0]["queueId"], second_id);
+
+    // Critical Hmux processor load (>2 waiting per core) holds starts even with 0 working agents.
+    set_working_terminals(&state, BTreeSet::new());
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(17.0),
+            logical_cores: Some(8),
+        }),
+    );
+    agent_start_queue::tick(&state, now + 1000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["room"]["loadLevel"], "critical");
+    assert_eq!(listed["items"][0]["waitReason"]["loadCritical"], true);
+
+    // High macOS compressor share (>=45% of RAM) also holds starts even under calm CPU load.
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(24 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
+    agent_start_queue::tick(&state, now + 1500).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let mem_listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(mem_listed["room"]["memoryLevel"], "critical");
+    assert_eq!(mem_listed["items"][0]["waitReason"]["memoryCritical"], true);
+
+    // Normal load + normal memory + room for 1 starts only the front item (moved up), AND a
+    // second immediate tick before the next HostPass does NOT stampede past maxWorking=1.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
+    agent_start_queue::tick(&state, now + 2000).await.unwrap();
+    agent_start_queue::tick(&state, now + 2100).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let remaining = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["items"][0]["title"], "First task");
+    assert_eq!(remaining["room"]["workingAgents"], 1);
+
+    // Reset limit to Auto.
+    let reset = call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": null }),
+    )
+    .await
+    .unwrap();
+    assert!(reset["room"]["configuredMaxWorking"].is_null());
+}
+
+#[tokio::test]
+async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() {
+    let (root, state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
+    let now_secs = now_ms().unwrap() / 1000;
+    let reset_secs = now_secs + 3600;
+    write_claude_default_limit(root.path(), now_secs, 100.0, reset_secs);
+
+    let claude = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-claude-limit",
+            "start": start_body("q-claude-limit", "claude", "Claude work"),
+        }),
+    )
+    .await
+    .unwrap();
+    let claude_id = claude["item"]["queueId"].as_str().unwrap().to_owned();
+    assert_eq!(claude["item"]["waitReason"]["kind"], "usage_limit");
+    assert_eq!(claude["item"]["waitReason"]["providerId"], "claude");
+    assert_eq!(
+        claude["item"]["waitReason"]["resetsAtMs"],
+        reset_secs * 1000
+    );
+    assert_eq!(claude["item"]["canStartNow"], false);
+
+    // Start now refuses while login is at limit.
+    let refused = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": claude_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_start_queue_start_blocked");
+
+    // Queue a Codex item behind it; tick skips the Claude-limited item and starts Codex.
+    call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-codex-ready",
+            "start": start_body("q-codex-ready", "codex", "Codex work"),
+        }),
+    )
+    .await
+    .unwrap();
+    agent_start_queue::tick(&state, now_secs * 1000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["queueId"], claude_id);
+
+    // Once the reset time passes, Claude starts automatically.
+    agent_start_queue::tick(&state, (reset_secs + 60) * 1000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hold_item() {
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    // Set skip_permissions on codex, enqueue without explicit override (inherited),
+    // then tighten settings back to default: item stays in line with permission_removed.
+    let codex = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-skip".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-2").unwrap()].into());
+
+    let perm_item = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-perm-check",
+            "start": start_body("q-perm-check", "codex", "Needs bypass"),
+        }),
+    )
+    .await
+    .unwrap();
+    let perm_id = perm_item["item"]["queueId"].as_str().unwrap().to_owned();
+    assert_eq!(perm_item["item"]["permissionMode"], "bypass_approvals");
+
+    // Tighten defaults back to Default.
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "defaults-tighten".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "permission_removed"
+    );
+    assert_eq!(listed["items"][0]["canStartNow"], false);
+
+    // Enqueue a fixed-account item for a missing profile -> account_removed.
+    let missing_acct = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-missing-acct",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-missing-acct",
+                "note": "Pinned account work",
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "executionProfile": AgentExecutionProfileV1::CredentialReference {
+                    reference_id: "work".into(),
+                    credential_generation: Some("gen-gone".into()),
+                },
+                "accountChoice": "fixed",
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        missing_acct["item"]["waitReason"]["kind"],
+        "account_removed"
+    );
+    assert_eq!(missing_acct["item"]["canStartNow"], false);
+
+    // Enqueue a normal item waiting only on computer room, then Start now succeeds!
+    let ready_item = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-start-now",
+            "start": start_body("q-start-now", "codex", "Start me now"),
+        }),
+    )
+    .await
+    .unwrap();
+    let ready_id = ready_item["item"]["queueId"].as_str().unwrap().to_owned();
+    assert_eq!(ready_item["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(ready_item["item"]["canStartNow"], true);
+
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": ready_id }),
+    )
+    .await
+    .unwrap();
+    assert!(started["started"]["receipt"]["plan"]["agentId"].is_string());
+    assert_eq!(launcher.requests().len(), 1);
+
+    // Remove the permission-blocked item.
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": perm_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["queueId"], perm_id);
+    assert!(root.path().exists());
+}
+
+#[tokio::test]
+async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
+    let (_root, state, _, _) =
+        queue_backend(vec![LaunchOutcome::Fail("provider_launch_failed")]).await;
+    let long_note = format!("Audit module: {}", "x".repeat(400));
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-fail-launch",
+            "start": start_body("q-fail-launch", "codex", &long_note),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+    // List projects compact notePreview; get returns the full note.
+    assert!(enqueued["item"].get("note").is_none());
+    assert!(
+        enqueued["item"]["notePreview"]
+            .as_str()
+            .unwrap()
+            .ends_with('…')
+    );
+    let detail = call(
+        &state,
+        GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["item"]["note"], long_note);
+
+    // Start now fails cleanly instead of deleting the item or returning success.
+    let err = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "agent_start_queue_start_blocked");
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "start_blocked");
+    // Launch failures stay held from automatic ticks while allowing manual Start now.
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+}
+
+#[tokio::test]
+async fn capability_is_required_and_dispatch_routes_queue_operations() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let authority = || BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let missing = dispatch_authorized(
+        &state,
+        authority(),
+        &queue_request(
+            &state,
+            LIST_OPERATION,
+            json!({ "schemaVersion": 1 }),
+            Vec::new(),
+        ),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "backend_capability_required");
+
+    let ok = dispatch_authorized(
+        &state,
+        authority(),
+        &queue_request(
+            &state,
+            LIST_OPERATION,
+            json!({ "schemaVersion": 1 }),
+            vec![CAPABILITY.into()],
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok["items"].as_array().unwrap().len(), 0);
+
+    // Enqueueing providerId "auto" requires agent_spawn.provider_choice.v1 (#4605),
+    // matching agent_start::supported, and leaves the queue untouched when omitted.
+    let auto_without_cap = dispatch_authorized(
+        &state,
+        authority(),
+        &queue_request(
+            &state,
+            ENQUEUE_OPERATION,
+            json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-without-cap",
+                "start": start_body("q-auto-without-cap", "auto", "Auto without cap"),
+            }),
+            vec![CAPABILITY.into()],
+        ),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(auto_without_cap.code, "backend_capability_required");
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_not_leak() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let missing_file = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "queue-missing-attachment",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "queue-missing-attachment",
+                "note": "Check attached spec",
+                "attachments": ["/nonexistent/dure-queue-missing-attachment.txt"],
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "permissionOverride": "require_approvals"
+            }
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_file.code, "agent_spawn_request_invalid");
+
+    let unknown_field = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "queue-unknown-field",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "queue-unknown-field",
+                "note": "Check new option",
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "futureLaunchOption": true
+            }
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown_field.code, "agent_spawn_request_invalid");
+    assert!(unknown_field.message.contains("futureLaunchOption"));
+    assert!(unknown_field.message.contains("without waiting in line"));
+
+    // Simulate an incomplete HostPass seeing a working agent, followed by a
+    // complete pass seeing zero working agents; the stale agent must not leak.
+    use crate::host_pass::HostReader;
+    let mut reader = state.start_queue.reader();
+    reader
+        .seen
+        .insert(AgentIdV1::new("agent-stale-pass").unwrap());
+    reader.finish(false);
+    reader.finish(true);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["room"]["workingAgents"], 0);
+}
+
+#[tokio::test]
+async fn launch_failure_with_login_code_holds_across_ticks_until_manual_start_now() {
+    let (_root, state, launcher, _) = queue_backend(vec![
+        LaunchOutcome::Fail("claude_conversation_credential_stale"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-login-launch-fail",
+            "start": start_body("q-login-launch-fail", "codex", "Audit login retry"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // First tick launches once; launch fails with a login code even though pre-launch check passed.
+    agent_start_queue::tick(&state, 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    // Three more ticks must NOT relaunch the failed start.
+    agent_start_queue::tick(&state, 20_000).await.unwrap();
+    agent_start_queue::tick(&state, 40_000).await.unwrap();
+    agent_start_queue::tick(&state, 60_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "sign_in_required");
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+
+    // Manual Start now retries on demand and removes the item on success.
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert!(started["started"]["receipt"]["plan"]["agentId"].is_string());
+    assert_eq!(launcher.requests().len(), 2);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn unreadable_row_with_unknown_field_stays_in_place_while_other_items_proceed() {
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+
+    // Seed an unreadable row (unknown field from a newer version) at position 1.
+    let url = format!(
+        "sqlite://{}",
+        root.path().join("domain.sqlite").to_string_lossy()
+    );
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO agent_start_queue (
+            queue_id, idempotency_key, position, created_at_ms, updated_at_ms,
+            request_json, wait_reason_json
+        ) VALUES ('queue-future01', 'k-future01', 1, 100, 100, ?1, NULL)"#,
+    )
+    .bind(r#"{"schemaVersion":1,"startBody":{"note":"From newer version"},"title":"From newer version","futureField":true}"#)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    // Enqueue a readable item behind it.
+    let second = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-readable-second",
+            "start": start_body("q-readable-second", "codex", "Normal queued work"),
+        }),
+    )
+    .await
+    .unwrap();
+    let second_id = second["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // List and get work without failing on the unreadable row.
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["queueId"], "queue-future01");
+    assert_eq!(items[0]["unreadable"], true);
+    assert_eq!(items[0]["canStartNow"], false);
+    assert_eq!(items[1]["queueId"], second_id);
+
+    let detail = call(
+        &state,
+        GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["item"]["unreadable"], true);
+
+    // Reorder keeps the unreadable row intact in the line.
+    let moved = call(
+        &state,
+        REORDER_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": second_id, "move": "up" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["items"][0]["queueId"], second_id);
+    assert_eq!(moved["items"][1]["queueId"], "queue-future01");
+
+    // Start now refuses the unreadable row.
+    let refused = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_start_queue_start_blocked");
+
+    // Tick launches the readable row and leaves the unreadable row in place.
+    agent_start_queue::tick(&state, 5_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let remaining = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["items"][0]["queueId"], "queue-future01");
+
+    // Remove deletes the unreadable row cleanly.
+    call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap();
+    let empty = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let codex = ProviderIdV1::new("codex").unwrap();
+
+    // Start with wide default (BypassApprovals), and persist a queued start that
+    // inherited `auto_edit` (narrower than SkipPermissions, wider than Default).
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-wide-auto-edit".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    let queue_id = dure_app::QueueItemIdV1::new("queue-auto-edit").unwrap();
+    let req = dure_app::QueuedStartRequestV1 {
+        schema_version: 1,
+        start_body: json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-edit",
+            "note": "Inherited auto edit work",
+            "place": { "kind": "no_project" },
+            "providerId": "codex",
+            "permissionOverride": "auto_edit"
+        }),
+        permission_inherited: true,
+        source: dure_app::QueuedStartSourceV1::DesktopOrCli,
+        title: "Inherited auto edit work".into(),
+        project_name: None,
+        account_name: None,
+        notify: None,
+        no_recovery: false,
+        ephemeral: false,
+    };
+    state
+        .store
+        .enqueue_agent_start(&queue_id, "q-auto-edit", &req, None, 150)
+        .await
+        .unwrap();
+
+    // Lower default back to RequireApprovals (Default): auto_edit is now wider than default.
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "defaults-tighten-auto-edit".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "permission_removed"
+    );
+    assert_eq!(listed["items"][0]["canStartNow"], false);
+
+    agent_start_queue::tick(&state, 300).await.unwrap();
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSignInPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+        checks: Arc<AtomicUsize>,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for CountingSignInPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            self.delegate
+                .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _provider_id: &'a ProviderIdV1,
+            _environment: &'a hmux_client::ProviderStateEnvironment,
+            _observed_at_ms: i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>>
+        {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some(false) })
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let fixture_bin = root.path().join("codex-fixture");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_providers_registry(
+        &["claude"],
+        fixture_bin.to_str().unwrap(),
+    ));
+    let checks = Arc::new(AtomicUsize::new(0));
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(CountingSignInPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+            checks: Arc::clone(&checks),
+        }),
+    ));
+
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-auto").unwrap()].into());
+
+    let enqueued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-cached",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-cached",
+                "note": "Auto queued task",
+                "place": { "kind": "no_project" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+    assert_eq!(enqueued["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    // Ten ticks with no room on the computer must run zero sign-in checks.
+    let now = now_ms().unwrap();
+    let t_busy = now - 50_000;
+    for i in 0..10 {
+        agent_start_queue::tick(&state, t_busy + i * 2_000)
+            .await
+            .unwrap();
+    }
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    // With room open but no login free, ten ticks within a minute plus list run only one check.
+    set_working_terminals(&state, BTreeSet::new());
+    let t_room = now - 30_000;
+    for i in 0..10 {
+        agent_start_queue::tick(&state, t_room + i * 2_000)
+            .await
+            .unwrap();
+    }
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "sign_in_required");
+
+    // Start now asks afresh even while the cached answer is still warm.
+    let err = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "agent_start_queue_start_blocked");
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+
+    // Past the 1-minute cache TTL, a tick probes again.
+    agent_start_queue::tick(&state, now_ms().unwrap() + 61_000)
+        .await
+        .unwrap();
+    assert_eq!(checks.load(Ordering::SeqCst), 3);
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct FlakyAutoPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+        claude_answers: Mutex<VecDeque<Option<bool>>>,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for FlakyAutoPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            let mut obs =
+                self.delegate
+                    .observe_login(provider_id, directory, reference_ids, observed_at_ms);
+            if provider_id.as_str() == "claude" {
+                obs.account = Some("claude-acct-1".into());
+            }
+            obs
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            provider_id: &'a ProviderIdV1,
+            _environment: &'a hmux_client::ProviderStateEnvironment,
+            _observed_at_ms: i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>>
+        {
+            let answer = if provider_id.as_str() == "claude" {
+                self.claude_answers
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Some(true))
+            } else {
+                None
+            };
+            Box::pin(async move { answer })
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let now = now_ms().unwrap();
+    let now_secs = now / 1000;
+    write_claude_default_limit(root.path(), now_secs, 10.0, now_secs + 3600);
+
+    // Suggestion pre-check (`check_auto_room`) reuses the fresh Claude usage reading (#4845)
+    // without calling `login_signed_in`, while `execute_queued_start` (`prepare`) probes it:
+    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
+    //   without nextRoomAtMs (both codex and claude unconfirmed).
+    // Call 2 (later tick after 1-minute cache expires): claude confirmed -> starts by itself.
+    let answers = VecDeque::from([None, Some(true)]);
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(FlakyAutoPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+            claude_answers: Mutex::new(answers),
+        }),
+    ));
+
+    // Enqueue while busy so enqueue does not consume the scripted sign-in sequence.
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-flaky").unwrap()].into());
+    let enqueued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-flaky",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-flaky",
+                "note": "Retry auto when room returns",
+                "place": { "kind": "no_project" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+    let queue_id =
+        dure_app::QueueItemIdV1::new(enqueued["item"]["queueId"].as_str().unwrap()).unwrap();
+
+    // Free room; tick 1 hits agent_spawn_no_provider_room without nextRoomAtMs during start.
+    set_working_terminals(&state, BTreeSet::new());
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let stored = state
+        .store
+        .queued_agent_start(&queue_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let record = stored.as_ready().unwrap();
+    assert_eq!(
+        record.wait_reason,
+        Some(dure_app::QueuedStartWaitReasonV1::StartBlocked {
+            code: "agent_spawn_no_provider_room".into(),
+            from_launch: false,
+        })
+    );
+    assert!(
+        !record
+            .wait_reason
+            .as_ref()
+            .unwrap()
+            .is_held_launch_failure(now)
+    );
+
+    // Within the 1-minute cache, a tick stays quiet; past 1 minute it re-checks and starts by itself.
+    agent_start_queue::tick(&state, now + 10_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+
+    agent_start_queue::tick(&state, now + 61_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}

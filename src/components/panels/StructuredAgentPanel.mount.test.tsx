@@ -1642,8 +1642,13 @@ describe("StructuredAgentPanel mount", () => {
 		);
 		expect(mocks.published?.surface.presentation.recovery?.signIn).toBeNull();
 		expect(mocks.chatProps?.recovery).toEqual({
+			chooseAccount: expect.any(Function),
 			manageAccounts: expect.any(Function),
 		});
+		act(() => {
+			(mocks.chatProps?.recovery as { chooseAccount?: () => void })?.chooseAccount?.();
+		});
+		expect(mocks.accountProps?.open).toBe(true);
 		await expect(
 			mocks.published!.surface.run({ kind: "sign_in" }),
 		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });

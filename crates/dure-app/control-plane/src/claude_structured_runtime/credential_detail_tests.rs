@@ -38,7 +38,7 @@ async fn fixture() -> Fixture {
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite"))
             .await
@@ -80,7 +80,7 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
 
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root.path());
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     let host = Arc::new(
         ClaudeConversationHost::new(
@@ -154,7 +154,7 @@ fn unregistered() -> AgentExecutionProfileV1 {
 async fn a_cloud_start_checks_its_project_again_before_its_conversation() {
     let fixture = fixture().await;
     let home = fixture.root.path();
-    let folder = home.canonicalize().unwrap().join("workspace");
+    let folder = dunce::canonicalize(home).unwrap().join("workspace");
     let agent = fixture.store.agent(&fixture.agent_id).await.unwrap();
     let agent = agent.unwrap();
     // An account that is gone is named as that, not as a folder to trust.
@@ -166,7 +166,8 @@ async fn a_cloud_start_checks_its_project_again_before_its_conversation() {
     let mut codes = Vec::new();
     for trusted in [false, true] {
         let record = serde_json::json!({"projects": {
-            (folder.to_str().unwrap()): {"hasTrustDialogAccepted": trusted}
+            // Claude Code writes a folder's name with `/` on Windows too.
+            (folder.to_str().unwrap().replace('\\', "/")): {"hasTrustDialogAccepted": trusted}
         }});
         fs::write(home.join(".claude.json"), record.to_string()).unwrap();
         let ready = fixture

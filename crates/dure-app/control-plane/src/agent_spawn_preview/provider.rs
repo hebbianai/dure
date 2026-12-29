@@ -15,6 +15,7 @@ use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_
 pub(crate) mod lookup;
 pub(crate) mod suggest;
 
+pub(crate) use suggest::Settings as AutoSettings;
 use suggest::Settings;
 
 struct Candidate {
@@ -69,6 +70,50 @@ pub(super) async fn choose(
     request.execution_profile = chosen.execution_profile;
     request.model = chosen.settings.model;
     Ok(notice)
+}
+
+pub(crate) async fn check_room(
+    state: &ServiceState,
+    settings: Settings,
+) -> Result<(), BackendDispatchError> {
+    let project_set = match &settings.project_id {
+        Some(project_id) => crate::project_accounts::effective_set_for_project(state, project_id)?,
+        None => dure_app::EffectiveAccountSetV1::Unrestricted,
+    };
+    select(
+        state,
+        settings,
+        None,
+        &project_set,
+        Instant::now() + CHECK_TIME,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) fn is_supported(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
+    settings: Settings,
+) -> bool {
+    let mut c = Candidate {
+        provider_id: provider_id.clone(),
+        execution_profile: execution_profile.clone(),
+        settings,
+    };
+    supported(state, &c)
+        || (c.settings.interaction_preference.is_none()
+            && (c.settings.has_setup_command
+                || state
+                    .structured_runtimes
+                    .new_session_availability(provider_id)
+                    .is_err())
+            && {
+                c.settings.interaction_preference =
+                    Some(dure_app::AgentSpawnInteractionPreferenceV1::NativeCli);
+                supported(state, &c)
+            })
 }
 
 /// A suggestion uses the same constraints and existing allocations, but has

@@ -309,7 +309,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                 reference_id: profile.reference_id,
                 credential_generation: Some(profile.credential_generation),
             },
-            accounts.join(folder).canonicalize().unwrap(),
+            dunce::canonicalize(accounts.join(folder)).unwrap(),
         )
     }
 }

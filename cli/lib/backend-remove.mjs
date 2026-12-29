@@ -1,6 +1,6 @@
 // `dure backend remove <ID>`: what removing the backend profile <ID> reaches
-// would stop, remove and leave (#2245). This release only shows the plan; it
-// changes nothing on the server or here, and has no option that does.
+// would stop, remove and leave (#2245). Only --stop-agents prepares the
+// server for a new plan. Removing it still takes a separate confirmation.
 //
 // Two sources, each the owner of what it says: the server's account, read by
 // one fixed script over the profile's own SSH connection, and the backend
@@ -16,7 +16,13 @@ import {
   parseInstalledReleases,
   parseRemoveFacts,
 } from "./backend-remove-host.mjs";
-import { runningAmong, shown, whatStops } from "./backend-stops.mjs";
+import { STOP_OPERATION, stopAndKeepAgent } from "./agent-stop-command.mjs";
+import { agentsInSession, placedOnHostOnly } from "./client-registry.mjs";
+import { agentRuntimeChatBinding, agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { inspectAgentRuntime, NATIVE_SESSION_RESOLVE_CAPABILITY, sessionAgentIds } from "./run-agent-selection.mjs";
+import { sameGeneration } from "./session-runtime-projection.mjs";
+import { activeSchedules, pauseSchedules, runningAmong, shown, whatStops } from "./backend-stops.mjs";
 import { worktreesWithWork } from "./backend-remove-worktrees.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
@@ -31,7 +37,8 @@ const RELEASES_DEADLINE_MS = 120_000;
 const MAX_RELEASES_BYTES = 4 * 1024 * 1024;
 // As long as the session and schedule listings allow a request to take.
 const REQUEST_DEADLINE_MS = 10_000;
-const SESSION_AGENT_CAPABILITY = "agent_runtime.native_session.resolve.v1";
+const STOP_CAPABILITIES = [NATIVE_SESSION_RESOLVE_CAPABILITY, "agent_runtime.projection.inspect", STOP_OPERATION,
+  "schedule.show", "schedule.put"];
 const RUNS_CAPABILITY = "agent_spawn.list";
 /** Names are read for this many agents, and for this long: the plan is whole
  * without them. */
@@ -187,21 +194,26 @@ async function askedBackend(host) {
   }
 }
 
+/** The unique owner, independent of any name or Run. An app's SSH-only
+ * terminal shares the census but has no binding on this backend. */
+async function sessionOwner({ profile, request }, { sessionId, workspaceId, chatRuntime }, deadlineMs) {
+  if (chatRuntime) return chatRuntime.agentId;
+  const ids = await sessionAgentIds({
+    backend: { profile, transportOptions: { deadlineMs } }, requestBackend: request,
+    sessionId, workspaceId, requireComplete: true,
+  });
+  return ids?.length === 1 ? ids[0] : null;
+}
 
 /** The name its Run gave the agent of `session`, or null where it has none or
  * it can't be read: an agent the app started has no Run there. */
 async function agentName({ profile, request }, session, deadlineMs) {
-  const ask = async (operation, body) =>
-    (await request(profile, { operation, body: { schemaVersion: 1, ...body }, requiredCapabilities: [operation] }, { deadlineMs }))
-      .result;
   try {
-    const { sessionId, workspaceId } = session;
-    const bound = await ask(SESSION_AGENT_CAPABILITY, { sessionId, workspaceId });
-    const agents = bound?.complete === true && bound.sessionId === sessionId ? bound.agents : [];
-    // Two agents bound to one session: nobody can say whose it is.
-    if (agents?.length !== 1) return null;
-    const { agentId } = agents[0];
-    const listed = await ask(RUNS_CAPABILITY, { selector: agentId });
+    const agentId = await sessionOwner({ profile, request }, session, deadlineMs);
+    if (!agentId) return null;
+    const { result: listed } = await request(profile, {
+      operation: RUNS_CAPABILITY, body: { schemaVersion: 1, selector: agentId }, requiredCapabilities: [RUNS_CAPABILITY],
+    }, { deadlineMs });
     const run = listed?.runs?.find((entry) => entry?.agentId === agentId);
     return run?.agentNameSupplied === true && typeof run.name === "string" ? shown(run.name) : null;
   } catch {
@@ -215,7 +227,7 @@ async function agentNames(backend, sessions) {
   const names = new Map(sessions.flatMap(({ sessionId, chatRuntime }) =>
     chatRuntime?.name ? [[sessionId, shown(chatRuntime.name)]] : []));
   const { capabilities } = backend.profile.expected;
-  if (![SESSION_AGENT_CAPABILITY, RUNS_CAPABILITY].every((name) => capabilities.includes(name))) return names;
+  if (![NATIVE_SESSION_RESOLVE_CAPABILITY, RUNS_CAPABILITY].every((name) => capabilities.includes(name))) return names;
   const end = Date.now() + NAMES_DEADLINE_MS;
   const waiting = sessions.filter(({ sessionId }) => !names.has(sessionId)).slice(0, MAX_NAMED_AGENTS);
   const read = async () => {
@@ -229,7 +241,8 @@ async function agentNames(backend, sessions) {
   return names;
 }
 
-const asAgent = (session, name) => ({
+const asAgent = (session, name, registry) => ({
+  ...(agentsInSession(registry, session.sessionId).some(placedOnHostOnly) && { overSsh: true }),
   sessionId: shown(session.sessionId),
   name: name ?? null,
   provider: shown(session.provider.id),
@@ -238,11 +251,11 @@ const asAgent = (session, name) => ({
 });
 
 /** Whether the pinned backend answers, and what it says is there. */
-async function askBackend(host) {
+async function askBackend(host, registry) {
   const { state, profile } = await askedBackend(host);
   if (state !== "answers") return { backend: state, ...UNASKED };
   const backend = { profile, request: host.request };
-  const { sessions, schedules, phones, teams, hubOff } = await whatStops(backend);
+  const { sessions, schedules, enabled, phones, teams, hubOff } = await whatStops(backend);
   const running = sessions && runningAmong(sessions);
   const [names, worktrees] = await Promise.all([
     agentNames(backend, running ?? []),
@@ -251,9 +264,10 @@ async function askBackend(host) {
   ]);
   return {
     backend: state,
+    targets: { backend, running, enabled },
     /** What stops with the backend, each list null when it can't be read. */
     stops: {
-      agents: running && running.map((session) => asAgent(session, names.get(session.sessionId))),
+      agents: running && running.map((session) => asAgent(session, names.get(session.sessionId), registry)),
       schedules,
       phones,
       teams,
@@ -333,74 +347,154 @@ function profilesHere(profile, environment) {
     .map(({ id }) => id);
 }
 
-/**
- * The plan for removing the backend `profileId` reaches, over that profile's
- * own known_hosts file and credential. It changes nothing. `refusal` says why
- * the backend couldn't be removed as things stand, and is null when it could.
- */
-export function planBackendRemoval({ profileId }, { environment = process.env, ...given } = {}) {
+/** A read only. Keep the pinned backend and exact observations out of the
+ * public plan: they are for an immediate --stop-agents on this connection. */
+async function readPlan(host, environment, registry) {
+  const profileId = host.profile.id;
+  const found = await readFacts(host);
+  const [listed, { backend, targets, ...answered }] = await Promise.all([withReleases(found, host), askBackend(host, registry)]);
+  // A removal that was cut off had told this backend to stop. That it did is
+  // proved there, by its lock, before anything else goes.
+  const removal = backend === "silent" && found.removal?.generation === host.profile.expected.generation ? found.removal : null;
+  const stopped = removal?.stopped === true;
+  const continues = stopped ? whatIsLeft(found) : null;
+  const facts = {
+    ...(continues === null || found.current === "works" ? listed : unlistedReleases(listed, found, continues)),
+    waits: removal !== null && !stopped,
+  };
+  const asked = stopped ? { ...answered, stops: NOTHING_STOPS } : answered;
+  const { stops, worktrees } = asked;
+  const refused = refusalOf(facts, backend, asked, continues);
+  const canStopAgents = STOP_CAPABILITIES.every((name) => targets?.backend.profile.expected.capabilities.includes(name));
+  const message = canStopAgents && refused?.code === "backend_remove_agents_running"
+    ? "These agents are running there. Removing the backend needs them stopped. They stay readable." +
+      (stops.agents.some((agent) => agent.overSsh) ? " Agents that Dure runs there over SSH count too." : "")
+    : refused && sentence(refused.code, refused.detail, profileId);
+  const plan = {
+    canStopAgents,
+    schemaVersion: 1,
+    apiVersion: API_VERSION,
+    kind: "dure.backend.remove.plan",
+    profileId,
+    destination: host.destination,
+    generation: host.profile.expected.generation,
+    backend,
+    refusal: refused && { code: refused.code, message },
+    /** How much a removal that was cut off had left to do: "rest" where its
+     * backend has stopped, "files" where only deleting is left, or null. */
+    continues,
+    /** Where the Dure app keeps its data in that account, if it is there. */
+    app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
+    /** The folders on the way to Dure's files that are links. */
+    linked: facts.linked,
+    stops,
+    removes: {
+      releases: facts.releases,
+      /** False where the release there is from before it could tell whether
+       * something still uses one, or its files changed. */
+      releasesChecked: facts.listsReleases,
+      /** What an earlier cleanup of releases left there. */
+      leftovers: facts.leftovers,
+      chatRuntime: facts.chatRuntime,
+      commands: facts.commands,
+      service: facts.service,
+      providerSettings: facts.settings,
+      providerFolders: facts.folders,
+      cache: facts.cache,
+    },
+    keeps: {
+      /** Null when Dure couldn't look through them. */
+      worktrees,
+      data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
+      otherCommands: facts.otherCommands,
+      /** With what keeps each: the uses that go on, or files that changed. */
+      releases: facts.keptReleases,
+      unknownReleases: facts.unknownReleases,
+      serviceDropIn: facts.serviceDropIn,
+      skills: facts.skills,
+      settingsCopies: facts.settingsCopies,
+      lingering: facts.lingering,
+    },
+    unread: facts.unread,
+    here: { profiles: profilesHere(host.profile, environment) },
+  };
+  return { plan, targets };
+}
+
+/** A binding alone can be old. Match the current selection to the exact
+ * terminal generation or Chat conversation before asking to end an Agent. */
+async function currentOwner(backend, session) {
+  try {
+    const id = await sessionOwner(backend, session, REQUEST_DEADLINE_MS);
+    if (!isDureDomainIdV1(id)) return null;
+    const { observation } = await inspectAgentRuntime({ backend, requestBackend: backend.request }, id);
+    if (observation?.receipt?.agentId !== id) return null;
+    if (session.chatRuntime) {
+      const chat = agentRuntimeChatBinding(observation);
+      return chat?.interactionSessionId === session.chatRuntime.interactionSessionId ? id : null;
+    }
+    const terminal = agentRuntimeTerminalSession(observation);
+    return terminal?.sessionId === session.sessionId && terminal.workspaceId === session.workspaceId &&
+      sameGeneration(session.runtime.generation, observation.receipt.authority.authority) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only a complete stop receipt counts. All other sessions are checked
+ * again by the next plan, including any that appeared during the attempt. */
+async function prepareRemoval({ backend, running, enabled }, agents, selected, environment, onStep) {
+  onStep("schedules");
+  const paused = await pauseSchedules(backend, enabled);
+  const result = { ...paused, stopTotal: selected.size, stoppedAgents: [] };
+  if (paused.stopError) return result;
+  if ((await activeSchedules(backend))?.length !== 0) {
+    return { ...result, stopError: "Dure couldn't confirm that all schedules are paused. Try again." };
+  }
+
+  onStep("agents");
+  // A session ID alone cannot select between two workspaces.
+  const unique = new Map();
+  for (const session of running) {
+    const id = session.sessionId;
+    unique.set(id, unique.has(id) ? null : session);
+  }
+  for (const agent of agents) {
+    const { sessionId, stateKnown, overSsh } = agent;
+    const session = unique.get(sessionId);
+    if (!session || !selected.has(sessionId) || !stateKnown || overSsh) continue;
+    const owner = await currentOwner(backend, session);
+    if (!owner) continue;
+    const error = await stopAndKeepAgent({ backend, requestBackend: backend.request, environment }, owner);
+    if (!error) result.stoppedAgents.push(agent);
+  }
+  return result;
+}
+
+/** Read a plan, or prepare one by stopping only the requested sessions.
+ * true means the CLI's own list. An empty selection never means all. */
+export function planBackendRemoval({ profileId, stopAgents = false },
+  { environment = process.env, loadRegistry, onStep = () => {}, ...given } = {}) {
   return withPinnedProfileHost({ profileId }, { environment, ...given }, async (host) => {
-    const found = await readFacts(host);
-    const [listed, { backend, ...answered }] = await Promise.all([withReleases(found, host), askBackend(host)]);
-    // A removal that was cut off had told this backend to stop. That it did is
-    // proved there, by its lock, before anything else goes.
-    const removal = backend === "silent" && found.removal?.generation === host.profile.expected.generation ? found.removal : null;
-    const stopped = removal?.stopped === true;
-    const continues = stopped ? whatIsLeft(found) : null;
-    const facts = {
-      ...(continues === null || found.current === "works" ? listed : unlistedReleases(listed, found, continues)),
-      waits: removal !== null && !stopped,
-    };
-    const asked = stopped ? { ...answered, stops: NOTHING_STOPS } : answered;
-    const { stops, worktrees } = asked;
-    const refused = refusalOf(facts, backend, asked, continues);
-    return {
-      schemaVersion: 1,
-      apiVersion: API_VERSION,
-      kind: "dure.backend.remove.plan",
-      profileId,
-      destination: host.destination,
-      generation: host.profile.expected.generation,
-      backend,
-      refusal: refused && { code: refused.code, message: sentence(refused.code, refused.detail, profileId) },
-      /** How much a removal that was cut off had left to do: "rest" where its
-       * backend has stopped, "files" where only deleting is left, or null. */
-      continues,
-      /** Where the Dure app keeps its data in that account, if it is there. */
-      app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
-      /** The folders on the way to Dure's files that are links. */
-      linked: facts.linked,
-      stops,
-      removes: {
-        releases: facts.releases,
-        /** False where the release there is from before it could tell whether
-         * something still uses one, or its files changed. */
-        releasesChecked: facts.listsReleases,
-        /** What an earlier cleanup of releases left there. */
-        leftovers: facts.leftovers,
-        chatRuntime: facts.chatRuntime,
-        commands: facts.commands,
-        service: facts.service,
-        providerSettings: facts.settings,
-        providerFolders: facts.folders,
-        cache: facts.cache,
-      },
-      keeps: {
-        /** Null when Dure couldn't look through them. */
-        worktrees,
-        data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
-        otherCommands: facts.otherCommands,
-        /** With what keeps each: the uses that go on, or files that changed. */
-        releases: facts.keptReleases,
-        unknownReleases: facts.unknownReleases,
-        serviceDropIn: facts.serviceDropIn,
-        skills: facts.skills,
-        settingsCopies: facts.settingsCopies,
-        lingering: facts.lingering,
-      },
-      unread: facts.unread,
-      here: { profiles: profilesHere(host.profile, environment) },
-    };
+    const registry = loadRegistry?.();
+    const { plan, targets } = await readPlan(host, environment, registry);
+    if (!stopAgents || !plan.canStopAgents ||
+        (plan.refusal && plan.refusal.code !== "backend_remove_agents_running")) return plan;
+    const agents = plan.stops.agents;
+    const selected = new Set(stopAgents === true ? agents.map((agent) => agent.sessionId) : stopAgents);
+    const result = await prepareRemoval(targets, agents, selected, environment, onStep);
+    const { plan: after } = await readPlan(host, environment, registry);
+    if (result.stopError) {
+      after.refusal ??= { code: "backend_remove_refused", message: result.stopError };
+    } else {
+      const left = new Set();
+      for (const agent of after.stops.agents ?? []) {
+        left.add(agent.sessionId);
+        if (selected.has(agent.sessionId)) agent.cannotStop = true;
+      }
+      result.stoppedAgents = result.stoppedAgents.filter((agent) => !left.has(agent.sessionId));
+    }
+    return { ...after, ...result };
   });
 }
 
@@ -489,7 +583,8 @@ function worktreeLines({ worktrees, data }) {
 }
 
 /** The plan in words: what stops, goes and stays. */
-export function formatBackendRemovalPlan({ profileId, destination, refusal, continues, stops, removes, keeps, here, token }) {
+export function formatBackendRemovalPlan({ profileId, destination, refusal, continues, stops, removes, keeps, here, token,
+  canStopAgents, pausedSchedules, stoppedAgents, stopError, stopTotal }) {
   const section = (title, lines) => (lines.length === 0 ? [] : [title, ...lines.map((line) => `  ${line}`)]);
   // Then nothing stops there, this removes nothing, and no command of Dure's
   // is left to run: what is still there is the person's to delete.
@@ -497,10 +592,19 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
   const unused = gone ? ", once nothing there uses it, which can't be told now" : "";
   return [
     `Removing the Dure backend from ${destination} (backend profile ${profileId})`,
-    "This only shows the plan: nothing was changed.",
+    ...(stoppedAgents ? [
+      "Nothing was removed.",
+      ...pausedSchedules.map((id) => `Paused schedule ${id}.`),
+      ...stoppedAgents.map((agent) => `Stopped and kept ${agentLabel(agent)}.`),
+      ...(stopError ? [stopError] : []),
+      ...(stoppedAgents.length && stoppedAgents.length < stopTotal ? [`${stoppedAgents.length} of ${stopTotal} agents are stopped.`] : []),
+      ...(stops.agents?.some((agent) => agent.cannotStop) ? ["Dure can't stop these from here. Stop them on that server, then try again."] : []),
+    ] : ["This only shows the plan: nothing was changed."]),
     ...(continues ? ["An earlier removal stopped halfway. This is what it left."] : []),
-    ...(refusal ? ["", `${gone ? "Nothing to stop or remove" : "It can't be removed now"}: ${refusal.message}.`] : []),
+    ...(refusal ? ["", `${gone ? "Nothing to stop or remove" : "It can't be removed now"}: ${refusal.message.replace(/\.$/, "")}.`] : []),
     "",
+    ...(canStopAgents && refusal?.code === "backend_remove_agents_running"
+      ? [`To pause its schedules and stop the agents: dure backend remove ${profileId} --stop-agents`] : []),
     ...section("What stops:", gone ? [] : stopLines(stops)),
     ...section(gone ? "Left there of Dure, for you to delete:" : "Removed from the server:", [
       ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})${unused}`),

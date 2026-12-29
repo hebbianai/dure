@@ -44,7 +44,7 @@ struct Home {
 impl Home {
     async fn with(folders: &[&str]) -> Self {
         let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().canonicalize().unwrap();
+        let path = dunce::canonicalize(temporary.path()).unwrap();
         owner_directory_at(&path.join("accounts"));
         for folder in folders {
             owner_directory_at(&path.join("accounts").join(folder));

@@ -405,7 +405,8 @@ type StoredEntry =
 
 interface StoredQueue {
   readonly version: 1;
-  readonly prompts: Record<string, StoredEntry>;
+  /** Until IndexedDB catches up, a moved entry's pictures may still be there. */
+  readonly prompts: Record<string, StoredEntry & { picturesFrom?: string }>;
 }
 
 type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -455,9 +456,9 @@ export async function keepPicturesIn(
   store: PictureStore,
   abandoned: () => boolean = () => false,
 ): Promise<void> {
-  let kept: ReadonlyMap<string, readonly PromptPicture[]>;
+  let kept: Map<string, readonly PromptPicture[]>;
   try {
-    kept = await store.readAll();
+    kept = new Map(await store.readAll());
   } catch {
     kept = new Map();
   }
@@ -465,6 +466,16 @@ export async function keepPicturesIn(
   const taking = !abandoned();
   const prompts = readStored(storage).prompts;
   const pictures = heldIn(storage);
+  // A handover moves the queue synchronously. Recover its exact set before
+  // removing orphaned picture keys if the app closed between the two writes.
+  for (const [key, entry] of Object.entries(prompts)) {
+    if (!taking || !entry?.picturesFrom || pictures.has(key)) continue;
+    const set = kept.get(entry.picturesFrom);
+    if (set && idsOf(set) === storedIds(entry) && idsOf(kept.get(key)) !== idsOf(set)) {
+      mirror(storage, key, set);
+      kept.set(key, set);
+    }
+  }
   for (const [key, set] of kept) {
     if (pictures.has(key)) continue;
     if (idsOf(set) !== storedIds(prompts[key])) mirror(storage, key, undefined);
@@ -592,18 +603,49 @@ function writeEntry(
   const prompts = { ...readStored(storage).prompts };
   const before = storedIds(prompts[key]);
   const after = entry && pictures.length > 0 ? pictures : undefined;
-  if (entry) prompts[key] = after ? { ...entry, pictures: after.map((picture) => picture.id) } : entry;
+  const picturesFrom = prompts[key]?.picturesFrom;
+  if (entry) prompts[key] = after ? {
+    ...entry, pictures: after.map((picture) => picture.id),
+    ...(picturesFrom && idsOf(after) === before ? { picturesFrom } : {}),
+  } : entry;
   else delete prompts[key];
   if (after) heldIn(storage).set(key, after);
   else heldIn(storage).delete(key);
   // A save with the same pictures (a delivery's mark, a draft put back) writes none.
   if (idsOf(after) !== before) mirror(storage, key, after);
+  writeStored(storage, prompts);
+}
+
+function writeStored(storage: QueueStorage, prompts: StoredQueue["prompts"]) {
   try {
     if (Object.keys(prompts).length === 0) storage.removeItem(CHAT_QUEUE_STORAGE_KEY);
     else storage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts }));
   } catch {
     // A full or blocked store keeps the prompt for this run only.
   }
+}
+
+/** Change sessions in one storage write, keeping even a delivery's sending
+ * mark. A restart must never find two due copies, or a gap between keys. */
+export function moveChatEntry(storage: QueueStorage | undefined, from: string, to: string, target: PromptTarget) {
+  if (!storage) return;
+  const { prompts } = readStored(storage);
+  const entry = prompts[from];
+  if (!entry) return;
+  const pictures = heldIn(storage);
+  const set = pictures.get(from);
+  delete prompts[from];
+  prompts[to] = {
+    ...entry,
+    ...(entry.kind === "queued" ? { target } : {}),
+    ...(set && from !== to ? { picturesFrom: from } : {}),
+  };
+  writeStored(storage, prompts);
+  if (from === to || !set) return;
+  pictures.set(to, set);
+  pictures.delete(from);
+  mirror(storage, to, set);
+  mirror(storage, from, undefined);
 }
 
 /**

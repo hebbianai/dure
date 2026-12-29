@@ -132,6 +132,12 @@ const AUDITED_SITES: &[AuditedSite] = &[
             (".provider_recovery_policy(", 1),
         ],
     },
+    // Queued start room observation (routes `observe_recovery_pool` through `project_accounts::`).
+    AuditedSite {
+        file: "agent_start_queue.rs",
+        role: SiteRole::Enforced,
+        counts: &[("observe_recovery_pool(", 1)],
+    },
     // Apply-time spawn re-check and `workflow.delegate_once` launch check.
     AuditedSite {
         file: "lib.rs",
