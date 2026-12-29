@@ -300,7 +300,13 @@ pub(crate) async fn settle_held(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), String> {
     let changed = if over(receipt) {
-        forget(state, &receipt.operation_id).await?
+        let released = forget(state, &receipt.operation_id).await?;
+        if released {
+            state
+                .agent_unfinished
+                .claims_changed(Some(&receipt.plan.agent_id));
+        }
+        released
     } else {
         held(state, &receipt.operation_id).await?.is_some()
     };
