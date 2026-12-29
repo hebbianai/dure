@@ -91,6 +91,10 @@ pub(crate) const PIN_PUT_OPERATION: &str = "agent_recovery.pin.put";
 struct Waits {
     schema_version: u16,
     limit_episode: Option<LimitEpisode>,
+    /// Whether the answer names the other provider an Agent goes on with
+    /// (#2857).
+    #[serde(default)]
+    resume_on: bool,
 }
 
 #[derive(Deserialize)]
@@ -334,7 +338,7 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .map_err(store_error)?;
-            state.goal_wakeup.notify_one();
+            crate::agent_recovery::other_reset::settings_changed(state);
             let (go_on_with, terminals_go_on_with) = beside_policy(&mut policy);
             let registered = state
                 .store
@@ -393,20 +397,27 @@ pub(crate) async fn invoke(
             if request.schema_version != 1 {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let recovery = state
+            let mut recovery = state
                 .store
                 .latest_agent_recovery(&request.agent_id)
                 .await
                 .map_err(store_error)?;
             // A terminal Agent has no conversation observation, so its wait
             // is reported on its own; omitted when the Agent does not wait.
-            let wait = state
-                .store
-                .agent_recovery_waits()
+            let observed_at_ms = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+            let wait = crate::agent_recovery::other_reset::waits(state, observed_at_ms)
                 .await
                 .map_err(store_error)?
                 .into_iter()
                 .find(|wait| wait.agent_id == request.agent_id);
+            // Both name one time.
+            if let Some(recovery) = &mut recovery
+                && let Some(wait) = &wait
+                && wait.attempt_id == recovery.attempt_id
+                && recovery.resume_at_ms.is_some()
+            {
+                recovery.resume_at_ms = Some(wait.resume_at_ms);
+            }
             // Why the attempt keeps the Agent on its own account, when it
             // does; omitted otherwise. A stopped native attempt (such as a
             // signed-out login, which has no reset to wait for) is also read
@@ -515,6 +526,9 @@ pub(crate) async fn invoke(
                     .await
                     .map_err(store_error)?,
             };
+            if request.pinned.is_some() {
+                crate::agent_recovery::other_reset::settings_changed(state);
+            }
             let pinned_at_ms = pin.filter(|pin| pin.pinned).map(|pin| pin.chosen_at_ms);
             let mut result = json!({
                 "schemaVersion": 1,
@@ -580,9 +594,7 @@ pub(crate) async fn invoke(
                 .await;
                 return Ok(json!({"schemaVersion": 1, "limit": limit}));
             }
-            let waits = state
-                .store
-                .agent_recovery_waits()
+            let waits = crate::agent_recovery::other_reset::waits(state, observed_at_ms)
                 .await
                 .map_err(store_error)?;
             let identities =
@@ -724,6 +736,27 @@ pub(crate) async fn invoke(
                 .collect();
             if !waited_limits.is_empty() {
                 response["waitedLimits"] = json!(waited_limits);
+            }
+            // The other provider each Agent goes on with at the end of its wait,
+            // where that provider's limit resets before its own.
+            let resume_on: Vec<_> = waits
+                .iter()
+                .filter(|_| request.resume_on)
+                .filter_map(|wait| {
+                    let other = state.other_resets.ahead(
+                        &wait.agent_id,
+                        &wait.attempt_id,
+                        observed_at_ms,
+                    )?;
+                    Some(json!({
+                        "agentId": wait.agent_id,
+                        "attemptId": wait.attempt_id,
+                        "providerId": other.login.provider_id,
+                    }))
+                })
+                .collect();
+            if !resume_on.is_empty() {
+                response["resumeOn"] = json!(resume_on);
             }
             let limit_menus = state.native_limits.limit_menus(observed_at_ms);
             if !limit_menus.is_empty() {

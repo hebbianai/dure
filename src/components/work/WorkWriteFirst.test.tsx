@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { goesOnElsewhereText } from "@/components/team/AgentContinuesLine";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { currentLang, t } from "@/lib/i18n";
@@ -12,7 +13,7 @@ import { momentLabel } from "@/lib/ui/moment";
 import type { AgentNow } from "@/lib/work/agentNow";
 import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	list: { subscribe: () => () => {}, getState: () => mocks.state },
@@ -46,7 +47,7 @@ afterEach(() => {
 	useBackendCompatibilityStore.setState({ backends: [] });
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	useAgentUnfinished.setState({ items: {}, dismissing: {}, dismissError: {} });
-	useAgentAttention.setState({ displayStates: {}, restingAfterFailure: {} });
+	useAgentAttention.setState({ displayStates: {}, restingAfterFailure: {}, recoveryResumesOn: {} });
 	useStore.setState({ agents: [] });
 });
 
@@ -84,6 +85,16 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang()) }));
 		view.rerender(box({ kind: "waits", display: "error", stop: { sinceMs: at } }));
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(at, at)}`);
+	});
+
+	it("names the provider an agent at both limits goes on with (#2857)", () => {
+		const at = Date.now() + 3_600_000;
+		useStore.setState({ agents: [agentFixture({ id: "agent-agy", provider: "claude" })] });
+		useAgentAttention.setState({ recoveryResumesOn: { "agent-agy": "codex" } });
+		render(<WorkWriteFirst profile="local" agentId="agent-agy" name="Atlas" now={{ kind: "continues", atMs: at }} />);
+		expect(document.querySelector("[data-slot=team-agent-now]")?.textContent).toBe(
+			goesOnElsewhereText({ from: "claude", to: "codex" }, at),
+		);
 	});
 
 	it("drops the server wait when it answers and keeps the first draft", () => {

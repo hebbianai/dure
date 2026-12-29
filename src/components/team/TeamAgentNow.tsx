@@ -309,7 +309,7 @@ export function TeamAgentNow({
 	if (now === undefined) return unfinishedBar ?? null;
 	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
-	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
+	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} agent={partnerApp} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed =
 		partnerAgentId !== undefined &&

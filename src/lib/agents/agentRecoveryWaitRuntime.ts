@@ -28,6 +28,7 @@ import {
 	isFailedDisplayState,
 	type RestingAfterFailure,
 } from "@/lib/agents/agentStateModel";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
@@ -39,7 +40,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { isLocalBackendAwaited, onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { agentKey } from "@/lib/work/conversationList";
 import { type AppState, useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 /** A wait begins when a limit stops a turn and ends when recovery moves on,
  * and a sign-out move follows the pool and its attempt, none of which any
@@ -230,6 +231,7 @@ export function mergeRecoveryWaits(
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const chatLimits: Record<string, RecoveryLimitReached> = {};
 	const waitedLimits: Record<string, RecoveryLimitReached> = {};
+	const resumesOn: Record<string, Provider> = {};
 	const faults: Record<string, RecoveryFault> = {};
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
@@ -267,6 +269,9 @@ export function mergeRecoveryWaits(
 		const heavyWait = report.lists.heavyTurnWaits?.[agentId];
 		if (heavyWait) heavyTurnWaits[agentId] = heavyWait;
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const on = report.lists.resumeOn?.find((entry) => entry.attemptId === wait?.attemptId);
+		const resumesWith = PROVIDER_IDS.find((id) => id === on?.providerId);
+		if (resumesWith) resumesOn[agentId] = resumesWith;
 		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
 		if (hold?.held === HELD_FOR_UNSENT_TEXT) movesHeldForText[agentId] = true;
@@ -310,6 +315,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(chatLimits).length ? { chatLimits } : {}),
 		...(Object.keys(waitedLimits).length ? { waitedLimits } : {}),
+		...(Object.keys(resumesOn).length ? { resumesOn } : {}),
 		...(Object.keys(faults).length ? { faults } : {}),
 		...(Object.keys(faultsOver).length ? { faultsOver } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),

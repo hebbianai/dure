@@ -369,6 +369,9 @@ function StructuredAgentViewContent({
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
 					: {}),
+				...(presentation.recovery.continuesOn
+					? { continuesOn: { from: agent.provider, to: presentation.recovery.continuesOn } }
+					: {}),
 				...(presentation.recovery.held
 					? { held: presentation.recovery.held }
 					: {}),

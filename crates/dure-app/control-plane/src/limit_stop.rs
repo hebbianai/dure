@@ -195,7 +195,17 @@ pub(crate) async fn chat_reading(
     {
         // Sending the turn again starts a newer one, so recovery has not
         // begun while the failed turn is still the last.
-        Some(attempt) => attempted(attempt.stopped.is_some(), false, attempt.resume_at_ms),
+        Some(attempt) => attempted(
+            attempt.stopped.is_some(),
+            false,
+            crate::agent_recovery::other_reset::goes_on_at(
+                state,
+                &binding.agent_id,
+                &attempt.attempt_id,
+                attempt.resume_at_ms,
+                now_ms,
+            ),
+        ),
         None if crate::agent_recovery::awaits_quota_reading(state, &binding.agent_id, now_ms)
             .await
             .unwrap_or(false) =>
@@ -339,7 +349,13 @@ pub(crate) async fn terminal_reading(
         Some(attempt) => attempted(
             attempt.stopped.is_some(),
             attempt.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
-            attempt.resume_at_ms,
+            crate::agent_recovery::other_reset::goes_on_at(
+                state,
+                &attempt.agent_id,
+                &attempt.attempt_id,
+                attempt.resume_at_ms.filter(|_| attempt.target.is_none()),
+                now_ms,
+            ),
         ),
         None => {
             let since = shown

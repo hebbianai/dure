@@ -134,6 +134,21 @@ impl ProviderLoginObservationV1 {
             .filter(|resets_at_ms| *resets_at_ms > observed_at_ms)
     }
 
+    /// When a login whose windows are used up can be used again: the last of
+    /// their resets, while it is ahead. None where one says no reset.
+    pub(crate) fn opens_at_ms(&self, now_ms: i64) -> Option<i64> {
+        self.used_up_until(now_ms)?;
+        let full = [self.usage.five_hour, self.usage.weekly]
+            .into_iter()
+            .flatten()
+            .filter(|window| window.used_percent >= 100.0);
+        full.map(|window| window.resets_at_ms)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()
+            .filter(|at| *at > now_ms)
+    }
+
     /// Whether this login refuses an agent that runs `model` because that
     /// model's own weekly window is used up and has not reset, however old
     /// the reading, because use only grows until the reset. Without a
@@ -1020,5 +1035,40 @@ mod tests {
         assert_eq!(ends_at_ms(None), Some(800));
         let same_window = Some(FIVE_HOURS_MS + 300);
         assert_eq!(ends_at_ms(same_window), same_window);
+    }
+
+    /// Used up in both windows, a login opens at the later reset (#2857).
+    #[test]
+    fn a_used_up_login_opens_when_its_last_full_window_resets() {
+        let opens_at_ms = |windows: [(f64, Option<i64>); 2]| {
+            let [five_hour, weekly] = windows.map(|(used_percent, resets_at_ms)| {
+                Some(UsageWindowV1 {
+                    used_percent,
+                    resets_at_ms,
+                    captured_at_ms: 100,
+                })
+            });
+            let usage = LoginUsageV1 {
+                five_hour,
+                weekly,
+                ..LoginUsageV1::default()
+            };
+            let reading = ProviderLoginObservationV1 {
+                usage,
+                ..ProviderLoginObservationV1::default()
+            };
+            reading.opens_at_ms(400)
+        };
+        assert_eq!(
+            opens_at_ms([(100.0, Some(500)), (100.0, Some(9_000))]),
+            Some(9_000)
+        );
+        assert_eq!(
+            opens_at_ms([(100.0, Some(500)), (40.0, Some(9_000))]),
+            Some(500)
+        );
+        assert_eq!(opens_at_ms([(40.0, Some(500)), (40.0, Some(9_000))]), None);
+        assert_eq!(opens_at_ms([(100.0, Some(300)), (40.0, None)]), None);
+        assert_eq!(opens_at_ms([(100.0, Some(500)), (100.0, None)]), None);
     }
 }

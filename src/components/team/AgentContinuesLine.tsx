@@ -7,12 +7,15 @@ import { NowLine } from "@/components/team/NowLine";
 import { Button } from "@/components/ui/button";
 import type { RecoveryFault, RecoveryFaultCause } from "@/lib/agents/accountRecoveryContract";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { errorMessage } from "@/lib/payloadGuards";
+import { unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 const CAUSE: Readonly<Record<RecoveryFaultCause, string>> = {
 	connection_lost: "agents.recovery.fault.connectionLost",
@@ -28,10 +31,27 @@ function faultText(atMs: number, { cause, unreached }: RecoveryFault): string {
 	return cause ? t("agents.recovery.afterCause", { cause: t(CAUSE[cause]), when }) : when;
 }
 
-export function AgentContinuesLine({ atMs, fault }: { atMs: number; fault?: RecoveryFault }) {
+/** Where an agent whose provider `from` and the other one are both at their
+ * limits goes on, and when (#2857). */
+export function goesOnElsewhereText({ from, to }: { readonly from: Provider; readonly to: Provider }, atMs: number): string {
+	return t("agents.chat.recovery.continuesOn", {
+		from: PROVIDERS[from].label,
+		to: PROVIDERS[to].label,
+		time: unbrokenMomentIn(currentLang(), atMs, Date.now()),
+	});
+}
+
+/** The same in a row's few words. */
+export function goesOnElsewhereRowText(to: Provider, atMs: number): string {
+	return t("agents.row.continuesOn", { to: PROVIDERS[to].label, time: unbrokenMomentIn(currentLang(), atMs, Date.now()) });
+}
+
+export function AgentContinuesLine({ atMs, fault, agent }: { atMs: number; fault?: RecoveryFault; agent?: Agent }) {
+	const to = useAgentAttention((state) => (agent ? state.recoveryResumesOn[agent.id] : undefined));
+	const words = agent && to ? goesOnElsewhereText({ from: agent.provider, to }, atMs) : agentRecoveryText({ continuesAtMs: atMs });
 	return (
 		<NowLine wraps>
-			{fault ? <FaultWait atMs={atMs} fault={fault} /> : <span className="min-w-0">{agentRecoveryText({ continuesAtMs: atMs })}</span>}
+			{fault ? <FaultWait atMs={atMs} fault={fault} /> : <span className="min-w-0">{words}</span>}
 		</NowLine>
 	);
 }
