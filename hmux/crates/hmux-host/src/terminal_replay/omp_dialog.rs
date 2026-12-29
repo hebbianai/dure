@@ -14,102 +14,145 @@ pub(super) fn read(
     if column != width.checked_sub(1)? && column != 0 {
         return None;
     }
-    let rule = "─".repeat(usize::from(width));
-    let mut rows = (0..height).rev();
-    let bottom = loop {
-        let i = rows.next()?;
-        let line = row(i)?;
-        if !line.trim_end().is_empty() {
-            if line != rule || cursor > i || (column == 0 && cursor != i) {
-                return None;
-            }
-            break i;
-        }
-    };
-    // Between paints the selector itself, its title or the spinner
-    // above it owns the cursor. The spinner's verb varies by tool.
-    let spinner = row(cursor)?;
-    let spinner = spinner.trim_end().ends_with(" ⟦esc⟧")
-        && matches!(
-            spinner.strip_prefix(' ').and_then(|s| s.chars().next()),
-            Some('\u{2800}'..='\u{28ff}')
-        );
-    let mut above = (0..bottom)
+    let mut above = (0..height)
         .rev()
         .map(|i| row(i).map(|s| s.trim_end().to_owned()));
-    if !above.next()??.is_empty() {
-        return None;
-    }
-    let controls = above.next()??;
-    if !above.next()??.is_empty() {
-        return None;
-    }
-    let last = above.next()??;
-    match controls.as_str() {
-        " enter submit  esc cancel  ctrl+g external editor" => {
-            // The free-text field opened by Other.
-            ((spinner || cursor >= bottom.checked_sub(4)?)
-                && last.starts_with("> ")
-                && above.next()??.is_empty()
-                && above.next()?? == " Enter your response:"
-                && above.next()??.is_empty()
-                && above.next()?? == rule)
-                .then_some(ProgramStatusBlockedKind::Question)
+    let rule = loop {
+        let line = above.next()??;
+        if !line.is_empty() {
+            break line;
         }
-        " up/down navigate  enter select  esc cancel" if last != rule => {
-            let first = above.next()??;
-            if !matches!(
-                (first.as_str(), last.as_str()),
-                (" ❯ Approve", "   Deny") | ("   Approve", " ❯ Deny")
-            ) || !above.next()??.is_empty()
-            {
+    };
+    let bottom = above.len();
+    let edge = rule.chars().next()?;
+    if usize::from(cursor) > bottom
+        || (column == 0 && usize::from(cursor) != bottom)
+        || !matches!(edge, '─' | '-')
+        || rule != edge.to_string().repeat(usize::from(width))
+        || !above.next()??.is_empty()
+    {
+        return None;
+    }
+
+    // The same controls wrap at word boundaries between two blank rows.
+    let mut lines = Vec::new();
+    loop {
+        let line = above.next()??;
+        if line.is_empty() {
+            break;
+        }
+        lines.push(line);
+    }
+    let controls = lines
+        .iter()
+        .rev()
+        .flat_map(|s| s.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let last = above.next()??;
+    // Match the border, selection and spinner to one symbol preset.
+    // The spinner's verb varies by tool.
+    let dots = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+    let presets = [
+        ('─', '│', "❯ ", " ⟦esc⟧", dots),
+        ('─', '│', "\u{f054} ", " ⟨esc⟩", dots),
+        ('-', '|', "> ", " [esc]", r"-\|/"),
+    ];
+    let cursor_line = row(cursor)?;
+    let cursor = usize::from(cursor);
+    let frame = cursor_line.strip_prefix(' ').and_then(|s| s.chars().next());
+    presets
+        .into_iter()
+        .find_map(|(bar, side, arrow, esc, frames)| {
+            if edge != bar {
                 return None;
             }
-            // A multiline command can scroll the top rule off a short pane.
-            // When present, the title sits two rows below that rule.
-            let mut title = None;
-            while let Some(line) = above.next() {
-                let line = line?;
-                if line == rule {
-                    if title != Some(above.len() + 2) {
+            let spinner =
+                cursor_line.trim_end().ends_with(esc) && frame.is_some_and(|c| frames.contains(c));
+            let in_box = |top| spinner || cursor >= top;
+            let mut above = above.clone();
+            match controls.as_str() {
+                "enter submit esc cancel ctrl+g external editor" => (in_box(above.len())
+                    && last.starts_with("> ")
+                    && above.next()??.is_empty()
+                    && above.next()?? == " Enter your response:"
+                    && above.next()??.is_empty()
+                    && above.next()?? == rule)
+                    .then_some(ProgramStatusBlockedKind::Question),
+                "up/down navigate enter select esc cancel" if last != rule => {
+                    let first = above.next()??;
+                    let choices = above.len();
+                    let approve = first == format!(" {arrow}Approve") && last == "   Deny";
+                    let deny = first == "   Approve" && last == format!(" {arrow}Deny");
+                    if !(approve || deny) || !above.next()??.is_empty() {
                         return None;
                     }
-                    break;
+                    // A long preview can push both the rule and title offscreen.
+                    // If the rule is visible, the title must be two rows below it.
+                    let mut title = None;
+                    while let Some(line) = above.next() {
+                        let line = line?;
+                        if line == rule {
+                            let top = above.len() + 2;
+                            return (title == Some(top) && in_box(top))
+                                .then_some(ProgramStatusBlockedKind::Permission);
+                        }
+                        if !line.is_empty() {
+                            title = line.starts_with(" Allow tool: ").then_some(above.len());
+                        }
+                    }
+                    (cursor >= choices).then_some(ProgramStatusBlockedKind::Permission)
                 }
-                if !line.is_empty() {
-                    title = line.starts_with(" Allow tool: ").then_some(above.len());
+                "up/down navigate enter select esc cancel"
+                | "up/down navigate enter select ←/→ question esc cancel"
+                    if last == rule =>
+                {
+                    let top = question_top(above, &rule, side, arrow)?;
+                    in_box(top).then_some(ProgramStatusBlockedKind::Question)
                 }
+                _ => None,
             }
-            let title = title?;
-            (spinner || usize::from(cursor) >= title)
-                .then_some(ProgramStatusBlockedKind::Permission)
+        })
+}
+
+fn question_top(
+    mut above: impl ExactSizeIterator<Item = Option<String>>,
+    rule: &str,
+    side: char,
+    arrow: &str,
+) -> Option<usize> {
+    // Scrolling can hide Other. Only the last row can be a position counter.
+    let bottom = above.len();
+    let mut selected = 0;
+    let mut identified = false;
+    loop {
+        let line = above.next()??;
+        if line == rule {
+            return (selected == 1 && identified).then(|| above.len().saturating_sub(2));
         }
-        " up/down navigate  enter select  esc cancel"
-        | " up/down navigate  enter select  ←/→ question  esc cancel"
-            if last == rule =>
-        {
-            // ask outlines the options, including its free-text alternative.
-            let mut selected = 0;
-            let mut other = false;
-            loop {
-                let line = above.next()??;
-                if line == rule {
-                    let title = above.len().saturating_sub(2);
-                    return (selected == 1 && other && (spinner || usize::from(cursor) >= title))
-                        .then_some(ProgramStatusBlockedKind::Question);
-                }
-                let option = line.strip_prefix('│')?.strip_suffix('│')?.trim_end();
-                let label = if let Some(label) = option.strip_prefix("❯ ") {
-                    selected += 1;
-                    label
-                } else {
-                    option.strip_prefix("  ")?
-                };
-                other |= label == "Other (type your own)";
+        let option = line.strip_prefix(side)?.strip_suffix(side)?.trim_end();
+        let label = if let Some(label) = option.strip_prefix(arrow) {
+            selected += 1;
+            label
+        } else {
+            let label = option.strip_prefix("  ")?;
+            if above.len() + 1 == bottom
+                && let Some((n, m)) = counter(label)
+            {
+                identified = n > 0 && n <= m && label == format!("({n}/{m})");
             }
-        }
-        _ => None,
+            label
+        };
+        identified |= label == "Other (type your own)";
     }
+}
+
+fn counter(label: &str) -> Option<(u16, u16)> {
+    let (n, m) = label
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .split_once('/')?;
+    Some((n.parse().ok()?, m.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -198,25 +241,43 @@ pub(super) mod tests {
                     None
                 };
                 let actual = read(frame.size, frame.cursor, row);
-                assert_eq!(actual, expected, "{} at {} ms", frame.name, frame.ms);
+                assert_eq!(
+                    actual, expected,
+                    "{} {} at {} ms",
+                    frame.case, frame.name, frame.ms
+                );
+                if frame.name == "copy" {
+                    // Even at the cursor position of a live dialog, a transcript
+                    // copy is followed by the editor, not a selector footer.
+                    assert_eq!(
+                        read(frame.size, (frame.size.0 - 1, frame.size.1 - 1), row),
+                        None
+                    );
+                }
                 if actual.is_some() {
                     assert!(frame.hidden && !frame.osc.contains("7501;"));
                     assert_eq!(read(frame.size, (0, 0), row), None);
                     assert_eq!(read(frame.size, (0, frame.size.1 - 1), row), None);
-                    if frame.expected == Some(Permission) {
-                        assert_eq!(
-                            read(frame.size, frame.cursor, |i| {
-                                Some(row(i)?.replace(" Allow tool: ", " See tool: "))
-                            }),
-                            None
-                        );
-                    }
-                    assert_eq!(
+                    let changed = |from: &str, to: &str| {
                         read(frame.size, frame.cursor, |i| {
-                            Some(row(i)?.replace("esc cancel", "changed"))
-                        }),
-                        None
-                    );
+                            Some(row(i)?.replace(from, to))
+                        })
+                    };
+                    assert_eq!(changed("cancel", "changed"), None);
+                    if frame.expected == Some(Permission) {
+                        let rule = frame.rows.iter().rfind(|line| !line.is_empty()).unwrap();
+                        let clipped = frame.rows.iter().filter(|line| *line == rule).count() == 1;
+                        assert_eq!(
+                            changed(" Allow tool: ", " See tool: "),
+                            clipped.then_some(Permission)
+                        );
+                        assert_eq!(changed("Deny", "Skip"), None);
+                    }
+                    if frame.case == "list" && frame.name == "first" {
+                        for invalid in ["(16/15)", "(+1/15)", "(1/0)"] {
+                            assert_eq!(changed("(1/15)", invalid), None, "{invalid}");
+                        }
+                    }
                 }
             }
         }
