@@ -1,10 +1,12 @@
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import {
 	launchPermissionLabel,
+	permissionModeLabel,
 	type LaunchPermissionSelection,
 } from "@/lib/agents/providerPermissions";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import type { BackendLaunchPermissionState } from "@/lib/settings/backendLaunchFeatures";
 import { PROVIDERS, type Provider } from "@/types";
 import { type CloudPlace, cloudWriter } from "./cloudPlace";
 import { checkoutLine } from "./newAgentCheckout";
@@ -34,6 +36,48 @@ export interface WorkNewRunSummaryInput {
 	effort: string | null;
 	effortLabel?: string;
 	permission: LaunchPermissionSelection;
+	/** Effective inherited approval mode & origin on the target remote backend,
+	 * when targeting a server with a Dure backend (never local or cloud). */
+	remotePermission?: BackendLaunchPermissionState;
+}
+
+/** Display label and danger tone for a remote backend's effective approval
+ * mode and origin. Shared between the closed run summary and the Permissions
+ * submenu so both stay in lockstep. */
+export function remotePermissionSummary(
+	permission: LaunchPermissionSelection,
+	remotePermission: BackendLaunchPermissionState,
+	host: string,
+): { text: string; tone?: "danger" } | null {
+	if (permission !== "inherit") {
+		return {
+			text: t("work.new.permissionOrigin.override", {
+				mode: launchPermissionLabel(permission),
+			}),
+			...(permission === "bypass_approvals" ? { tone: "danger" as const } : {}),
+		};
+	}
+	if (remotePermission.status === "ready") {
+		const { mode, origin } = remotePermission.resolved;
+		const modeLabel = permissionModeLabel(mode);
+		return {
+			text:
+				origin === "backend_default"
+					? t("work.new.permissionOrigin.serverDefault", {
+							mode: modeLabel,
+							host,
+						})
+					: t("work.new.permissionOrigin.serverFallback", {
+							mode: modeLabel,
+							host,
+						}),
+			...(mode === "skip_permissions" ? { tone: "danger" as const } : {}),
+		};
+	}
+	if (remotePermission.status === "unreadable") {
+		return { text: t("work.new.permissionOrigin.unavailable", { host }) };
+	}
+	return null;
 }
 
 /**
@@ -41,7 +85,8 @@ export interface WorkNewRunSummaryInput {
  *
  * Defaults stay quiet so a fresh newcomer sees only the active provider (and
  * weekly usage once known), while non-default choices and multi-host or
- * multi-account setups stay explicit.
+ * multi-account setups stay explicit. For a remote server backend, the target
+ * backend's effective approval mode and origin always stay visible.
  */
 export function buildWorkNewRunSummary(
 	input: WorkNewRunSummaryInput,
@@ -105,7 +150,14 @@ export function buildWorkNewRunSummary(
 			});
 		}
 
-		if (input.permission !== "inherit") {
+		if (input.hostId !== null && input.remotePermission !== undefined) {
+			const part = remotePermissionSummary(
+				input.permission,
+				input.remotePermission,
+				input.hostName,
+			);
+			if (part) parts.push({ key: "permission", ...part });
+		} else if (input.permission !== "inherit") {
 			parts.push({
 				key: "permission",
 				text: launchPermissionLabel(input.permission),

@@ -106,7 +106,8 @@ to the lead after a person approves.
 
 `place.path` names the folder. `summary` gives `agentId`, `sessionId`,
 `workspaceId`, `panelId`, `spaceId`, receipt `state`, pane `presentation`,
-`interactionProfile`, `parent`, `parentAgent`, `sendDelivery`, `startupGate` and
+`interactionProfile`, `permissionMode`, `permissionOrigin` (`override`,
+`backend_default` or `backend_fallback`), `parent`, `parentAgent`, `sendDelivery`, `startupGate` and
 `error`. Unknown values are null. Errors give stage, code, detail and next
 step when known. Gates include `login`, `workspace_trust`, `code_mode` and
 `hook_review`. When the CLI sees Claude waiting before the receipt says so,

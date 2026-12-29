@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS pull_request_review_messages (
 )
 "#;
 
+pub(crate) const ADD_ANSWERED_BY: &str =
+    "ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT";
+
 pub(crate) const PENDING: &str = r#"
 CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_review_messages(due_ms, id) WHERE delivery IN ('waiting','retry')
 "#;
@@ -57,12 +60,20 @@ pub struct Details {
     pub url: String,
     pub base: String,
     pub asked: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// How many paths `files` leaves out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_files: Option<usize>,
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub reason: Option<String>,
     pub answered: Option<i64>,
     pub previous: Option<String>,
+    /// Whether the yes on `previous` was the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous_by_person: bool,
     pub proof: Option<serde_json::Value>,
 }
 
@@ -76,6 +87,8 @@ pub struct Review {
     pub state: String,
     pub details: Details,
     pub delivery: String,
+    /// From the message being read, which need not be the latest decision.
+    pub by_person: bool,
 }
 
 pub struct Message {
@@ -99,17 +112,21 @@ impl Review {
             head,
             state: "waiting".into(),
             delivery: "waiting".into(),
+            by_person: false,
             details: Details {
                 author: event.subject.agent_id.clone(),
                 number: event.pull_request.number,
                 url: event.pull_request.url.clone(),
                 base,
                 asked,
+                files: None,
+                more_files: None,
                 backend: None,
                 project: None,
                 reason: None,
                 answered: None,
                 previous: None,
+                previous_by_person: false,
                 proof: None,
             },
         }
@@ -125,6 +142,7 @@ impl Review {
                 .map_err(|e| corrupt_identifier("reader", e))?,
             state: row.get("state"),
             delivery: row.get("delivery"),
+            by_person: row.get::<Option<&str>, _>("answered_by") == Some("person"),
             details: serde_json::from_str(row.get("review_json"))
                 .map_err(|e| serialization("pull_request_questions", e))?,
         })
@@ -141,7 +159,7 @@ async fn current(
     opening: &str,
     head: &str,
 ) -> Result<Option<Review>, Error> {
-    sqlx::query("SELECT q.*, m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+    sqlx::query("SELECT q.*, m.answered_by, m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
         WHERE q.opening=? AND q.head=?")
         .bind(opening).bind(head).fetch_optional(db).await.map_err(failed)?.as_ref().map(Review::read).transpose()
 }
@@ -166,7 +184,7 @@ impl SqliteDomainStore {
     pub async fn observes_reviews(&self) -> Result<bool, Error> {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_readers) OR EXISTS(
             SELECT 1 FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
-            WHERE q.state='waiting' AND json_extract(q.review_json,'$.project') IS NOT NULL AND m.delivery<>'cancelled')")
+            WHERE q.state='waiting' AND (m.delivery<>'cancelled' OR m.reason='reader_ended'))")
             .fetch_one(&self.pool).await.map_err(failed)
     }
 
@@ -223,6 +241,43 @@ impl SqliteDomainStore {
         ).bind(reader.as_str()).fetch_optional(&self.pool).await.map_err(failed)
     }
 
+    /// A failed delivery to an ended reader leaves the question open for
+    /// the person. Closing the PR or retiring its head cancels it outright.
+    pub async fn waiting_reviews(&self, before: i64) -> Result<Vec<Review>, Error> {
+        let rows = sqlx::query(
+            "SELECT q.*, m.delivery, m.answered_by
+             FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+             WHERE q.state='waiting' AND json_extract(q.review_json,'$.asked') < ?
+               AND (m.delivery<>'cancelled' OR m.reason='reader_ended')
+             ORDER BY json_extract(q.review_json,'$.asked'), q.request_id",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        rows.iter().map(Review::read).collect()
+    }
+
+    /// A reader that left the last commit unanswered has been silent since
+    /// that question, not since the push that replaced it.
+    pub async fn unanswered_since(
+        &self,
+        opening: &str,
+        reader: &AgentIdV1,
+    ) -> Result<Option<i64>, Error> {
+        let newest: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT CASE WHEN state='waiting' THEN json_extract(review_json,'$.asked') END
+             FROM pull_request_questions WHERE opening=? AND reader=? AND revision IS NOT NULL
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(opening)
+        .bind(reader.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(newest.flatten())
+    }
+
     /// The latest answer or outstanding question per URL, across all listed Runs.
     /// An explanation has no revision. Cancelling delivery of a question retires
     /// it, while an answer stands even before the author has heard it.
@@ -235,7 +290,7 @@ impl SqliteDomainStore {
         }
         let rows = sqlx::query(
             "WITH ranked AS (
-                SELECT q.*, m.delivery, row_number() OVER (
+                SELECT q.*, m.answered_by, m.delivery, row_number() OVER (
                     PARTITION BY json_extract(q.review_json,'$.url') ORDER BY q.revision DESC
                 ) AS position
                 FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
@@ -276,12 +331,19 @@ impl SqliteDomainStore {
 
     /// A new head frees the reader even if the new head isn't ready, or
     /// changes only unowned files and will never need a question.
-    pub async fn retire_review(&self, opening: &str, head: &str) -> Result<(), Error> {
-        sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
-            WHERE state IN ('waiting','notice','blocked') AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=? AND head<>?
-            AND state='waiting' AND (revision IS NULL OR json_extract(review_json,'$.project') IS NOT NULL))
-            AND delivery<>'cancelled'")
-            .bind(opening).bind(head).execute(&self.pool).await.map_err(failed)?;
+    /// A stale answer retires only the revision it checked, even when
+    /// the base changed but the head stayed the same.
+    pub async fn retire_review(
+        &self,
+        opening: &str,
+        head: &str,
+        revision: Option<i64>,
+    ) -> Result<(), Error> {
+        sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled',reason=CASE WHEN state<>'waiting' THEN reason END
+            WHERE state IN ('waiting','notice','blocked') AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=?
+            AND state='waiting' AND ((?3 IS NULL AND head<>?2) OR revision=?3))
+            AND (delivery<>'cancelled' OR reason='reader_ended')")
+            .bind(opening).bind(head).bind(revision).execute(&self.pool).await.map_err(failed)?;
         Ok(())
     }
 
@@ -335,7 +397,7 @@ impl SqliteDomainStore {
     }
 
     pub async fn review(&self, id: i64) -> Result<Option<Review>, Error> {
-        sqlx::query("SELECT q.*,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision WHERE q.request_id=?")
+        sqlx::query("SELECT q.*,m.answered_by,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision WHERE q.request_id=?")
             .bind(id).fetch_optional(&self.pool).await.map_err(failed)?.as_ref().map(Review::read).transpose()
     }
 
@@ -357,7 +419,7 @@ impl SqliteDomainStore {
         reader: &AgentIdV1,
         base: &str,
     ) -> Result<Option<Review>, Error> {
-        let newest = sqlx::query("SELECT q.*,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+        let newest = sqlx::query("SELECT q.*,m.answered_by,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
             WHERE q.opening=? AND q.reader=? AND q.state<>'waiting' AND json_extract(q.review_json,'$.base')=? ORDER BY q.revision DESC LIMIT 1")
             .bind(opening).bind(reader.as_str()).bind(base).fetch_optional(&self.pool).await.map_err(failed)?.as_ref().map(Review::read).transpose()?;
         Ok(newest.filter(|q| q.state == "yes"))
@@ -385,7 +447,7 @@ impl SqliteDomainStore {
     pub async fn pending_reviews(&self, now: i64) -> Result<Vec<Message>, Error> {
         let rows = sqlx::query(
             "SELECT q.*,CASE WHEN m.state='notice' THEN asked.delivery ELSE m.delivery END AS delivery,
-                m.id AS message_id,m.state AS decision,m.reason,m.speaker
+                m.id AS message_id,m.state AS decision,m.reason,m.speaker,m.answered_by
             FROM pull_request_review_messages m JOIN pull_request_questions q ON q.slot=m.slot
             LEFT JOIN pull_request_review_messages asked ON asked.id=q.revision
             WHERE m.delivery IN ('waiting','retry') AND m.due_ms<=?
@@ -428,7 +490,8 @@ impl SqliteDomainStore {
     }
 
     pub async fn review_delivery(&self, id: i64, status: &str, now: i64) -> Result<bool, Error> {
-        let result=sqlx::query("UPDATE pull_request_review_messages SET delivery=?1,
+        let result=sqlx::query("UPDATE pull_request_review_messages SET delivery=CASE WHEN ?1='reader_ended' THEN 'cancelled' ELSE ?1 END,
+            reason=CASE WHEN ?1='reader_ended' THEN ?1 ELSE reason END,
             due_ms=CASE ?1 WHEN 'told' THEN ?2
                            WHEN 'waiting' THEN ?2+15000
                            WHEN 'retry' THEN ?2+min(1800000,15000 << min(attempts,7)) ELSE 0 END,
@@ -474,7 +537,11 @@ async fn save(
     let mut request = None;
     if let Some(prev) = old.as_ref() {
         if !asking
-            && (prev.id != q.id || prev.details.base != q.details.base || prev.reader != q.reader)
+            && (prev.id != q.id
+                || prev.details.base != q.details.base
+                || prev.reader != q.reader
+                || (prev.by_person && !q.by_person)
+                || (q.by_person && prev.revision != q.revision))
         {
             return Ok(None);
         }
@@ -488,7 +555,9 @@ async fn save(
                 if (asking && prev.state != "waiting")
                     || (!retry
                         && (asking
-                            || (prev.state == q.state && prev.details.reason == q.details.reason)))
+                            || (prev.by_person == q.by_person
+                                && prev.state == q.state
+                                && prev.details.reason == q.details.reason)))
                 {
                     return Ok(old);
                 }
@@ -507,8 +576,9 @@ async fn save(
 
     // Keep earlier decisions queued. Only questions become obsolete.
     sqlx::query(
-        "UPDATE pull_request_review_messages SET delivery='cancelled'
-        WHERE state IN ('waiting','notice','blocked') AND delivery IN ('waiting','retry','uncertain')
+        "UPDATE pull_request_review_messages SET delivery='cancelled',reason=CASE WHEN state<>'waiting' THEN reason END
+        WHERE state IN ('waiting','notice','blocked')
+        AND (delivery IN ('waiting','retry','uncertain') OR (state='waiting' AND (delivery='told' OR reason='reader_ended')))
         AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=?)",
     )
     .bind(&q.opening)
@@ -525,9 +595,10 @@ async fn save(
 
     // A message has one immutable ID even when the same decision comes back
     // later. The first message also names the question until it is replaced.
-    let id=sqlx::query("INSERT INTO pull_request_review_messages (slot,state,speaker,reason,delivery) VALUES (?,?,?,?,?)")
+    let id=sqlx::query("INSERT INTO pull_request_review_messages (slot,state,speaker,reason,delivery,answered_by) VALUES (?,?,?,?,?,?)")
         .bind(slot).bind(&q.state).bind(q.reader.as_str()).bind(&q.details.reason)
         .bind(if q.details.proof.is_some(){"told"}else{"waiting"})
+        .bind(q.by_person.then_some("person"))
         .execute(&mut *db).await.map_err(failed)?.last_insert_rowid();
     sqlx::query("UPDATE pull_request_questions SET request_id=?, revision=? WHERE slot=?")
         .bind(request.unwrap_or(id))

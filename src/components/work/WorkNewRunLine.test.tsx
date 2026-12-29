@@ -537,3 +537,188 @@ it("offers provider sign-in in the Model submenu when the catalog reports a miss
 		action: { kind: "command", command: "grok login" },
 	});
 });
+
+describe("remote server effective approval mode and origin (#5222)", () => {
+	function remoteState(
+		backendPermission: {
+			state: ReturnType<typeof useWorkNew>["backendPermission"]["state"];
+			retry?: () => void;
+		},
+		permission: "inherit" | "require_approvals" | "auto_edit" | "bypass_approvals" = "inherit",
+	) {
+		const state = newState(true, { kind: "new" });
+		state.choices.provider = "claude";
+		state.choices.hostId = "host-1";
+		state.choices.permission = permission;
+		state.hosts = [{ id: "host-1", name: "Build box" }] as typeof state.hosts;
+		state.profile = "build-box";
+		state.weeklyPercent = null;
+		state.backendPermission = {
+			state: backendPermission.state,
+			retry: backendPermission.retry ?? vi.fn<() => void>(),
+		};
+		return state;
+	}
+
+	it("shows server fallback in both the closed run summary and Permissions submenu when inherited", async () => {
+		const state = remoteState({
+			state: {
+				status: "ready",
+				resolved: { mode: "default", origin: "backend_fallback" },
+			},
+		});
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		const fallbackLabel = t("work.new.permissionOrigin.serverFallback", {
+			mode: t("agents.chat.permissionDefault"),
+			host: "Build box",
+		});
+		expect(trigger.textContent).toBe(
+			["Build box", PROVIDERS.claude.label, fallbackLabel].join(" ·"),
+		);
+		expect(trigger.querySelector(".text-destructive")).toBeNull();
+
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		const permItem = item(t("agents.chat.permissionLabel"))!;
+		expect(permItem.textContent).toContain(fallbackLabel);
+		fireEvent.keyDown(permItem, { key: "Enter" });
+		const radio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
+		});
+		expect(radio.textContent).toContain(
+			t("agents.permission.serverFallbackHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionDefault"),
+			}),
+		);
+	});
+
+	it("shows danger tone when a server's saved default is bypass_approvals", async () => {
+		const state = remoteState({
+			state: {
+				status: "ready",
+				resolved: { mode: "skip_permissions", origin: "backend_default" },
+			},
+		});
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		const expected = t("work.new.permissionOrigin.serverDefault", {
+			mode: t("agents.chat.permissionSkip"),
+			host: "Build box",
+		});
+		expect(trigger.querySelector(".text-destructive")?.textContent).toBe(expected);
+
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		const permItem = item(t("agents.chat.permissionLabel"))!;
+		expect(permItem.querySelector(".text-destructive")?.textContent).toBe(expected);
+		fireEvent.keyDown(permItem, { key: "Enter" });
+		const inheritRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
+		});
+		expect(inheritRadio.textContent).toContain(
+			t("agents.permission.serverDefaultHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionSkip"),
+			}),
+		);
+		expect(inheritRadio.className).toContain("text-destructive");
+	});
+
+	it("preserves explicit overrides on a server, drops danger tone on safe overrides, and refreshes defaults on menu open", async () => {
+		const retry = vi.fn<() => void>();
+		const unreadable = remoteState({
+			state: { status: "unreadable" },
+			retry,
+		});
+		const { rerender } = render(
+			<WorkNewRunLine state={unreadable} disabled={false} onFolder={vi.fn()} />,
+		);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		const unavailableLabel = t("work.new.permissionOrigin.unavailable", {
+			host: "Build box",
+		});
+		expect(trigger.textContent).toContain(unavailableLabel);
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		expect(retry).toHaveBeenCalledTimes(1);
+		const unreadablePerm = item(t("agents.chat.permissionLabel"))!;
+		expect(unreadablePerm.textContent).toContain(unavailableLabel);
+		fireEvent.keyDown(unreadablePerm, { key: "Enter" });
+		const unreadableRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
+		});
+		expect(unreadableRadio.textContent).toContain(
+			t("agents.permission.serverUnavailableHint", { host: "Build box" }),
+		);
+		fireEvent.keyDown(document.body, { key: "Escape" });
+
+		// Safe explicit override on a server whose saved default is bypass_approvals:
+		// closed trigger drops danger tone while the inherit option keeps danger tone.
+		const overridden = remoteState(
+			{
+				state: {
+					status: "ready",
+					resolved: { mode: "skip_permissions", origin: "backend_default" },
+				},
+				retry,
+			},
+			"auto_edit",
+		);
+		rerender(<WorkNewRunLine state={overridden} disabled={false} onFolder={vi.fn()} />);
+		const updatedTrigger = screen.getByRole("button", {
+			name: t("work.new.runSettings"),
+		});
+		expect(updatedTrigger.textContent).toBe(
+			[
+				"Build box",
+				PROVIDERS.claude.label,
+				t("work.new.permissionOrigin.override", {
+					mode: launchPermissionLabel("auto_edit"),
+				}),
+			].join(" ·"),
+		);
+		expect(updatedTrigger.querySelector(".text-destructive")).toBeNull();
+		fireEvent.keyDown(updatedTrigger, { key: "Enter" });
+		expect(retry).toHaveBeenCalledTimes(2);
+		fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
+		const inheritRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
+		});
+		expect(inheritRadio.textContent).toContain(
+			t("agents.permission.serverDefaultHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionSkip"),
+			}),
+		);
+		expect(inheritRadio.className).toContain("text-destructive");
+	});
+
+	it("omits remote permission while reading and keeps terminal-only servers and cloud runs unchanged", async () => {
+		const reading = remoteState({ state: { status: "reading" } });
+		const { rerender } = render(
+			<WorkNewRunLine state={reading} disabled={false} onFolder={vi.fn()} />,
+		);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		expect(trigger.textContent).toBe(
+			["Build box", PROVIDERS.claude.label].join(" ·"),
+		);
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
+		const checkingRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(launchPermissionLabel("inherit")),
+		});
+		expect(checkingRadio.textContent).toContain(
+			t("agents.permission.serverCheckingHint", { host: "Build box" }),
+		);
+		fireEvent.keyDown(document.body, { key: "Escape" });
+
+		// Server without a Dure backend (terminal mode, profile undefined) must not show server permission suffixes.
+		const terminalOnly = remoteState({
+			state: { status: "unreadable" },
+		});
+		terminalOnly.profile = undefined;
+		rerender(<WorkNewRunLine state={terminalOnly} disabled={false} onFolder={vi.fn()} />);
+		expect(
+			screen.getByRole("button", { name: t("work.new.runSettings") }).textContent,
+		).toBe(["Build box", PROVIDERS.claude.label].join(" ·"));
+	});
+});
