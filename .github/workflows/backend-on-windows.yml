@@ -33,6 +33,19 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 75
     steps:
+      - name: Keep the work folder from other accounts
+        # On some machines every signed-in account may change what is on this
+        # drive, and Dure starts no program that others can change.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          # Everyone, signed-in accounts and users; then the system, administrators and this account.
+          icacls $env:GITHUB_WORKSPACE /inheritance:r /remove "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545"
+          icacls $env:GITHUB_WORKSPACE /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          $kept = 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $rules = (Get-Acl $env:GITHUB_WORKSPACE).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          $others = $rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $kept }
+          if ($others) { $others | Out-String | Write-Host; throw 'Other accounts still have rights to the work folder.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
