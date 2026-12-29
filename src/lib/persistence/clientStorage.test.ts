@@ -17,6 +17,7 @@ import {
 	setGranularAppStateValue,
 	syncClientStorageFromNative,
 } from "@/lib/persistence/clientStorage";
+import { announceClientStorageDamageRecovery } from "@/lib/persistence/clientStorageMigration";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { DurableWriteCoordinator } from "@/lib/persistence/durableWriteCoordinator";
 import { DurableWriteNumbers } from "@/lib/persistence/durableWriteNumbers";
@@ -895,8 +896,83 @@ describe("clientStorage", () => {
 		});
 		expect(consumeClientStorageDamageRecovery()).toBeUndefined();
 
-		// Case 2b: damaged DB with NO backup in backups/app-state (`migrated: false`,
-		// `entries: []`) falls back to WebKit's `agent-ide` AND the rest.
+		// First write after raw backup restore decomposes into `agent-ide:v2:*`
+		// rows and deletes the legacy monolithic `agent-ide` row.
+		ipcMocks.commit.mockClear();
+		ipcMocks.commit.mockResolvedValueOnce({ revision: 3, changed: true });
+		const updatedAfterBackup = makeLargeWorkspaceDoc(3);
+		updatedAfterBackup.state.agents[0].name = "Updated After Backup";
+		clientStorage.setItem(
+			DURABLE_APP_STORE_NAME,
+			JSON.stringify(updatedAfterBackup),
+		);
+		await flushClientStorage(DURABLE_APP_STORE_NAME);
+		expect(ipcMocks.commit).toHaveBeenCalledTimes(1);
+		const [setAfterBackup, deleteAfterBackup] = ipcMocks.commit.mock.calls[0] as [
+			NativeClientStorageEntry[],
+			string[],
+		];
+		expect(setAfterBackup.map((e) => e.key)).toContain(APP_STATE_META_KEY);
+		expect(deleteAfterBackup).toContain(DURABLE_APP_STORE_NAME);
+
+		// Case 1d: throwing `.length` and `.getItem()` during migration never
+		// mark `migrated = 1`.
+		resetClientStorageForTest();
+		installTauriGlobal();
+		ipcMocks.migrate.mockClear();
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: {
+				get length() {
+					throw new Error("SecurityError: length denied");
+				},
+				key: () => null,
+				getItem: () => null,
+				setItem: () => {},
+				removeItem: () => {},
+				clear: () => {},
+			},
+		});
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+		});
+		await expect(bootstrapClientStorage()).rejects.toThrow("length denied");
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+
+		resetClientStorageForTest();
+		installTauriGlobal();
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: {
+				length: 1,
+				key: () => "agent-ide-stats",
+				getItem: () => {
+					throw new Error("SecurityError: getItem denied");
+				},
+				setItem: () => {},
+				removeItem: () => {},
+				clear: () => {},
+			},
+		});
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+		});
+		await expect(bootstrapClientStorage()).rejects.toThrow("getItem denied");
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+
+		// Restore Web Storage and verify Case 2b: damaged DB with NO backup in
+		// backups/app-state (`migrated: false`, `entries: []`) falls back to
+		// WebKit's `agent-ide` AND the rest.
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: createFullWebStorage(),
+		});
+		localStorage.setItem(DURABLE_APP_STORE_NAME, weeksOldJson);
+		localStorage.setItem("agent-ide-stats", '{"agentsStarted":42}');
 		vi.restoreAllMocks();
 		resetClientStorageForTest();
 		installTauriGlobal();
@@ -927,6 +1003,34 @@ describe("clientStorage", () => {
 			backupRestored: false,
 			quarantineFileName: "client-state.corrupt-456.sqlite3",
 		});
+
+		// Localized damage-recovery announcement loads the non-English locale
+		// dictionary before notifying the user.
+		const notified: string[] = [];
+		const koMessage = await announceClientStorageDamageRecovery(
+			{
+				backupRestored: true,
+				quarantineFileName: "client-state.corrupt-789.sqlite3",
+				snapshotFileName: "agent-ide-2000.json",
+			},
+			"ko",
+			(msg) => notified.push(msg),
+		);
+		expect(notified).toEqual([koMessage]);
+		expect(koMessage).toContain("client-state.corrupt-789.sqlite3");
+		expect(koMessage).toContain("agent-ide-2000.json");
+		expect(koMessage).toContain("손상되어");
+
+		const enMessage = await announceClientStorageDamageRecovery(
+			{
+				backupRestored: false,
+				quarantineFileName: "client-state.corrupt-999.sqlite3",
+			},
+			"en",
+			(msg) => notified.push(msg),
+		);
+		expect(enMessage).toContain("client-state.corrupt-999.sqlite3");
+		expect(enMessage).toContain("No backup copy");
 	});
 
 	it("prevents new direct localStorage writes outside the approved boot/storage modules", () => {

@@ -7,9 +7,8 @@ import { WindowMotion } from "./components/workspace/WindowMotion";
 import "dockview-react/dist/styles/dockview.css";
 import "./index.css";
 import { startCliServer } from "@/lib/cli/cliServer";
-import { t } from "@/lib/i18n";
 import { consumeClientStorageDamageRecovery } from "@/lib/persistence/clientStorage";
-import { reportPersistenceStatus } from "@/lib/persistence/persistenceStatus";
+import { announceClientStorageDamageRecovery } from "@/lib/persistence/clientStorageMigration";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
 import { showErrorToast } from "@/lib/toast";
@@ -18,6 +17,7 @@ import { installWindowPerformanceReporter } from "@/lib/workspace/performance/wi
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { startSpaceWindowActions } from "@/lib/workspace/window/spaceWindowActions";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
+import { useStore } from "@/store";
 import { installQa } from "./qa";
 import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
@@ -34,17 +34,11 @@ if (!quickMessageBox) {
 	removeRetiredInteractionInboxProjection();
 	const damageRecovery = consumeClientStorageDamageRecovery();
 	if (damageRecovery) {
-		const message =
-			damageRecovery.backupRestored && damageRecovery.snapshotFileName
-				? t("persistence.recovery.databaseRestoredFromBackup", {
-						quarantine: damageRecovery.quarantineFileName,
-						snapshot: damageRecovery.snapshotFileName,
-					})
-				: t("persistence.recovery.databaseResetNoBackup", {
-						quarantine: damageRecovery.quarantineFileName,
-					});
-		reportPersistenceStatus("error", message);
-		showErrorToast(message);
+		void announceClientStorageDamageRecovery(
+			damageRecovery,
+			useStore.getState().language,
+			showErrorToast,
+		);
 	}
 }
 // A development build keeps the web view's menu, for Inspect Element.

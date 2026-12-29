@@ -205,7 +205,9 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn quarantine_damaged_database(db_path: &Path) -> Result<String, String> {
+fn quarantine_damaged_database(
+    db_path: &Path,
+) -> Result<(String, Vec<(PathBuf, PathBuf)>), String> {
     let parent = db_path
         .parent()
         .ok_or_else(|| "client_storage_quarantine_parent_missing".to_owned())?;
@@ -216,21 +218,53 @@ fn quarantine_damaged_database(db_path: &Path) -> Result<String, String> {
         std::process::id(),
     );
     let quarantine_path = parent.join(&quarantine_name);
-    std::fs::rename(db_path, &quarantine_path)
-        .map_err(|error| format!("client_storage_quarantine_rename: {error}"))?;
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = sidecar_path(db_path, suffix);
-        match std::fs::rename(&sidecar, sidecar_path(&quarantine_path, suffix)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    // Move the DB and its WAL/SHM sidecars via `replace_file` (which retries
+    // Windows ERROR_SHARING_VIOLATION / ERROR_ACCESS_DENIED while SQLite's
+    // background worker closes handles). Roll back already-moved files on any
+    // partial failure so a retry never opens an empty DB next to stale sidecars.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let src = if suffix.is_empty() {
+            db_path.to_path_buf()
+        } else {
+            sidecar_path(db_path, suffix)
+        };
+        let dst = if suffix.is_empty() {
+            quarantine_path.clone()
+        } else {
+            sidecar_path(&quarantine_path, suffix)
+        };
+        match dure_private_files::replace_file(&src, &dst) {
+            Ok(()) => moved.push((src, dst)),
+            Err(error) if !suffix.is_empty() && error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
-                    "client_storage_quarantine_sidecar{suffix}: {error}"
-                ));
+                for (orig, moved_dst) in moved.into_iter().rev() {
+                    let _ = dure_private_files::replace_file(&moved_dst, &orig);
+                }
+                let label = if suffix.is_empty() {
+                    "client_storage_quarantine_rename".to_owned()
+                } else {
+                    format!("client_storage_quarantine_sidecar{suffix}")
+                };
+                return Err(format!("{label}: {error}"));
             }
         }
     }
-    Ok(quarantine_name)
+    Ok((quarantine_name, moved))
+}
+
+fn restore_quarantined_database(db_path: &Path, moved: Vec<(PathBuf, PathBuf)>) {
+    for suffix in ["", "-wal", "-shm"] {
+        let fresh = if suffix.is_empty() {
+            db_path.to_path_buf()
+        } else {
+            sidecar_path(db_path, suffix)
+        };
+        let _ = std::fs::remove_file(fresh);
+    }
+    for (orig, moved_dst) in moved.into_iter().rev() {
+        let _ = dure_private_files::replace_file(&moved_dst, &orig);
+    }
 }
 
 fn default_database_path() -> Result<PathBuf, String> {
@@ -252,14 +286,8 @@ fn ensure_private_database_file(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("client_storage_owner: {error}"))
 }
 
-fn wal_path_for(db_path: &Path) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push("-wal");
-    PathBuf::from(os)
-}
-
 fn wal_size_bytes(db_path: &Path) -> u64 {
-    std::fs::metadata(wal_path_for(db_path))
+    std::fs::metadata(sidecar_path(db_path, "-wal"))
         .map(|metadata| metadata.len())
         .unwrap_or(0)
 }
@@ -359,48 +387,59 @@ impl ClientStorage {
             Ok(store) => Ok(store),
             Err(OpenStoreError::Other(message)) => Err(message),
             Err(OpenStoreError::Corrupt(reason)) => {
-                let quarantine_file_name = quarantine_damaged_database(path)?;
-                let store =
-                    Self::open_raw(path, busy_timeout)
-                        .await
-                        .map_err(|error| match error {
-                            OpenStoreError::Corrupt(msg) | OpenStoreError::Other(msg) => msg,
-                        })?;
-
                 let restored =
                     snapshot_dir.and_then(crate::app_state_snapshot::read_newest_valid_snapshot_in);
+                let (quarantine_file_name, moved) = quarantine_damaged_database(path)?;
+                let store = match Self::open_raw(path, busy_timeout).await {
+                    Ok(store) => store,
+                    Err(error) => {
+                        restore_quarantined_database(path, moved);
+                        let msg = match error {
+                            OpenStoreError::Corrupt(msg) | OpenStoreError::Other(msg) => msg,
+                        };
+                        return Err(msg);
+                    }
+                };
+
                 // Keep `migrated` unset so the frontend still imports the remaining
                 // non-`agent-ide` keys from WebKit's untouched copy (and `agent-ide`
                 // from WebKit only when no valid backup existed in `backups/app-state`).
-                let (backup_restored, snapshot_file_name) = if let Some((name, contents)) = restored
-                {
-                    let mut tx = store
-                        .pool
-                        .begin_with("BEGIN IMMEDIATE")
-                        .await
-                        .map_err(|error| format!("client_storage_recover_begin: {error}"))?;
-                    sqlx::query(
-                        "INSERT INTO client_storage_kv(key, value, updated_revision)
-                         VALUES (?1, ?2, 1)
-                         ON CONFLICT(key) DO UPDATE SET
-                             value = excluded.value,
-                             updated_revision = 1",
-                    )
-                    .bind(APP_STATE_KEY)
-                    .bind(&contents)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| format!("client_storage_recover_seed: {error}"))?;
-                    write_meta(&mut tx, META_REVISION_KEY, "1").await?;
-                    tx.commit()
-                        .await
-                        .map_err(|error| format!("client_storage_recover_commit: {error}"))?;
-                    store.revision.store(1, Ordering::Release);
-                    store.checkpoint_truncate_locked().await;
-                    (true, Some(name))
-                } else {
-                    (false, None)
-                };
+                let (backup_restored, snapshot_file_name) =
+                    if let Some((name, contents)) = restored {
+                        let seed_result: Result<(), String> = async {
+                            let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.map_err(
+                                |error| format!("client_storage_recover_begin: {error}"),
+                            )?;
+                            sqlx::query(
+                                "INSERT INTO client_storage_kv(key, value, updated_revision)
+                             VALUES (?1, ?2, 1)
+                             ON CONFLICT(key) DO UPDATE SET
+                                 value = excluded.value,
+                                 updated_revision = 1",
+                            )
+                            .bind(APP_STATE_KEY)
+                            .bind(&contents)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|error| format!("client_storage_recover_seed: {error}"))?;
+                            write_meta(&mut tx, META_REVISION_KEY, "1").await?;
+                            tx.commit().await.map_err(|error| {
+                                format!("client_storage_recover_commit: {error}")
+                            })?;
+                            Ok(())
+                        }
+                        .await;
+                        if let Err(seed_error) = seed_result {
+                            store.pool.close().await;
+                            restore_quarantined_database(path, moved);
+                            return Err(seed_error);
+                        }
+                        store.revision.store(1, Ordering::Release);
+                        store.checkpoint_truncate_locked().await;
+                        (true, Some(name))
+                    } else {
+                        (false, None)
+                    };
 
                 eprintln!(
                     "[client_storage] damaged database ({reason}) kept aside at {quarantine_file_name} (backup_restored={backup_restored})"
@@ -575,11 +614,20 @@ impl ClientStorage {
             .await
             .map_err(|error| format!("client_storage_load_commit: {error}"))?;
 
+        // While `!migrated`, peek the notice rather than consuming it so a
+        // transient frontend error before migration completes (e.g. reload
+        // from `<RenderFailure />`) does not lose the recovery notice. Once
+        // migration or a subsequent commit succeeds, the notice is cleared.
         let recovered_from_damage = if consume_notice {
-            self.recovery_notice
+            let mut guard = self
+                .recovery_notice
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if migrated {
+                guard.take()
+            } else {
+                guard.clone()
+            }
         } else {
             None
         };
@@ -800,6 +848,12 @@ impl ClientStorage {
             .await
             .map_err(|error| format!("client_storage_commit: {error}"))?;
         self.revision.store(next_revision, Ordering::Release);
+        // Once a writable window starts committing (e.g. backup restored while
+        // WebKit was unreadable), the recovery notice has already been shown.
+        self.recovery_notice
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
 
         let commits = self.commits_since_checkpoint.fetch_add(1, Ordering::AcqRel) + 1;
         if commits >= CHECKPOINT_COMMIT_INTERVAL
@@ -865,7 +919,7 @@ impl ClientStorage {
         let has_existing_app_state: i64 = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM client_storage_kv
-                WHERE key = ?1 OR key LIKE 'agent-ide:v2:%'
+                WHERE key = ?1 OR key GLOB 'agent-ide:v2:*'
             )",
         )
         .bind(APP_STATE_KEY)
@@ -907,6 +961,10 @@ impl ClientStorage {
             .await
             .map_err(|error| format!("client_storage_migrate_commit: {error}"))?;
         self.revision.store(next_revision, Ordering::Release);
+        self.recovery_notice
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         self.checkpoint_truncate_locked().await;
 
         Ok(ClientStorageMigrateReceipt {
@@ -1416,14 +1474,36 @@ mod tests {
         )
         .unwrap();
 
-        // Corrupt database file (non-SQLite garbage).
+        // Corrupt database file (non-SQLite garbage) with stale `-wal` and `-shm`
+        // sidecars: all three must be moved aside together without deletion.
         let corrupt_bytes = b"not a valid sqlite database payload - keep me intact";
+        let corrupt_wal = b"corrupt wal sidecar bytes";
+        let corrupt_shm = b"corrupt shm sidecar bytes";
         crate::managed_hooks::write_owner_only_file(&db_dir, &db_path, corrupt_bytes, 0o600)
             .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &db_dir,
+            &sidecar_path(&db_path, "-wal"),
+            corrupt_wal,
+            0o600,
+        )
+        .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &db_dir,
+            &sidecar_path(&db_path, "-shm"),
+            corrupt_shm,
+            0o600,
+        )
+        .unwrap();
 
         let recovered = ClientStorage::open_or_recover(&db_path, Some(&backup_dir))
             .await
             .unwrap();
+        // A read-only window (`consume_notice = false`, e.g. quick-message) must
+        // neither receive nor clear the pending recovery notice.
+        let readonly_snapshot = recovered.load_all_with_notice(false).await.unwrap();
+        assert!(readonly_snapshot.recovered_from_damage.is_none());
+
         let snapshot = recovered.load_all().await.unwrap();
         // `migrated` stays false so the untouched WebKit store can still supply the rest.
         assert!(!snapshot.migrated);
@@ -1437,15 +1517,23 @@ mod tests {
             Some("agent-ide-2000.json")
         );
 
-        // A second `load_all()` (e.g. a later popout window or full resync)
-        // must not re-deliver the already-shown recovery notice.
-        let second_snapshot = recovered.load_all().await.unwrap();
-        assert!(second_snapshot.recovered_from_damage.is_none());
+        // Before migration finishes, a retry `load_all()` still carries the notice
+        // so reloading after a transient frontend error does not lose it.
+        let retry_snapshot = recovered.load_all().await.unwrap();
+        assert_eq!(retry_snapshot.recovered_from_damage, Some(notice.clone()));
 
-        // Damaged file was kept aside intact (never deleted).
+        // Damaged file AND its `-wal`/`-shm` sidecars were kept aside intact.
         let quarantine_path = db_dir.join(&notice.quarantine_file_name);
         assert!(quarantine_path.is_file());
         assert_eq!(std::fs::read(&quarantine_path).unwrap(), corrupt_bytes);
+        assert_eq!(
+            std::fs::read(sidecar_path(&quarantine_path, "-wal")).unwrap(),
+            corrupt_wal
+        );
+        assert_eq!(
+            std::fs::read(sidecar_path(&quarantine_path, "-shm")).unwrap(),
+            corrupt_shm
+        );
 
         // Legacy WebKit migration runs next: `backups/app-state` keeps `agent-ide`
         // (ignoring weeks-old WebKit `agent-ide` / `agent-ide:v2:*`), while the
@@ -1469,18 +1557,30 @@ mod tests {
                 entry("agent-ide-stats", r#"{"agentsStarted":42}"#),
             ]
         );
+        // Once migration finishes, later windows / full resyncs do not re-toast.
+        let post_migrate_snapshot = recovered.load_all().await.unwrap();
+        assert!(post_migrate_snapshot.recovered_from_damage.is_none());
+
+        // Write a large (>16 KB) value so SQLite allocates overflow pages, then
+        // close cleanly so all pages are in the main DB file.
+        recovered
+            .commit(
+                vec![entry("large-overflow", &"x".repeat(20_000))],
+                Vec::new(),
+            )
+            .await
+            .unwrap();
         recovered.close().await;
 
-        // Mid-file B-tree corruption on a real SQLite DB with NO backup in
+        // Corrupt an overflow page at the tail of the DB file with NO backup in
         // `backups/app-state`: `migrated` stays false so WebKit supplies both
         // `agent-ide` and the rest as fallback.
         let empty_backups =
             dure_private_files::ensure_owner_subdirectory(dir.path(), "empty-backups").unwrap();
         let mut raw_db = std::fs::read(&db_path).unwrap();
-        assert!(raw_db.len() >= 8192);
-        for byte in &mut raw_db[4096..8192] {
-            *byte = 0xFF;
-        }
+        assert!(raw_db.len() >= 16_384);
+        let corrupt_start = raw_db.len() - 4096;
+        raw_db[corrupt_start..].fill(0xFF);
         std::fs::write(&db_path, &raw_db).unwrap();
 
         let reset = ClientStorage::open_or_recover(&db_path, Some(&empty_backups))
@@ -1539,13 +1639,18 @@ mod tests {
             .unwrap();
         initial.close().await;
 
-        // Hold an exclusive SQLite lock from another connection so opening hits SQLITE_BUSY.
+        // Hold an exclusive SQLite lock (`locking_mode = EXCLUSIVE`) from another
+        // connection so opening hits `SQLITE_BUSY` even in WAL mode.
         let locker_opts = SqliteConnectOptions::new()
             .filename(&db_path)
             .busy_timeout(Duration::from_secs(5));
         let locker = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(locker_opts)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA locking_mode = EXCLUSIVE")
+            .execute(&locker)
             .await
             .unwrap();
         let mut exclusive_tx = locker.begin_with("BEGIN EXCLUSIVE").await.unwrap();
@@ -1557,7 +1662,14 @@ mod tests {
         let busy_result =
             ClientStorage::open_or_recover_with_timeout(&db_path, None, Duration::from_millis(50))
                 .await;
-        assert!(busy_result.is_err(), "expected busy error while locked");
+        let busy_err = busy_result
+            .err()
+            .expect("expected SQLITE_BUSY error while exclusively locked");
+        assert!(
+            busy_err.to_ascii_lowercase().contains("locked")
+                || busy_err.to_ascii_lowercase().contains("busy"),
+            "unexpected error while exclusively locked: {busy_err}"
+        );
 
         // Good database must NOT have been quarantined or touched.
         let quarantined: Vec<_> = std::fs::read_dir(&db_dir)
@@ -1586,5 +1698,23 @@ mod tests {
         assert!(loaded.recovered_from_damage.is_none());
         assert_eq!(loaded.entries, vec![entry("precious", "must-survive")]);
         reopened.close().await;
+
+        // A symlink at the database path is an ownership/security failure, NOT
+        // corruption, so `open_or_recover` must refuse without quarantining it.
+        #[cfg(unix)]
+        {
+            let link_dir =
+                dure_private_files::ensure_owner_subdirectory(dir.path(), "symlink-check").unwrap();
+            let link_path = link_dir.join(CLIENT_STATE_DB_NAME);
+            std::os::unix::fs::symlink(&db_path, &link_path).unwrap();
+            assert!(ClientStorage::open_or_recover(&link_path, None)
+                .await
+                .is_err());
+            assert!(link_path
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
     }
 }

@@ -5,7 +5,17 @@
 // cleared in this release) so users who roll back to an older version keep
 // their pre-update Spaces and layouts. Only the <= 6-byte `dure-boot-theme`
 // hint is updated in WebKit `localStorage`.
-import type { NativeClientStorageEntry } from "@/lib/ipc/clientStorage";
+import {
+	ensureLangLoaded,
+	type LangSetting,
+	resolveLang,
+	setLang,
+	t,
+} from "@/lib/i18n";
+import type {
+	NativeClientStorageDamageRecovery,
+	NativeClientStorageEntry,
+} from "@/lib/ipc/clientStorage";
 import {
 	APP_STATE_META_KEY,
 	decomposeAppStateObject,
@@ -96,7 +106,12 @@ export function collectLegacyWebviewEntries(
 	if (hint === "light" || hint === "dark" || hint === "system") {
 		theme = hint;
 	}
-	const hasLegacyAppState = webStorage.getItem(DURABLE_APP_STORE_NAME) !== null;
+	// Read `agent-ide` at most once (and never when `skipAppState` is true) so
+	// multi-MB blobs are not copied across WebKit storage twice.
+	const legacyAppRaw = skipAppState
+		? null
+		: webStorage.getItem(DURABLE_APP_STORE_NAME);
+	const hasLegacyAppState = legacyAppRaw !== null;
 	let totalBytes = 0;
 
 	const tryAdd = (key: string, value: string): boolean => {
@@ -133,27 +148,24 @@ export function collectLegacyWebviewEntries(
 
 	// Migrate primary `agent-ide` first (unless a newer backup already holds it)
 	// so its rows always fit within budget.
-	if (!skipAppState) {
-		const legacyAppRaw = webStorage.getItem(DURABLE_APP_STORE_NAME);
-		if (legacyAppRaw !== null) {
-			let decomposed = false;
-			try {
-				const parsed = JSON.parse(legacyAppRaw);
-				const parsedTheme = extractThemeFromDoc(parsed);
-				if (parsedTheme !== undefined) theme = parsedTheme;
-				const granular = decomposeAppStateObject(parsed);
-				if (granular) {
-					for (const [gKey, gValue] of granular) {
-						tryAdd(gKey, gValue);
-					}
-					decomposed = true;
+	if (legacyAppRaw !== null) {
+		let decomposed = false;
+		try {
+			const parsed = JSON.parse(legacyAppRaw);
+			const parsedTheme = extractThemeFromDoc(parsed);
+			if (parsedTheme !== undefined) theme = parsedTheme;
+			const granular = decomposeAppStateObject(parsed);
+			if (granular) {
+				for (const [gKey, gValue] of granular) {
+					tryAdd(gKey, gValue);
 				}
-			} catch {
-				// Keep unparseable legacy agent-ide raw so corrupt recovery runs.
+				decomposed = true;
 			}
-			if (!decomposed) {
-				tryAdd(DURABLE_APP_STORE_NAME, legacyAppRaw);
-			}
+		} catch {
+			// Keep unparseable legacy agent-ide raw so corrupt recovery runs.
+		}
+		if (!decomposed) {
+			tryAdd(DURABLE_APP_STORE_NAME, legacyAppRaw);
 		}
 	}
 
@@ -177,4 +189,32 @@ export function collectLegacyWebviewEntries(
 	const entries: NativeClientStorageEntry[] = [];
 	for (const [key, value] of entryMap) entries.push({ key, value });
 	return { entries, theme };
+}
+
+/** Loads the user's locale dictionary first so the database-damage recovery
+ * notice renders in the person's language (not English fallback) and delivers
+ * it to a persistent UI notifier that subsequent normal saves do not wipe. */
+export async function announceClientStorageDamageRecovery(
+	notice: NativeClientStorageDamageRecovery,
+	language: LangSetting,
+	notify: (message: string) => void,
+): Promise<string> {
+	const lang = resolveLang(language);
+	try {
+		await ensureLangLoaded(lang);
+	} catch {
+		// Fall back to already-loaded English copy if locale chunk fails.
+	}
+	setLang(lang);
+	const message =
+		notice.backupRestored && notice.snapshotFileName
+			? t("persistence.recovery.databaseRestoredFromBackup", {
+					quarantine: notice.quarantineFileName,
+					snapshot: notice.snapshotFileName,
+				})
+			: t("persistence.recovery.databaseResetNoBackup", {
+					quarantine: notice.quarantineFileName,
+				});
+	notify(message);
+	return message;
 }

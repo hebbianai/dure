@@ -14,17 +14,23 @@ pub(crate) fn snapshot_directory() -> Result<PathBuf, String> {
 pub(crate) fn snapshot_directory_existing() -> Option<PathBuf> {
     let (app_root, _) = crate::app_home::app_root_resolution().ok()?;
     let backup_dir = app_root.join("backups").join("app-state");
-    backup_dir.is_dir().then_some(backup_dir)
+    std::fs::symlink_metadata(&backup_dir)
+        .is_ok_and(|metadata| metadata.is_dir())
+        .then_some(backup_dir)
 }
 
-/// Returns `(file_name, contents)` for the newest valid snapshot JSON in
-/// `directory`, preferring a non-empty workspace state over an empty one and
-/// refusing symlinks or files not owned solely by this account.
+/// Returns `(file_name, contents)` for the newest valid non-empty snapshot JSON
+/// in `directory`, refusing symlinks or files writable/readable by other
+/// accounts. On Windows, older snapshots with inherited read ACLs are closed
+/// via `Entry::closed_at` when only this account may write them. Empty-state
+/// snapshots are skipped so they never shadow a populated WebKit copy.
 pub(crate) fn read_newest_valid_snapshot_in(directory: &Path) -> Option<(String, String)> {
     let snapshots = list_snapshots(directory).ok()?;
-    let mut fallback_empty: Option<(String, String)> = None;
     for (path, _) in snapshots.into_iter().rev() {
-        if dure_private_files::assert_owner_regular_file(&path).is_err() {
+        let Ok(entry) = dure_private_files::Entry::closed_at(&path) else {
+            continue;
+        };
+        if entry.is_link() || !entry.metadata().is_file() || !entry.owner_only() {
             continue;
         }
         let Ok(contents) = std::fs::read_to_string(&path) else {
@@ -36,12 +42,7 @@ pub(crate) fn read_newest_valid_snapshot_in(directory: &Path) -> Option<(String,
         let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&contents) else {
             continue;
         };
-        if parsed
-            .as_object()
-            .and_then(|obj| obj.get("state"))
-            .and_then(|state| state.as_object())
-            .is_none()
-        {
+        if is_empty_state_value(&parsed) {
             continue;
         }
         let Some(name) = path
@@ -51,14 +52,9 @@ pub(crate) fn read_newest_valid_snapshot_in(directory: &Path) -> Option<(String,
         else {
             continue;
         };
-        if !is_empty_state(&contents) {
-            return Some((name, contents));
-        }
-        if fallback_empty.is_none() {
-            fallback_empty = Some((name, contents));
-        }
+        return Some((name, contents));
     }
-    fallback_empty
+    None
 }
 
 fn list_snapshots(directory: &Path) -> Result<Vec<(PathBuf, SystemTime)>, String> {
@@ -121,33 +117,35 @@ fn rotate_snapshots(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_empty_state_value(value: &serde_json::Value) -> bool {
+    if let Some(obj) = value.as_object() {
+        if let Some(state) = obj.get("state").and_then(|s| s.as_object()) {
+            let has_agents = state
+                .get("agents")
+                .and_then(|a| a.as_array())
+                .is_some_and(|a| !a.is_empty());
+            let has_accounts = state
+                .get("accounts")
+                .and_then(|a| a.as_array())
+                .is_some_and(|a| !a.is_empty());
+            let has_projects = state
+                .get("projects")
+                .and_then(|p| p.as_array())
+                .is_some_and(|p| !p.is_empty());
+            let has_layouts = state
+                .get("layouts")
+                .and_then(|l| l.as_object())
+                .is_some_and(|l| !l.is_empty());
+
+            return !has_agents && !has_accounts && !has_projects && !has_layouts;
+        }
+    }
+    true
+}
+
 fn is_empty_state(json: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(json) {
-        Ok(value) => {
-            if let Some(obj) = value.as_object() {
-                if let Some(state) = obj.get("state").and_then(|s| s.as_object()) {
-                    let has_agents = state
-                        .get("agents")
-                        .and_then(|a| a.as_array())
-                        .is_some_and(|a| !a.is_empty());
-                    let has_accounts = state
-                        .get("accounts")
-                        .and_then(|a| a.as_array())
-                        .is_some_and(|a| !a.is_empty());
-                    let has_projects = state
-                        .get("projects")
-                        .and_then(|p| p.as_array())
-                        .is_some_and(|p| !p.is_empty());
-                    let has_layouts = state
-                        .get("layouts")
-                        .and_then(|l| l.as_object())
-                        .is_some_and(|l| !l.is_empty());
-
-                    return !has_agents && !has_accounts && !has_projects && !has_layouts;
-                }
-            }
-            true
-        }
+        Ok(value) => is_empty_state_value(&value),
         Err(_) => true,
     }
 }
@@ -268,5 +266,78 @@ mod tests {
 
         let non_empty_layouts = r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{"desk-1":{}}}}"#;
         assert!(!is_empty_state(non_empty_layouts));
+    }
+
+    #[test]
+    fn reads_newest_non_empty_valid_snapshot_skipping_corrupt_empty_and_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let backup_dir =
+            dure_private_files::ensure_owner_subdirectory(directory.path(), "app-state").unwrap();
+
+        let older = r#"{"version":16,"state":{"agents":[{"id":"a1"}],"accounts":[],"projects":[],"layouts":{}}}"#;
+        let newer = r#"{"version":16,"state":{"agents":[{"id":"a2"}],"accounts":[],"projects":[],"layouts":{}}}"#;
+        let empty =
+            r#"{"version":16,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
+
+        crate::managed_hooks::write_owner_only_file(
+            &backup_dir,
+            &backup_dir.join("agent-ide-1000.json"),
+            older.as_bytes(),
+            0o600,
+        )
+        .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &backup_dir,
+            &backup_dir.join("agent-ide-2000.json"),
+            newer.as_bytes(),
+            0o600,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Newer invalid JSON, missing-state JSON, and empty-state snapshot must all be skipped.
+        crate::managed_hooks::write_owner_only_file(
+            &backup_dir,
+            &backup_dir.join("agent-ide-3000.json"),
+            b"{corrupt",
+            0o600,
+        )
+        .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &backup_dir,
+            &backup_dir.join("agent-ide-4000.json"),
+            br#"{"not":"app-state"}"#,
+            0o600,
+        )
+        .unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &backup_dir,
+            &backup_dir.join("agent-ide-5000.json"),
+            empty.as_bytes(),
+            0o600,
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            let external = directory.path().join("external.json");
+            std::fs::write(&external, older).unwrap();
+            std::os::unix::fs::symlink(&external, backup_dir.join("agent-ide-6000.json")).unwrap();
+        }
+
+        let (name, contents) = read_newest_valid_snapshot_in(&backup_dir).unwrap();
+        assert_eq!(name, "agent-ide-2000.json");
+        assert_eq!(contents, newer);
+
+        // Directory with ONLY an empty snapshot returns None so it never shadows WebKit.
+        let empty_only =
+            dure_private_files::ensure_owner_subdirectory(directory.path(), "empty-only").unwrap();
+        crate::managed_hooks::write_owner_only_file(
+            &empty_only,
+            &empty_only.join("agent-ide-1000.json"),
+            empty.as_bytes(),
+            0o600,
+        )
+        .unwrap();
+        assert!(read_newest_valid_snapshot_in(&empty_only).is_none());
     }
 }
