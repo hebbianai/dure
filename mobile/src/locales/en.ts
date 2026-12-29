@@ -994,6 +994,7 @@ export const en: Record<string, string> = {
   "talk.refused.tooLong": "Your message is too long.",
   "talk.refused.other": "{computer} didn't take your message.",
   "team.message.answer": "Reply",
+  "team.message.suggestedReplies": "Suggested replies",
   "team.message.quote": "{name}: {words}",
   "team.message.removed": "This message was removed.",
   "team.message.notHere": "That message is no longer in this conversation.",
