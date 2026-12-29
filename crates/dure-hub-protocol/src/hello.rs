@@ -869,6 +869,19 @@ pub enum HubRequest {
         /// stopped after this fault.
         go_on: bool,
     },
+    /// Dismisses an unfinished-agent notice for its current episode on this
+    /// box's backend ("It's fine", `agent_unfinished.rs`, #4859).
+    ///
+    /// A write, admitted from phones that may send the agent a prompt.
+    /// Answered with `agent_unfinished::HubDismissUnfinishedResult`. The phone
+    /// sends it only for a row whose `presentation.unfinished.dismissable` is
+    /// true; an older hub never sets it and reads this as [`Self::Unsupported`].
+    DismissUnfinishedV1 {
+        /// The row's agent id.
+        agent_id: String,
+        /// The row's `presentation.unfinished.episode`.
+        episode: String,
+    },
     /// The Hosts this phone reaches by itself, through the phone hub each of
     /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
     /// list. None is an empty list. The phone names each Host it is paired with
@@ -1554,6 +1567,27 @@ mod tests {
                 "kind": "settle_fault_v1",
                 "attempt_id": "attempt-1",
                 "go_on": true,
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    #[test]
+    fn dismissing_an_unfinished_notice_round_trips() {
+        let request = HubRequest::DismissUnfinishedV1 {
+            agent_id: "agent-1".to_string(),
+            episode: "rest:term:ep1:1".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "dismiss_unfinished_v1",
+                "agent_id": "agent-1",
+                "episode": "rest:term:ep1:1",
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");

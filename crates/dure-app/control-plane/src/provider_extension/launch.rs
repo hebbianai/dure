@@ -2,9 +2,10 @@ use super::*;
 use dure_app::{AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1};
 use dure_provider_adapter::cli_channel::agent_command_directory;
 use dure_provider_adapter::{
-    merge_native_provider_launch_settings, native_provider_launch_feature_settings,
-    native_provider_launch_settings, native_provider_moved_account_settings,
-    native_provider_project_move, native_provider_session_launch_plan,
+    merge_native_provider_launch_settings, name_default_permission_mode,
+    native_provider_launch_feature_settings, native_provider_launch_settings,
+    native_provider_moved_account_settings, native_provider_project_move,
+    native_provider_session_launch_plan,
 };
 use dure_provider_profile::claude_settings;
 
@@ -35,6 +36,9 @@ fn native_session_plan(
         request.conversation_placeholder,
     )?
     .ok_or_else(missing_launch_plan)?;
+    if request.names_default_mode && request.permission_mode == &ProviderPermissionModeV1::Default {
+        name_default_permission_mode(request.provider_id, &mut plan);
+    }
     if let Some(directory) = project_directory {
         native_provider_project_move(request.provider_id, &mut plan, directory)?;
     }

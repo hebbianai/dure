@@ -14,21 +14,26 @@
  * computer takes them from the phone (`goesOn.ts`).
  */
 
+import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import { newActionId } from "./actionId";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
-import { type ApprovalAnswer, opensChatOnly } from "./chat";
+import { type ApprovalAnswer, opensChatOnly, resumableAgentId } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
 import type { FaultChoices } from "./faultChoices";
 import { choiceButtons, goesOn } from "./goesOn";
-import { goesOnAfterFault, homeRowDisplayState, type NeedsYouCard } from "./homeProjection";
+import { goesOnAfterFault, homeRowDisplayState, markedAgentId, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { createRequestPresses, type RequestPresses } from "./requestPress";
+import { resumeProblemText, resumeSessionOnly } from "./sessionResume";
 import { drawParts } from "./textParts";
-import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
+import type { GoOnFailure, GoOnIds, UnfinishedChoices } from "./unfinishedChoices";
+import { renderUnfinishedCard } from "./unfinishedNotice";
+import { projectWork, type WorkItem, type WorkList, workItems, workRowState } from "./workList";
 import {
 	needsYouKey,
 	pressKey,
@@ -73,6 +78,12 @@ export interface TalkAskApp {
 	readonly modelOffer?: WaitActions["modelOffer"];
 	/** The choice for an agent that goes on after a fault that passes (#4529). */
 	readonly faultChoices?: () => FaultChoices | undefined;
+	/** Dismissals and Go on state for unfinished agents (#4859). */
+	readonly unfinishedChoices?: () => UnfinishedChoices | undefined;
+	/** Refreshes the computer listings (used after resuming a stopped agent before Go on). */
+	readonly refreshHubs?: () => Promise<void>;
+	/** Surfaces a problem that occurs after a conversation bar unmounts. */
+	readonly notifyProblem?: (message: string) => void;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -236,14 +247,125 @@ function renderUntold({ view }: WorkItem): HTMLElement | undefined {
 	return item;
 }
 
+/** The presses on the unfinished bar: a newly appearing bar holds still briefly. */
+const unfinishedPresses = createRequestPresses();
+
+/** Callback for posting a message directly into the open Talk conversation. */
+type TalkPost = (
+	body: string,
+	clientId: string,
+) => Promise<{ readonly why: string; readonly unsure: boolean } | undefined>;
+
+/** The quiet unfinished-agent bar above a Talk conversation's box (#4859). */
+function renderTalkUnfinished(
+	item: WorkItem,
+	app: TalkAskApp,
+	post?: TalkPost,
+): HTMLElement | undefined {
+	const entry = item.unfinished;
+	const view = item.view;
+	if (!entry || !view?.row.source.reachable) return undefined;
+	const { source } = view.row;
+	const hubId = view.listedBy?.hubId ?? (source.kind === "hub" ? source.hubId : undefined);
+	const agentId = markedAgentId(view);
+	const choices = app.unfinishedChoices?.();
+	if (hubId && agentId && choices?.isDismissed(hubId, agentId, entry.episode)) {
+		return undefined;
+	}
+	const requestKey = JSON.stringify([hubId ?? item.key, agentId ?? view.row.sessionId, entry.episode]);
+	const providerId = source.kind === "hub" ? source.session.provider_id : view.provider;
+	const shutdown = providerId ? providerShutdown(providerId, currentLanguage()) : undefined;
+	const needsResume =
+		source.kind === "hub" &&
+		!source.session.agent_chat &&
+		view.restingSinceMs === undefined &&
+		workRowState(view) === "exited";
+	const canGoOn =
+		post !== undefined &&
+		!shutdown &&
+		(!needsResume ||
+			(source.kind === "hub" && resumableAgentId(source.session) !== undefined));
+
+	const onDismiss =
+		entry.dismissable && choices && hubId && agentId
+			? () => void choices.dismiss(hubId, agentId, entry.episode)
+			: undefined;
+
+	const onGoOn = canGoOn
+		? () => {
+				const run = async ({ resumeId, postId }: GoOnIds): Promise<GoOnFailure | undefined> => {
+					if (needsResume && source.kind === "hub" && agentId) {
+						const resumed = await resumeSessionOnly(
+							{ id: source.hubId, boxId: source.session.box_id },
+							source.session,
+							agentId,
+							resumeId,
+						);
+						if ("problem" in resumed) {
+							if (resumed.problem === "refused") void app.refreshHubs?.().catch(() => {});
+							return {
+								failed: resumeProblemText(resumed.problem),
+								clearResumeId: !resumed.lost,
+							};
+						}
+						if (resumed.outcome === "removed") {
+							void app.refreshHubs?.().catch(() => {});
+							return {
+								failed: t("agentChat.refused.agentNotFound"),
+								clearResumeId: true,
+							};
+						}
+						void app.refreshHubs?.().catch(() => {});
+					}
+					const result = await post(t("agents.chat.recovery.goOnMessage"), postId);
+					if (result) {
+						if (needsResume) app.notifyProblem?.(result.why);
+						return {
+							failed: result.why,
+							clearPostId: result.unsure ? false : "if_not_unsure",
+							postUnsure: result.unsure,
+						};
+					}
+					return undefined;
+				};
+				if (choices) {
+					void choices.runGoOn(requestKey, run);
+				} else {
+					void run({ resumeId: newActionId(), postId: newActionId() });
+				}
+			}
+		: undefined;
+
+	return renderUnfinishedCard({
+		entry,
+		requestKey,
+		presses: unfinishedPresses,
+		dismissState: hubId && agentId ? choices?.dismissState(hubId, agentId, entry.episode) : undefined,
+		onDismiss,
+		goOnState: choices?.goOnState(requestKey),
+		onGoOn,
+	});
+}
+
 /** The card above the box of `talk`, as home lists its agent now, or none. */
-export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
+export function talkAskCard(
+	app: TalkAskApp,
+	talk: Pick<RecentListRow, "key">,
+	post?: TalkPost,
+): HTMLElement | undefined {
 	const list = workNow(app.listing());
 	const item = talkItem(list, talk.key);
 	const asks = talkAsk(list, talk.key);
 	const waiting = asks || !item ? undefined : offeredWhileWaiting(item, app);
 	const card = asks ?? waiting;
-	if (!card) return item && (renderGoesOn(item, Date.now(), app.faultChoices?.()) ?? renderUntold(item));
+	if (!card) {
+		return (
+			item &&
+			(renderGoesOn(item, Date.now(), app.faultChoices?.()) ??
+				renderUntold(item) ??
+				renderTalkUnfinished(item, app, post))
+		);
+	}
 	if (waiting) goesOnPresses.place([pressKey(waiting)]);
 	return renderTalkAsk(
 		card,

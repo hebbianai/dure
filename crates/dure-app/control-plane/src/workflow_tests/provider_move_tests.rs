@@ -1257,6 +1257,9 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
             "{last_read:?}: {attempts:?}"
         );
         assert_eq!(selected_provider(&state).await, "claude", "{last_read:?}");
+        let mover = agent();
+        let by_itself = state.store.agent_changed_provider_by_itself(&mover, None);
+        assert!(by_itself.await.unwrap());
         assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 1);
         assert_eq!(opens.len(), 1);
         assert_eq!(opens[0].permission_mode, ProviderPermissionModeV1::Default);
@@ -1634,10 +1637,10 @@ async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
     assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 0);
 }
 
-/// Chats go both ways by themselves; a terminal goes back to Claude Code only
-/// by its person's press, and no other provider's agent goes anywhere.
+/// Chats and terminals go both ways by themselves, and no other provider's
+/// agent goes anywhere.
 #[tokio::test]
-async fn recovery_moves_chats_both_ways_and_no_terminal_back_to_claude() {
+async fn recovery_moves_agents_between_claude_and_codex_alone() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let selection = fixture.state.store.agent_runtime_selection(&agent()).await;
     let mut selection = selection.unwrap().unwrap();
@@ -1654,10 +1657,7 @@ async fn recovery_moves_chats_both_ways_and_no_terminal_back_to_claude() {
         assert!(takes(&selection, "codex", &fixture.codex_login));
         selection.provider_id = ProviderIdV1::new("codex").unwrap();
         selection.execution_profile = fixture.codex_login.clone();
-        assert_eq!(
-            takes(&selection, "claude", &claude_login),
-            view == StructuredProtocol
-        );
+        assert!(takes(&selection, "claude", &claude_login));
         selection.provider_id = ProviderIdV1::new("gemini").unwrap();
         assert!(!takes(&selection, "claude", &claude_login));
     }

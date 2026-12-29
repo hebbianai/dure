@@ -34,5 +34,6 @@
   "targetCredentialId": "credential-1",
   "targetCredentialProfileDirectory": ".dure/accounts/claude-1",
   "bridgeNonce": "bridge-1",
-  "launchFeatures": ["experimental_code_mode"]
+  "launchFeatures": ["experimental_code_mode"],
+  "backendProfileId": "build-box"
 }
