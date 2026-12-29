@@ -120,7 +120,17 @@ const FOLDER_QUESTIONS_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 7] = [
+/// Which Agents' unfinished-work state or dismissal changed on the backend (#4859).
+const UNFINISHED_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_unfinished.changes.subscribe",
+    capability: "agent_unfinished.v1",
+    topic: "agent_unfinished.changes",
+    reconnect: FeedReconnect::Resync,
+    // Older servers predate unfinished-agent detection; clients degrade quietly.
+    every_backend: false,
+};
+
+const BACKEND_FEEDS: [BackendFeed; 8] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
@@ -128,6 +138,7 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
     MUTE_CHANGES_FEED,
     FOLDER_QUESTIONS_FEED,
     NOTICES_FEED,
+    UNFINISHED_CHANGES_FEED,
 ];
 
 /// What a server has that takes the person's answer about a folder.
@@ -1419,6 +1430,19 @@ mod tests {
         assert!(notices.accepts(Some("phone_hub.notices")));
         assert!(!notices.accepts(Some("agent_manager.changes")));
         assert!(!subscription_capabilities().any(|capability| capability == "phone_hub.v1"));
+        let unfinished_changes = SubscriptionKind::of(
+            "agent_unfinished.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            unfinished_changes,
+            SubscriptionKind::Feed(UNFINISHED_CHANGES_FEED)
+        );
+        assert_eq!(unfinished_changes.capability(), "agent_unfinished.v1");
+        assert!(unfinished_changes.accepts(Some("agent_unfinished.changes")));
+        assert!(!unfinished_changes.accepts(Some("agent_mute.changes")));
+        assert!(!subscription_capabilities().any(|capability| capability == "agent_unfinished.v1"));
         assert!(SubscriptionKind::of(SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 })).is_err());
         assert!(SubscriptionKind::of("agent_conversation.read", &json!({})).is_err());
 

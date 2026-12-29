@@ -57,6 +57,7 @@
       "agent_runtime.inspect",
       "agent_runtime.follow_checks.v1",
       "agent_runtime.follow_reviews.v1",
+      "agent_runtime.inbox_wake_policy.v1",
       "agent_runtime.keep_awake.v1",
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
@@ -250,13 +251,15 @@
     "platformCapabilities": {
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
-        "apps.relay.v1"
+        "apps.relay.v1",
+        "backend.app_answers.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
         "account_usage.collect.antigravity.v1",
-        "account_usage.collect.grok.v1"
+        "account_usage.collect.grok.v1",
+        "backend.app_answers.v1"
       ]
     }
   }

@@ -142,7 +142,7 @@ pub use orchestration::{
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},
-    wake_retries::QueuedOrchestrationWakeV1,
+    wake_retries::{QueuedOrchestrationWakeV1, WakeDigest},
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.

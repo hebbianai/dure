@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentRemovalRegistrationIdentity, sameAgentRemovalTarget } from "@/lib/agents/agentRemovalRegistration";
 import { agentTitle } from "@/lib/agents/agentTitle";
@@ -131,7 +132,11 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		useCallback((notify) => watchWorkTurns(reads, notify), [reads]),
 		workTurnVerdicts,
 	);
-	const finish = useMemo(() => ({ nowMs, turns: confirmedTurns(reads, completed) }), [nowMs, reads, completed]);
+	const unfinished = useAgentUnfinished((state) => state.items);
+	const finish = useMemo(
+		() => ({ nowMs, turns: confirmedTurns(reads, completed), unfinished }),
+		[nowMs, reads, completed, unfinished],
+	);
 	const projected = useMemo(
 		() =>
 			projectWorkListView({
@@ -169,7 +174,11 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		const states = listedDisplayStates(latest);
 		const nowMs = Date.now();
 		const wanted = workTurnReads(current, prefs, states, nowMs, app, latest);
-		const facts = { nowMs, turns: confirmedTurns(wanted, workTurnVerdicts(), completed) };
+		const facts = {
+			nowMs,
+			turns: confirmedTurns(wanted, workTurnVerdicts(), completed),
+			unfinished: useAgentUnfinished.getState().items,
+		};
 		const finished = isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
 		return finished ? { read: wanted.get(row.key) } : undefined;
 	};

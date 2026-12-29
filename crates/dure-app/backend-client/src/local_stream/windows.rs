@@ -230,6 +230,17 @@ pub async fn other_end_left(stream: &LocalStream) -> bool {
     })
 }
 
+pub fn nothing_waits(stream: &LocalStream) -> bool {
+    let mut byte = [0_u8];
+    let read = match &stream.end {
+        End::Client(end) => end.try_read(&mut byte),
+        End::Server(end) => end.try_read(&mut byte),
+        // A socket can't be looked into here.
+        End::Socket(_) => return false,
+    };
+    stream.first.is_none() && read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
 /// Serves an address, and holds its name as long as it lives. The end for the
 /// next client is made before the last one is handed out, so the name is never
 /// free in between.

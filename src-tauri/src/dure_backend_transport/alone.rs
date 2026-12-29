@@ -4,13 +4,18 @@
 //! computer's backend on a connection of its own, which asks for no
 //! persistence, and the backend closes that connection once it has answered.
 //! The connections the other requests share are left as they are.
+//!
+//! What the backend keeps for the person
+//! ([`kept_for_the_person`](dure_backend_client::kept_for_the_person)) goes
+//! the same way to one that has the app answer first.
 
 use std::path::Path;
 
 use dure_backend_client::peer::BackendProgram;
 use dure_backend_client::{
-    exchange_alone, parse_response, selected_profile, serialize_request_alone, DureBackendRouteV1,
-    DureBackendTransportError, DureBackendTransportResult, SelectedProfile, PERSISTENT_CAPABILITY,
+    exchange_alone, exchange_answering, kept_for_the_person, parse_response, selected_profile,
+    serialize_request_alone, DureBackendRouteV1, DureBackendTransportError,
+    DureBackendTransportResult, SelectedProfile, APP_ANSWERS_CAPABILITY, PERSISTENT_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::time::Instant;
@@ -34,6 +39,16 @@ pub(crate) fn backend_program() -> Option<BackendProgram> {
     None
 }
 
+/// Whether `selected` is this computer's backend and has the app answer
+/// before it serves `operation`. An older one doesn't, and gets the request on
+/// the connection the others share.
+pub(super) fn app_answers(selected: &SelectedProfile, operation: &str) -> bool {
+    let declared = &selected.profile.expected.capabilities;
+    kept_for_the_person(operation).is_some()
+        && selected.profile.transport.local_address().is_some()
+        && declared.iter().any(|name| name == APP_ANSWERS_CAPABILITY)
+}
+
 impl DureBackendTransportState {
     /// `operation` on a connection of its own to `selected`, this computer's
     /// backend, answered as the shared connections answer.
@@ -48,10 +63,19 @@ impl DureBackendTransportState {
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let mut required = operation.required(selected, body)?;
         required.retain(|capability| *capability != PERSISTENT_CAPABILITY);
+        let answering = app_answers(selected, operation.name);
+        if answering {
+            required.push(APP_ANSWERS_CAPABILITY);
+        }
         let request = serialize_request_alone(selected, id, operation.name, body, &required)?;
         let deadline = Instant::now() + selected.profile.deadline();
-        let program = backend_program().ok_or_else(DureBackendTransportError::untrusted_peer)?;
-        let answer = exchange_alone(&program, selected, &request.0, deadline).await?;
+        let answer = if answering {
+            exchange_answering(selected, id, &request.0, deadline).await?
+        } else {
+            let program =
+                backend_program().ok_or_else(DureBackendTransportError::untrusted_peer)?;
+            exchange_alone(&program, selected, &request.0, deadline).await?
+        };
         let answered = parse_response(&answer, id, selected, &required)?;
         let current = selected_profile(root, &self.config, route.profile_id())?;
         if !current.same_connection_identity(selected) {
@@ -71,7 +95,8 @@ mod tests {
 
     use dure_backend_client::test_support::{local_profile, write_catalog};
     use dure_backend_client::{
-        now_ms, RuntimeConfig, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, PERSISTENT_CAPABILITY,
+        now_ms, RuntimeConfig, APP_ANSWERS_CAPABILITY, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND,
+        PERSISTENT_CAPABILITY,
     };
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -81,6 +106,9 @@ mod tests {
     const SECRET: &str = "team.personal_secret";
     const SECRET_CAPABILITY: &str = "team.personal_secret.v1";
     const READ: &str = "client_view.authority.read";
+
+    const REMOVE: &str = "storage.conversations.remove";
+    const REMOVE_CAPABILITY: &str = "storage.conversations.remove.v1";
 
     fn answer(request: &Value, result: Value) -> Vec<u8> {
         serde_json::to_vec(&json!({
@@ -92,7 +120,10 @@ mod tests {
                 "id": "dure-local",
                 "generation": "local-v1-11111111111111111111111111111111",
                 "protocol": { "major": 1, "minor": 0 },
-                "capabilities": [PERSISTENT_CAPABILITY, READ, SECRET_CAPABILITY],
+                "capabilities": [
+                    PERSISTENT_CAPABILITY, READ, SECRET_CAPABILITY, REMOVE_CAPABILITY,
+                    APP_ANSWERS_CAPABILITY
+                ],
                 "observedAtMs": now_ms().unwrap()
             },
             "result": result
@@ -201,5 +232,114 @@ mod tests {
             .expect("each request must reach the fixture backend")
             .unwrap();
         state.close().await;
+    }
+
+    /// A request kept for the person, to a backend that offers `capabilities`
+    /// and is played by `backend`.
+    async fn removes<F: std::future::Future<Output = ()> + Send + 'static>(
+        capabilities: &[&str],
+        backend: impl FnOnce(BufReader<tokio::net::UnixStream>) -> F,
+    ) {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-answers-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = root.join("backend.sock");
+        let mut profile = local_profile(&socket_path);
+        profile["expected"]["capabilities"] = json!(capabilities);
+        write_catalog(root, profile);
+        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let current =
+            super::selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap();
+        let (recovery, _requests) =
+            crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::ready_for_test(
+                current.profile,
+            );
+        let state = DureBackendTransportState {
+            recovery,
+            config: RuntimeConfig {
+                profile_selector_override: Some("local".into()),
+                ..RuntimeConfig::default()
+            },
+            ..DureBackendTransportState::default()
+        };
+        let route = dure_backend_client::DureBackendRouteV1::Selected {
+            profile_id: Some("local".into()),
+        };
+        let body = json!({ "schemaVersion": 1 });
+        let request = state.request(root, &route, REMOVE, body, None);
+        let served = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            backend(BufReader::new(stream)).await;
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, served)
+        })
+        .await
+        .expect("the request must reach the fixture backend");
+        assert_eq!(result.unwrap().result["removed"], 1);
+        state.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_app_answers_for_its_own_request_on_the_connection_it_sent_it_over() {
+        let offered = [
+            PERSISTENT_CAPABILITY,
+            REMOVE_CAPABILITY,
+            APP_ANSWERS_CAPABILITY,
+        ];
+        removes(&offered, |mut stream| async move {
+            let request = read_request(&mut stream).await;
+            assert_eq!(request["operation"], REMOVE);
+            assert_eq!(request.get("connection"), None, "{request}");
+            assert_eq!(
+                request["expected"]["requiredCapabilities"],
+                json!([REMOVE_CAPABILITY, APP_ANSWERS_CAPABILITY]),
+                "{request}"
+            );
+            let asked = json!({
+                "schemaVersion": 1,
+                "kind": "dure.backend.app_check",
+                "requestId": request["requestId"],
+                "value": "a value of this request"
+            });
+            let line = format!("{asked}\n");
+            stream.get_mut().write_all(line.as_bytes()).await.unwrap();
+            let mut expected = asked;
+            expected["kind"] = json!("dure.backend.app_answer");
+            assert_eq!(read_request(&mut stream).await, expected);
+            // It says nothing more, and stays.
+            let mut more = String::new();
+            let more = stream.read_line(&mut more);
+            assert!(tokio::time::timeout(Duration::from_millis(100), more)
+                .await
+                .is_err());
+            let reply = answer(&request, json!({ "removed": 1 }));
+            stream.get_mut().write_all(&reply).await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_does_not_ask_gets_the_request_as_before() {
+        let offered = [PERSISTENT_CAPABILITY, REMOVE_CAPABILITY];
+        removes(&offered, |mut stream| async move {
+            let request = read_request(&mut stream).await;
+            assert_eq!(request["connection"]["mode"], "persistent_v1");
+            let required = request["expected"]["requiredCapabilities"]
+                .as_array()
+                .unwrap();
+            assert!(required.contains(&json!(REMOVE_CAPABILITY)), "{request}");
+            assert!(
+                !required.contains(&json!(APP_ANSWERS_CAPABILITY)),
+                "{request}"
+            );
+            let mut framed = answer(&request, json!({ "removed": 1 }));
+            framed.push(b'\n');
+            stream.get_mut().write_all(&framed).await.unwrap();
+        })
+        .await;
     }
 }

@@ -853,6 +853,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
         : {}),
+      ...(isDureDomainIdV1(typed.details?.accountId)
+        ? { accountId: typed.details.accountId }
+        : {}),
       ...(isDureDomainIdV1(typed.details?.alternative)
         ? { alternative: typed.details.alternative }
         : {}),

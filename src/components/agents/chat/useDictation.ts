@@ -176,19 +176,25 @@ export function useDictation({
 		run(async () => {
 			if (current.current === "listening") return finish(null);
 			if (current.current !== "idle") return;
-			// Escape can end the turn while the model check is still on its way.
+			if (gone.current || !seen.current) return;
 			const opening = newTurn();
 			turn.current = opening;
+			setStatus(null);
 			setPhase("opening");
-			const read = await provider.status();
-			if (turn.current !== opening) return;
-			setStatus(read);
-			if (read.model !== "ready") {
+			try {
+				// Start checks the active model before opening the device. A separate
+				// status round trip here would cost the beginning of the recording.
+				await provider.start(opening);
+			} catch (error) {
+				if (error !== "model_missing") throw error;
+				if (turn.current !== opening) return;
+				const read = await provider.status();
+				if (turn.current !== opening) return;
 				turn.current = 0;
-				return setPhase(read.model === "missing" ? "asking" : "downloading");
+				setStatus(read);
+				// A download that just finished still needs a fresh press.
+				return setPhase(read.model === "missing" ? "asking" : read.model === "downloading" ? "downloading" : "idle");
 			}
-			if (gone.current || !seen.current) return release();
-			await provider.start(opening);
 			if (turn.current === opening) setPhase("listening");
 			// Released meanwhile, and perhaps before the app had heard of it.
 			else await provider.cancel(opening);
