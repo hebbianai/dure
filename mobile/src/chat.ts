@@ -524,7 +524,7 @@ function sameText(left: string, right: string): boolean {
  */
 export function userMatches(transcript: ChatTranscript | undefined, text: string, typed?: string): number {
   return (transcript?.entries ?? []).filter(
-    (entry) => entry.role === "user" && (entry.text === typed || sameText(splitPromptAttachments(entry.text).body, text)),
+    (entry) => entry.role === "user" && ((typed !== undefined && sameText(entry.text, typed)) || sameText(splitPromptAttachments(entry.text).body, text)),
   ).length;
 }
 
