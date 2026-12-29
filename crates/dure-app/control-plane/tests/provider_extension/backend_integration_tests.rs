@@ -404,6 +404,11 @@ fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
             Published
         );
         assert!(source.inspect(&claude()).is_ok());
+        // On Windows the driver hears Codex over its connection and leaves the
+        // person's `notify` alone, so nothing needs to read that file.
+        #[cfg(windows)]
+        assert!(source.inspect(&codex()).is_ok());
+        #[cfg(unix)]
         assert_eq!(source.inspect(&codex()), Err(Requirement::Provider));
     }
 }

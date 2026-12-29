@@ -3,7 +3,6 @@ import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	INSTALLABLE_PROVIDER_IDS,
 	missingProviderInstallCommands,
-	offeredProviderInstallCommand,
 	providerInstallCommand,
 	providerInstallExecutionCommand,
 	providerInstallGuidanceForRun,
@@ -267,6 +266,7 @@ describe("providerInstallCommand", () => {
 		).map(({ provider }) => provider);
 		expect(offered).toEqual([
 			"claude",
+			"codex",
 			"kimi",
 			"gemini",
 			"pi",
@@ -274,10 +274,6 @@ describe("providerInstallCommand", () => {
 			"qwen-code",
 			"antigravity",
 		]);
-		expect(offeredProviderInstallCommand("codex", "windows")).toBeUndefined();
-		expect(offeredProviderInstallCommand("codex", "macos")).toBe(
-			providerInstallCommand("codex", "macos"),
-		);
 	});
 
 	it("offers the installer on Windows when a start misses the program, Codex's for its cloud too", () => {
