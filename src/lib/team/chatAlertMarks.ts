@@ -63,16 +63,9 @@ function placeOf({
 const number = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-/** A workspace's marks, or nothing when there are none to read: never
- * kept, cleared, or not readable as marks. */
-export function readAlertMarks(
-	organization: OrganizationId,
-	place: AlertMarkPlace = {},
-): KeptAlertMarks | undefined {
-	const { storage, prefix } = placeOf(place);
+function parseAlertMarksRaw(kept: string | null | undefined): KeptAlertMarks | undefined {
+	if (kept === null || kept === undefined) return undefined;
 	try {
-		const kept = storage?.getItem(prefix + organization);
-		if (kept === null || kept === undefined) return undefined;
 		const doc: unknown = JSON.parse(kept);
 		if (typeof doc !== "object" || doc === null || Array.isArray(doc))
 			return undefined;
@@ -109,6 +102,20 @@ export function readAlertMarks(
 	}
 }
 
+/** A workspace's marks, or nothing when there are none to read: never
+ * kept, cleared, or not readable as marks. */
+export function readAlertMarks(
+	organization: OrganizationId,
+	place: AlertMarkPlace = {},
+): KeptAlertMarks | undefined {
+	const { storage, prefix } = placeOf(place);
+	try {
+		return parseAlertMarksRaw(storage?.getItem(prefix + organization));
+	} catch {
+		return undefined;
+	}
+}
+
 /** Keeps what a workspace's window judged: `marks` for the conversations
  * it lists now, and only those, never lower than a mark kept already; and
  * the messages that `alerted` above them. Alerted messages alone keep
@@ -124,7 +131,14 @@ export function writeAlertMarks(
 	place: AlertMarkPlace = {},
 ): void {
 	const { storage, prefix } = placeOf(place);
-	const kept = readAlertMarks(organization, place);
+	const key = prefix + organization;
+	let keptRaw: string | null | undefined;
+	try {
+		keptRaw = storage?.getItem(key);
+	} catch {
+		return;
+	}
+	const kept = parseAlertMarksRaw(keptRaw);
 	if (!kept && !marks) return;
 	let next: Map<ConversationId, number> = new Map(kept?.marks);
 	if (marks) {
@@ -139,10 +153,10 @@ export function writeAlertMarks(
 	}
 	const seen = new Set<string>();
 	const above = [...(kept?.alerted ?? []), ...alerted].filter((each) => {
-		const key = JSON.stringify([each.conversation, each.seq]);
+		const placeKey = JSON.stringify([each.conversation, each.seq]);
 		const mark = next.get(each.conversation);
-		if (seen.has(key) || (mark !== undefined && each.seq <= mark)) return false;
-		seen.add(key);
+		if (seen.has(placeKey) || (mark !== undefined && each.seq <= mark)) return false;
+		seen.add(placeKey);
 		return true;
 	});
 	const doc = {
@@ -151,8 +165,10 @@ export function writeAlertMarks(
 			.slice(-MAX_ALERTED)
 			.map(({ conversation, seq }) => [conversation, seq]),
 	};
+	const serialized = JSON.stringify(doc);
+	if (keptRaw === serialized) return;
 	try {
-		storage?.setItem(prefix + organization, JSON.stringify(doc));
+		storage?.setItem(key, serialized);
 	} catch {
 		// Storage full or off: the next start is a first run, which
 		// alerts nothing.

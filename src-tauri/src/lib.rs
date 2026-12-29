@@ -41,6 +41,7 @@ mod discover;
 mod dropped_files;
 mod durable_window_exit;
 mod durable_writes;
+mod window_visibility;
 mod dure_cli_install;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
@@ -2362,6 +2363,7 @@ pub fn run() {
     let builder = dictation::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
+    let builder = window_visibility::configure(builder);
     let builder = webview_recovery::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
@@ -2515,6 +2517,9 @@ pub fn run() {
             durable_writes::durable_write_take,
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
+            window_visibility::window_visibility_lease_set,
+            window_visibility::window_visibility_lease_remove,
+            window_visibility::window_visibility_leases_list,
             full_window::open_desktop_window,
             full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,

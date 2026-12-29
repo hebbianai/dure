@@ -194,6 +194,28 @@ describe("alert marks", () => {
 		expect(readAlertMarks("lab", place)).toBeUndefined();
 		expect(storage.items.get("other-key")).toBe("kept");
 	});
+
+	it("skips storage.setItem when serialized marks are unchanged", () => {
+		const storage = memoryStorage();
+		let writes = 0;
+		const counted = {
+			...storage,
+			setItem: (key: string, value: string) => {
+				writes += 1;
+				storage.setItem(key, value);
+			},
+		};
+		const place = { storage: counted, channel: "stable" };
+		writeAlertMarks("studio", { marks: marks(["dm-ray", 4]) }, ["dm-ray"], place);
+		expect(writes).toBe(1);
+		// Re-writing identical or lower marks writes nothing.
+		writeAlertMarks("studio", { marks: marks(["dm-ray", 4]) }, ["dm-ray"], place);
+		writeAlertMarks("studio", { marks: marks(["dm-ray", 2]) }, ["dm-ray"], place);
+		expect(writes).toBe(1);
+		// Advancing a mark writes once more.
+		writeAlertMarks("studio", { marks: marks(["dm-ray", 5]) }, ["dm-ray"], place);
+		expect(writes).toBe(2);
+	});
 });
 
 describe("createJudgedMarks", () => {

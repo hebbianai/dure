@@ -31,6 +31,7 @@ vi.mock("@/lib/ipc", () => ({
 }));
 vi.mock("@/lib/workspace/desktop/desktopVisibilityLease", () => ({
 	isDesktopWorkspaceWindowLabel: () => false,
+	syncDesktopVisibilityLeasesFromNative: () => Promise.resolve(),
 	assessDesktopVisibilityLeases: () => ({
 		complete: true,
 		visibleDesktopIds: new Set(["desk-1"]),

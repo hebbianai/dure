@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import { normalizePersistedState } from "@/lib/persistence/persistedAppState";
 import {
+	APP_STATS_STORE_NAME,
+	durableAppStatsStorage,
+} from "@/lib/settings/appStatsStorage";
+import {
+	applyRehydratedAppStats,
 	DURABLE_APP_STORE_NAME,
 	durableAppStorage,
 	PERSIST_VERSION,
@@ -72,6 +77,7 @@ beforeEach(async () => {
 	projection.before = undefined;
 	projection.fail = false;
 	await durableAppStorage.flush();
+	await durableAppStatsStorage.flush();
 	await durableAppStorage.transact(DURABLE_APP_STORE_NAME, () => ({
 		value: {
 			version: PERSIST_VERSION,
@@ -79,6 +85,17 @@ beforeEach(async () => {
 		},
 		result: undefined,
 	}));
+	const freshStats = {
+		agentsStarted: 0,
+		prsCreated: 0,
+		activeMs: 0,
+		since: 1,
+	};
+	await durableAppStatsStorage.transact(APP_STATS_STORE_NAME, () => ({
+		value: { version: 1, state: { stats: freshStats } },
+		result: undefined,
+	}));
+	applyRehydratedAppStats(freshStats);
 	await rehydrateAppStoreFromDurableStorage();
 });
 
