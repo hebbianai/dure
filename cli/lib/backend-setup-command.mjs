@@ -10,6 +10,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
@@ -136,6 +137,7 @@ async function runHostCommand(
   { perform, format, errorReport, flags = [], readsOnly = false },
 ) {
   const args = opts.rest.slice(1);
+  if (args.at(-1) === "--host") context.fail(missingOptionValue("--host"));
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
   // `--check` is no option of these: `dure backend check` checks.
   if (!request || opts.backendSpecified || opts.check) context.fail(help);
@@ -300,6 +302,7 @@ const removalProgress = (opts) => progressFor(
  * out. It changes nothing; `--plan <token>` does. */
 export async function runBackendRemoveCommand(opts, context) {
   const [command, id, flag, token, ...rest] = opts.rest;
+  if (flag === "--plan" && token === undefined) context.fail("--plan needs the token from the removal preview.");
   const carriesOut = flag === "--plan" && token !== undefined && rest.length === 0;
   const { profileId } = profileIdArguments(
     carriesOut ? { ...opts, rest: [command, id] } : opts, context, backendUsage("remove"),

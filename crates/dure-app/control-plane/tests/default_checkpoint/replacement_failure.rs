@@ -111,7 +111,7 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
         "agent_runtime.inspect",

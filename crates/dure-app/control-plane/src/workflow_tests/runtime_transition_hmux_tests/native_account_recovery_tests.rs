@@ -3325,7 +3325,7 @@ async fn a_terminal_whose_folder_codex_may_not_trust_stays_until_answered_uses_r
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
-    use super::super::provider_move_tests::{answer, folder_questions, use_personal_logins};
+    use super::super::provider_move_tests::{folder_questions, try_answer, use_personal_logins};
     const THREAD: &str = "019b6a3c-5d1e-7f20-9a41-3c5d7e9f1b22";
 
     let mut fixture = claude_at_a_limit("provider-back", 3 * 60 * 60 * 1000).await;
@@ -3437,7 +3437,10 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let asked = folder_questions(state).await;
     assert_eq!(asked[0]["providerId"], "claude");
     trust.of_claude.store(true, Ordering::SeqCst);
-    assert_eq!(answer(state, &asked[0], "go_on").await, "completed");
+    let moved = try_answer(state, &asked[0], "go_on").await;
+    let journal = store.active_agent_runtime_transition(agent_id).await;
+    let moved = moved.unwrap_or_else(|refused| panic!("{refused:?}: {journal:?}"));
+    assert_eq!(moved["receipt"]["status"], "completed");
     RealHmux::assert_exited(&running).await;
 
     let requests = fixture.hmux.requests();

@@ -12,7 +12,9 @@ import { asRecord } from "@/lib/payloadGuards";
 import { chooseCloudPlace, cloudProvider, discardStart, tellNoParent } from "./cloudPlace";
 import { keepNewAgentAttempt, type NewAgentAttempt, type PreparedNewAgent } from "./newAgentAttempt";
 import type { StartNewAgentRequest } from "./newAgentDraft";
-import { placeQuestion } from "./startPlace";
+import { useStore } from "@/store";
+import { cloudTaskLimit } from "./startPlaceNotice";
+import { placeQuestion, placeStart } from "./startPlace";
 
 /** Ends the agent that waited for the task in the cloud, so nothing can send
  * the task there any more. Its conversation stays in the history. */
@@ -63,11 +65,15 @@ export async function goOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 	prepare: (request: StartNewAgentRequest) => Promise<PreparedNewAgent>,
-): Promise<{ next: NewAgentAttempt } | { said: string } | undefined> {
+): Promise<{ next: NewAgentAttempt } | { said: string } | { proven: true } | undefined> {
 	const refused = await refusedThere(attempt, answer);
 	if (!refused) return;
 	const { request, prepared } = attempt;
 	const cloud = cloudProvider(request.provider)?.name ?? request.provider;
+	const limited = refused.code === "cloud_task_limit";
+	if (limited && (request.accountChoice !== "app_selected" || attempt.afterRefusal))
+		return { said: cloudTaskLimit(refused.alternative, useStore.getState().accounts) };
+	if (attempt.afterRefusal) return { proven: true };
 	try {
 		const here = { ...request, requestId: hereKey(request.requestId) };
 		const local = await prepare(here);
@@ -75,12 +81,20 @@ export async function goOnHere(
 		if (prepared.body.parentClaim) await tellNoParent(refused.operationId).catch(() => {});
 		if (!(await endRefused(refused))) return { said: t("work.place.stays", { cloud }) };
 		// Somebody may have sent the task there again before its agent ended.
-		if (!(await refusedThere(attempt, answer))) return { said: t("work.place.sentAgain", { cloud }) };
+		const confirmed = await refusedThere(attempt, answer);
+		if (confirmed?.agentId !== refused.agentId || confirmed.operationId !== refused.operationId)
+			return { said: t("work.place.sentAgain", { cloud }) };
 		const login = parseAgentExecutionProfileV1(refused.executionProfile);
+		const other = limited ? await placeStart(here, local) : undefined;
+		const target = other?.body.executionProfile;
+		const again = other?.chosenPlace?.kind === "cloud" && target?.kind === "credential_reference" &&
+			target.credential_generation && (login?.kind !== "credential_reference" ||
+				target.credential_generation !== login.credential_generation);
 		const next: NewAgentAttempt = {
 			schemaVersion: 1,
 			request: here,
-			prepared: {
+			afterRefusal: true,
+			prepared: again ? other : {
 				...local,
 				chosenPlace: { kind: "here", why: {
 					reason: "refused",

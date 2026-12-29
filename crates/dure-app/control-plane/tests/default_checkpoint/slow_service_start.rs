@@ -68,7 +68,7 @@ fn a_staged_upgrade_waits_for_a_slow_successor_it_started() {
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
         source_generation,

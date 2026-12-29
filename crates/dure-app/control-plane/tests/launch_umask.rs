@@ -1,10 +1,15 @@
 //! The hub keeps its own files private, and gives the programs it launches the
 //! umask it was started with.
 
+// The launched programs report their inherited umask.
+#![cfg(unix)]
+
 // Shared with the library's tests; this binary only writes scripts.
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 #[path = "support/served_hub.rs"]
 mod served_hub;
 

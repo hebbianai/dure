@@ -29,6 +29,8 @@ use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_s
 
 pub(crate) mod delegated;
 pub(crate) mod moves;
+#[cfg(test)]
+mod moves_tests;
 
 use delegated::Waiting;
 

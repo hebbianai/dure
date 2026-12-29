@@ -44,6 +44,10 @@ pub enum AgentSetting {
     /// recovery waits for the reset instead of moving it to another account.
     /// The same pin as `dure runs recovery` and the desktop's account menu.
     RecoveryPinned { pinned: bool },
+    /// Follow the agent's pull request for failed checks and review feedback
+    /// (#3272). The same switch as `dure runs follow-pr` and the desktop's
+    /// agent menu.
+    FollowPullRequest { following: bool },
     /// Change an agent that a limit stopped to the `model` its row offers
     /// (`SessionPresentation::go_on_with_model`), then tell it to go on from
     /// that `stop` (#4621). `applied` says the desktop took the press; the
@@ -68,6 +72,8 @@ pub enum AgentSettingRefusal {
     /// The desktop client tried and could not apply it, for example because
     /// the agent's backend did not answer. Asking again is safe.
     ApplyFailed,
+    /// The agent has no branch of its own whose pull request can be followed.
+    NoBranch,
     #[serde(other)]
     Unknown,
 }
@@ -144,6 +150,10 @@ mod tests {
                 "The agent's backend did not answer",
                 AgentSettingRefusal::ApplyFailed,
             ),
+            HubAgentSettingResult::refused(
+                "This agent has no branch to follow.",
+                AgentSettingRefusal::NoBranch,
+            ),
         ] {
             let framed = encode(&sent).expect("encode");
             assert_eq!(read(&mut framed.as_slice()).expect("read"), sent);
@@ -162,6 +172,10 @@ mod tests {
             (
                 AgentSetting::RecoveryPinned { pinned: false },
                 serde_json::json!({ "kind": "recovery_pinned", "pinned": false }),
+            ),
+            (
+                AgentSetting::FollowPullRequest { following: true },
+                serde_json::json!({ "kind": "follow_pull_request", "following": true }),
             ),
             (
                 AgentSetting::GoOnWithModel {

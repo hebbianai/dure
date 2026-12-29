@@ -7,6 +7,7 @@
 // restarted after its limit while the message to go on didn't reach it (#4621).
 //
 // And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
+// `limit-corner` with a second Claude login and another agent's folder question;
 // `unsent` and `unread` once a press was refused for unsent text in its
 // terminal or a conversation Dure can't read, and `folder` for the folder
 // Codex may not know, with the question that the move waits for; `untold` on Codex, not told what
@@ -17,8 +18,8 @@
 // `untold` and `arrived` is the same from Codex to Claude Code, `moving` while a
 // press is on its way and `arrived` once it was. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { RecoveryRule } from "@/components/settings/AccountRecoverySettings";
 import { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -118,7 +119,8 @@ const REFUSALS: Record<string, { code: string; details: Record<string, unknown> 
 const refusal = REFUSALS[shown];
 const held = shown === "held";
 const moving = shown === "moving";
-const limited = shown === "limit" || moving || held || refusal !== undefined;
+const corner = shown === "limit-corner";
+const limited = shown === "limit" || corner || moving || held || refusal !== undefined;
 const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
 const onTarget = shown === "untold" || shown === "arrived" || moved;
@@ -173,14 +175,16 @@ let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
 if (limited || onTarget || rule) bridge.invoke = async (command, args) => {
 	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
 	if (command === "usage_recent_snapshot") {
-		const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", back ? 12 : 100)], codexLogins: [read("codex-work", back ? 100 : 12)], antigravityLogins: [], codexAccounts: [] };
+		const claudeLogins = [read("claude-work", back ? 12 : 100)];
+		if (corner) claudeLogins.push(read("claude-spare", 12));
+		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", back ? 100 : 12)], antigravityLogins: [], codexAccounts: [] };
 		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 	}
 	if (command === "dure_backend_profiles")
 		return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
 	if (command === "dure_backend_route_assert") return authority;
 	if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
-	if (command === "dure_backend_request" && moving) return new Promise(() => {});
+	if (command === "dure_backend_request" && moving && request?.operation === "agent_runtime.transition") return new Promise(() => {});
 	if (command === "dure_backend_request" && request?.operation?.startsWith("provider_recovery.")) {
 		const { operation, body } = request;
 		const claude = body?.providerId === "claude";
@@ -209,6 +213,7 @@ if (limited) {
 	useStore.setState((state) => ({
 		accounts: [
 			{ id: "claude-work", provider: "claude", name: "Work", dir: "/accounts/claude-work" },
+			...(corner ? [{ id: "claude-spare", provider: "claude" as const, name: "Spare", dir: "/accounts/claude-spare" }] : []),
 			{ id: "codex-work", provider: "codex", name: "Work", dir: "/accounts/codex-work" },
 		],
 		sessionAgentRuntimeState: {
@@ -224,7 +229,7 @@ if (limited) {
 			},
 		},
 	}));
-	useAgentAttention.setState(held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
+	useAgentAttention.setState(corner ? { displayStates: { [id]: "error" } } : held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
 		recoveryWaits: { [id]: resetsAtMs },
 		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
 	});
@@ -261,12 +266,14 @@ createRoot(document.getElementById("root")!).render(
 			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
 				<WorkMain />
 			</main>
-			{shown === "folder" && <div className="fixed right-4 bottom-4 z-50 w-96 max-w-[calc(100vw-2rem)]">
-				<FolderQuestionCorner hidden={false} waiting={[{
-					operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: target, account: `${target}-work`,
-					agentId: agents[0].id, agentName: agents[0].name, askedBy: null, schedule: null, moves: true, askedAtMs: NOW, accountGone: false,
-				}]} />
-			</div>}
+			{shown === "folder" && <FolderQuestionCorner hidden={false} waiting={[{
+				operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: target, account: `${target}-work`,
+				agentId: agents[0].id, agentName: agents[0].name, askedBy: null, schedule: null, moves: true, askedAtMs: NOW, accountGone: false,
+			}]} />}
+			{corner && <FolderQuestionCorner hidden={false} waiting={[{
+				operationId: "start-review", agentName: "review", provider: "claude", folder: "/repo/.worktrees/review",
+				account: null, askedBy: null, schedule: null, askedAtMs: NOW, accountGone: false,
+			}]} />}
 		</div>}
 	</TooltipProvider>,
 );

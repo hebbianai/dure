@@ -151,6 +151,30 @@ it("takes failed checks only from this agent's open pull requests with a recorde
 	});
 });
 
+it("accepts only complete reviews of an open PR and never drops its checks for a bad review", async () => {
+	const url = "https://github.com/orbit/atlas/pull/12";
+	const head = "a".repeat(40);
+	const review = { state: "yes", reader: "Finch", head, reason: "" };
+	const pr = { state: "reopened", number: 12, url, review };
+	const read = (entry: unknown) => {
+		answer.runs = [{ agentId: "orbit", operationId: "run", pullRequests: [entry] }];
+		return readTeamAgentRun("orbit", "local", "/repo");
+	};
+	expect((await read(pr))?.reviews?.get(url)).toEqual(review);
+	for (const state of ["merged", "closed"]) {
+		expect((await read({ ...pr, state }))?.reviews).toBeUndefined();
+	}
+	for (const invalid of [
+		...Object.keys(review).map((key) => ({ [key]: undefined })),
+		{ state: "maybe" }, { state: "not-yet" }, { head: "a123456" },
+		{ reader: " " }, { reason: null },
+	]) {
+		const checks = { state: "failed", headCommit: head, atMs: 100 };
+		await expect(read({ ...pr, checks, review: { ...review, ...invalid } }))
+			.resolves.toEqual({ operationId: "run", failedChecks: [url] });
+	}
+});
+
 describe("readRunLaunch", () => {
 	it("identifies a remote parent without offering launch permissions as current settings", async () => {
 		const value = receipt("native_cli");

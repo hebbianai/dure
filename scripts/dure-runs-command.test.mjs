@@ -7457,7 +7457,7 @@ describe("one reader for an observed pull request", () => {
     const result = await run([...review, "--backend", "work"], { state: "waiting" });
     expect(result.requests[0].body.backend).toBe("work");
     expect(RUNS_HELP).toContain("answer ID yes [--backend ID]");
-    expect(RUNS_HELP).toContain('not-yet -- "-');
+    expect(RUNS_HELP.replace(/\s+/g, " ")).toContain('not-yet -- "-');
     const reply = await run(["answer", "17", "not-yet", "--json", "--", "-missing"], { state: "not-yet", reason: "-missing" });
     expect(reply.requests[0].body.reason).toBe("-missing");
   });

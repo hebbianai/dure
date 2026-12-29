@@ -1,5 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -156,7 +157,9 @@ const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id
  * input carries no read signal, so its receipt names the tracked path when
  * `opts.trackable` says so. */
 export function formatDelivery(agent, input, opts) {
-  const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
+  const diagnostic = input?.receipt?.kind === "durable_message"
+    ? deferredWake(input.receipt.deliveries, { limitResetsAtMs: input.limitResetsAtMs })
+    : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
       apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
@@ -318,6 +321,10 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
   if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options), leadingPositionals > 0));
+  // Backend, workspace and idempotency key have specific delivery refusals below.
+  if (opts.missingValue === "--window-label" || opts.missingValue === "--deadline-ms") {
+    throw invalidSendArguments(missingOptionValue(opts.missingValue));
+  }
   return false;
 }
 

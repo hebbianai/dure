@@ -200,6 +200,11 @@ function agentRuntimeState(value, generation, outputSequence) {
     ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
     ...(startupGate(value) ? { startupGate: startupGate(value) } : {}),
     ...(freshPrompt(value.fresh_prompt) ? { freshPrompt: freshPrompt(value.fresh_prompt) } : {}),
+    ...(value.lifecycle === "running" &&
+      Number.isSafeInteger(value.limit_menu_since_unix_ms) &&
+      value.limit_menu_since_unix_ms > 0
+      ? { limitMenuSinceMs: value.limit_menu_since_unix_ms }
+      : {}),
   };
 }
 

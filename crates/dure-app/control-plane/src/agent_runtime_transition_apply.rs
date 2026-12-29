@@ -43,6 +43,8 @@ pub(crate) mod project_move;
 mod provider_handover;
 mod provider_move;
 #[cfg(test)]
+mod provider_move_account_tests;
+#[cfg(test)]
 pub(crate) use inspection::AgentRuntimeInspectObservationV1;
 use inspection::inspect_projection_locked;
 pub(crate) use inspection::{
