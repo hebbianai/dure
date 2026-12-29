@@ -37,6 +37,7 @@
 
 import "./chatView.css";
 import { createAgentLoadRow, type LoadOptions } from "./agentLoadRow";
+import type { ReplyKey } from "./personalKept";
 import { type TerminalDraft, terminalReceipts, waitingRow } from "./handoverMessages";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
@@ -82,6 +83,8 @@ import {
   editQueuedPrompt,
   enqueuePrompt,
   loadChatEntry,
+  reopenPrompt,
+  terminalReplies,
   moveChatEntry,
   type PromptTarget,
   type QueuedPrompt,
@@ -111,6 +114,7 @@ export function chatSession(session: RemoteSession): Pick<ChatViewOptions, "agen
 }
 
 export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, LoadOptions {
+  readonly replyKey?: ReplyKey;
   readonly agentName?: string;
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
@@ -158,6 +162,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, Lo
 }
 
 export interface ChatController {
+  restoreReply(): void;
   searching(): boolean;
   draft(): TerminalDraft | undefined;
   restore(draft: TerminalDraft): void;
@@ -303,11 +308,16 @@ export function createChatView(options: ChatViewOptions): ChatController {
     };
   };
 
-  const persist = () => saveQueuedPrompt(options.storage, key, queued, delivering);
+  const replies = terminalReplies(options.replyKey, options.storage, key);
+  const persist = () => {
+    saveQueuedPrompt(options.storage, key, queued, delivering);
+    if (returned) saveReturned();
+    else if (queued) replies.queued(queued);
+  };
 
   /** Keep what the composer holds as given back, with why. */
   const saveReturned = () => {
-    if (returned) saveReturnedDraft(options.storage, key, input.value, returned.reason, attached(), returned.retryAtMs);
+    if (returned) replies.save(input.value, returned, attached(), !!queued);
   };
 
   /** Given-back words and pictures stay given back as they are edited; emptied, they are forgotten. */
@@ -328,6 +338,12 @@ export function createChatView(options: ChatViewOptions): ChatController {
     note = { kind: "returned", ...returned };
     saveReturned();
   };
+
+  function restoreReply() {
+    if (!visible || disposed || fallback) return;
+    replies.restore(giveBack, returned?.reason);
+    paintComposer();
+  }
 
   const log = createTranscriptLog(frame, older, options);
   const paintRows = () => log.show(transcript);
@@ -361,6 +377,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
         pictures?.putBack(queued.pictures ?? []);
         queued = undefined;
         persist();
+        restoreReply();
         paint();
         input.focus();
       });
@@ -370,6 +387,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
         if (!queued || delivering) return;
         queued = undefined;
         persist();
+        restoreReply();
         paint();
       });
       // One group, so a caption with no room beside them moves both to the
@@ -706,6 +724,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       persist();
     }
     if (disposed) return;
+    restoreReply();
     if (delivery.kind === "kept" && retryTimer === undefined && !(withdrawn && admission() === "later")) {
       // "Not now" waits for the next idle report; this is the floor under it,
       // for a refusal that raced a report already seen.
@@ -745,34 +764,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     );
   }
 
-  // What this session left behind: a delivery still in flight in this app, a
-  // queued prompt, or text that was given back to the composer.
-  const entry = loadChatEntry(options.storage, key);
   const inFlight = deliveries.adopt();
-  if (inFlight) {
-    delivering = true;
-    queued = entry?.kind === "queued"
-      ? {
-          text: entry.prompt.text,
-          ...(entry.prompt.pictures ? { pictures: entry.prompt.pictures } : {}),
-          target: entry.prompt.target,
-          queuedAtMs: entry.prompt.queuedAtMs,
-        }
-      : inFlight;
-  } else if (entry?.kind === "queued" && entry.prompt.interrupted) {
-    // A closed app never heard back, so the computer may have written it.
-    const reason = entry.picturesLost ? "uncertain_pictures_lost" : "uncertain";
-    giveBack(entry.prompt.text, { reason }, entry.prompt.pictures);
-  } else if (entry?.kind === "queued" && entry.picturesLost) {
-    giveBack(entry.prompt.text, { reason: "pictures_lost" });
-  } else if (entry?.kind === "queued") {
-    queued = entry.prompt;
-  } else if (entry?.kind === "returned") {
-    input.value = entry.text;
-    returned = returnedOf(entry);
-    pictures?.putBack(entry.pictures ?? []);
-    note = { kind: "returned", ...returned };
-  }
+  delivering = !!inFlight;
+  queued = reopenPrompt(loadChatEntry(options.storage, key), inFlight, giveBack);
 
   const submit = () => {
     if (!composerReady()) return;
@@ -803,6 +797,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   return {
     searching: load.blocksReconnect,
+    restoreReply,
     draft() {
       const episode = load.following();
       return episode ? {
@@ -858,6 +853,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       followStatus(visible);
       if (visible) {
         load.resume();
+        restoreReply();
         void refresh();
         void refreshBackground();
         startPolling();

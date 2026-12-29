@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dure_app::AgentIdV1;
-use dure_hub_protocol::notice::{check_notice_text, is_unseen_character};
+use dure_hub_protocol::notice::{NoticeReply, check_notice_text, is_unseen_character};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::beginning;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
@@ -105,6 +105,25 @@ impl Default for AnswerAlerts {
     }
 }
 
+impl Shown {
+    // Capture this before the asynchronous transcript read. In a Chat the
+    // reading's synthetic terminal epoch is not a conversation id.
+    pub(super) fn reply_target(&self) -> Option<NoticeReply> {
+        match &self.on {
+            On::Terminal => Some(NoticeReply::TerminalEpoch(
+                self.reading.terminal_epoch.clone().try_into().ok()?,
+            )),
+            On::Chat(chat) => Some(NoticeReply::InteractionSessionId(
+                chat.interaction_session_id
+                    .as_str()
+                    .to_owned()
+                    .try_into()
+                    .ok()?,
+            )),
+        }
+    }
+}
+
 impl AnswerAlerts {
     /// Heard in memory alone: a finished turn is looked for in its own task.
     pub(super) fn observe(&mut self, state: &Arc<ServiceState>, shown: &Shown, now_ms: &Clock) {
@@ -185,6 +204,9 @@ impl AnswerAlerts {
             return;
         }
         let look = Look {
+            reply: shown
+                .reply_target()
+                .map(|target| (shown.key.clone(), target)),
             state: Arc::clone(state),
             agent: shown.agent_id.clone(),
             watched,
@@ -207,6 +229,7 @@ impl AnswerAlerts {
 }
 
 struct Look {
+    reply: Option<(String, NoticeReply)>,
     state: Arc<ServiceState>,
     agent: AgentIdV1,
     /// Whether the turn was counted while the agent was watched, not before.
@@ -258,7 +281,8 @@ impl Look {
                     {
                         continue;
                     }
-                    let handled = alert(&self.state, &self.agent, &turn, now()).await;
+                    let handled =
+                        alert(&self.state, &self.agent, &turn, now(), self.reply.as_ref()).await;
                     *last = Some(turn.key);
                     // One of a conversation the agent goes on with, or an
                     // ineligible earlier turn read before the newly counted
@@ -328,7 +352,13 @@ async fn baseline_turn(
 /// first: one that is not kept could alert again after a restart. Returns
 /// `true` when `turn` was an eligible person turn (alerted now or previously),
 /// `false` when it was ineligible (automated/Work/`dure notify`/stale).
-async fn alert(state: &ServiceState, agent: &AgentIdV1, turn: &Completed, now: i64) -> bool {
+async fn alert(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    turn: &Completed,
+    now: i64,
+    reply: Option<&(String, NoticeReply)>,
+) -> bool {
     let record = &state.phone_hub.notices.record;
     let since = record.answers_since(now).await;
     let Some((sender, text, started, finished)) = due(state, agent, turn, since, now).await else {
@@ -343,7 +373,10 @@ async fn alert(state: &ServiceState, agent: &AgentIdV1, turn: &Completed, now: i
             .store
             .activity()
             .take_prompted_from_phone(&sender.key, started, finished);
-        alert_answer(state, sender, &id, text, finished, from_phone).await;
+        let target = reply
+            .filter(|(key, _)| key == &sender.key)
+            .map(|(_, target)| target.clone());
+        alert_answer(state, sender, &id, text, finished, from_phone, target).await;
     }
     true
 }

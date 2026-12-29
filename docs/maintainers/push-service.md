@@ -122,9 +122,14 @@ agent, but for a `message`'s `notice`:
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
 
-`message` is a `dure notify`. Its text stays on the computer: the service
-only sees `notice`, the opaque id the computer keeps the text under, for the
-phone to ask that computer for the text. A `notice` on another kind is
+A `message` can be a `dure notify` or the finished answer to the person's
+own message. The phone asks the computer for the text by its opaque
+`notice` id. Only the phone can add `dure.reply` to a `message`, when it shows
+a kept message. A directly reachable agent's finished answer also gets
+Reply when previews are enabled.
+For a finished answer the computer returns the terminal epoch or Chat
+interaction session with the text. Neither goes through the push service.
+A `notice` on another kind is
 refused. A `message` without an agent is a command's `dure notify` and reads
 "A command sent you a message.". With a `notice`, its `dure` object names the
 `kind`, the `hub` and the `notice` and no `session`. A phone that reads such a

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { agentBox, keptDraft } from "./personalKept";
+import { createAlertTaps } from "./alertTaps";
 import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { activatedApproval, activatedRow, saidTheWhole } from "./pushActivation";
@@ -121,6 +123,60 @@ describe("saidTheWhole", () => {
 	});
 });
 
+describe("returned replies survive navigation", () => {
+	it.each(["not listed", "computer away", "ended", "moved", "attach failed", "attach overtaken", "no chat view"])(
+		"keeps the words when the agent cannot open: %s", async (why) => {
+			localStorage.clear();
+			let screen: object = { kind: "home" };
+			const target = row("agent", { reachable: why !== "computer away", ready: why !== "ended" });
+			const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+				listing: () => ({ hubs: [], census: [] }),
+				rows: () => why === "not listed" || why === "moved" ? [] : [target],
+				readHubs: async () => { if (why === "moved") screen = { kind: "settings" }; },
+				screen: () => screen,
+				say: () => {},
+				openAgent: async () => {
+					if (why === "attach failed") throw new Error("attach failed");
+					screen = why === "no chat view"
+						? { kind: "terminal", source: { kind: "hub", id: "hub-1" }, session: { session_id: "agent" } }
+						: { kind: "terminal", session: { session_id: "other" } };
+				},
+				restoreTerminalReply: () => {},
+			} as unknown as Parameters<typeof createAlertTaps>[1]);
+			await tap({ hub: "hub-1", sessionId: "agent", unsent: { text: "Keep me" } }).catch((error) => {
+				expect(error.message).toBe("attach failed");
+			});
+			expect(keptDraft(localStorage, "hub-1", agentBox("agent"))?.replies).toEqual([{ text: "Keep me" }]);
+			expect(keptDraft(localStorage, "other", agentBox("agent"))).toBeUndefined();
+			expect(keptDraft(localStorage, "hub-1", agentBox("other"))).toBeUndefined();
+		},
+	);
+
+	it.each(["terminal", "agent-chat"])("returns to an open %s even while the listing is away", async (kind) => {
+		localStorage.clear();
+		const screen = { kind, source: { kind: "hub", id: "computer", boxId: "this-laptop" }, session: { session_id: "one" } };
+		const opened: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ hubs: [], census: [] }), rows: () => [], readHubs: async () => {}, screen: () => screen, say: () => {},
+			restoreTerminalReply: () => opened.push("terminal"), restoreChatReply: () => opened.push("agent-chat"),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "computer", sessionId: "one", unsent: { text: "Next" } });
+		expect(opened).toEqual([kind]);
+	});
+
+	it("stores both taps before either read of the list finishes", async () => {
+		localStorage.clear();
+		const screen = { kind: "home" };
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ hubs: [], census: [] }), rows: () => [], readHubs: async () => {}, screen: () => screen, say: () => {},
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		const replies = ["first", "second"].map((text) => ({ text, clientId: text, interactionSessionId: "old" }));
+		const opening = replies.map((unsent) => tap({ hub: "hub-1", sessionId: "agent", unsent }));
+		expect(keptDraft(localStorage, "hub-1", agentBox("agent"))?.replies).toEqual(replies);
+		await Promise.all(opening);
+	});
+});
+
 /** An agent on a full Host's account is one row, while the Host's own hub and
  * a computer both alert for it (#2247). */
 describe("an alert about an agent on a full Host's account", () => {
@@ -151,6 +207,41 @@ describe("an alert about an agent on a full Host's account", () => {
 		}
 		const elsewhere = [row("managed_a", { hubId: "hub-2" })];
 		expect(activatedRow(elsewhere, { hub: "hub-1", sessionId: "managed_a" }, onHost)).toBeUndefined();
+	});
+
+	it.each([false, true])("returns a second pairing's reply to the account's box (already open: %s)", async (already) => {
+		localStorage.clear();
+		const own = { ...session, session_id: "local", box_id: "this-laptop", ready: true };
+		const listed = row(own.session_id, { hubId: "second", account: HOST, session: own });
+		const hubs = new Map([[HOST.hubId, HOST], ["second", HOST]]);
+		const agent = {
+			kind: "terminal", session: own,
+			source: { kind: "hub", id: "second", place: HOST.hubId, boxId: own.box_id },
+		};
+		let screen: object = already ? agent : { kind: "home" };
+		const restored: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ ...onHost, held: { ...onHost.held, hubs } }),
+			rows: () => already ? [] : [listed], screen: () => screen,
+			openAgent: async () => { screen = agent; },
+			restoreTerminalReply: () => restored.push(keptDraft(localStorage, HOST.hubId, agentBox(own.session_id))?.replies?.[0]?.text ?? ""),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "second", sessionId: own.session_id, unsent: { text: "Next" } });
+		expect(restored).toEqual(["Next"]);
+		expect(keptDraft(localStorage, "second", agentBox(own.session_id))).toBeUndefined();
+	});
+
+	it("returns the reply to the route home selected for the same Host", async () => {
+		const listed = fromHub("hub-1");
+		const screen = { kind: "terminal", source: { kind: "hub", id: "hub-1" }, session };
+		const restored: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => onHost, rows: () => [listed], screen: () => screen,
+			openAgent: async () => { throw new Error("already open"); },
+			restoreTerminalReply: () => restored.push(keptDraft(localStorage, HOST.hubId, agentBox(session.session_id))?.replies?.[0]?.text ?? ""),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "host-hub", sessionId: session.session_id, unsent: { text: "Next" } });
+		expect(restored).toEqual(["Next"]);
 	});
 
 	it("answers that row's card, still only the very approval it named", () => {

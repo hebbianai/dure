@@ -478,7 +478,12 @@ fn transcript_person_views_controls_quiet_devices() {
                 request.limit,
             )
         }
-        fn prompt(&self, _: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            _: PromptRequest,
+            _: &PhonePermission,
+            _: crate::conversation::PromptSource,
+        ) -> HubAgentPromptResult {
             unreachable!()
         }
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
