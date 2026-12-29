@@ -317,6 +317,16 @@ pub enum HubRequest {
     AgentSpawnOfferV1,
     AgentSpawnStartV1,
     AgentSpawnStatusV1,
+    /// Waiting starts in Work's queue (`agent_spawn.queue.v1`), with a bounded
+    /// closed request after acknowledgement. Older hubs read these as
+    /// [`Self::Unsupported`]; newer phones send them only when the catalog
+    /// advertises `agent_spawn.queue.v1` inside `agent_spawn.capabilities`.
+    AgentSpawnQueueListV1,
+    AgentSpawnQueueGetV1,
+    AgentSpawnQueueStartNowV1,
+    AgentSpawnQueueReorderV1,
+    AgentSpawnQueueRemoveV1,
+    AgentSpawnQueueUndoV1,
     /// Read one folder and its immediate child directories on the hub.
     BrowseFolder {
         /// Absence starts at the home directory.

@@ -1,0 +1,165 @@
+/* Waiting in line band & detail sheet (`workQueueView.ts`, #4858).
+ * Follows Work's flat `glass/pane` rhythm, 44px touch floors, and Dynamic Type
+ * (`--type` / `--type-chrome`). Wait reason lines are never line-clamped. */
+
+.work-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--row-line);
+}
+
+.work-queue[hidden] {
+  display: none;
+}
+
+/* Quiet computer sub-heading shown only when >1 paired computer has waiting starts. */
+.work-queue__place {
+  padding: 6px 10px 2px 48px;
+  color: var(--muted-foreground);
+  font: 500 calc(11.5 * var(--type))/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-queue__reason {
+  display: block;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-queue__reason--warn {
+  color: var(--warn-ink);
+}
+
+/* Failed Undo recovery notice inside the band so the task stays recoverable
+   even after the toast is dismissed. */
+.work-queue__pending {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 4px 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 30%, transparent);
+  border-radius: 12px;
+  background: var(--glass-chrome);
+}
+
+.work-queue__pending-title {
+  margin: 0;
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-queue__pending-error {
+  margin: 0;
+  color: var(--destructive);
+  font: 400 calc(12.5 * var(--type))/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-queue__pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.work-queue__pending-btn {
+  flex: 1 1 auto;
+}
+
+/* ── Waiting detail sheet ────────────────────────────────────────────────── */
+
+.work-queue-sheet .sheet__panel {
+  max-height: calc(100% - env(safe-area-inset-top) - 12px);
+}
+
+.work-queue-sheet .sheet__grip {
+  flex: none;
+}
+
+.work-queue-sheet__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.work-queue-sheet__meta {
+  color: var(--muted-foreground);
+  font: 400 calc(12.5 * var(--type))/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.work-queue-sheet__reason {
+  margin: 0;
+  color: var(--foreground);
+  font: 400 calc(14 * var(--type))/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-queue-sheet__reason--warn {
+  color: var(--warn-ink);
+}
+
+.work-queue-sheet__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.work-queue-sheet__move {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.work-queue-sheet__move-btn {
+  flex: 1 1 120px;
+  padding-block: 8px;
+}
+
+.work-queue-sheet__remove {
+  color: var(--destructive);
+}
+
+.work-queue-sheet__facts {
+  border-top: 1px solid var(--row-line);
+  padding-top: 4px;
+}
+
+.work-queue-sheet__task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 4px 0;
+  border-top: 1px solid var(--row-line);
+}
+
+.work-queue-sheet__note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--row-line);
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  color: var(--foreground);
+  font: 400 calc(13.5 * var(--type))/1.45 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.work-queue-sheet__hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 400 calc(12.5 * var(--type))/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}

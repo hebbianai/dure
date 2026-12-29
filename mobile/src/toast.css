@@ -77,6 +77,28 @@
   overflow-wrap: anywhere;
 }
 
+.toast__action {
+  flex: none;
+  align-self: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 600 calc(12.5 * var(--type-chrome))/1.2 var(--font-ui);
+  white-space: nowrap;
+}
+
+.toast__action:active {
+  background: var(--glass-chrome);
+}
+
+.toast__action:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
 /* The desktop's neutral IconButton: 24px, its own rounding, muted until
    pressed. Negative margins keep a one-line card 38px tall rather than
    letting the control set the row (alert.tsx, owner 2026-09-13). */

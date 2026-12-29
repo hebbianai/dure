@@ -233,6 +233,21 @@ fn set_working_terminals(state: &ServiceState, agents: BTreeSet<AgentIdV1>) {
     }
 }
 
+/// Installs the `$PATH`-isolated launch preparer so queue tests run
+/// deterministically regardless of whether provider CLIs exist on host `$PATH`.
+pub(crate) fn install_test_launch_preparer(root: &Path, state: &mut ServiceState) {
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.to_path_buf(),
+        state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.to_path_buf(),
+                Some(root.to_path_buf()),
+            ),
+        }),
+    ));
+}
+
 async fn queue_backend(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
@@ -260,16 +275,7 @@ async fn queue_backend(
         &["codex", "claude"],
         fixture_bin.to_str().unwrap(),
     ));
-    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
-        root.path().to_path_buf(),
-        state.store.clone(),
-        Arc::new(QueueTestLaunchPreparer {
-            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
-                root.path().to_path_buf(),
-                Some(root.path().to_path_buf()),
-            ),
-        }),
-    ));
+    install_test_launch_preparer(root.path(), &mut state);
     (root, state, launcher, deliverer)
 }
 

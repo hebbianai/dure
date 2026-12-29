@@ -30,12 +30,19 @@ export const REPORT_MS = 2500;
 
 type ToastTone = "neutral" | "destructive";
 
+interface ToastAction {
+  readonly label: string;
+  readonly run: () => void;
+}
+
 export interface Notice {
   /** What happened, or what did not. */
   readonly title: string;
   /** A second, muted line — which machine, what to look at, the code support
    * asks for. Optional. */
   readonly detail?: string;
+  /** An optional action offered inside the toast (such as Undo or Try again). */
+  readonly action?: ToastAction;
 }
 
 export interface ToastModel extends Notice {
@@ -64,6 +71,17 @@ export function renderToast(
   lines.append(element("span", "toast__title", model.title));
   if (model.detail) lines.append(element("span", "toast__detail", model.detail));
   card.append(lines);
+  if (model.action) {
+    const action = element("button", "toast__action", model.action.label);
+    action.type = "button";
+    const run = model.action.run;
+    action.addEventListener("click", (event) => {
+      event.stopPropagation();
+      actions.dismiss();
+      run();
+    });
+    card.append(action);
+  }
   if (failure) {
     const close = element("button", "toast__close");
     close.type = "button";
