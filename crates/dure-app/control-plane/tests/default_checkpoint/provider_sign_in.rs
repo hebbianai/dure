@@ -143,8 +143,11 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
         0o700
     );
     let stage =
-        fs::canonicalize(fs::read_to_string(root.join("codex-home")).unwrap().trim()).unwrap();
-    assert_eq!(stage.parent().unwrap(), fs::canonicalize(&folder).unwrap());
+        dunce::canonicalize(fs::read_to_string(root.join("codex-home")).unwrap().trim()).unwrap();
+    assert_eq!(
+        stage.parent().unwrap(),
+        dunce::canonicalize(&folder).unwrap()
+    );
     assert_eq!(
         fs::metadata(&stage).unwrap().permissions().mode() & 0o777,
         0o700

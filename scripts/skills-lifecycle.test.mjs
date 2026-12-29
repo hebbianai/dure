@@ -17,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
@@ -117,6 +117,33 @@ describe("dure skills status", () => {
 });
 
 describe("dure skills install --global", () => {
+	it("reports retired skills and keeps both adopted and changed copies", async () => {
+		const { inspectSkills, installSkill } = await import("../cli/lib/skill-install.mjs");
+		const home = makeTempHome();
+		markProviderPresent(home, "claude");
+		const bundleDir = join(home, "old-bundle");
+		const options = { home, bundleDir, environment: { HOME: home, DURE_HOME: join(home, "dure-home") } };
+		for (const name of ["adopted", "changed", "old"]) {
+			mkdirSync(join(bundleDir, name), { recursive: true });
+			writeFileSync(join(bundleDir, name, "SKILL.md"), "old bundle");
+		}
+		const adopted = installedFileFor(home, "claude", "adopted");
+		mkdirSync(dirname(adopted), { recursive: true });
+		writeFileSync(adopted, "old bundle");
+		inspectSkills(options);
+		for (const name of ["changed", "old"]) installSkill({ ...options, name, provider: "claude" });
+		writeFileSync(installedFileFor(home, "claude", "changed"), "my changes");
+
+		const result = runCli(["skills", "install", "--global"], home);
+		expect(result.status).toBe(0);
+		for (const name of ["adopted", "changed", "old"]) {
+			expect(result.stdout).toContain(`kept '${name}', which this Dure no longer ships. To remove it: dure skills remove ${name}`);
+			expect(readFileSync(installedFileFor(home, "claude", name), "utf8"))
+				.toBe(name === "changed" ? "my changes" : "old bundle");
+			expect(existsSync(receiptFileFor(home, "claude", name))).toBe(true);
+		}
+	});
+
 	// The legacy cwd path still maps `hebbian` to the `dure` bundle. The
 	// receipted path must not: it would install bundle content under a
 	// directory name that status, update and remove all look up by bundled

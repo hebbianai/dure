@@ -12,10 +12,7 @@ impl BrowserService {
         // The native claim also fences another backend and interrupted calls.
         let mut resources = self.resources.lock().await;
         selected(store, Some(profile.clone())).await?;
-        let directory = self
-            .root
-            .address_for(self.root.durable())
-            .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))?;
+        let directory = self.storage_directory()?;
         let selected_profile = profile.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Value, BackendDispatchError> {
             if recover {

@@ -26,7 +26,7 @@ async fn har_stop_response_loss_replays_the_receipt_without_stopping_a_new_recor
         let view=cli(&root,&["show",resource]).await?;
         let control=&view["result"]["control"];
         let body=json!({"kind":"action","caller":"har-proof","authority":{"lease":control["controller"],"page":view["result"]["pages"][0]["page"],"operation_id":"har-lost-stop","command_sequence":control["next_command_sequence"]},"action":{"kind":"network_capture","action":"stop"}});
-        let mut socket=UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket=LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{}\n",envelope(&endpoint,"browser.resource",body.clone())).as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         let receipt=timeout(Duration::from_secs(10),async {

@@ -1,10 +1,11 @@
 use super::{backend, cli, envelope};
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::ControlPlaneEndpoint;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, UnixStream},
+    net::TcpListener,
     task::JoinSet,
     time::{Duration, sleep, timeout},
 };
@@ -203,7 +204,7 @@ pub(super) async fn exercise(
         let identity=shown["result"]["pages"].as_array().and_then(|pages|pages.iter().find(|entry|entry["page"]["page_id"]==page)).unwrap()["page"].clone();
         let body=json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":identity,"operation_id":"storage-lost-client","command_sequence":control["next_command_sequence"]},"action":{"kind":"data","action":{"kind":"storage_set","area":"local","key":"receipt","value":"original"}}});
         let request=envelope(endpoint,"browser.resource",body.clone());
-        let mut socket=UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket=LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{request}\n").as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         timeout(Duration::from_secs(10),async {
@@ -332,7 +333,7 @@ pub(super) async fn exercise(
         let view=cli(home,&["show",resource]).await?;
         let control=&view["result"]["control"];
         let body=json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"cookies-clear-lost-response","command_sequence":control["next_command_sequence"]},"action":{"kind":"data","action":{"kind":"cookies_clear"}}});
-        let mut socket=UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket=LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{}\n",envelope(endpoint,"browser.resource",body.clone())).as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         timeout(Duration::from_secs(10),async {

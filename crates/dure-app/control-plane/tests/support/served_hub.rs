@@ -1,9 +1,13 @@
 //! A hub that its own process serves from a disposable home.
 
+use crate::fixture_files;
+
+#[path = "blocking_stream.rs"]
+pub mod blocking_stream;
+
+use blocking_stream::BlockingStream;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -16,17 +20,11 @@ use crate::fixture_executable::write_fixture_executable;
 
 /// An owner-only home whose Hmux is a program that always fails.
 pub fn home(prefix: &str) -> TempDir {
-    let home = tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in("/tmp")
-        .unwrap();
+    let home = fixture_files::private_tempdir(prefix);
     write_fixture_executable(home.path().join("hmux"), b"#!/bin/sh\nexit 1\n");
     // The managed runtime accepts only an owner-only discovery root.
     let discovery = home.path().join("hmux-discovery");
-    fs::create_dir(&discovery).unwrap();
-    for directory in [home.path(), &discovery] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_directory(&discovery).unwrap();
     home
 }
 
@@ -38,6 +36,7 @@ pub fn serve_command(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
     command
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -77,7 +76,7 @@ pub fn descriptor(root: &Path) -> Option<Value> {
 /// Sends one request to the hub that serves `root` and returns its response.
 pub fn request(root: &Path, operation: &str, body: Value) -> Value {
     let descriptor = descriptor(root).unwrap();
-    let mut stream = UnixStream::connect(descriptor["socketPath"].as_str().unwrap()).unwrap();
+    let mut stream = BlockingStream::connect(descriptor["socketPath"].as_str().unwrap()).unwrap();
     let request = json!({
         "schemaVersion": 1,
         "apiVersion": "dure.backend-transport/v1",

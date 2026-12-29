@@ -3,7 +3,7 @@
 /** The `dure schedule` subcommands. */
 export const SCHEDULE_COMMANDS = Object.freeze({
   command: "dure schedule",
-  title: "dure schedule — detached automation runs",
+  title: "dure schedule   Run tasks on a schedule",
   rows: [
     {
       name: "create",
@@ -88,55 +88,43 @@ If you trust the folder after the pause, the waiting run starts, but the schedul
 until you run dure schedule set ID --enabled --expected-revision N with the revision from show.`,
     },
     {
-      text: `All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
-The local or SSH control plane must be running; the IDE can be closed.`,
+      text: `All commands take --backend ID and --json. The local or SSH backend must
+run. After an uncertain change, repeat it with the printed --idempotency-key.
+Examples and cleanup   dure skills get dure schedules`,
     },
     {
       about: ["create", "put"],
-      text: `Options may follow the prompt before --. After --, a separate own option
-following prompt text is refused; put options before -- or quote them inside the prompt.
-Unknown flags are refused before -- unless quoted inside the prompt.
-A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
-worktree is removed only if it is clean and every commit is on the default branch.
-Runs start on the provider's chat runtime when the host has one, like a new agent in the app;
-read them with dure runs show. Otherwise they are terminal runs, which need the Dure app there.
-Hibernation and worktree removal apply on both runtimes; a chat run's idle time is its conversation's.
-A schedule saved in the app with “New agents open in” set to Terminal starts terminal runs.
---no-worktree runs in the registered project root, including non-Git directories.
-It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
---agent takes an agent's ID or name and none of the options that describe a new agent. Its prompt
-takes a turn of its own: while the agent works, has a question or an approval open, or its last turn
-stopped at a usage limit or its sign-in it waits, and a later one of the schedule is merged into it.
-One that still waits when its schedule is turned off or deleted, or comes to send another prompt or to
-another agent, is not sent. Once the agent was ended or removed, the schedule turns itself off. It requires backend capability schedule.agent_target_v1.
-A run whose provider doesn't trust its folder waits for the person's answer in Dure while the app
-is open on the backend's computer; runs of its schedule that come due meanwhile are skipped. Only
-the person can answer, and Don't trust pauses the schedule. Without the app, a Claude run fails with schedule_claude_project_trust_required:
-run it again while the app is open, and Dure asks. Choosing “Don't ask” does not grant folder trust.`,
+      text: `Each run starts a new agent in its own Git worktree unless you choose otherwise.
+Defaults are UTC and claude. The app can stay closed for Chat.
+Terminal runs and folder trust need it on the host.
+--no-worktree shares the project root, including non-Git folders.
+--agent NAME|ID gives an existing agent its own turn. It waits during work,
+questions, approvals, limits or sign-in. Later prompts merge into it.
+Changing the prompt or target, disabling or deleting drops a waiting prompt.
+Ending or removing the agent disables the schedule.
+While the person decides folder trust, runs due are skipped. “Don't trust”
+pauses the schedule. “Don't ask” never grants trust.
+Put options before --, even after prompt text. Quote flags in the prompt
+or start a literal prompt with --.`,
     },
     {
       about: ["set"],
-      text: `Set changes only the given fields in place and keeps the schedule's revision history:
---disabled pauses future runs, --enabled resumes them. Read N from show.
-Project, provider, permissions, credentials and workspace policy are kept as recorded.`,
-    },
-    {
-      about: ["run-once", "inspect"],
-      text: "Run-once queues a test without changing the schedule. Inspect reads the retained report.",
+      text: `Read N from show. Set keeps history and changes only the fields given.
+--disabled pauses future runs. --enabled resumes them.`,
     },
     {
       about: ["prune"],
-      text: `Prune previews stuck runs and finished Chat runs. It leaves agents alone if they are
-working, written to since launch, managing others, started by hand or holding unsaved work.
-Check terminal warnings. --yes reads again and removes only agents unused then, keeping
-workspaces as dure remove does. Exit 0 means no removal failed.
-Disable the schedule first if it should launch no more. Older backends with runtime
+      text: `Prune previews stuck runs and finished Chat runs. It skips agents working,
+written to since launch, managing others, started by hand or holding unsaved work.
+Check terminal warnings. --yes checks again and removes only unused agents,
+keeping workspaces. Exit 0 means no removal failed.
+Disable the schedule first to prevent new runs. Older backends with runtime
 observation handle only stuck runs, without these protections.`,
     },
     {
       about: ["runs", "inspect"],
-      text: `Runs/inspect show live provider attention when supported. Started means launch accepted, not task completed.
-Unavailable runtime status does not prove exit. A retained completion report remains authoritative.`,
+      text: `Started confirms launch only. Missing runtime status doesn't prove exit.
+Trust the retained completion report.`,
     },
   ],
 });
