@@ -173,7 +173,14 @@ async fn answer(
                 .conversation_moved_account(&body.provider_id, &body.conversation_id)
                 .await
                 .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
-            Ok(json!({ "schemaVersion": 1, "moved": moved }))
+            let names_default_mode = state
+                .store
+                .conversation_changed_provider_by_itself(&body.provider_id, &body.conversation_id)
+                .await
+                .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
+            Ok(
+                json!({ "schemaVersion": 1, "moved": moved, "namesDefaultMode": names_default_mode }),
+            )
         }
         agent_runtime_session_lookup::OPERATION => {
             let body: agent_runtime_session_lookup::NativeSessionResolveBodyV1 =

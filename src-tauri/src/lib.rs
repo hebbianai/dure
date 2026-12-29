@@ -745,7 +745,7 @@ fn prepare_local_managed_create_launch(
         workspace_id,
         provider_id,
         conversation_id,
-        account_moved: false,
+        moved: Default::default(),
         launch_features: Default::default(),
         permission_mode,
         credential_id,
@@ -781,7 +781,7 @@ async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
     let launch_id =
         launch_answers::managed_create_launch_id(&launch.idempotency_key, launch.replace_current);
     let launch_features = launch_features::turned_on(&app, &launch_id, &launch.provider_id);
-    launch.account_moved = conversation_account::moved(
+    launch.moved = conversation_account::moved(
         &app,
         &launch_id,
         &launch.provider_id,

@@ -365,7 +365,7 @@ fn claude_command(
         let claude =
             dure_app::ProviderIdV1::new("claude").expect("the Claude provider ID is valid");
         let mut launch = serde_json::Map::new();
-        if context.account_moved {
+        if context.moved.account {
             merge_native_provider_launch_settings(
                 &mut launch,
                 native_provider_moved_account_settings(&claude),
@@ -390,8 +390,19 @@ fn claude_command(
         &["--settings".into(), settings],
     )?
     .remove(1);
+    let names_a_mode = shell_words::split(suffix).is_ok_and(|arguments| {
+        arguments.iter().any(|argument| {
+            argument == "--dangerously-skip-permissions"
+                || argument.split('=').next() == Some("--permission-mode")
+        })
+    });
+    let mode = if context.moved.names_default_mode && !names_a_mode {
+        format!(" {}", dure_provider_adapter::CLAUDE_DEFAULT_MODE.join(" "))
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "claude --settings {}{suffix}",
+        "claude --settings {}{mode}{suffix}",
         shell_words::quote(&settings)
     ))
 }
@@ -635,9 +646,9 @@ pub(crate) struct ManagedExecContext<'a> {
     /// no shell adds to the account's PATH.
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) path_supplement: Option<&'a str>,
-    /// Dure moved the resumed conversation to another account
+    /// What Dure did to the resumed conversation before
     /// ([`crate::conversation_account`]).
-    pub(crate) account_moved: bool,
+    pub(crate) moved: crate::conversation_account::Moved,
     /// The provider features the launch turns on ([`crate::launch_features`]).
     pub(crate) launch_features: &'a crate::launch_features::LaunchFeatures,
 }
@@ -878,7 +889,7 @@ mod tests {
             provider_state_environment: environment,
             cwd: Path::new("/"),
             path_supplement: None,
-            account_moved: false,
+            moved: Default::default(),
             launch_features: &no_features,
         };
         // A command that is not the provider's own never reaches the launcher.
@@ -1305,21 +1316,24 @@ mod tests {
         let code_mode = crate::launch_features::LaunchFeatures::from([
             dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
         ]);
-        let launch_with = |account_moved, launch_features, command| {
+        let launch_with = |moved, launch_features, command| {
             claude_command(
                 &path,
                 &ManagedExecContext {
                     provider_state_environment: &provider_default,
                     cwd: &cwd,
                     path_supplement: None,
-                    account_moved,
+                    moved,
                     launch_features,
                 },
                 Some(home.as_path()),
                 command,
             )
         };
-        let launch_as = |account_moved, command| launch_with(account_moved, &no_features, command);
+        let launch_as = |account, command| {
+            let moved = crate::conversation_account::Moved { account, ..Default::default() };
+            launch_with(moved, &no_features, command)
+        };
         let launch = |command| launch_as(false, command);
         assert_eq!(
             launch("claude --resume conversation-1").unwrap(),
@@ -1367,9 +1381,10 @@ mod tests {
         assert_eq!(moved, composed);
         // Code Mode turned on in Settings joins the same document, beside a
         // move or without one.
-        let environment = |account_moved| {
+        let environment = |account| {
+            let moved = crate::conversation_account::Moved { account, ..Default::default() };
             let featured = settings(
-                launch_with(account_moved, &code_mode, "claude --resume conversation-1").unwrap(),
+                launch_with(moved, &code_mode, "claude --resume conversation-1").unwrap(),
             );
             let mut featured: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(featured).unwrap()).unwrap();
@@ -1388,6 +1403,27 @@ mod tests {
                 "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1",
             }))
         );
+
+        // An Agent Dure put on Claude by itself is told its Default mode, unless
+        // the command names a mode its person picked (#2857).
+        let by_itself = crate::conversation_account::Moved {
+            names_default_mode: true,
+            ..Default::default()
+        };
+        for (command, told) in [
+            ("claude --resume conversation-1", " --permission-mode default --resume conversation-1"),
+            (
+                "claude --dangerously-skip-permissions --resume conversation-1",
+                " --dangerously-skip-permissions --resume conversation-1",
+            ),
+            (
+                "claude --permission-mode plan --resume conversation-1",
+                " --permission-mode plan --resume conversation-1",
+            ),
+        ] {
+            let launched = launch_with(by_itself, &no_features, command).unwrap();
+            assert!(launched.ends_with(&format!("'{told}")), "{launched}");
+        }
 
         std::fs::remove_dir_all(app_root).unwrap();
     }

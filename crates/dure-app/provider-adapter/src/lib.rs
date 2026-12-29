@@ -1223,6 +1223,28 @@ pub fn native_provider_launch_settings(
         .collect()
 }
 
+/// Has every start of `plan` name the provider's own Default permission mode,
+/// which outranks the mode its settings store. Claude Code alone has a name
+/// for it.
+pub fn name_default_permission_mode(
+    provider_id: &ProviderIdV1,
+    plan: &mut AgentProviderSessionLaunchPlanV1,
+) {
+    if provider_id.as_str() != "claude" {
+        return;
+    }
+    let starts = [
+        Some(&mut plan.launch.arguments),
+        plan.resume_arguments.as_mut(),
+    ];
+    for arguments in starts.into_iter().flatten() {
+        arguments.splice(0..0, CLAUDE_DEFAULT_MODE.map(str::to_owned));
+    }
+}
+
+/// How Claude Code is told to start in its Default permission mode.
+pub const CLAUDE_DEFAULT_MODE: [&str; 2] = ["--permission-mode", "default"];
+
 /// The settings that let a provider continue a conversation Dure moved to
 /// another account. Claude Code records the account a conversation began on
 /// and, on every later launch under another login, first asks who continues

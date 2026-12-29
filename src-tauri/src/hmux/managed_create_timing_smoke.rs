@@ -8,7 +8,7 @@ use std::path::Path;
 fn launch(root: &Path, repetition: usize) -> ManagedCreateLaunch {
     ManagedCreateLaunch {
         replace_current: false,
-        account_moved: false,
+        moved: Default::default(),
         launch_features: Default::default(),
         idempotency_key: format!("timing-create-{repetition}"),
         session_id: format!("timing-session-{repetition}"),
@@ -67,7 +67,7 @@ fn native_timing_fixture_runs_provider_after_environment_probe() {
                 provider_state_environment: &Default::default(),
                 cwd: root.path(),
                 path_supplement: None,
-                account_moved: false,
+                moved: Default::default(),
                 launch_features: &Default::default(),
             },
         )

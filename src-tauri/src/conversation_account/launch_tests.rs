@@ -31,7 +31,7 @@ fn refresh_command_process() {
     let refresh = |launch: &str, moved: bool, features: &[&str]| {
         // The screen sends the key of the create a Refresh replaces.
         let launch_id = crate::launch_answers::managed_create_launch_id(launch, true);
-        super::remember(&launch_id, moved);
+        super::remember(&launch_id, super::Moved { account: moved, ..Default::default() });
         crate::launch_features::remember(
             &launch_id,
             features

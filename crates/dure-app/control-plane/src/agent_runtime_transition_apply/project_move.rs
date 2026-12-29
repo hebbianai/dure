@@ -463,6 +463,7 @@ pub(super) async fn preflight(
                     // Only the launch itself needs the conversation's account.
                     account_moved: false,
                     launch_features: provider_defaults.launch_features(&intent.source.provider_id),
+                    names_default_mode: false,
                 },
                 std::path::Path::new(&movement.target_workspace.root_path),
             )
