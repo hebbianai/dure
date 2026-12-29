@@ -98,7 +98,9 @@ fn said_id(
     )
 }
 
-async fn said_on(
+/// Whether the conversation says that the sender of the message `id`
+/// deleted it.
+pub(crate) async fn said_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     id: &AgentClientMessageIdV1,

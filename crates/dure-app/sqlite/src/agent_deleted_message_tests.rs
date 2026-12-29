@@ -337,3 +337,52 @@ async fn a_message_deleted_before_its_copy_has_a_row_reads_as_deleted_where_it_s
             .contains(&message.input)
     );
 }
+
+/// A failed turn answered the newest message that it took and that still
+/// stands (#5119). One its sender deleted is not offered for sending again
+/// and is not what a recovery gives the agent, whatever the turn failed of:
+/// the message before it is, and none where the turn took no other.
+#[tokio::test]
+async fn a_failed_turn_names_no_message_its_sender_deleted() {
+    for reason in ["usage_limit", "provider_error"] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("deleted-failed.sqlite")).await;
+        let (session, first) = (session(), start_turn());
+        store.record_agent_turn_intent(&first, None).await.unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: id("client-message-steered"),
+            input: STEERED.into(),
+            requested_at_ms: 112,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        acknowledge(&store, 1, "client-message-steered").await;
+        acknowledge(&store, 1, "client-message-1").await;
+        let user = |markdown: &str| AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: markdown.into(),
+        };
+        let of = |message: &'static str| Some(("turn-1", message));
+        host_records_of(&store, 1, 1, of("client-message-1"), user(&first.input)).await;
+        host_records_of(&store, 1, 2, of("client-message-steered"), user(STEERED)).await;
+        let failed = AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some(reason.into()),
+        };
+        host_records_of(&store, 1, 3, of("client-message-1"), failed).await;
+        let answered = async || tail(&store).await.latest_failure.unwrap().user_input;
+        assert_eq!(answered().await.as_deref(), Some(STEERED), "{reason}");
+
+        for (gone, left) in [
+            ("client-message-steered", Some(first.input.clone())),
+            ("client-message-1", None),
+        ] {
+            let gone = id(gone);
+            let withdrawn = store.withdraw_held_agent_input(&session, &gone, 130);
+            withdrawn.await.unwrap();
+            let said = store.say_agent_input_deleted(&session, &gone, 130);
+            assert!(said.await.unwrap(), "{reason}");
+            assert_eq!(answered().await, left, "{reason}");
+        }
+    }
+}
