@@ -398,6 +398,10 @@ describe("the dure guide", () => {
 		expect(readSkill("dure").length).toBeLessThanOrEqual(2_500);
 	});
 
+	it("keeps the lead guide within 20,000 characters", () => {
+		expect(readSkill("dure-lead").length).toBeLessThanOrEqual(20_000);
+	});
+
 	it.each(["send", "run"])("keeps dure %s --help within 7,000 characters", (command) => {
 		expect(runCli([command, "--help"], isolated()).length).toBeLessThanOrEqual(7_000);
 	});
