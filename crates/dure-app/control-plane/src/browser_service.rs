@@ -84,6 +84,18 @@ impl BrowserService {
         }
     }
 
+    /// Where the browsers of this backend keep their files. On macOS and Linux
+    /// existing profiles are below the short address of the backend's folder.
+    /// On Windows such an address is a pipe's name and no folder.
+    fn storage_directory(&self) -> Result<PathBuf, BackendDispatchError> {
+        if cfg!(windows) {
+            return Ok(self.root.durable().to_path_buf());
+        }
+        self.root
+            .address_for(self.root.durable())
+            .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))
+    }
+
     fn config(&self) -> Result<NativeBrowserEngineConfig, BackendDispatchError> {
         installation::config(&self.installation)
     }

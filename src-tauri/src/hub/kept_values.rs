@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use super::backend_hub::BackendHub;
 use super::personal::{Failure, PersonalOperation};
+use crate::dure_backend_transport::alone::backend_program;
 use crate::keystore::{Item, Keystore, KeystoreError};
 use crate::team::commands::{caller, TeamError};
 
@@ -346,14 +347,20 @@ struct Agent {
     project: Option<String>,
 }
 
+/// Whether the backend that gave no answer can't hold any kept value.
+fn never_given(error: &TeamError) -> bool {
+    // It is from before kept values, or this Windows app has no way yet to
+    // prove its backend, which `request_alone` wants before a value goes out.
+    error.because == Some("update") || (cfg!(windows) && backend_program().is_none())
+}
+
 /// Ends the open grants of `id` and takes its value out of the store. Each is
 /// tried whatever became of the other, and the entry goes once both are done.
 async fn remove(desk: &impl Desk, id: String) -> bool {
     let end = json!({ "schemaVersion": 1, "endKept": &id });
     let ended = match desk.ask(Wiped::new(end)).await {
         Ok(answer) => answer["ended"] == true,
-        // A backend from before kept values was never given one.
-        Err(error) => error.because == Some("update"),
+        Err(error) => never_given(&error),
     };
     on_disk(desk, move |kept| {
         kept.keystore.remove(Item::Kept(&id))?;

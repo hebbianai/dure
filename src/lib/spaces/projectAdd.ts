@@ -201,9 +201,13 @@ export async function inspectLocalProject(path: string): Promise<Project> {
  * because a failed write must not make an otherwise usable folder impossible to
  * open: that provider then asks for itself.
  */
-export async function createLocalProject(path: string): Promise<Project> {
+export async function createLocalProject(
+	path: string,
+	beforeTrust?: (project: Project) => Promise<void>,
+): Promise<Project> {
 	const directory = await inspectLocalDirectory(path);
 	const project = await inspectLocalProject(directory);
+	await beforeTrust?.(project);
 	await trustProjectFolder(directory).catch(() => undefined);
 	return project;
 }

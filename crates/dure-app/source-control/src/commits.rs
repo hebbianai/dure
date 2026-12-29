@@ -83,7 +83,9 @@ fn parse_record(record: &str) -> Option<Commit> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Commit, CommitLog, MAX_COMMITS, MAX_COUNT, log_arguments, parse_log};
+    #[cfg(unix)]
+    use super::log_arguments;
+    use super::{Commit, CommitLog, MAX_COMMITS, MAX_COUNT, parse_log};
 
     fn record(sha: &str, subject: &str) -> String {
         format!("{sha}\x1f{subject}\x1freader\x1f2 hours ago\n")

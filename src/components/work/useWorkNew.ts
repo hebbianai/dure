@@ -50,6 +50,7 @@ export function useWorkNew(observe = true) {
 	const projects = useStore((state) => state.projects);
 	const accounts = useStore((state) => state.accounts);
 	const hosts = useStore((state) => state.sshHosts);
+	const inspectChosenFolder = useStore((state) => state.inspectChosenFolder);
 	const uiPrefs = useStore((state) => state.uiPrefs);
 	const preferred = uiPrefs.defaultProvider && isActiveProvider(uiPrefs.defaultProvider) ? uiPrefs.defaultProvider : undefined;
 	const activeAccounts = useStore((state) => state.activeAccounts);
@@ -294,6 +295,7 @@ export function useWorkNew(observe = true) {
 		environments,
 		cloudChoice,
 		lead,
+		inspectChosenFolder,
 		change(patch: Partial<NewAgentChoices>) {
 			const { provider, hostId } = { ...choices, ...patch };
 			const brings = provider !== choices.provider || hostId !== choices.hostId;

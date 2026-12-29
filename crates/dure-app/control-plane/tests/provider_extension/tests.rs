@@ -665,7 +665,11 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
     let control_dir = fixture.path().join("channels").join(channel);
     dure_private_files::create_private_folders(&control_dir).unwrap();
 
-    let codex_notify = control_dir.join("managed-codex-notify.sh");
+    let codex_notify = control_dir.join(if cfg!(windows) {
+        "managed-codex-notify.exe"
+    } else {
+        "managed-codex-notify.sh"
+    });
     let claude_settings = control_dir.join("managed-claude-settings.json");
     write_fixture_executable(&codex_notify, b"#!/bin/sh\nexit 0\n");
     write_fixture_file(&claude_settings, b"{}\n");
@@ -705,10 +709,20 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(codex.arguments[0], "-c");
-    assert!(codex.arguments.windows(2).any(|arguments| {
-        arguments[0] == "-c" && arguments[1].contains("managed-codex-notify.sh")
-    }));
+    let notify_name = codex_notify.file_name().unwrap().to_str().unwrap();
+    // On Windows this program starts it, with the channel's environment.
+    let first = if cfg!(windows) {
+        "managed-launch"
+    } else {
+        "-c"
+    };
+    assert_eq!(codex.arguments[0], first);
+    assert!(
+        codex
+            .arguments
+            .windows(2)
+            .any(|arguments| { arguments[0] == "-c" && arguments[1].contains(notify_name) })
+    );
     assert!(
         !codex
             .arguments

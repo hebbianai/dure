@@ -1,6 +1,5 @@
 // Reviewed advice for a project folder the backend refuses as a project root.
-// Both refusals need a change to the folder before the same request can work,
-// so commands report them as terminal.
+// Only the app can accept shared access on Windows.
 const PROJECT_ROOT_REFUSALS = Object.freeze({
   backend_project_root_writable_by_others:
     "Other users can write to the project folder, so Dure will not run agents in it. " +
@@ -13,7 +12,13 @@ const PROJECT_ROOT_REFUSALS = Object.freeze({
 });
 
 /** Guidance for a typed project-root refusal, or undefined for any other code. */
-export function projectRootRefusal(remoteCode) {
+export function projectRootRefusal(remoteCode, platform = process.platform) {
+  if (remoteCode === "backend_project_root_writable_by_others" && platform === "win32") {
+    return {
+      disposition: "terminal",
+      message: "To use a folder other accounts can change, choose it in Dure’s main window.",
+    };
+  }
   return Object.hasOwn(PROJECT_ROOT_REFUSALS, remoteCode)
     ? { disposition: "terminal", message: PROJECT_ROOT_REFUSALS[remoteCode] }
     : undefined;

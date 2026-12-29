@@ -17,7 +17,11 @@ fn owner_directory(path: &Path) {
 /// settings file, and the document that lists the given providers.
 fn publish(control_dir: &Path, channel: &str, providers: &[&str]) -> PathBuf {
     owner_directory(control_dir);
-    let notify = control_dir.join("managed-codex-notify.sh");
+    let notify = control_dir.join(if cfg!(windows) {
+        "managed-codex-notify.exe"
+    } else {
+        "managed-codex-notify.sh"
+    });
     let settings = control_dir.join("managed-claude-settings.json");
     write_fixture_executable(&notify, b"#!/bin/sh\nexit 0\n");
     write_owner_file(&settings, b"{}\n");
