@@ -235,6 +235,10 @@ pub enum ChatAction<'a> {
     Send {
         text: &'a str,
     },
+    AlertSend {
+        text: &'a str,
+        interaction_session_id: &'a str,
+    },
     Interrupt {
         turn_id: &'a str,
     },
@@ -329,7 +333,10 @@ pub(crate) fn answer_request_for_device(
     let shows_chat_diffs = takes.chat_diffs;
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
-        let is_send = matches!(action, ChatAction::Send { .. });
+        let is_send = matches!(
+            action,
+            ChatAction::Send { .. } | ChatAction::AlertSend { .. }
+        );
         let result = match admit(box_id) {
             Ok(_) if !valid_action_id(action_id) => HubAgentChatActionResult::refused(
                 AgentChatRefusal::InvalidRequest,
@@ -407,12 +414,28 @@ pub(crate) fn answer_request_for_device(
             agent_id,
             action_id,
             text,
+        }
+        | HubRequest::AgentChatAlertSendV1 {
+            box_id,
+            agent_id,
+            action_id,
+            text,
+            ..
         } => match normalize_agent_prompt(text) {
             Ok(text) => act(
                 box_id,
                 agent_id,
                 action_id,
-                ChatAction::Send { text: &text },
+                match request {
+                    HubRequest::AgentChatAlertSendV1 {
+                        interaction_session_id,
+                        ..
+                    } => ChatAction::AlertSend {
+                        text: &text,
+                        interaction_session_id,
+                    },
+                    _ => ChatAction::Send { text: &text },
+                },
             ),
             Err(error) => encode_action(&HubAgentChatActionResult::refused(
                 AgentChatRefusal::InvalidRequest,
@@ -1077,9 +1100,19 @@ impl AgentChatSink for BackendAgentChats {
         let refused = |(code, detail): Refusal| HubAgentChatActionResult::refused(code, detail);
         match action {
             // A message needs no page: the backend decides where it goes.
-            ChatAction::Send { text } => asked
-                .takes_input(agent_id)
-                .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
+            ChatAction::Send { text } | ChatAction::AlertSend { text, .. } => {
+                asked.takes_input(agent_id).map_or_else(refused, |bound| {
+                    if let ChatAction::AlertSend {
+                        interaction_session_id,
+                        ..
+                    } = action
+                        && interaction_session_id != bound.binding.interaction_session_id.as_str()
+                    {
+                        return refused(not_listed());
+                    }
+                    asked.send_message(&bound, action_id, text)
+                })
+            }
             ChatAction::Interrupt { turn_id } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {

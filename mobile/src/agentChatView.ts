@@ -58,6 +58,7 @@ import {
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
 import { failedTurnRow, failureLook } from "./agentChatFailureRow";
 import { itemRow, personRow } from "./agentChatRow";
+import type { ReturnedReply } from "./pushActivation";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
 import { limitResetsText } from "./agentRowText";
@@ -136,6 +137,7 @@ export interface AgentChatViewOptions extends LoadOptions {
 }
 
 export interface AgentChatController {
+  restoreReply(reply: ReturnedReply): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
@@ -694,6 +696,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   });
 
+  let returned: ReturnedReply | undefined;
   const giveBack = (text: string) => {
     input.value = input.value.trim() === "" ? text : `${text}\n${input.value}`;
   };
@@ -703,7 +706,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string, id = actionId(), original?: string) => {
+  const sendMessage = async (text: string, id = actionId(), original?: string, expectedInteractionSessionId?: string) => {
     let result: AgentChatActionAnswer | undefined;
     let said: AgentChatNotice | undefined;
     sending = text;
@@ -716,7 +719,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
     paint();
     try {
-      result = await options.act({ kind: "send", actionId: id, text });
+      result = await options.act({ kind: "send", actionId: id, text, ...(expectedInteractionSessionId ? { expectedInteractionSessionId } : {}) });
       if (result && waitsForHandover(result) && (handingOver || load.active())) held.push(text);
       else said = result && actionNotice("send", result);
     } catch (error) {
@@ -751,9 +754,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   /** The same, given back to the box where it did not go. */
   const sendWords = async (text: string) => {
-    await sendMessage(text);
+    const retry = returned?.text === text ? returned : undefined;
+    returned = undefined;
+    await sendMessage(text, retry?.clientId, undefined, retry?.interactionSessionId);
     if (disposed) return;
-    if (notice?.giveBack) giveBack(text);
+    if (notice?.giveBack) {
+      giveBack(text);
+      returned ??= retry;
+    }
     paint();
     void refresh();
   };
@@ -815,6 +823,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    restoreReply(reply) {
+      giveBack(reply.text);
+      returned = reply;
+      fitInput();
+      paint();
+    },
     listed() {
       paintMessages(true);
       followEnd();

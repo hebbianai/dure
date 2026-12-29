@@ -216,7 +216,7 @@ export type WatchNotice = "changed" | "ended";
 
 /** One action on a chat-owned agent. `actionId` names the press. */
 export type AgentChatAction =
-  | { kind: "send"; actionId: string; text: string }
+  | { kind: "send"; actionId: string; text: string; expectedInteractionSessionId?: string }
   | { kind: "interrupt"; actionId: string; turnId: string }
   | { kind: "answer"; actionId: string; requestId: string; expectedInteractionSessionId?: string; answer: AgentChatAnswer };
 

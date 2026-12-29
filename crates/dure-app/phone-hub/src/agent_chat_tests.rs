@@ -3112,6 +3112,49 @@ fn a_message_goes_where_the_backend_decides() {
     }
 }
 
+#[test]
+fn answer_reply_checks_the_chat_before_delivery_and_keeps_the_press_on_retry() {
+    let backend = deciding(true, |body| {
+        Ok(decided(body, "steered", ("turn", "accepted"), "turn-a"))
+    });
+    let press = |session| {
+        let wire = json!({"kind":"agent_chat_alert_send_v1","agent_id":"agent-1","box_id":"this-laptop",
+            "interaction_session_id":session,"text":"hi","action_id":"press-1"});
+        serde_json::from_value(wire).unwrap()
+    };
+    let send = |session| acted(&chats(&backend), press(session));
+    assert_eq!(send("replaced").state, AgentChatActionState::Refused);
+    assert!(
+        backend
+            .bodies_of("agent_conversation.deliver_input")
+            .is_empty()
+    );
+    for _ in 0..2 {
+        let sent = send("interaction-1");
+        assert_eq!(sent.state, AgentChatActionState::Done);
+        assert_eq!(sent.delivery, Some(AgentChatDelivery::Steered));
+    }
+    let calls = backend.bodies_of("agent_conversation.deliver_input");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0]["clientMessageId"], "phone-message-press-1");
+    assert_eq!(calls[0]["input"], "hi");
+    assert_eq!(calls[0]["interactionSessionId"], "interaction-1");
+
+    // After a lost receipt a restarted hub finds the accepted turn. The
+    // fixture panics on any second start or steer.
+    let restarted = retried(false, |kept| {
+        kept_turn(
+            kept,
+            "phone-turn-press-1",
+            "phone-message-press-1",
+            "accepted",
+        );
+    });
+    let result = acted(&chats(&restarted), press("interaction-1"));
+    assert_eq!(result.delivery, Some(AgentChatDelivery::Started));
+}
+
 /// A press whose answer was lost is sent again under the same IDs and text,
 /// by this hub or by one started again since: the backend looks it up and
 /// sends nothing twice. Until its provider confirms it, the phone is told so.

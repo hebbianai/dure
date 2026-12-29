@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createAlertTaps } from "./alertTaps";
 import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { activatedApproval, activatedRow, saidTheWhole } from "./pushActivation";
@@ -151,6 +152,19 @@ describe("an alert about an agent on a full Host's account", () => {
 		}
 		const elsewhere = [row("managed_a", { hubId: "hub-2" })];
 		expect(activatedRow(elsewhere, { hub: "hub-1", sessionId: "managed_a" }, onHost)).toBeUndefined();
+	});
+
+	it("returns the reply to the route home selected for the same Host", async () => {
+		const listed = fromHub("hub-1");
+		const screen = { kind: "terminal", source: { kind: "hub", id: "hub-1" }, session };
+		const restored: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => onHost, rows: () => [listed], screen: () => screen,
+			openAgent: async () => { throw new Error("already open"); },
+			restoreTerminalReply: (text: string) => restored.push(text),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "host-hub", sessionId: session.session_id, unsent: { text: "Next" } });
+		expect(restored).toEqual(["Next"]);
 	});
 
 	it("answers that row's card, still only the very approval it named", () => {

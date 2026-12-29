@@ -158,6 +158,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, Lo
 }
 
 export interface ChatController {
+  restoreReply(text: string): void;
   searching(): boolean;
   draft(): TerminalDraft | undefined;
   restore(draft: TerminalDraft): void;
@@ -803,6 +804,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   return {
     searching: load.blocksReconnect,
+    restoreReply(text) {
+      input.value = returnToComposer(text, input.value);
+      composerChanged();
+    },
     draft() {
       const episode = load.following();
       return episode ? {

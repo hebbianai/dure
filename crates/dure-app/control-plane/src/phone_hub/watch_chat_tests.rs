@@ -1732,6 +1732,11 @@ async fn a_typed_chat_input_alerts_the_desktop_and_the_phone_once() {
             .answer(id, &phone, std::time::Instant::now());
         let read = serde_json::to_value(read).unwrap();
         assert_eq!(read["text"], "The build is fixed.");
+        assert_eq!(
+            read["reply"],
+            json!({"interactionSessionId":person.binding.interaction_session_id})
+        );
+        assert!(push.get("reply").is_none() && !push.to_string().contains("person-chat"));
     }
 }
 

@@ -15,6 +15,7 @@ import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeat
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
+import type { ReturnedReply } from "./pushActivation";
 import { createAgentChatView } from "./agentChatView";
 import { cloudAnswers } from "./cloudChanges";
 import { currentRowKey, type hubSessionOrigin } from "./allSessions";
@@ -59,6 +60,7 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
+  restoreReply?: (reply: ReturnedReply) => void;
   /** Follows what home lists: a resting transcript whether its computer is there, a
    * conversation what its agent asks, whether it works and what its last turn failed on,
    * a Chat agent's chat when the limit that stopped it resets, or when it goes on by itself. */
@@ -418,6 +420,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         { back, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
       );
     },
+    restoreReply: (reply: ReturnedReply) => kept?.chat.restoreReply?.(reply),
     giveFirst(key: string): void {
       if (kept?.key === key) kept.chat.giveFirst?.();
     },

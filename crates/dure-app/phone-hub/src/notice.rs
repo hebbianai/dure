@@ -9,7 +9,7 @@
 //! pastes, by its device (`session_file::PasteBudget`). The bound on all of them together is the hub's
 //! ([`HUB_PACE`], and its day, kept by the backend).
 
-use dure_hub_protocol::notice::HubNoticeAnswer;
+use dure_hub_protocol::notice::{HubNoticeAnswer, NoticeReply, NoticeStatus, is_answer_notice};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,8 @@ struct Kept {
     /// The paired phones it is for: those whose alerts take messages when it
     /// was kept. No other phone reads it.
     phones: Vec<String>,
+    /// At most one terminal submission per delivered notice per device.
+    claimed: Vec<String>,
     at: Instant,
 }
 
@@ -303,6 +305,7 @@ impl NoticeStore {
             answer,
             phones,
             at: now,
+            claimed: Vec::new(),
         });
         while kept.len() > MAX_KEPT {
             kept.pop_front();
@@ -322,6 +325,33 @@ impl NoticeStore {
         kept.iter()
             .find(|notice| notice.id == id && notice.phones.iter().any(|kept| kept == phone))
             .map_or_else(HubNoticeAnswer::gone, |notice| notice.answer.clone())
+    }
+
+    /// Reserve before dispatch, under the same lock as expiry and removal.
+    /// A missing record (including after restart) cannot prove no write happened.
+    pub(crate) fn claim_terminal(
+        &self,
+        id: &str,
+        phone: &str,
+        session: &str,
+        epoch: &str,
+        now: Instant,
+    ) -> bool {
+        let mut kept = self.kept();
+        let Some(notice) = kept.iter_mut().find(|item| item.id == id) else {
+            return false;
+        };
+        if !is_answer_notice(id)
+            || now.saturating_duration_since(notice.at) >= KEPT_FOR
+            || !notice.phones.iter().any(|p| p == phone)
+            || notice.claimed.iter().any(|p| p == phone)
+            || !matches!(&notice.answer.status, NoticeStatus::Found {key:Some(key),server:None,..} if key == session)
+            || !matches!(&notice.answer.reply, Some(NoticeReply::TerminalEpoch(id)) if id.as_str() == epoch)
+        {
+            return false;
+        }
+        notice.claimed.push(phone.to_owned());
+        true
     }
 
     /// Forget every notice: the hub starts over.

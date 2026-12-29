@@ -120,6 +120,8 @@ kinds! {
     ConversationImageV1 => Read,
     ConversationAttachmentV1 => Read,
     AgentPromptV1 => Write,
+    AgentAlertPromptV1 => Write,
+    AgentChatAlertSendV1 => Write,
     AgentPromptV2 => Write,
     AgentBackgroundWorkV1 => Read,
     ConversationWatchV1 => Read,
@@ -223,7 +225,20 @@ impl ConversationSink for Sides {
         unreachable!("no example reads")
     }
 
-    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
+    fn prompt(
+        &self,
+        request: PromptRequest,
+        permission: &PhonePermission,
+        source: crate::conversation::PromptSource,
+    ) -> HubAgentPromptResult {
+        if request.text == "next" {
+            assert_eq!(source, crate::conversation::PromptSource::Alert);
+            assert!(!request.keep_during_handover);
+            if permission.holds() {
+                self.write(request.text, permission);
+                return HubAgentPromptResult::written(request.expected_terminal_epoch, "7");
+            }
+        }
         self.write(request.text, permission);
         HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
     }
@@ -649,6 +664,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             },
             &[],
         ),
+        with(HubRequest::AgentAlertPromptV1 {
+            box_id: BOX_ID.into(),workspace_id:id("workspace"),session_id:id("session"),
+            expected_terminal_epoch:id("epoch"),text:id("next"),notice:id("t.0123456789abcdef0123456789abcdef"),
+        },&[]),
+        with(HubRequest::AgentChatAlertSendV1 {
+            box_id:BOX_ID.into(),agent_id:id("agent"),action_id:id("press"),interaction_session_id:id("chat"),text:id("a message"),
+        },&[]),
         with(
             HubRequest::AgentPromptV2 {
                 box_id: BOX_ID.into(),
@@ -822,6 +844,46 @@ fn every_kind_that_writes_has_an_example() {
 }
 
 #[test]
+fn answer_reply_claims_one_terminal_write_even_if_the_receipt_was_lost() {
+    use dure_hub_protocol::conversation::{AgentPromptState, read_prompt};
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    let sides = Arc::new(Sides::default());
+    let hub = TestHub::start(|services| {
+        services
+            .keeping_notices(store.clone())
+            .serving_conversations(sides.clone())
+    });
+    let id = "t.0123456789abcdef0123456789abcdef";
+    let answer = serde_json::from_value(
+        json!({"hub_notice_version":1,"status":"found","key":"session","text":"Done",
+        "reply":{"terminalEpoch":"epoch"}}),
+    )
+    .unwrap();
+    store.keep_answer(
+        id,
+        answer,
+        vec![hub.phone_id().into()],
+        std::time::Instant::now(),
+    );
+    let press = |epoch| {
+        let request =
+            serde_json::from_value(json!({"kind":"agent_alert_prompt_v1","box_id":BOX_ID,
+            "workspace_id":"workspace","session_id":"session","expected_terminal_epoch":epoch,
+            "notice":id,"text":"next"}))
+            .unwrap();
+        read_prompt(&mut hub.ask_as(hub.token(), request)).unwrap()
+    };
+    assert_ne!(press("other").state, AgentPromptState::WrittenToPty);
+    assert!(sides.written().is_empty());
+    assert_eq!(press("epoch").state, AgentPromptState::WrittenToPty);
+    assert_eq!(sides.written(), ["next"]);
+    assert_eq!(press("epoch").state, AgentPromptState::Unknown);
+    store.clear();
+    assert_eq!(press("epoch").state, AgentPromptState::Unknown);
+    assert!(sides.written().is_empty());
+}
+
+#[test]
 fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     let home = tempfile::tempdir().unwrap();
     let sides = Arc::new(Sides::default());
@@ -855,6 +917,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));
     sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));
+    let notices = Arc::new(crate::notice::NoticeStore::default());
     let hub = TestHub::start(|services| {
         let services = HubServices {
             source: Arc::new(sessions),
@@ -878,6 +941,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .following_pull_requests(sides.clone())
             .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
+            .keeping_notices(notices.clone())
             .serving_agent_contexts(sides.clone())
             .serving_personal(sides.clone())
             .serving_local_secrets(sides.clone())
@@ -921,6 +985,21 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         (asked, encode_command(&answers).unwrap())
     };
     let other = hub.registry().register("not allowed yet".into()).unwrap();
+    let prepare = || {
+        notices.clear();
+        let answer = serde_json::from_value(
+            json!({"hub_notice_version":1,"status":"found","key":"session","text":"Done",
+            "reply":{"terminalEpoch":"epoch"}}),
+        )
+        .unwrap();
+        notices.keep_answer(
+            "t.0123456789abcdef0123456789abcdef",
+            answer,
+            vec![hub.phone_id().into(), other.device_id.clone()],
+            std::time::Instant::now(),
+        );
+    };
+    prepare();
     for example in examples(home.path()) {
         let kind = kind(&example.0);
         let answers = KINDS.contains(&(kind, Does::Answer));
@@ -979,6 +1058,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     }
     assert_eq!(ask(question()).len(), 1);
     // Don't allow keeps the phone paired, for everything but answers.
+    prepare();
     hub.registry()
         .decide_answers(&other.device_id, false)
         .unwrap();
@@ -991,6 +1071,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         .decide_answers(&other.device_id, true)
         .unwrap();
     assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
+    prepare();
     hub.connections().permit_nothing(true);
     for example in examples(home.path()) {
         let kind = kind(&example.0);
