@@ -91,6 +91,8 @@ import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer } 
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
+import type { GoOnFailure } from "./unfinishedChoices";
+import { createAgentChatUnfinishedArea } from "./unfinishedNotice";
 
 export interface AgentChatViewOptions extends LoadOptions {
   readonly replyKey?: ReplyKey;
@@ -124,6 +126,8 @@ export interface AgentChatViewOptions extends LoadOptions {
   /** What stands where the composer stands, for an agent that ended: the
    * conversation is read, and the agent is asked for nothing. */
   readonly closed?: HTMLElement;
+  /** Quiet unfinished-agent bar above the composer when idle with no higher-priority state (#4859). */
+  readonly unfinished?: (sendGoOn: (actionId: string) => Promise<GoOnFailure | undefined>) => HTMLElement | undefined;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -223,12 +227,30 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
   const cards = element("div", "agent-chat__cards");
+  const unfinishedArea = options.unfinished
+    ? createAgentChatUnfinishedArea({
+        canShow: () =>
+          !!timeline && !timeline.turn && !fallback && !options.closed &&
+          sending === undefined && timeline.pending.length === 0 &&
+          standingFailure(timeline) === undefined && !load.active(),
+        render: options.unfinished,
+        sendGoOn: (id) => sendMessage(t("agents.chat.recovery.goOnMessage"), id),
+        formatNotice: noticeText,
+        afterSend: (failed) => {
+          if (disposed) return;
+          if (failed) notice = undefined;
+          paint();
+          void refresh();
+        },
+        resized: () => followEnd(),
+      })
+    : undefined;
   const stop = element("button", "agent-chat__stop", t("agentChat.stop"));
   stop.type = "button";
   const frame = createChatFrame({
     className: "agent-chat",
     top: older,
-    aboveComposer: [cards, load.node],
+    aboveComposer: unfinishedArea ? [cards, unfinishedArea.root, load.node] : [cards, load.node],
     composerControls: [stop],
     closed: options.closed,
     refresh: () => void refresh(),
@@ -609,6 +631,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   function paint(): void {
     paintMessages();
     paintCards();
+    unfinishedArea?.paint();
     paintComposer();
     followEnd();
   }
@@ -703,7 +726,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string, id = actionId(), original?: string, expectedInteractionSessionId?: string) => {
+  const sendMessage = async (
+    text: string,
+    id = actionId(),
+    original?: string,
+    expectedInteractionSessionId?: string,
+  ): Promise<{ readonly result?: AgentChatActionAnswer; readonly said?: AgentChatNotice }> => {
     let result: AgentChatActionAnswer | undefined;
     let said: AgentChatNotice | undefined;
     sending = text;
@@ -728,7 +756,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       sending = undefined;
       resending = undefined;
     }
-    if (disposed) return result;
+    if (disposed) return { result, said };
     if (original) {
       // Only a provider rejection leaves a refused receipt. A missing
       // answer or a refusal before the write retries the same press.
@@ -737,7 +765,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (said?.giveBack) problems.set(original, noticeText(said));
       else if (!result) problems.set(original, noticeText(actionError("send")));
     } else notice = said;
-    return result;
+    return { result, said };
   };
   async function sendAgain(original: string): Promise<void> {
     if (!timeline || disposed || options.closed || load.moving()) return;
@@ -755,7 +783,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     explain: (key) => { notice = { key, giveBack: true }; },
     clearReplyNote: () => { if (notice?.giveBack) notice = undefined; },
     submit: async (text, retry) => {
-      const result = await sendMessage(text, retry?.clientId, undefined, retry?.interactionSessionId);
+      const { result } = await sendMessage(text, retry?.clientId, undefined, retry?.interactionSessionId);
       return disposed ? undefined : { result, giveBack: notice?.giveBack === true };
     },
     settled: () => { paint(); void refresh(); },
@@ -766,7 +794,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
     if (!canSend(pushMessage(changes))) return;
     const { id, text } = options.cloudAnswers.press(changes, actionId);
-    options.cloudAnswers.settle(changes, await sendMessage(text, id));
+    options.cloudAnswers.settle(changes, (await sendMessage(text, id)).result);
     if (disposed) return;
     paint();
     void refresh();
@@ -811,6 +839,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     restoreReply,
     listed() {
       paintMessages(true);
+      unfinishedArea?.paint();
       followEnd();
     },
     mount(container) {

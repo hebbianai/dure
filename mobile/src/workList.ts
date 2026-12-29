@@ -44,7 +44,10 @@ import { type RowAgentAway, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
 import { needsPersonOnWork, unansweredBy } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
+import type { SessionUnfinished } from "@/lib/work/unfinishedCopy";
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import { changeRow, leadsFirst, noChoices, organizeWorkRows, rowChoices, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
+import { presentationAllowsUnfinished } from "./unfinishedNotice";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { RecentFailedStart } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
@@ -124,6 +127,8 @@ export interface WorkItem {
 	/** Its agent's last turn was stopped before it was done, as its computer
 	 * read it: why the row still stands here. */
 	readonly stopped?: boolean;
+	/** Quiet unfinished-agent notice from its backend (#4859). */
+	readonly unfinished?: SessionUnfinished;
 	/** When its newest word came, else when its agent was last active. */
 	readonly atMs?: number;
 	readonly pinned: boolean;
@@ -188,6 +193,36 @@ export interface WorkListOptions {
 
 type WorkRow = WorkConversationRow<WorkAgent, ListDirect>;
 
+function activeUnfinishedOf(
+	view: HomeRow | undefined,
+	dismissed?: CensusModel["unfinishedChoices"],
+): SessionUnfinished | undefined {
+	const entry = view?.unfinished;
+	if (!view || !entry) return undefined;
+	const source = view.row.source;
+	const hubId = view.listedBy?.hubId ?? (source.kind === "hub" ? source.hubId : undefined);
+	const agentId = markedAgentId(view);
+	if (hubId && agentId && dismissed?.isDismissed(hubId, agentId, entry.episode)) {
+		return undefined;
+	}
+	if (
+		!presentationAllowsUnfinished({
+			reachable: source.reachable,
+			displayState: workRowState(view),
+			hasNeed: view.need !== undefined,
+			asksLead: view.asksLead !== undefined,
+			switchingAccount: view.switchingAccount,
+			heldPrompts: view.heldPrompts,
+			terminalDialog: view.terminalDialog,
+			continuesAtMs: view.continuesAtMs,
+			recoveryFault: view.recoveryFault,
+		})
+	) {
+		return undefined;
+	}
+	return entry;
+}
+
 function workList(
 	rows: readonly HomeRow[],
 	said: readonly RecentSource[],
@@ -196,6 +231,7 @@ function workList(
 	notSent: CensusModel["notSent"],
 	held?: HeldAccounts["hubs"],
 	choices: WorkListChoices = noChoices,
+	unfinishedChoices?: CensusModel["unfinishedChoices"],
 ): WorkList {
 	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
 	// Agent IDs belong to a place. A conversation elsewhere must not take
@@ -266,12 +302,54 @@ function workList(
 		};
 	});
 	const list = workConversationList(agents, directs, undefined, starts);
+	const unfinishedByKey: Record<string, SessionUnfinished> = Object.create(null);
+	for (const row of list.every) {
+		const view = row.agent?.view;
+		const entry = activeUnfinishedOf(view, unfinishedChoices);
+		if (row.agent && entry) {
+			unfinishedByKey[unfinishedKey(row.agent.profile, row.agent.id)] = entry;
+		}
+	}
+	const visibleRows = (() => {
+		if (Object.keys(unfinishedByKey).length === 0 || list.every.length === list.rows.length) {
+			return list.rows;
+		}
+		const shownRows = new Set(list.rows);
+		// Only keep DM-less ended leads that manage an unfinished agent, so
+		// unrelated DM-less ended leads of quiet live children stay hidden.
+		const keepLeads = new Set<string>();
+		const byAgent = new Map<string, WorkRow>();
+		for (const row of list.every) {
+			if (row.agent) byAgent.set(unfinishedKey(row.agent.profile, row.agent.id), row);
+		}
+		for (const row of list.every) {
+			if (!row.agent || unfinishedByKey[unfinishedKey(row.agent.profile, row.agent.id)] === undefined) {
+				continue;
+			}
+			let managerId = row.agent.view.managerAgentId;
+			const seen = new Set<string>([row.agent.id]);
+			while (managerId && !seen.has(managerId)) {
+				seen.add(managerId);
+				const lead = byAgent.get(unfinishedKey(row.agent.profile, managerId));
+				if (!lead) break;
+				keepLeads.add(lead.key);
+				managerId = lead.agent?.view.managerAgentId;
+			}
+		}
+		return list.every.filter(
+			(row) =>
+				shownRows.has(row) ||
+				(row.agent !== undefined &&
+					unfinishedByKey[unfinishedKey(row.agent.profile, row.agent.id)] !== undefined) ||
+				keepLeads.has(row.key),
+		);
+	})();
 	const shown = new Set<string>();
 	const keys = new Set<string>();
 	const itemOf = new Map<WorkRow, WorkItem>();
 	const settled = new Map<string, boolean>();
 	const states: Record<string, AgentDisplayState> = Object.create(null);
-	for (const row of list.rows) {
+	for (const row of visibleRows) {
 		const { agent, direct } = row;
 		const view = agent?.view;
 		const failedStart = starts.get(row.key)?.failed;
@@ -283,13 +361,14 @@ function workList(
 			continue;
 		}
 		const talk = direct && talks.get(direct.key);
+		const unfinished = agent ? unfinishedByKey[unfinishedKey(agent.profile, agent.id)] : undefined;
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone. A cloud turn
 		// can outlive its agent's client.
 		const at = view?.settledAtMs ?? view?.stoppedAtMs;
 		let stopped = false;
 		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog ||
-			view.cloudTurnUnconfirmed === true)) {
+			view.cloudTurnUnconfirmed === true || unfinished !== undefined)) {
 			settled.set(row.key, false);
 		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
 			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
@@ -306,7 +385,11 @@ function workList(
 		keys.add(key);
 		itemOf.set(
 			row,
-			{ ...item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs), ...(stopped ? { stopped } : {}) },
+			{
+				...item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs),
+				...(stopped ? { stopped } : {}),
+				...(unfinished ? { unfinished } : {}),
+			},
 		);
 	}
 	const items = (group: readonly WorkRow[]) => group.flatMap((row) => itemOf.get(row) ?? []);
@@ -317,12 +400,16 @@ function workList(
 		const name = row.agent?.view.projectName ?? (talkedTo === undefined ? undefined : projectOfAgent.get(talkedTo));
 		return name ? { id: name, name } : undefined;
 	};
-	const { finished, nextFinish } = finishedWorkRows(list.rows, choices, states, { nowMs: now, turns: settled });
+	const { finished, nextFinish } = finishedWorkRows(visibleRows, choices, states, {
+		nowMs: now,
+		turns: settled,
+		unfinished: unfinishedByKey,
+	});
 	const folded = new Set(finished);
 	const organized = organizeWorkRows(folded.size ? {
-		rows: list.rows.filter((row) => !folded.has(row)),
+		rows: visibleRows.filter((row) => !folded.has(row)),
 		every: list.every.filter((row) => !folded.has(row)),
-	} : list, choices, projectOf);
+	} : { rows: visibleRows, every: list.every }, choices, projectOf);
 	for (const row of organized.hidden) itemOf.delete(row);
 	if (finished.length) organized.groups.push({ key: FINISHED_GROUP, section: false, ...leadsFirst(finished) });
 	let top = items(organized.urgent);
@@ -583,7 +670,7 @@ export function workScopes(list: WorkList): {
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys and the folders that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures" | "notSent" | "choices">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures" | "notSent" | "choices" | "unfinishedChoices">,
 	options: WorkListOptions = {},
 ): {
 	readonly rows: readonly HomeRow[];
@@ -594,7 +681,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs, model.choices),
+		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs, model.choices, model.unfinishedChoices),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

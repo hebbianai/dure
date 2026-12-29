@@ -27,7 +27,10 @@ import { createHubSessionAccountAnswerer } from "@/lib/hub/sessionAccountBridge"
 import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
 import { usageRecent } from "@/lib/ipc";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
-import { readProjectAccounts } from "@/lib/ipc/dureProjectAccounts";
+import {
+	readProjectAccounts,
+	runWithManualMoveOverride,
+} from "@/lib/ipc/dureProjectAccounts";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
 import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
@@ -64,8 +67,14 @@ export function useHubSessionAccount(): void {
 					{ observeLogins },
 				),
 			projectAccounts: readProjectAccounts,
-			switchAccount: (agentId, targetCredentialId) =>
-				agentCredentialPort(agentId).switch(targetCredentialId),
+			authorizeManualMove: (backendProfileId, agentId, target, run) =>
+				runWithManualMoveOverride(backendProfileId, agentId, target, run, {
+					replace: false,
+				}),
+			switchAccount: (agentId, targetCredentialId, projectAccountsOverride) =>
+				agentCredentialPort(agentId).switch(targetCredentialId, {
+					...(projectAccountsOverride ? { projectAccountsOverride } : {}),
+				}),
 			keepAccount: (agentId) => agentCredentialPort(agentId).cancelPending(),
 			switching: getManagedCredentialSwitchTransition,
 			report: hubSessionAccountResult,
