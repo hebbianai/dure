@@ -843,13 +843,18 @@ async fn observe_go_on_accounts(
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?
         };
+    // One in the cloud stays with the provider it was started with.
+    let in_cloud = state.store.agent_runs_in_cloud(record.agent_id()).await;
+    let in_cloud = in_cloud.map_err(|_| "agent_recovery_store_failed")?;
     for accounts in provider_groups {
         let provider_id = accounts[0].profile.provider_id.clone();
         for account in &accounts {
             let login = account.execution_profile();
-            if !selection.is_some_and(|source| {
-                agent_runtime_transition_apply::takes_agent(state, source, &provider_id, &login)
-            }) {
+            if in_cloud
+                || !selection.is_some_and(|source| {
+                    agent_runtime_transition_apply::takes_agent(state, source, &provider_id, &login)
+                })
+            {
                 set_aside.used_up.push(account.profile.clone());
             }
         }

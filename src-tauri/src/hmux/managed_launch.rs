@@ -36,7 +36,7 @@ fn prepare_for_runtime(
         workspace_id,
         provider_id,
         conversation_id,
-        account_moved,
+        moved,
         launch_features,
         initial_prompt,
         permission_mode,
@@ -100,7 +100,7 @@ fn prepare_for_runtime(
         provider_state_environment: &provider_state_environment,
         cwd: &cwd,
         path_supplement: path_supplement.as_deref(),
-        account_moved,
+        moved,
         launch_features: &launch_features,
     };
     let launch_prompt = initial_prompt.as_deref().filter(|prompt| {
@@ -450,7 +450,7 @@ mod tests {
             let prepared =
                 prepare_managed_create_request(ManagedCreateLaunch {
                     replace_current: false,
-                    account_moved: false,
+                    moved: Default::default(),
                     launch_features: Default::default(),
                     idempotency_key: "message-create".to_string(),
                     session_id: "message-session".to_string(),
@@ -508,7 +508,7 @@ mod tests {
 
         let prepared = prepare_managed_create_request(ManagedCreateLaunch {
             replace_current: true,
-            account_moved: false,
+            moved: Default::default(),
             launch_features: Default::default(),
             idempotency_key: "resume-create".to_string(),
             session_id: "resume-session".to_string(),
