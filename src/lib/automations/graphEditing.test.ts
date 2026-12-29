@@ -23,10 +23,19 @@ const template = () =>
 	);
 
 describe("graph editing", () => {
-	it("drops an unsupported bypass when switching a graph step to Goose", () => {
+	it("keeps the selected bypass when another step supplies the provider", () => {
+		const bypass = updateInput(template().definition, "review", "permissionMode", { kind: "literal", value: "skip_permissions" });
+		const edited = updateInput(bypass, "review", "providerId", { kind: "output", nodeId: "collect", field: "stdout" });
+		expect(edited.nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "skip_permissions" });
+	});
+
+	it("drops a bypass when switching a graph step to a provider without native bypass", () => {
 		const bypass = updateInput(template().definition, "review", "permissionMode", { kind: "literal", value: "skip_permissions" });
 		const change = (value: string) => updateInput(bypass, "review", "providerId", { kind: "literal", value });
 		expect(change("goose").nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "default" });
+		for (const appOnly of ["charm", "kiro"]) {
+			expect(change(appOnly).nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "default" });
+		}
 		expect(change("claude").nodes[1].inputs.permissionMode).toEqual({ kind: "literal", value: "skip_permissions" });
 	});
 

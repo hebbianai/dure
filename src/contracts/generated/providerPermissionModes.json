@@ -11,10 +11,6 @@
   "auggie": [
     "default"
   ],
-  "charm": [
-    "default",
-    "skip_permissions"
-  ],
   "claude": [
     "default",
     "auto_edit",

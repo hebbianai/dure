@@ -36,7 +36,7 @@ fn write_fixture_document(
 #[test]
 fn every_reviewed_provider_resolves_through_one_registry() {
     let registry = test_local_agent_provider_registry();
-    assert_eq!(registry.provider_count(), 25);
+    assert_eq!(registry.provider_count(), 24);
     for (provider, executable) in [
         ("claude", "claude"),
         ("codex", "codex"),
@@ -47,7 +47,6 @@ fn every_reviewed_provider_resolves_through_one_registry() {
         ("opencode", "opencode"),
         ("grok", "grok"),
         ("pi", "pi"),
-        ("charm", "crush"),
         ("amp", "amp"),
     ] {
         let provider_id = ProviderIdV1::new(provider).unwrap();

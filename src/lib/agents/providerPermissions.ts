@@ -44,7 +44,13 @@ export function providerAsksBeforeCommands(provider: string): boolean {
 	return launchPolicies.get(provider)?.commandApproval === "asks";
 }
 
+/** App commands can also launch providers that have no native Host adapter. */
 export function supportsSkipPermissions(provider: string): boolean {
+	return Boolean(providerSkipArgument(provider));
+}
+
+/** Schedules and graph steps start through the native Host. */
+export function supportsNativeBypass(provider: string): boolean {
 	return modesByProvider.get(provider)?.includes("skip_permissions") ?? false;
 }
 

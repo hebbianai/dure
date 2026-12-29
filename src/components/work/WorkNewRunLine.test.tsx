@@ -226,7 +226,9 @@ it("explains Goose's own rules inside the permission choice", async () => {
 	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
 	fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
 	const option = await screen.findByRole("menuitemradio", { name: new RegExp(launchPermissionLabel("require_approvals")) });
-	expect(option.textContent).toContain(t("agents.permission.withoutAsking", { agent: "Goose" }));
+	const hint = t("agents.permission.withoutAsking", { agent: "Goose" });
+	expect(option.textContent).toContain(hint);
+	expect(screen.getByText(hint).classList.contains("whitespace-normal")).toBe(true);
 	expect(screen.queryByText(launchPermissionLabel("bypass_approvals"))).toBeNull();
 });
 

@@ -179,7 +179,7 @@ export function GraphInputField({
 					<SelectOption value="default">
 						{t("automations.defaultPermissions")}
 					</SelectOption>
-					{canSkipPermissions(node.inputs.providerId) && (
+					{(text === "skip_permissions" || canSkipPermissions(node.inputs.providerId)) && (
 						<SelectOption value="skip_permissions">
 							{t("automations.skipPermissions")}
 						</SelectOption>

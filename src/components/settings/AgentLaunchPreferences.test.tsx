@@ -294,7 +294,8 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	});
 	setLang("en");
 	useStore.setState({
-		installedAgents: ["opencode", "droid"],
+		installedAgents: ["opencode", "droid", "goose"],
+		skipPermissions: {},
 		uiPrefs: { ...uiPrefs, interfaceMode: "pro" },
 		providerLaunchDefaults: document,
 	});
@@ -302,7 +303,13 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	const switchFor = (label: string) => screen.queryByRole("switch", {
 		name: t("settings.general.providerSkipPermissions", { label }),
 	});
+	expect(switchFor("Goose")).toBeNull();
+	expect(screen.getByText("Goose runs commands without asking, unless you changed that in Goose.")).toBeTruthy();
 	expect(switchFor("Droid")).toBeNull();
 	expect(switchFor("OpenCode")).toBeTruthy();
-	expect(screen.getByText("OpenCode runs commands without asking, unless you changed that in OpenCode.")).toBeTruthy();
+	const notice = "OpenCode runs commands without asking, unless you changed that in OpenCode.";
+	expect(screen.getByText(notice)).toBeTruthy();
+	act(() => useStore.setState({ skipPermissions: { opencode: true } }));
+	expect(switchFor("OpenCode")?.getAttribute("aria-checked")).toBe("true");
+	expect(screen.queryByText(notice)).toBeNull();
 });

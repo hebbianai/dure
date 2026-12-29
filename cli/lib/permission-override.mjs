@@ -14,18 +14,34 @@ export const PERMISSION_OVERRIDE_MODES = Object.freeze({
 export const isPermissionOverride = (value) =>
   typeof value === "string" && Object.hasOwn(PERMISSION_OVERRIDE_MODES, value);
 
-/** Only check choices made on the command line. A Run can also carry the
- * provider's ordinary rules on behalf of the app, a hand-off or a schedule. */
-export function permissionRefusal(provider, override) {
+const policyFor = (provider) => Object.hasOwn(permissions, provider) ? permissions[provider] : undefined;
+const nameFor = (provider) => Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider].label : provider;
+
+/** Check explicit CLI choices. A resume or a saved default can always restore
+ * provider rules, even if those rules do not ask before running commands. */
+export function permissionRefusal(provider, override, action = "start") {
   if (override === undefined) return null;
-  const policy = Object.hasOwn(permissions, provider) ? permissions[provider] : undefined;
-  const name = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider].label : provider;
+  const policy = policyFor(provider);
+  const name = nameFor(provider);
   const code = "permission_mode_unsupported";
+  if (action !== "start" && override === "require_approvals") return null;
+  if (action === "set" && override === "bypass_approvals" && policy?.skipArgument) return null;
   if (!policy?.overrides.includes(override)) {
     return { code, message: `${name} does not support ${override}.` };
   }
   if (override === "require_approvals" && policy.commandApproval === "does_not_ask") {
-    return { code, message: `${name} runs commands without asking. Leave out --permission-override to start by ${name}’s own rules.` };
+    return { code, message: `${name} runs commands without asking. Leave out --permission-override to start with the saved default; dure provider-defaults get shows it.` };
   }
   return null;
+}
+
+export function permissionNotice(provider, override) {
+  const policy = policyFor(provider);
+  const name = nameFor(provider);
+  if (override === "require_approvals" && policy?.commandApproval === "does_not_ask") {
+    return `${name} runs commands without asking, unless you changed that in ${name}.`;
+  }
+  if (override === "bypass_approvals" && !policy?.skipArgument) {
+    return `${name} has no bypass_approvals mode and starts by its own rules.`;
+  }
 }

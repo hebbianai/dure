@@ -25,6 +25,12 @@ export function runParentProblem(opts) {
   ]);
 }
 
+/** Resolve the hand-off only after validating what the caller typed. */
+export function runPermissionOverride(opts) {
+  if (opts.handOff) return "require_approvals";
+  return opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
+}
+
 /** What is wrong with the approvals a start asks for, or null. */
 export function permissionProblem(opts, provider = opts.provider) {
   const override = opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
@@ -97,7 +103,6 @@ export function spawnReuseProblem(opts, { positionalPrompt }) {
     [!opts.project || !opts.name, "dure spawn --reuse needs --project PROJECT and --name AGENT."],
     [Boolean(opts.prompt) && Boolean(positionalPrompt), "Give the prompt once: with --prompt or as text."],
     [Boolean(opts.agent) && Boolean(opts.provider) && opts.agent !== opts.provider, "--agent and --provider name different providers: give one."],
-    [true, permissionProblem(opts, opts.provider || opts.agent)],
     [starting.length > 0, `dure spawn --reuse continues an agent that exists, so it takes no ${oneOf(starting)}.`],
   ]);
 }

@@ -6,10 +6,10 @@ use serde_json::Value;
 
 use dure_app::{ProviderIdV1, ProviderPermissionModeV1, shell_words};
 use dure_provider_adapter::{
-    native_provider_accepts_input_while_working, native_provider_command_approval,
-    native_provider_launch_features, native_provider_launch_overrides,
-    native_provider_permission_arguments, native_provider_permission_modes,
-    reviewed_native_provider_ids,
+    app_only_permissions, native_provider_accepts_input_while_working,
+    native_provider_command_approval, native_provider_launch_features,
+    native_provider_launch_overrides, native_provider_permission_arguments,
+    native_provider_permission_modes, reviewed_native_provider_ids,
 };
 
 /// One generated client file and its content.
@@ -84,6 +84,13 @@ fn launch_permissions() -> Value {
             policy["skipArgument"] = Value::String(arguments.join(" "));
         }
         providers.insert(id.to_owned(), policy);
+    }
+    for (id, approval, flag) in app_only_permissions() {
+        let mut policy = serde_json::json!({ "overrides": [], "commandApproval": approval });
+        if let Some(flag) = flag {
+            policy["skipArgument"] = flag.into();
+        }
+        assert!(providers.insert(id.to_owned(), policy).is_none());
     }
     Value::Object(providers)
 }

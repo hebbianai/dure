@@ -1,40 +1,46 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PROVIDER_IDS, PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
-import { PERMISSION_OVERRIDE_MODES } from "../cli/lib/permission-override.mjs";
+import { PERMISSION_OVERRIDE_MODES, permissionRefusal } from "../cli/lib/permission-override.mjs";
 import { permissionProblem } from "../cli/lib/run-usage.mjs";
 import { runChoices } from "../mobile/src/newAgentChoices.ts";
-import { commandApprovalHint, providerLaunchPermissionOverrides, supportsSkipPermissions } from "../src/lib/agents/providerPermissions.ts";
+import { commandApprovalHint, providerLaunchPermissionOverrides, supportsNativeBypass, supportsSkipPermissions } from "../src/lib/agents/providerPermissions.ts";
 import { providerCapabilities } from "../src/lib/settings/providerCapabilities.ts";
 import modes from "../src/contracts/generated/providerPermissionModes.json" with { type: "json" };
 import permissions from "../cli/lib/provider-permissions.json" with { type: "json" };
 
-describe("permission choices projected from the native launch plans", () => {
+describe("permission choices projected from the adapter", () => {
   // The phone reads its language from the device's saved preferences.
   beforeAll(() => vi.stubGlobal("localStorage", { getItem: () => null }));
   afterAll(() => vi.unstubAllGlobals());
 
   it("requires a review for each new catalog entry", () => {
-    expect(Object.keys(permissions)).toEqual(Object.keys(modes));
-    expect([...Object.keys(modes), "kiro", "rovo-dev"].sort()).toEqual([...PROVIDER_IDS].sort());
+    expect(Object.keys(permissions).sort()).toEqual([...PROVIDER_IDS].sort());
+    expect([...Object.keys(modes), "charm", "kiro", "rovo-dev"].sort()).toEqual([...PROVIDER_IDS].sort());
   });
 
   it.each(PROVIDER_IDS)("%s agrees across Settings, Work, phone and CLI", (provider) => {
     const supported = modes[provider] ?? [];
     const overrides = Object.keys(PERMISSION_OVERRIDE_MODES).filter((key) => supported.includes(PERMISSION_OVERRIDE_MODES[key]));
     const policy = permissions[provider];
-    const commandApproval = policy?.commandApproval ?? "unknown";
-    const runsWithoutAsking = ["goose", "hermes", "kilocode", "opencode", "pi", "cline", "oh-my-pi"].includes(provider);
+    const commandApproval = policy.commandApproval;
+    const runsWithoutAsking = ["amp", "cline", "goose", "hermes", "kilocode", "oh-my-pi", "opencode", "pi"].includes(provider);
     expect(commandApproval === "does_not_ask").toBe(runsWithoutAsking);
-    expect(commandApproval === "asks").toBe(["antigravity", "qwen-code", "continue", "charm"].includes(provider));
-    if (policy) {
-      expect(["asks", "does_not_ask", "unknown"]).toContain(policy.commandApproval);
-      expect(policy.overrides).toEqual(overrides);
-    }
+    expect(commandApproval === "asks").toBe([
+      "antigravity", "charm", "claude", "continue", "copilot", "cursor", "droid", "gemini", "grok", "kimi", "openclaude", "qwen-code",
+    ].includes(provider));
+    expect(["asks", "does_not_ask", "unknown"]).toContain(policy.commandApproval);
+    expect(policy.overrides).toEqual(overrides);
+    const appFlag = { charm: "--yolo", kiro: "--trust-all-tools" }[provider];
+    if (!modes[provider]) expect(policy.skipArgument).toBe(appFlag);
     const capability = providerCapabilities(provider).find(({ key }) => key === "skipPermissions");
-    expect(capability.supported).toBe(supported.includes("skip_permissions"));
+    expect(capability.supported).toBe(Boolean(appFlag) || supported.includes("skip_permissions"));
+    expect(supportsNativeBypass(provider)).toBe(supported.includes("skip_permissions"));
     expect(supportsSkipPermissions(provider)).toBe(capability.supported);
+    expect(permissionRefusal(provider, "bypass_approvals", "set") === null).toBe(capability.supported);
+    expect(permissionRefusal(provider, "require_approvals", "set")).toBeNull();
+    expect(permissionRefusal(provider, "require_approvals", "resume")).toBeNull();
     expect(Boolean(commandApprovalHint(provider))).toBe(runsWithoutAsking);
-    expect(capability.detail).toBe(policy?.skipArgument);
+    expect(capability.detail).toBe(policy.skipArgument);
     expect(providerLaunchPermissionOverrides(provider)).toEqual(overrides);
     const choices = runChoices("permissions", { permissions: overrides, commandApproval }, provider);
     expect(choices.map((choice) => choice.change.permissionOverride)).toEqual([undefined, ...overrides]);

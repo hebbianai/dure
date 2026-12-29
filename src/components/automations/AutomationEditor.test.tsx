@@ -709,9 +709,25 @@ describe("AutomationEditor", () => {
 		});
 	});
 
-	it("offers only provider rules and inheritance for a saved Goose schedule", async () => {
+	it("shows a saved Goose bypass until the user replaces it", async () => {
 		const { client } = fixture();
-		const schedule = { ...providerDefault, runTemplate: { ...providerDefault.runTemplate, providerId: "goose" } };
+		const schedule: AutomationSchedule = {
+			...providerDefault,
+			runTemplate: { ...providerDefault.runTemplate, providerId: "goose", permissionMode: "skip_permissions" },
+		};
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+		const mode = await screen.findByLabelText(t("automations.permissions"));
+		expect(mode.textContent).toContain(t("automations.skipPermissions"));
+		chooseSelectValue(mode, "default");
+		expect(mode.textContent).toContain("Provider rules");
+		openSelect(mode);
+		expect(screen.queryByRole("option", { name: t("automations.skipPermissions") })).toBeNull();
+	});
+
+	it.each(["goose", "kiro"])("offers only provider rules and inheritance for a saved %s schedule", async (providerId) => {
+		const { client } = fixture();
+		const schedule = { ...providerDefault, runTemplate: { ...providerDefault.runTemplate, providerId } };
 		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 		openSelect(await screen.findByLabelText(t("automations.permissions")));

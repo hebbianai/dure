@@ -12,6 +12,13 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("captures provider rules and a saved Hermes bypass in both themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
+    for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows a slow server in the agent transcript in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
     for (const scene of ["transcript", "transcript-ko"]) {

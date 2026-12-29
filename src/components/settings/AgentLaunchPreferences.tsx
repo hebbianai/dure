@@ -64,6 +64,7 @@ export function LaunchPermissions() {
 		updatePermissions,
 	} = useAgentLaunchPreferences();
 	const providers = availableProviders.filter(supportsSkipPermissions);
+	const rows = availableProviders.filter((p) => supportsSkipPermissions(p) || commandApprovalHint(p));
 	const [confirm, setConfirm] = useState<Provider | readonly Provider[]>();
 	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => supportsSkipPermissions(p) && skipPermissions[p]);
 	const disabled = updating || !permissionsReady || (!providers.length && !bypassed.length);
@@ -103,12 +104,14 @@ export function LaunchPermissions() {
 				/>}
 			</div>
 			{Array.isArray(confirm) && question}
-			{providers.length > 0 && <Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
-				{providers.map((p) => (
+			{rows.length > 0 && <Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
+				{rows.map((p) => !supportsSkipPermissions(p) ? (
+					<SettingRow key={p} title={PROVIDERS[p].label} desc={commandApprovalHint(p)} />
+				) : (
 					<div key={p}>
 						<SettingRow
 							title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}
-							desc={commandApprovalHint(p)}
+							desc={skipPermissions[p] ? undefined : commandApprovalHint(p)}
 						>
 							<Switch
 								checked={!!skipPermissions[p]}

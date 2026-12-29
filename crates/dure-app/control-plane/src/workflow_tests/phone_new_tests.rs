@@ -97,6 +97,15 @@ async fn original_phone_offer_request_gets_only_the_selected_providers_modes() {
     )
     .await
     .unwrap();
+    for id in ["charm", "kiro", "rovo-dev"] {
+        assert!(
+            !answer["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|provider| provider["providerId"] == id)
+        );
+    }
     assert_eq!(answer["permissions"], json!(["require_approvals"]));
     assert_eq!(answer["commandApproval"], "does_not_ask");
 }

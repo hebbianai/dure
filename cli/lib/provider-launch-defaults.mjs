@@ -2,7 +2,7 @@ import {
   backendCapabilityUnsupported,
   backendRequestFailure,
 } from "./backend-request-failure.mjs";
-import { permissionRefusal } from "./permission-override.mjs";
+import { permissionNotice, permissionRefusal } from "./permission-override.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
@@ -163,7 +163,7 @@ export async function collectProviderLaunchDefaults({
       profile,
     );
   }
-  const refusal = action === "set" && permissionRefusal(providerId, permissionMode);
+  const refusal = action === "set" && permissionRefusal(providerId, permissionMode, action);
   if (refusal) return errorReport(action, refusal, profile);
   if (backend?.error || !profile) {
     return backendErrorReport(action, backend?.error, profile);
@@ -292,6 +292,13 @@ export async function collectProviderLaunchDefaults({
       receipt = write.result.receipt;
       backendIdentity = write.backend;
     }
+    const notices = Object.create(null);
+    for (const [id, entry] of Object.entries(selected.defaults)) {
+      if ((action === "get" && entry.permissionMode === "bypass_approvals") || (action === "set" && id === providerId)) {
+        const notice = permissionNotice(id, entry.permissionMode);
+        if (notice) notices[id] = notice;
+      }
+    }
     return {
       schemaVersion: 1,
       apiVersion: "dure.provider-launch-defaults/v1",
@@ -306,6 +313,7 @@ export async function collectProviderLaunchDefaults({
         backend: backendIdentity,
       },
       document: selected,
+      ...(Object.keys(notices).length && { permissionNotices: notices }),
       ...(receipt ? { receipt } : {}),
     };
   } catch (error) {
@@ -345,8 +353,12 @@ export function formatProviderLaunchDefaults(report) {
   }
   return [
     `revision\t${report.document.revision}`,
-    ...Object.entries(report.document.defaults).map(([providerId, value]) =>
-      [providerId, value.permissionMode, ...featureList(value)].join("\t"),
-    ),
+    ...Object.entries(report.document.defaults).map(([providerId, value]) => {
+      const columns = [providerId, value.permissionMode, ...featureList(value)];
+      const notice = report.permissionNotices?.[providerId];
+      if (report.action === "get" && notice) columns.push(notice);
+      return columns.join("\t");
+    }),
+    ...(report.action === "set" ? Object.values(report.permissionNotices ?? {}) : []),
   ].join("\n");
 }

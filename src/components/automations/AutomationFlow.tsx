@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
-import { providerAsksBeforeCommands, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { providerAsksBeforeCommands, supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type {
 	AgentPromptDraft,
@@ -252,7 +252,7 @@ export function AutomationFlow({
 												providerId: nextValue,
 												permissionMode:
 													draft.runTemplate.permissionMode === "skip_permissions" &&
-													!supportsSkipPermissions(nextValue)
+													!supportsNativeBypass(nextValue)
 														? "default"
 														: draft.runTemplate.permissionMode,
 												model: undefined,
@@ -338,7 +338,7 @@ export function AutomationFlow({
 											? t("automations.requireApprovals")
 											: t("agents.chat.permissionDefault")}
 									</SelectOption>
-									{supportsSkipPermissions(draft.runTemplate.providerId) && (
+									{(draft.runTemplate.permissionMode === "skip_permissions" || supportsNativeBypass(draft.runTemplate.providerId)) && (
 										<SelectOption value="skip_permissions">
 											{t("automations.skipPermissions")}
 										</SelectOption>

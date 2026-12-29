@@ -1,4 +1,4 @@
-import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import type {
 	ActionContract,
 	ActionRef,
@@ -118,7 +118,8 @@ export function updateNode(
 }
 
 export function canSkipPermissions(provider?: InputBinding): boolean {
-	return provider?.kind === "literal" && typeof provider.value === "string" && supportsSkipPermissions(provider.value);
+	return provider?.kind === "output" ||
+		(provider?.kind === "literal" && typeof provider.value === "string" && supportsNativeBypass(provider.value));
 }
 
 export function updateInput(

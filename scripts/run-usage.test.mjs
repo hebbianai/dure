@@ -96,7 +96,7 @@ describe("what dure run says about options it can't take", () => {
   it("checks only typed overrides before run, spawn and preview start work", () => {
     const home = mkdtempSync(join(tmpdir(), "dure-permissions-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-    const message = "Goose runs commands without asking. Leave out --permission-override to start by Goose’s own rules.";
+    const message = "Goose runs commands without asking. Leave out --permission-override to start with the saved default; dure provider-defaults get shows it.";
     expect(problem({ provider: "goose", handOff: true })).toBeNull();
     for (const args of [
       ["run", "--provider", "goose"], ["spawn", "--agent", "goose"],
@@ -109,7 +109,13 @@ describe("what dure run says about options it can't take", () => {
       const result = spawnSync(process.execPath, [cli, ...args, "--permission-override", "require_approvals", ...task], {
         encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, DURE_HOME: join(home, "dure"), HMUX_DISCOVERY_ROOT: join(home, "hmux") },
       });
-      expect(result.stderr, args.join(" ")).toContain(message);
+      if (args.includes("--reuse")) {
+        expect(result.stderr).toContain("dure spawn --reuse continues an agent that exists, so it takes no --permission-override.");
+      } else if (args[0] === "provider-defaults") {
+        expect(result.stderr).toContain("Usage: dure provider-defaults set <provider-id> require_approvals|bypass_approvals");
+      } else {
+        expect(result.stderr, args.join(" ")).toContain(message);
+      }
       expect(result.stderr).not.toContain("Retry key:");
       expect(result.status).not.toBe(0);
     }

@@ -1,5 +1,5 @@
-import { providerSkipArgument } from "@/lib/agents/providerPermissions";
-import { describe, expect, it } from "vitest";
+import * as permissions from "@/lib/agents/providerPermissions";
+import { describe, expect, it, vi } from "vitest";
 import {
 	providerCapabilities,
 	providerCapabilitiesFor,
@@ -38,7 +38,10 @@ describe("providerCapabilitiesFor", () => {
 
 	// 매니페스트에 ""가 들어가면 화면이 근거 없는 지원을 주장하게 된다.
 	it("빈 문자열은 지원으로 세지 않는다", () => {
-		const rows = providerCapabilitiesFor({ ...base, resumeCmd: "" });
+		const flag = vi.spyOn(permissions, "providerSkipArgument").mockReturnValueOnce("   ");
+		const rows = providerCapabilitiesFor({ ...base, resumeCmd: "" }, "kimi");
+		expect(flag).toHaveBeenCalledWith("kimi");
+		flag.mockRestore();
 		expect(find(rows, "resume")?.supported).toBe(false);
 		expect(find(rows, "skipPermissions")?.supported).toBe(false);
 	});
@@ -77,7 +80,7 @@ describe("매니페스트 위생", () => {
 	it("플래그 자리에는 플래그만 들어간다", () => {
 		for (const provider of PROVIDER_IDS) {
 			const spec = PROVIDERS[provider];
-			for (const [field, value] of [["forkFlag", spec.forkFlag], ["skipArgument", providerSkipArgument(provider)]] as const) {
+			for (const [field, value] of [["forkFlag", spec.forkFlag], ["skipArgument", permissions.providerSkipArgument(provider)]] as const) {
 				if (typeof value !== "string") continue;
 				expect(value, `${provider}.${field}`).toMatch(/^-/);
 			}

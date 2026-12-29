@@ -1,6 +1,6 @@
 {
   "amp": {
-    "commandApproval": "unknown",
+    "commandApproval": "does_not_ask",
     "overrides": [
       "require_approvals"
     ]
@@ -22,14 +22,11 @@
   },
   "charm": {
     "commandApproval": "asks",
-    "overrides": [
-      "require_approvals",
-      "bypass_approvals"
-    ],
+    "overrides": [],
     "skipArgument": "--yolo"
   },
   "claude": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "auto_edit",
@@ -73,7 +70,7 @@
     "skipArgument": "--auto"
   },
   "copilot": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "bypass_approvals"
@@ -81,7 +78,7 @@
     "skipArgument": "--allow-all"
   },
   "cursor": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "bypass_approvals"
@@ -89,13 +86,13 @@
     "skipArgument": "--force"
   },
   "droid": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals"
     ]
   },
   "gemini": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "auto_edit",
@@ -110,7 +107,7 @@
     ]
   },
   "grok": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "bypass_approvals"
@@ -134,12 +131,17 @@
     "skipArgument": "--dangerously-skip-permissions"
   },
   "kimi": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals",
       "bypass_approvals"
     ],
     "skipArgument": "--yolo"
+  },
+  "kiro": {
+    "commandApproval": "unknown",
+    "overrides": [],
+    "skipArgument": "--trust-all-tools"
   },
   "mistral-vibe": {
     "commandApproval": "unknown",
@@ -154,7 +156,7 @@
     ]
   },
   "openclaude": {
-    "commandApproval": "unknown",
+    "commandApproval": "asks",
     "overrides": [
       "require_approvals"
     ]
@@ -181,5 +183,9 @@
       "bypass_approvals"
     ],
     "skipArgument": "--approval-mode=yolo"
+  },
+  "rovo-dev": {
+    "commandApproval": "unknown",
+    "overrides": []
   }
 }

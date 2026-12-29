@@ -74,7 +74,7 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
   if (opts.permissionOverride !== undefined) {
-    const refusal = opts.provider && permissionRefusal(opts.provider, opts.permissionOverride);
+    const refusal = (sub === "create" || sub === "put") && opts.provider && permissionRefusal(opts.provider, opts.permissionOverride);
     fail(refusal?.message ?? "dure schedule does not take --permission-override.", 2);
   }
   if (sub === "prune") {
