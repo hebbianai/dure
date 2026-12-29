@@ -398,6 +398,7 @@ impl SessionHost {
     pub fn read_program_status_with(
         &mut self,
         expected_fence: &SessionFence,
+        empty_launch_turn: Option<crate::local_protocol::AgentProvider>,
         adapter: crate::terminal_replay::ProgramStatusAdapter,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
@@ -406,6 +407,9 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
+        if let Some(provider) = empty_launch_turn {
+            replay.observe_empty_launch_turn(provider);
+        }
         replay.read_program_status_with(adapter);
         Ok(())
     }
@@ -461,6 +465,15 @@ impl SessionHost {
                 && (replay.is_stop_boundary()
                     || (expected.ends_scheduled_work && replay.is_scheduled_work_stop_boundary()))
         }))
+    }
+
+    /// The running program's rest may settle before the next regular tick.
+    #[must_use]
+    pub fn program_rest_deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.program_rest_deadline(now),
+            ProviderEpoch::Exited(_) | ProviderEpoch::Transitioning => None,
+        }
     }
 
     /// Applies a due working deadline for the exact live epoch. An
