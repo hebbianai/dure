@@ -54,7 +54,6 @@ macro_rules! next_input {
 /// Which waiting input is looked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiting {
-    Any,
     /// The person's own.
     Person,
     /// Everything other than the person's own (disjoint from [`Self::Person`]).
@@ -81,7 +80,6 @@ impl Waiting {
 
     const fn eligible(self) -> &'static str {
         match self {
-            Self::Any => next_input!(""),
             Self::Person => next_input!(
                 "AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
                  WHERE person.interaction_session_id = queued.interaction_session_id \
@@ -1369,6 +1367,13 @@ async fn drained_on(
     Ok((!started).then_some(queued))
 }
 
+/// Original single-message payload and optional notice carried by a member of
+/// a refused combined batch so requeue restores each member individually.
+pub(crate) struct RefusedBatchMember<'a> {
+    pub(crate) original_input: Option<&'a str>,
+    pub(crate) notice: Option<&'a AgentNoticeV1>,
+}
+
 /// Finishes a refused drain in the effect-completion transaction. A crash
 /// cannot leave input dispatched but with nowhere to retry it.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1379,10 +1384,7 @@ pub(crate) async fn requeue_refused_on(
     effect: &AgentTurnEffectReceiptV1,
     at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
-    requeue_refused_item_on(
-        connection, background, binding, effect, at_ms, None, None, false,
-    )
-    .await
+    requeue_refused_item_on(connection, background, binding, effect, at_ms, None).await
 }
 
 pub(crate) async fn requeue_refused_item_on(
@@ -1391,9 +1393,7 @@ pub(crate) async fn requeue_refused_item_on(
     binding: &AgentInteractionBindingV1,
     effect: &AgentTurnEffectReceiptV1,
     at_ms: i64,
-    input_override: Option<&str>,
-    notice_override: Option<&AgentNoticeV1>,
-    from_batch: bool,
+    batch_member: Option<RefusedBatchMember<'_>>,
 ) -> Result<(), DomainStoreErrorV1> {
     let intent = &effect.intent;
     let requested_at_ms = match drained_on(connection, intent).await? {
@@ -1406,7 +1406,10 @@ pub(crate) async fn requeue_refused_item_on(
         requested_at_ms,
         ..requeued(intent)?
     };
-    if let Some(original_input) = input_override {
+    if let Some(original_input) = batch_member
+        .as_ref()
+        .and_then(|member| member.original_input)
+    {
         queued.input = original_input.to_owned();
     }
     let session = &queued.interaction_session_id;
@@ -1446,16 +1449,18 @@ pub(crate) async fn requeue_refused_item_on(
     if !given_again_on(connection, intent).await? {
         copy_sent_on(connection, intent, &queued).await?;
     }
-    if let Some(notice) = notice_override {
-        keep_notice_on(
-            connection,
-            &intent.client_message_id,
-            &queued,
-            notice,
-            at_ms,
-        )
-        .await?;
-    } else if !from_batch && input_override.is_none() {
+    if let Some(member) = batch_member {
+        if let Some(notice) = member.notice {
+            keep_notice_on(
+                connection,
+                &intent.client_message_id,
+                &queued,
+                notice,
+                at_ms,
+            )
+            .await?;
+        }
+    } else {
         let body: String = sqlx::query_scalar(
             "SELECT body_json FROM agent_timeline_rows \
              WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = ?3",

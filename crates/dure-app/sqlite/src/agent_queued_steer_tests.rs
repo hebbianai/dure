@@ -264,7 +264,6 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     let store = provision(&root.path().join("drain-plan.sqlite")).await;
     let binding = interaction_binding();
     for waiting in [
-        crate::agent_queued_steer::Waiting::Any,
         crate::agent_queued_steer::Waiting::Person,
         crate::agent_queued_steer::Waiting::NonPerson,
         crate::agent_queued_steer::Waiting::Sent,
@@ -471,6 +470,7 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         .bind(&binding.runtime.runtime_generation)
         .bind(&binding.runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_all(&store.pool)
         .await
         .unwrap();
@@ -529,27 +529,15 @@ async fn a_person_turn_drains_the_person_then_sent_input_and_leaves_the_backends
     };
     assert_eq!(marks().await, 2);
     let session = &background.interaction_session_id;
-    let first_taken = store
-        .prepare_queued_agent_steer(session, &background.runtime, 200)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        first_taken.intent.client_message_id,
-        typed.client_message_id
-    );
-    assert_eq!(first_taken.intent.turn_id, start_turn().turn_id);
-    // Piled-up sent messages arrive together in oldest-first order (#5208).
-    let batched = store
-        .prepare_queued_agent_steer(session, &background.runtime, 200)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(batched.intent.client_message_id, first.client_message_id);
-    assert_eq!(batched.intent.turn_id, start_turn().turn_id);
-    let pos_first = batched.intent.input.find(&first.input).unwrap();
-    let pos_second = batched.intent.input.find(&second.input).unwrap();
-    assert!(pos_first < pos_second, "{}", batched.intent.input);
+    for input in [&typed, &first, &second] {
+        let taken = store
+            .prepare_queued_agent_steer(session, &background.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(taken.intent.client_message_id, input.client_message_id);
+        assert_eq!(taken.intent.turn_id, start_turn().turn_id);
+    }
     // A drain keeps the mark of what a client sent until its steer's outcome
     // is recorded (#4301). It no longer waits, and holds no send back.
     assert_eq!(marks().await, 2);

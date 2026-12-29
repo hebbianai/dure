@@ -4368,11 +4368,10 @@ async fn write_turn_outcome_on(
                 receipt.updated_at_ms,
                 batch_meta
                     .as_ref()
-                    .and_then(|meta| meta.primary_input.as_deref()),
-                batch_meta
-                    .as_ref()
-                    .and_then(|meta| meta.primary_notice.as_ref()),
-                batch_meta.is_some(),
+                    .map(|meta| crate::agent_queued_steer::RefusedBatchMember {
+                        original_input: meta.primary_input.as_deref(),
+                        notice: meta.primary_notice.as_ref(),
+                    }),
             )
             .await?;
         }
@@ -4427,9 +4426,10 @@ async fn write_turn_outcome_on(
                         binding,
                         &member_effect,
                         receipt.updated_at_ms,
-                        None,
-                        member_notice.as_ref(),
-                        true,
+                        Some(crate::agent_queued_steer::RefusedBatchMember {
+                            original_input: None,
+                            notice: member_notice.as_ref(),
+                        }),
                     )
                     .await?;
                 }
