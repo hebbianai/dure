@@ -37,6 +37,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 import type { Agent, Project, Space } from "@/types";
 
@@ -1097,6 +1098,51 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))).toBeTruthy();
 		expect(useStore.getState().activeSpaceId).toBe("space-a");
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it("focuses the requested reader's existing direct conversation exactly once", async () => {
+		const [app] = useStore.getState().agents;
+		const row = directRow(app);
+		useWorkConversationStore.getState().requestComposer(row.key);
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		const field = await screen.findByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
+		expect(document.activeElement).toBe(field);
+		expect(useWorkConversationStore.getState().compose).toBeNull();
+	});
+
+	it.each([false, true])("opens the local reader ready to write with a recorded transcript: %s", async (recorded) => {
+		const previous = currentLang();
+		setLang("en");
+		onTestFinished(() => setLang(previous));
+		const reader = recorded ? recordedAgent("codex") : agent("solo", { provider: "gemini" });
+		useStore.setState({ agents: [agent("orbit", { provider: "gemini" }), reader] });
+		useWorkConversationStore.setState({ selected: "local\norbit" });
+		useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, readerId: reader.id, canAnswer: false }] });
+		render(<WorkMain />);
+		fireEvent.click(await screen.findByRole("link", { name: "Write to Finch" }));
+		const field = recorded
+			? await screen.findByRole("textbox", { name: t("agents.chat.composerLabel") })
+			: await screen.findByPlaceholderText(t("team.composer.placeholder", { name: "Agent solo" }));
+		await waitFor(() => expect(document.activeElement).toBe(field));
+		expect(useWorkConversationStore.getState().compose).toBeNull();
+	});
+
+	it("marks the waiting conversation and shows the review even before the first direct message", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd" });
+		render(<><div data-testid="list"><WorkConversationList /></div><WorkMain /></>);
+		await screen.findByText("Fix the flaky test");
+		const tone = (name: string) => within(screen.getByTestId("list")).getByText(name).closest("button")!.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		act(() => useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, authorId: "d" }] }));
+		expect(tone("Agent d")).toBe("attention");
+		expect(tone("Agent solo")).not.toBe("attention");
+		expect(screen.getByText(/7ac412e/)).toBeTruthy();
+		act(() => useAgentAttention.setState({ waitingReviews: [] }));
+		expect(tone("Agent d")).not.toBe("attention");
+		expect(screen.queryByText(/7ac412e/)).toBeNull();
 	});
 
 	it.each([

@@ -1,10 +1,13 @@
+import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
 import { pathKey } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { createDureBackendRequester, type DureBackendRequester, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { isDureSlugV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
+import { asRecord, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
+import { backendProfileDeclares, type DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export interface DureProjectOption {
 	id: string;
@@ -113,4 +116,71 @@ export async function readProjectReader(path: string): Promise<ProjectReader | u
 
 export function saveProjectReader(target: ReaderTarget, readerId: string) {
 	return projectReader(target, readerId);
+}
+
+const WAITING = "agent_runtime.pr_review.waiting.v1";
+const PERSON_ANSWER = "agent_runtime.pr_review.person_answer.v1";
+
+export interface WaitingReview {
+	readonly id: string;
+	readonly authorId: string;
+	readonly readerId: string;
+	readonly reader: string;
+	readonly number: number;
+	readonly url: string;
+	readonly head: string;
+	readonly askedMs: number;
+	readonly files?: readonly string[];
+	readonly authority: DureBackendRouteAuthorityV1;
+	readonly canAnswer: boolean;
+}
+
+export function isReviewHead(head: unknown): head is string {
+	return typeof head === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(head) && !/^0+$/.test(head);
+}
+
+/** Local operations need this build's platform capability as well as the
+ * profile. The transport checks the actual generation before sending. */
+export async function readWaitingReviews(profiles: readonly DureBackendProfileSummary[]): Promise<WaitingReview[] | undefined> {
+	if (!backendProfileDeclares("local", profiles, WAITING)) return [];
+	const response = await localRequest()(WAITING, { schemaVersion: 1 }, { kind: "complete_selected_snapshot" })
+		.catch((error) => {
+			if (dureBackendCapabilityMissing(error, WAITING)) return undefined;
+			throw error;
+		});
+	if (!response) return;
+	const { result, routeAuthority: authority } = response;
+	if (authority.profileId !== "local" || authority.target.source !== "local" || !Array.isArray(result.questions)) invalidReader();
+	// The backend also checks the build and its signature. An old list
+	// without its explicit permission can only show the facts.
+	const platform = detectDesktopPlatform();
+	const canAnswer = result.canAnswer === true && (platform === "linux" || platform === "macos") &&
+		backendIdentity.identity.platformCapabilities[platform].includes(PERSON_ANSWER) &&
+		backendProfileDeclares("local", profiles, PERSON_ANSWER);
+	return result.questions.map((value): WaitingReview => {
+		const question = asRecord(value);
+		if (!question) invalidReader();
+		const { id, authorId, readerId, reader, number, url, head, askedMs, files } = question;
+		if (
+			typeof id !== "string" || !/^[1-9]\d*$/.test(id) ||
+			!isDureDomainIdV1(authorId) || !isDureDomainIdV1(readerId) ||
+			typeof reader !== "string" || !reader.trim() || !positiveInteger(number) ||
+			typeof url !== "string" || !url.startsWith("https://") || !url.endsWith(`/pull/${number}`) ||
+			!isReviewHead(head) || !nonNegativeInteger(askedMs) || askedMs > 8.64e15 ||
+			(files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length)))
+		) invalidReader();
+		return { id, authorId, readerId, reader, number, url, head, askedMs, files, authority, canAnswer };
+	});
+}
+
+/** A person's decision stays on the generation and full commit they saw. */
+export async function answerReview(
+	{ id, head, authority, canAnswer }: WaitingReview,
+	choice: { answer: "yes" } | { answer: "not-yet"; reason: string },
+) {
+	if (!canAnswer || authority.profileId !== "local" || authority.target.source !== "local") invalidReader();
+	const { result } = await localRequest()(PERSON_ANSWER,
+		{ schemaVersion: 1, id, head, ...choice }, { kind: "exact", authority });
+	if (result.state === "refused" && typeof result.message === "string") throw new Error(result.message);
+	if (result.state !== choice.answer) invalidReader();
 }

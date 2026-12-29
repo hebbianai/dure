@@ -209,6 +209,7 @@ export function followLocalUnread(changed: () => void): () => void {
 		if (
 			state.displayStates !== previous.displayStates ||
 			state.waitingSince !== previous.waitingSince ||
+			state.waitingReviews !== previous.waitingReviews ||
 			state.recoveryWaits !== previous.recoveryWaits ||
 			state.waitsForLead !== previous.waitsForLead ||
 			state.restingAfterFailure !== previous.restingAfterFailure ||

@@ -6,7 +6,7 @@ import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentBackendProfileId, resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
@@ -173,6 +173,17 @@ export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
  * conversation gives it. */
 export function useRowName(row: WorkRow | undefined): string {
 	return workRowName(row, useAgentTitle(row?.agent?.app));
+}
+
+/** A reader can be on another project, but only a local, present agent
+ * can receive a message about this computer's review. */
+export function useWorkReaderKey(readerId: string): string | undefined {
+	const display = useAgentAttention((state) => listedDisplayStates(state)[readerId]);
+	return useStore(({ agents, projects, agentActivity }) => {
+		if ((display ?? agentActivity[readerId]) === "exited") return;
+		const match = resolveBackendAgentTarget(agents, projects, readerId, "local");
+		return match.kind === "match" ? workRowKeyOf(match.agent) : undefined;
+	});
 }
 
 /** The agent's own checkout, including its host when it runs on a server. */

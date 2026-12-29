@@ -47,12 +47,12 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { partyAgentId } from "@/lib/work/conversationList";
-import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
+import { WorkAgentAsks, WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useWorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -117,20 +117,14 @@ export function WorkDirectConversation({
 			</section>
 		</WorkConversationArea>
 	);
-	if (!row.direct && agent) return <FindConversation row={row} agent={agent} name={name} />;
+	if (!row.direct && agent) return (
+		<WorkFirstBox
+			agent={agent}
+			work={<AgentWork row={row} agent={agent.app} name={name} />}
+			write={(terminal) => <ConversationArea row={row} name={name} writeInTerminal={terminal} />}
+		/>
+	);
 	return <ConversationArea row={row} name={name} />;
-}
-
-function FindConversation({ row, agent: listed, name }: {
-	row: WorkRow;
-	agent: NonNullable<WorkRow["agent"]>;
-	name: string;
-}) {
-	const { finding, box, terminal } = useWorkFirstBox(listed);
-	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
-	return box === "agentWork"
-		? <AgentWork row={row} agent={listed.app} name={name} />
-		: <ConversationArea row={row} name={name} writeInTerminal={terminal} />;
 }
 
 /** Mounted per Agent so a continuation noticed after this row opened moves
@@ -323,7 +317,7 @@ function ConversationArea({ row, name, writeInTerminal }: { row: WorkRow; name: 
 					<WorkWriteFirst
 						profile={row.agent.profile}
 						agentId={row.agent.app.id}
-						reviewAction={review.action}
+						reviewAction={<><WorkReviewAsks agent={row.agent.app} title={name} />{review.action}</>}
 						name={name}
 						now={now}
 						writeInTerminal={writeInTerminal}
@@ -451,7 +445,10 @@ function AgentWork({ row, agent, name }: {
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
-					firstMessage={row.agent && { profile: row.agent.profile, name, reviewAction: review.action }}
+					firstMessage={row.agent && {
+						profile: row.agent.profile, name,
+						reviewAction: <><WorkReviewAsks agent={agent} title={name} />{review.action}</>,
+					}}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
@@ -768,8 +765,11 @@ function DirectTimeline({
 	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
-	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
-	const focusHandled = useCallback(() => useWorkConversationStore.getState().composerFocused(conversationOf(key)), [key]);
+	const focusRequested = typeof compose === "string" ? compose === row.key
+		: compose?.organization === place.organization && compose.conversation === place.conversation;
+	const focusHandled = useCallback(() => {
+		if (compose) useWorkConversationStore.getState().composerFocused(compose);
+	}, [compose]);
 	const started = useWorkNewStore((state) => state.started);
 	const [latest, setLatest] = useState(true);
 	const told = useTellChatView({ ...conversationOf(key), latest });

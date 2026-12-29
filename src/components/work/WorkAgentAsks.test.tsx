@@ -23,6 +23,7 @@ import {
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -193,6 +194,18 @@ describe("approvals on an SSH server", () => {
 });
 
 describe("WorkAgentAsks", () => {
+	it("keeps the agent's own approval first when a review also waits", async () => {
+		useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, authorId: helper.id }] });
+		runtime(asking, "blocked");
+		shows();
+		const own = screen.getByText("pnpm db:migrate");
+		const review = screen.queryByText(/7ac412e/);
+		if (review) expect(own.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		await press(t("agents.chat.allow"));
+		await waitFor(() => expect(screen.queryByText("pnpm db:migrate")).toBeNull());
+		expect(screen.getByText(/7ac412e/)).toBeTruthy();
+	});
+
 	it("shows a terminal agent's approval as Chat's card in place of the line, and answers it as Chat does", async () => {
 		runtime(asking, "blocked");
 		shows();
