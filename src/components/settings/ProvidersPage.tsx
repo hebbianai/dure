@@ -174,7 +174,11 @@ const CAPABILITY_GROUPS: ReadonlyArray<{
 ];
 
 function CapabilityList({ provider }: { provider: Provider }) {
-  const rows = providerCapabilities(provider);
+  const rows = providerCapabilities(provider).map((row) =>
+    row.key === "skipPermissions" && row.supported
+      ? { ...row, detail: t("agents.chat.permissionSkip") }
+      : row,
+  );
   const supported = rows.filter((row) => row.supported);
   const missing = rows.length - supported.length;
   // The count says what it counts: all of them, or how many are not there —

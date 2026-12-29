@@ -295,7 +295,7 @@ export async function collectProviderLaunchDefaults({
     const notices = Object.create(null);
     for (const [id, entry] of Object.entries(selected.defaults)) {
       if ((action === "get" && entry.permissionMode === "bypass_approvals") || (action === "set" && id === providerId)) {
-        const notice = permissionNotice(id, entry.permissionMode);
+        const notice = permissionNotice(id, entry.permissionMode, profile);
         if (notice) notices[id] = notice;
       }
     }

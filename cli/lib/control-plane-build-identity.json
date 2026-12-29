@@ -122,6 +122,7 @@
       "agent_spawn.cloud_environments.v1",
       "agent_spawn.cloud_offer.v1",
       "agent_spawn.cloud_reader.v1",
+      "agent_spawn.command_approval.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.discard.v1",
       "agent_spawn.existing_checkout_path.v1",

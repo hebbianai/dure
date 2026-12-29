@@ -33,9 +33,9 @@ export function runParentProblem(opts) {
 }
 
 /** Resolve the hand-off only after validating what the caller typed. */
-export function runPermissionOverride(opts) {
-  if (opts.handOff) return "require_approvals";
-  return opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
+export function runPermissions(opts) {
+  if (opts.handOff) return { handOff: true, permissionOverride: "require_approvals" };
+  return { permissionOverride: opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride };
 }
 
 /** What is wrong with the approvals a start asks for, or null. */

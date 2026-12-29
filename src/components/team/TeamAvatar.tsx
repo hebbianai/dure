@@ -2,7 +2,6 @@ import { UserRound } from "lucide-react";
 import type { CSSProperties } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNameSettled } from "@/components/team/TeamName";
-import { useAgentState } from "@/components/team/usePersonalAgents";
 import { avatarTint } from "@/lib/team/principalLine";
 import type { TeamPrincipal, UnnamedSender } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
@@ -39,14 +38,13 @@ export function TeamAvatar({
 	className?: string;
 }) {
 	const box = size === 24 ? "size-6" : "size-4";
-	const state = useAgentState(principal);
 	if (!principal) return <UnnamedAvatar unnamed={unnamed} size={size} className={className} />;
 	if (principal.kind === "agent") {
 		const glyph = (
 			<AgentActivityGlyph
 				agent
 				provider={principal.provider}
-				activity={live ? agentDisplayState(state) : undefined}
+				activity={live ? agentDisplayState(principal.state) : undefined}
 				size={14}
 			/>
 		);
