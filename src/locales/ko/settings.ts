@@ -141,6 +141,7 @@ export const settings: Record<string, string> = {
 	"settings.agents.heavyTurns.autoCount": "자동 ({count})",
 	"settings.agents.heavyTurns.limit": "제한",
 	"settings.agents.heavyTurns.busyNote": "이 컴퓨터가 바쁜 동안 1개로 제한됩니다.",
+	"settings.agents.heavyTurns.priorityNote": "에이전트의 명령은 내 앱보다 낮은 우선순위로 실행됩니다.",
 	"settings.agents.heavyTurns.failed": "무거운 명령 제한을 변경하지 못했습니다.",
 	"environments.title": "VM 환경",
 	"settings.backends.title": "백엔드",

@@ -296,7 +296,13 @@ fn positional_first_turn_text_cannot_become_a_cli_option() {
                 "--",
                 if matches!(
                     id,
-                    "droid" | "cline" | "continue" | "codebuff" | "openclaude" | "command-code"
+                    "droid"
+                        | "cline"
+                        | "continue"
+                        | "codebuff"
+                        | "openclaude"
+                        | "command-code"
+                        | "oh-my-pi"
                 ) {
                     "\n--help"
                 } else {
@@ -341,7 +347,7 @@ fn amp_initial_input_uses_finite_stdin_without_interpreting_text_or_arguments() 
 }
 
 #[test]
-fn goose_replaces_required_empty_input_without_a_duplicate_flag() {
+fn goose_only_runs_a_turn_when_given_input() {
     let provider = ProviderIdV1::new("goose").unwrap();
     for prompt in [None, Some("inspect this image")] {
         let plan = native_provider_launch_plan_with_initial_prompt(
@@ -354,14 +360,13 @@ fn goose_replaces_required_empty_input_without_a_duplicate_flag() {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            plan.arguments,
-            [
-                "run".to_owned(),
-                "--interactive".to_owned(),
-                format!("--text={}", prompt.unwrap_or(""))
-            ]
-        );
+        match prompt {
+            None => assert_eq!(plan.arguments, ["session"]),
+            Some(text) => assert_eq!(
+                plan.arguments,
+                ["run", "--interactive", &format!("--text={text}")]
+            ),
+        }
     }
 }
 
@@ -587,6 +592,148 @@ fn claude_initial_prompt_never_rides_the_command_line() {
                 .unwrap_err()
                 .as_str(),
             "initial_prompt_launch_unsupported"
+        );
+    }
+}
+
+#[test]
+fn oh_my_pi_resumes_only_complete_ids() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    let launch = |conversation| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            conversation,
+            None,
+        )
+    };
+    let id = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
+    assert_eq!(
+        launch(NativeProviderConversationReference::Exact(id))
+            .unwrap()
+            .unwrap()
+            .arguments,
+        ["--resume", id]
+    );
+    for partial in [&id[..8], "session.jsonl"] {
+        assert_eq!(
+            launch(NativeProviderConversationReference::Exact(partial))
+                .unwrap_err()
+                .as_str(),
+            "conversation_resume_identity_invalid"
+        );
+    }
+}
+
+#[test]
+fn oh_my_pi_only_frames_the_two_help_switches() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    for (prompt, argument) in [
+        ("-h", "\n-h"),
+        ("--help", "\n--help"),
+        ("--help me", "--help me"),
+        ("/help", "/help"),
+        ("@notes.md", "@notes.md"),
+    ] {
+        let plan = native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+            Some(prompt),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.arguments, ["--", argument]);
+    }
+}
+
+#[test]
+fn goose_opens_saved_history_without_sending_an_empty_turn() {
+    use dure_app::AgentSpawnModelSelectionV1;
+    use dure_provider_adapter::native_provider_command_with_initial_prompt;
+
+    let provider = ProviderIdV1::new("goose").unwrap();
+    let plan = native_provider_launch_plan_with_initial_prompt(
+        &provider,
+        &ProviderPermissionModeV1::Default,
+        Some(&AgentSpawnModelSelectionV1::parse("gpt-4o").unwrap()),
+        None,
+        NativeProviderConversationReference::Exact("20261228_1"),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let options = [
+        "--model",
+        "gpt-4o",
+        "--resume",
+        "--session-id",
+        "20261228_1",
+    ];
+    assert_eq!(plan.arguments[0], "session");
+    assert_eq!(plan.arguments[1..], options);
+    let mut command = vec!["/opt/goose".to_owned()];
+    command.extend(plan.arguments);
+    let with_message = native_provider_command_with_initial_prompt(
+        &provider,
+        Some("20261228_1"),
+        command,
+        "--help",
+    )
+    .unwrap();
+    assert_eq!(
+        with_message[..4],
+        ["/opt/goose", "run", "--interactive", "--text=--help"]
+    );
+    assert_eq!(with_message[4..], options);
+}
+
+#[test]
+fn continue_does_not_use_a_hub_package_as_a_model_override() {
+    let error = native_provider_launch_plan_with_initial_prompt(
+        &ProviderIdV1::new("continue").unwrap(),
+        &ProviderPermissionModeV1::Default,
+        Some(&dure_app::AgentSpawnModelSelectionV1::parse("local/fixture").unwrap()),
+        None,
+        NativeProviderConversationReference::Fresh,
+        Some("Review the changes"),
+    )
+    .unwrap_err();
+    assert_eq!(error.as_str(), "model_selection_unsupported");
+}
+
+#[test]
+fn oh_my_pi_accepts_a_complete_legacy_snowflake_but_not_a_prefix_or_path() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    let resume = |id| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact(id),
+            None,
+        )
+    };
+    let id = "15c6e93bd08a03fc";
+    let plan = resume(id).unwrap().unwrap();
+    assert!(
+        plan.arguments
+            .ends_with(&["--resume".to_owned(), id.to_owned()])
+    );
+    for invalid in [
+        &id[..15],
+        "15c6e93bd08a03fc0",
+        "15C6E93BD08A03FC",
+        "sessions/15c6e93bd08a03fc.jsonl",
+    ] {
+        assert_eq!(
+            resume(invalid).unwrap_err().as_str(),
+            "conversation_resume_identity_invalid"
         );
     }
 }

@@ -1113,9 +1113,10 @@ pub(super) async fn posted(
 /// A deleted message starts no later turn. What still waits of it in the
 /// queue of an agent's conversation is taken back, as the person's "take
 /// back" does, whatever its delivery says by now: the route may be handing
-/// it on. What a turn took, typed text and a Session's inbox are past
-/// taking back, and stay as they are. Where a take-back fails, the list's
-/// row goes on saying that the message waits.
+/// it on. What a turn took and typed text are past taking back, and stay as
+/// they are. In a Session's inbox the message says only that it was taken
+/// back from then on. Where a take-back fails, the list's row goes on
+/// saying that the message waits.
 pub(super) async fn deleted(
     state: &ServiceState,
     opened: &Opened,

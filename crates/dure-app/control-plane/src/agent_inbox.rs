@@ -498,6 +498,10 @@ fn wake_and_deliver<'a>(
     })
 }
 
+/// What a Message says in a Session's inbox once its sender deleted it: its
+/// title and its words.
+const TAKEN_BACK: (&str, &str) = ("Message taken back", "Its sender took this message back.");
+
 /// Takes back a Message its sender has given up, where it still waits in the
 /// queue of the agent's conversation, so that no later turn starts with it.
 /// Answers `None` if we withdrew it or nothing was queued. An input
@@ -516,10 +520,10 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. Typed text and a Session's inbox are past
-/// taking back. The notice of a cut turn that gives several messages again
-/// is one input, which the others' words stay with: the store takes this
-/// message out of it (#5005), in the write below.
+/// input, and leaves such a copy. Typed text is past taking back, and so is
+/// what a Session read in its inbox. The notice of a cut turn that gives
+/// several messages again is one input, which the others' words stay with:
+/// the store takes this message out of it (#5005), in the write below.
 ///
 /// What a turn took is past taking back too, but a turn that ends without
 /// reading it, or whose provider refuses it, gives it back. It is left
@@ -529,7 +533,9 @@ pub(crate) async fn withdraw(
 ///
 /// `deleted`: its sender deleted the Message, where an edit replaced its
 /// words. Then the agent's conversation says so too, and a person reads
-/// what a turn took of it as a deleted message (#5097).
+/// what a turn took of it as a deleted message (#5097). In a Session's
+/// inbox it stays, and says only that it was taken back from then on
+/// (#3633): what the Session read of it before is past taking back.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -537,11 +543,22 @@ pub(crate) async fn withdraw_all(
     deleted: bool,
 ) -> Result<(), BackendDispatchError> {
     use dure_app::AgentQueuedTurnStore as _;
+    // A Session's inbox first. The rest goes on whatever became of it.
+    let inbox = if deleted {
+        let (title, words) = TAKEN_BACK;
+        let said = state
+            .store
+            .withdraw_message(&ids.interaction_id, title, words);
+        let failed = |_| BackendDispatchError::from("agent_queue_store_failed");
+        said.await.map(drop).map_err(failed)
+    } else {
+        Ok(())
+    };
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
     let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
     let Some(binding) = binding else {
-        return Ok(());
+        return inbox;
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
     let (original, mut after) = (ids.input_id.as_str(), Some(0));
@@ -605,7 +622,7 @@ pub(crate) async fn withdraw_all(
         }
     }
     let held = held().await;
-    done.and(held)
+    inbox.and(done).and(held)
 }
 
 /// Inspect a queued input even if its sender is still waiting for fresh evidence.
