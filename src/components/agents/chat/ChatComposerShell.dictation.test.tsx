@@ -492,7 +492,7 @@ describe("the composer's microphone", () => {
 		await settle();
 		await act(async () => vi.advanceTimersByTimeAsync(10_100));
 		fireEvent.click(screen.getByRole("button", {
-			name: t("agents.chat.dictation.downloadFaster", { size: "57 MB" }),
+			name: t("agents.chat.dictation.downloadFaster", { model: "Whisper Base", size: "57 MB" }),
 		}));
 		await settle();
 		expect(ipc.calls).toEqual(["start", "finish", `download:whisper-base-q5_1:${turn}`]);

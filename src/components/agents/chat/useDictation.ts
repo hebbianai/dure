@@ -6,7 +6,7 @@ import {
 	type DictationStatus,
 	nativeDictation,
 } from "@/lib/dictation/dictationProvider";
-import { dictationModelSettingError } from "@/lib/dictation/dictationModels";
+import { dictationModelMeta, dictationModelSettingError } from "@/lib/dictation/dictationModels";
 import { dictationFailure } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
@@ -37,6 +37,8 @@ export interface Dictation {
 	slow: boolean;
 	/** Changes only the model for future recordings. */
 	chooseFasterModel?(): void;
+	/** Model name applied for the next dictation after the slow-reading button was used. */
+	selectedFasterModel?: string;
 	fasterError?: string;
 	/** The last status read, while downloading, listening or reading. */
 	status: DictationStatus | null;
@@ -68,7 +70,13 @@ export function useDictation({
 	const [status, setStatus] = useState<DictationStatus | null>(null);
 	const [held, setHeld] = useState<string>();
 	const [slow, setSlow] = useState(false);
-	const [choice, setChoice] = useState<"pending" | "selected" | { error: string }>();
+	const [choice, setChoice] = useState<
+		| { kind: "pending" }
+		| { kind: "downloading"; modelId: string }
+		| { kind: "selected"; modelId: string }
+		| { kind: "error"; error: string }
+	>();
+	const downloadingFasterId = useRef<string | null>(null);
 	const readingTurn = useRef(0);
 	const current = useRef(phase);
 	current.current = phase;
@@ -128,6 +136,7 @@ export function useDictation({
 			const said = turn.current;
 			turn.current = 0;
 			readingTurn.current = said;
+			downloadingFasterId.current = null;
 			setChoice(undefined);
 			setPhase("reading");
 			// The app may need a while to stop; the composer is free at once.
@@ -218,26 +227,36 @@ export function useDictation({
 	// Let finish keep delivering this turn. Only the next recording uses the
 	// new model, even if its download finishes before this reading does.
 	const faster = phase === "reading" && slow ? status?.fasterModel : undefined;
-	const changing = choice === "pending" || choice === "selected";
+	const changing = choice?.kind === "pending" || choice?.kind === "selected";
 	const select = !changing && !faster?.downloading && provider.chooseFasterModel;
-	const fasterError = typeof choice === "object" ? choice.error : faster?.downloadFailure;
+	const rawFasterError = choice?.kind === "error" ? choice.error : faster?.downloadFailure;
+	const fasterError = rawFasterError && rawFasterError !== "model_download_cancelled" ? rawFasterError : undefined;
+	const selectedFasterModel =
+		phase === "reading" && slow && choice?.kind === "selected"
+			? dictationModelMeta(choice.modelId).name
+			: undefined;
 
 	async function chooseFasterModel() {
 		const id = readingTurn.current;
 		if (!id || !faster || !select) return;
-		setChoice("pending");
+		setChoice({ kind: "pending" });
 		try {
 			await select(id, faster);
 			if (readingTurn.current !== id) return;
-			if (faster.installed) return setChoice("selected");
+			if (faster.installed) {
+				downloadingFasterId.current = null;
+				return setChoice({ kind: "selected", modelId: faster.id });
+			}
+			downloadingFasterId.current = faster.id;
 			setStatus((last) => last && {
 				...last,
 				fasterModel: { ...faster, downloading: true, receivedBytes: 0, downloadFailure: null },
 			});
-			setChoice(undefined);
+			setChoice({ kind: "downloading", modelId: faster.id });
 		} catch (code) {
 			if (readingTurn.current === id) {
-				setChoice({ error: typeof code === "string" ? code : "model_download_failed" });
+				downloadingFasterId.current = null;
+				setChoice({ kind: "error", error: typeof code === "string" ? code : "model_download_failed" });
 			}
 		}
 	}
@@ -256,6 +275,18 @@ export function useDictation({
 			if (!live || !next || (phase === "listening" && !turn.current)) return;
 			setStatus(next);
 			if (phase === "reading") {
+				const requested = downloadingFasterId.current;
+				if (requested) {
+					if (next.fasterModel?.downloadFailure) {
+						downloadingFasterId.current = null;
+						setChoice(undefined);
+					} else if (!next.fasterModel || (next.fasterModel.id !== requested && !next.fasterModel.downloading)) {
+						downloadingFasterId.current = null;
+						setChoice({ kind: "selected", modelId: requested });
+						clearInterval(timer);
+						return;
+					}
+				}
 				// Base or switched: this reading has no more offers to follow.
 				if (!next.fasterModel) clearInterval(timer);
 				return;
@@ -305,6 +336,7 @@ export function useDictation({
 		available, canToggle, phase: held !== undefined ? "reading" : phase,
 		open, cancellable, slow, status, toggle, download, cancel,
 		chooseFasterModel: faster && select ? chooseFasterModel : undefined,
+		selectedFasterModel,
 		fasterError: faster && !changing && fasterError ? dictationModelSettingError(fasterError) : undefined,
 	};
 }

@@ -431,7 +431,7 @@ describe("composer dictation", () => {
 	);
 
 	const base = { id: "whisper-base-q5_1", bytes: 59_707_625, installed: false };
-	const faster = () => screen.queryByRole("button", { name: /Use a faster model/ });
+	const faster = () => screen.queryByRole("button", { name: /Use Whisper Base/ });
 
 	async function slowReading(initial: Partial<DictationStatus> = {}) {
 		const previous = currentLang();
@@ -457,7 +457,7 @@ describe("composer dictation", () => {
 
 	it("downloads the next model once and delivers the words even if the download outlasts them", async () => {
 		const { switchModel, state, calls, finish } = await slowReading();
-		const action = screen.getByRole("button", { name: "Use a faster model (57 MB)" });
+		const action = screen.getByRole("button", { name: "Use Whisper Base (57 MB)" });
 		expect(action.getAttribute("type")).toBe("button");
 		fireEvent.click(action);
 		fireEvent.click(action);
@@ -474,14 +474,15 @@ describe("composer dictation", () => {
 		expect(off()).toBe(false);
 	});
 
-	it("switches to an installed model without a size and never offers a second step in the same reading", async () => {
+	it("switches to an installed model without a size, says when it applies, and never offers a second step in the same reading", async () => {
 		const installed = { ...base, installed: true };
 		const { state, switchModel, calls, finish } = await slowReading({ fasterModel: installed });
-		fireEvent.click(screen.getByRole("button", { name: "Use a faster model" }));
+		fireEvent.click(screen.getByRole("button", { name: "Use Whisper Base" }));
 		await wait(600);
 		expect(switchModel).toHaveBeenCalledExactlyOnceWith(state.status.recording, installed);
 		expect(faster()).toBeNull();
 		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));
+		expect(screen.getByText("Whisper Base is used from your next dictation.")).toBeTruthy();
 		finish();
 		await wait(0);
 		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
@@ -529,7 +530,7 @@ describe("composer dictation", () => {
 		expect(off()).toBe(false);
 	});
 
-	it("stops polling the reading once the faster model takes effect", async () => {
+	it("stops polling the reading and says when the faster model applies once its download finishes", async () => {
 		const { provider, state } = fakeProvider({ onGraphicsChip: false, fasterModel: base });
 		const status = vi.fn(provider.status);
 		render(<Composer provider={{
@@ -543,14 +544,15 @@ describe("composer dictation", () => {
 		await press();
 		await wait(10_100);
 		fireEvent.click(screen.getByRole("button", {
-			name: t("agents.chat.dictation.downloadFaster", { size: "57 MB" }),
+			name: t("agents.chat.dictation.downloadFaster", { model: "Whisper Base", size: "57 MB" }),
 		}));
 		await wait(0);
 		expect(status).toHaveBeenLastCalledWith(state.status.recording);
 		state.status = { ...state.status, fasterModel: null };
 		await wait(600);
 		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));
-		expect(screen.queryByRole("button", { name: t("agents.chat.dictation.useFaster") })).toBeNull();
+		expect(screen.getByText(t("agents.chat.dictation.fasterSelected", { model: "Whisper Base" }))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.dictation.useFaster", { model: "Whisper Base" }) })).toBeNull();
 		status.mockClear();
 		await wait(2_000);
 		expect(status).not.toHaveBeenCalled();

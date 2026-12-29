@@ -6,6 +6,7 @@ import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { dictationModelMeta } from "@/lib/dictation/dictationModels";
 import { downloadPercent, modelSize } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
@@ -86,17 +87,23 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 		</TextShimmer>
 	);
 	const faster = status?.fasterModel;
-	if (phase !== "reading" || !slow || !faster) return message;
+	const selectedFaster = dictation.selectedFasterModel;
+	if (phase !== "reading" || !slow || (!faster && !selectedFaster)) return message;
+	const fasterName = faster ? dictationModelMeta(faster.id).name : "";
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 			{message}
-			{faster.downloading ? (
+			{selectedFaster ? (
+				<span role="status" className="px-1 text-xs text-muted-foreground">
+					{t("agents.chat.dictation.fasterSelected", { model: selectedFaster })}
+				</span>
+			) : faster?.downloading ? (
 				<span role="status" className="px-1 text-xs text-muted-foreground">
 					{t("agents.chat.dictation.downloading", {
 						percent: downloadPercent({ modelBytes: faster.bytes, receivedBytes: faster.receivedBytes ?? 0 }),
 					})}
 				</span>
-			) : dictation.chooseFasterModel && (
+			) : faster && dictation.chooseFasterModel && (
 				<Button
 					type="button"
 					variant="outline"
@@ -106,8 +113,8 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 					onClick={dictation.chooseFasterModel}
 				>
 					{faster.installed
-						? t("agents.chat.dictation.useFaster")
-						: t("agents.chat.dictation.downloadFaster", { size: modelSize(faster.bytes) })}
+						? t("agents.chat.dictation.useFaster", { model: fasterName })
+						: t("agents.chat.dictation.downloadFaster", { model: fasterName, size: modelSize(faster.bytes) })}
 				</Button>
 			)}
 			<ErrorText>{dictation.fasterError}</ErrorText>
