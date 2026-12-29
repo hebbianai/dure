@@ -448,10 +448,6 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
-	// A move Dure couldn't learn of in time is offered again after its
-	// sentence, which says to check where the agent runs first (#2662).
-	const offeredAgain =
-		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
 	const goOnWithActions = goOnWith
 		? [
 				{
@@ -525,11 +521,10 @@ export function ChatTurnFailureActions({
 	});
 	const actions = recovery?.answered
 		? []
-		: offeredAgain
-			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
-			: // With no account of its own left with room, the move is the
-				// step that works now.
-				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
+		: // With no account of its own left with room, the move is the step that
+			// works now. It keeps its place in every state, so that no button
+			// moves under a press.
+			[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&
