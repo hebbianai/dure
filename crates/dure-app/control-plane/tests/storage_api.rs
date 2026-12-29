@@ -411,6 +411,12 @@ fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     );
 }
 
+/// Long enough to list and check a few worktrees, which takes a busy Windows
+/// machine more than two seconds.
+fn storage_scan_limit() -> std::time::Duration {
+    std::time::Duration::from_secs(if cfg!(windows) { 8 } else { 2 })
+}
+
 #[test]
 fn a_status_deadline_returns_busy_worktrees_without_waiting_for_holder_names() {
     use std::time::{Duration, Instant};
@@ -418,24 +424,26 @@ fn a_status_deadline_returns_busy_worktrees_without_waiting_for_holder_names() {
     let repo = repository();
     let root = dunce::canonicalize(repo.path()).unwrap();
     server.register_project("app", "app", &root);
-    for index in 0..16 {
+    // Making one takes about three seconds on a busy Windows machine.
+    let busy = if cfg!(windows) { 8 } else { 16 };
+    for index in 0..busy {
         active_worktree(&root, &format!("busy-{index}"));
     }
     finished_worktree(&root, "slow");
-    let hook = root.join("fsmonitor.sh");
-    write_fixture_executable(&hook, b"#!/bin/sh\nsleep 8\n");
-    git(&root, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+    // Git runs this in a shell and appends arguments, which the last command takes.
+    git(&root, &["config", "core.fsmonitor", "sleep 30; :"]);
     git(&root, &["config", "core.fsmonitorHookVersion", "2"]);
+    let limit = storage_scan_limit();
     let start = Instant::now();
     let response = server.request(
         "storage.inspect",
         &["storage.time_limit.v1", "storage.partial_build_output.v1"],
-        json!({ "schemaVersion": 1, "partialBuildOutput": true, "timeLimitMs": 2000 }),
+        json!({ "schemaVersion": 1, "partialBuildOutput": true, "timeLimitMs": limit.as_millis() as u64 }),
     );
-    assert!(start.elapsed() < Duration::from_secs(6));
+    assert!(start.elapsed() < limit + Duration::from_secs(4));
     let storage = &response["result"]["repositories"][0]["storage"];
     let entries = storage["checkouts"].as_array().unwrap();
-    assert_eq!(entries.len(), 17, "{storage}");
+    assert_eq!(entries.len(), busy + 1, "{storage}");
     for entry in &entries[1..] {
         assert_eq!(entry["reclaim"]["hold"], "in_use");
         assert!(entry["reclaim"].get("heldBy").is_none());
@@ -460,15 +468,16 @@ fn reclaim_only_keeps_a_finished_worktree_when_its_merge_check_runs_out_of_time(
         git(path, &["commit", "-am", text]);
     }
     // Force the label pass to outlast the scan without slowing status or listing.
-    git(&root, &["config", "merge.slow.driver", "sleep 8"]);
+    git(&root, &["config", "merge.slow.driver", "sleep 30"]);
+    let limit = storage_scan_limit();
     let start = Instant::now();
     let result = server.request(
         "storage.inspect",
         &["storage.reclaim_only.v1", "storage.time_limit.v1"],
-        json!({ "schemaVersion": 1, "reclaimOnly": true, "timeLimitMs": 2000 }),
+        json!({ "schemaVersion": 1, "reclaimOnly": true, "timeLimitMs": limit.as_millis() as u64 }),
     );
     assert_eq!(result["kind"], BACKEND_RESPONSE_KIND, "{result}");
-    assert!(start.elapsed() < Duration::from_secs(6));
+    assert!(start.elapsed() < limit + Duration::from_secs(4));
     let storage = &result["result"]["repositories"][0]["storage"];
     let entry = &storage["checkouts"][1];
     assert_eq!(entry["branch"], "finished", "{storage}");

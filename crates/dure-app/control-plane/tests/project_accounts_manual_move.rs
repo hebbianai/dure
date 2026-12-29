@@ -241,14 +241,8 @@ impl ServerHarness {
         if !dir.exists() {
             dure_private_files::create_private_directory(&dir).unwrap();
         }
-        #[cfg(unix)]
-        let (profile_device, profile_inode) = {
-            use std::os::unix::fs::MetadataExt as _;
-            let meta = fs::metadata(&dir).unwrap();
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(not(unix))]
-        let (profile_device, profile_inode) = (1u64, generation.len() as u64 + 1);
+        let (profile_device, profile_inode) =
+            dure_private_files::Entry::at(&dir).unwrap().node_id();
         let profile = ProviderCredentialProfileV1 {
             schema_version: 1,
             provider_id: ProviderIdV1::new(provider).unwrap(),
@@ -654,6 +648,7 @@ async fn project_move_preview_requires_manual_override_and_leaves_permit_unconsu
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn account_switch_without_override_is_refused_and_valid_override_passes_gate_and_is_single_use()
  {
     let srv = ServerHarness::start().await;
