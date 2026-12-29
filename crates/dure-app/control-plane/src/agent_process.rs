@@ -21,16 +21,18 @@ pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
     dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
-/// Lazily verifies on the socket itself (never on unrelated connections) that
-/// the connected caller is the person's desktop app binary rather than a CLI
+/// Lazily checks on the socket itself (never on unrelated connections) that
+/// the connected caller matches the desktop app binary rather than a CLI
 /// command, script, shell, SSH gateway, or agent runtime (#4898).
 ///
 /// - Release-signed macOS backend: requires the Apple Developer ID signed,
 ///   hardened-runtime desktop app (`io.hebbian.ade`) via `peer::desktop`.
-/// - Unsigned macOS dev builds: requires `Dure`/`dure` in a trusted install or
-///   build tree (`peer::is_trusted_desktop_binary_path`).
-/// - Linux: requires `dure-desktop` whose `/proc/<pid>/exe` file identity
-///   matches a trusted install/AppImage/build path (`peer::is_installed_linux_desktop`).
+/// - Unsigned macOS dev builds and Linux: there is no OS signature to ask, so
+///   the binary-path check (`peer::is_trusted_desktop_binary_path` /
+///   `peer::is_installed_linux_desktop`) plus the non-agent parent walk keeps
+///   shells, scripts, and an agent's commands from removing conversations by
+///   mistake. It is not proof that a person pressed Remove, so nothing else
+///   may rely on it.
 /// - Windows: unsupported until named-pipe peer identity is implemented in `peer.rs`.
 ///
 /// Returns `Ok(true)` for a signed release macOS desktop (no further parent

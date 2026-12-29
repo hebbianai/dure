@@ -185,19 +185,24 @@ pub fn self_is_release_backend() -> bool {
     })
 }
 
-/// Returns true when `executable` lives in a trusted desktop install location
-/// rather than a spoofed copy in `/tmp` or another arbitrary writable folder:
+/// Returns true when `executable` matches a known desktop app location:
 /// - owned by root (system install `/usr/bin/dure-desktop`, `/Applications/...`),
-/// - inside a read-only / non-writable directory (AppImage FUSE mount),
+/// - inside a read-only directory (AppImage FUSE mount),
 /// - inside a packaged app tree (`<prefix>/bin/dure-desktop` or
 ///   `<bundle>.app/Contents/MacOS/Dure`) that either contains `own_exe` or
 ///   carries the same `resources/dure-cli/current/install.json` as `own_exe`
 ///   (supporting extracted AppImages and user-installed bundles that bootstrap
 ///   `dure-control-plane` into `~/.local/share/hebbian-ide-cli`), or
 /// - a local Cargo desktop build (`.../src-tauri/target/{debug,release}/{dure,dure-desktop}`
-///   beside `src-tauri/Cargo.toml` naming `dure`).
+///   beside `src-tauri/Cargo.toml` naming `dure`), only when this backend is
+///   itself a local build (never for an installed Dure).
 ///
 /// Never matches a `dure` CLI binary inside `hebbian-ide-cli`.
+///
+/// On Linux (and unsigned local builds) there is no OS signature to ask, so
+/// this check keeps shells, scripts, and an agent's commands from removing
+/// conversations by mistake. It is not proof that a person pressed Remove, so
+/// nothing else may rely on it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
@@ -288,7 +293,9 @@ fn is_trusted_desktop_binary_for(canonical_exe: &Path, own_exe: &Path) -> bool {
 
     // Local Cargo dev/QA build:
     // `<repo>/src-tauri/target/{debug,release}/{dure,dure-desktop}` beside
-    // `<repo>/src-tauri/Cargo.toml` naming `dure`.
+    // `<repo>/src-tauri/Cargo.toml` naming `dure`, only when this backend is
+    // itself a local build (same checkout target directory or a `dev-*`/`qa-*`
+    // channel installation — never an installed stable Dure).
     if matches!(
         peer_dir.file_name().and_then(|n| n.to_str()),
         Some("debug" | "release")
@@ -296,6 +303,8 @@ fn is_trusted_desktop_binary_for(canonical_exe: &Path, own_exe: &Path) -> bool {
         && target_dir.file_name().and_then(|n| n.to_str()) == Some("target")
         && let Some(src_tauri) = target_dir.parent()
         && src_tauri.file_name().and_then(|n| n.to_str()) == Some("src-tauri")
+        && let Some(repo_root) = src_tauri.parent()
+        && is_local_build_backend(own_exe, own_dir, repo_root)
         && let Some(manifest) = read_bounded_manifest(&src_tauri.join("Cargo.toml"))
         && std::str::from_utf8(&manifest).is_ok_and(|text| text.contains("name = \"dure\""))
     {
@@ -303,6 +312,35 @@ fn is_trusted_desktop_binary_for(canonical_exe: &Path, own_exe: &Path) -> bool {
     }
 
     false
+}
+
+/// Whether `own_exe` is a local development/QA backend rather than an installed
+/// Dure backend: either built inside `repo_root`'s own Cargo `target/{debug,release}`
+/// directory, or installed under a `dev-*` / `qa-*` channel directory.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_local_build_backend(own_exe: &Path, own_dir: &Path, repo_root: &Path) -> bool {
+    if own_exe.starts_with(repo_root)
+        && matches!(
+            own_dir.file_name().and_then(|n| n.to_str()),
+            Some("debug" | "release")
+        )
+        && own_dir
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|n| n.to_str())
+            == Some("target")
+    {
+        return true;
+    }
+    let components: Vec<&str> = own_exe
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    components.windows(3).any(|window| {
+        window[0] == "hebbian-ide-cli"
+            && window[1] == "channels"
+            && (window[2].starts_with("dev-") || window[2].starts_with("qa-"))
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -343,9 +381,13 @@ pub fn executable_path(peer: &Exact) -> Option<std::path::PathBuf> {
         .then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length])))
 }
 
-/// Verifies that a Linux peer process runs an installed `dure-desktop` binary
-/// whose on-disk file identity still matches `/proc/<pid>/exe` (refusing
-/// deleted binaries and spoofed copies in `/tmp` or arbitrary writable paths).
+/// Checks that a Linux peer process runs a `dure-desktop` binary whose
+/// on-disk file identity still matches `/proc/<pid>/exe` (refusing deleted
+/// binaries) and satisfies [`is_trusted_desktop_binary_path`].
+///
+/// On Linux there is no OS signature to ask, so this check keeps shells,
+/// scripts, and an agent's commands from removing conversations by mistake.
+/// It is not proof that a person pressed Remove, so nothing else may rely on it.
 #[cfg(target_os = "linux")]
 pub fn is_installed_linux_desktop(process: &ProcessDescriptor) -> bool {
     use std::os::unix::ffi::OsStrExt as _;
@@ -533,18 +575,18 @@ async fn only_an_unsupported_pidfd_allows_the_request_to_use_pid_and_start() {
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[test]
-fn trusted_desktop_binary_path_rejects_writable_spoof_and_accepts_readonly_or_own_tree() {
+fn trusted_desktop_binary_path_matches_installed_bundles_and_restricts_local_builds() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let tmp = tempfile::tempdir().unwrap();
-    let spoof = tmp.path().join("dure-desktop");
-    std::fs::write(&spoof, b"fake").unwrap();
+    let outside = tmp.path().join("dure-desktop");
+    std::fs::write(&outside, b"fake").unwrap();
     assert!(
-        !is_trusted_desktop_binary_path(&spoof),
-        "a copy inside a user-writable temp directory must be rejected"
+        !is_trusted_desktop_binary_path(&outside),
+        "a binary outside any desktop install must be rejected"
     );
 
-    // Read-only mount / non-writable directory (such as an AppImage FUSE mount) is accepted.
+    // Read-only mount directory (such as an AppImage FUSE mount) is accepted.
     let readonly_dir = tmp.path().join("ro");
     std::fs::create_dir(&readonly_dir).unwrap();
     let readonly_bin = readonly_dir.join("dure-desktop");
@@ -553,7 +595,7 @@ fn trusted_desktop_binary_path_rejects_writable_spoof_and_accepts_readonly_or_ow
     let accepted = is_trusted_desktop_binary_path(&readonly_bin);
     // Restore write permission so tempfile cleanup succeeds.
     std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(accepted, "a non-writable mount directory is accepted");
+    assert!(accepted, "a read-only mount directory is accepted");
 
     // Installed CLI backend in ~/.local/share/hebbian-ide-cli/versions/v1/bin/dure-control-plane.
     let cli_version = tmp
@@ -607,14 +649,46 @@ fn trusted_desktop_binary_path_rejects_writable_spoof_and_accepts_readonly_or_ow
         "macOS .app bundle with matching bundled install.json must be accepted"
     );
 
-    // Local Cargo dev/QA build in src-tauri/target/debug/dure beside Cargo.toml is accepted.
+    // Local Cargo desktop build under src-tauri/target/debug/dure:
+    // refused by an installed backend, accepted only when the backend itself is
+    // a local build (same checkout target directory or a dev-/qa- channel).
     let dev_repo = tmp.path().join("repo/src-tauri");
     let dev_bin = dev_repo.join("target/debug/dure");
     std::fs::create_dir_all(dev_bin.parent().unwrap()).unwrap();
     std::fs::write(dev_repo.join("Cargo.toml"), b"[package]\nname = \"dure\"\n").unwrap();
     std::fs::write(&dev_bin, b"dev-desktop").unwrap();
     assert!(
-        is_trusted_desktop_binary_for(&dev_bin, &own_backend),
-        "Cargo dev build under src-tauri/target/debug must be accepted"
+        !is_trusted_desktop_binary_for(&dev_bin, &own_backend),
+        "an installed backend must refuse a local Cargo build folder"
+    );
+
+    let local_cargo_backend = tmp
+        .path()
+        .join("repo/crates/dure-app/target/debug/dure-control-plane");
+    std::fs::create_dir_all(local_cargo_backend.parent().unwrap()).unwrap();
+    std::fs::write(&local_cargo_backend, b"local-backend").unwrap();
+    assert!(
+        is_trusted_desktop_binary_for(&dev_bin, &local_cargo_backend),
+        "a backend built in the same checkout target directory accepts its local desktop build"
+    );
+
+    let qa_backend = tmp.path().join(
+        "home/.local/share/hebbian-ide-cli/channels/qa-4898/versions/v1/bin/dure-control-plane",
+    );
+    std::fs::create_dir_all(qa_backend.parent().unwrap()).unwrap();
+    std::fs::write(&qa_backend, b"qa-backend").unwrap();
+    assert!(
+        is_trusted_desktop_binary_for(&dev_bin, &qa_backend),
+        "a dev/qa channel backend accepts a local Cargo desktop build"
+    );
+
+    let stable_channel_backend = tmp.path().join(
+        "home/.local/share/hebbian-ide-cli/channels/stable/versions/v1/bin/dure-control-plane",
+    );
+    std::fs::create_dir_all(stable_channel_backend.parent().unwrap()).unwrap();
+    std::fs::write(&stable_channel_backend, b"stable-backend").unwrap();
+    assert!(
+        !is_trusted_desktop_binary_for(&dev_bin, &stable_channel_backend),
+        "a non-dev/qa channel backend must refuse a local Cargo build folder"
     );
 }
