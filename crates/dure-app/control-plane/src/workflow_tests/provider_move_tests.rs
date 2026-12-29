@@ -1352,6 +1352,142 @@ async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
     }
 }
 
+/// The wait for the other provider is for one login: another login's later
+/// limit doesn't end it while that one isn't read again. And an agent is said
+/// to go there only while it may: not once the permission is taken back or its
+/// person keeps it on its account.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed() {
+    use crate::agent_recovery::AgentRecoveryHoldV1::{Released, WaitsUntil};
+    const HOUR_MS: i64 = 3_600_000;
+    for stays in [false, true] {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        let folder = fixture.root.path().join("accounts/codex-second");
+        dure_private_files::create_private_directory(&folder).unwrap();
+        let second = fixture
+            .state
+            .credential_profiles
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "codex-second".into(),
+                profile_directory_name: "codex-second".into(),
+            })
+            .await
+            .unwrap();
+        let second = ProviderCredentialProfileV1 {
+            reference_id: second.reference_id,
+            credential_generation: second.credential_generation,
+            ..profile_of("codex", &fixture.codex_login)
+        };
+        let home = fixture.root.path().to_path_buf();
+        let now = now_ms().unwrap();
+        let first_reads = |used: f64, resets_at_ms: i64, read_at_ms: i64| {
+            let read = |login: &str, used: f64, resets_at_ms: i64, read_at_ms: i64| {
+                json!({ "credentialId": login, "capturedAt": read_at_ms / 1000,
+                    "attemptedAt": read_at_ms / 1000, "error": null, "rateLimits": [{
+                        "limitId": "codex", "usedPercent": used,
+                        "resetsAt": resets_at_ms / 1000, "usedPercentWeekly": 40.0,
+                        "weeklyResetsAt": (read_at_ms + 72 * HOUR_MS) / 1000 }] })
+            };
+            let snapshot = json!({ "schemaVersion": 1, "snapshots": [
+                read("codex-work", used, resets_at_ms, read_at_ms),
+                read("codex-second", 100.0, now + 2 * HOUR_MS, now - 10_000),
+            ] });
+            std::fs::write(
+                home.join("codex-usage-snapshots.json"),
+                snapshot.to_string(),
+            )
+            .unwrap();
+        };
+        first_reads(100.0, now + HOUR_MS, now - 10_000);
+        let own_ms = now + 3 * HOUR_MS;
+        stopped_at_a_limit_with_codex_allowed(&fixture, Some(own_ms), Vec::new()).await;
+        let both = json!([
+            { "name": "First", "profile": profile_of("codex", &fixture.codex_login) },
+            { "name": "Second", "profile": second },
+        ]);
+        let state = Arc::new(fixture.state);
+        let ask = async |operation: &str, capability: &str, body: Value| {
+            let answer = super::request_over_test_connection(
+                Arc::clone(&state),
+                operation,
+                capability,
+                body,
+            )
+            .await;
+            assert!(answer["result"].is_object(), "{answer}");
+            answer["result"].clone()
+        };
+        let allow = async |logins: &Value| {
+            let claude = ProviderIdV1::new("claude").unwrap();
+            let policy = state.store.provider_recovery_policy(&claude).await;
+            let revision = policy.unwrap().unwrap().revision;
+            ask(
+                "provider_recovery.put",
+                "account_recovery.go_on_with.v1",
+                json!({ "schemaVersion": 1, "providerId": "claude", "accounts": [],
+                    "expectedRevision": revision, "idempotencyKey": format!("allow-{revision}"),
+                    "enabled": false, "continueAfterReset": true, "groups": [],
+                    "goOnWith": logins }),
+            )
+            .await;
+        };
+        let goes_on_with = async || {
+            ask(
+                "agent_recovery.waits",
+                "account_recovery.waits.resume_on.v1",
+                json!({ "schemaVersion": 1, "resumeOn": true }),
+            )
+            .await["resumeOn"][0]["providerId"]
+                .clone()
+        };
+        let waits_until = async |from: i64, to: i64| {
+            let held = crate::agent_recovery::advance(&state, &agent()).await;
+            assert!(
+                matches!(held, Ok(WaitsUntil(at)) if (from..to).contains(&at)),
+                "{held:?}"
+            );
+        };
+        allow(&both).await;
+        waits_until(now + HOUR_MS, now + 2 * HOUR_MS).await;
+        assert_eq!(goes_on_with().await, "codex");
+
+        if stays {
+            ask(
+                "agent_recovery.pin.put",
+                "account_recovery.boundary.v1",
+                json!({ "schemaVersion": 1, "agentId": agent(), "pinned": true }),
+            )
+            .await;
+            assert_eq!(goes_on_with().await, Value::Null);
+            waits_until(own_ms, i64::MAX).await;
+            assert_eq!(goes_on_with().await, Value::Null);
+            continue;
+        }
+        allow(&json!([])).await;
+        assert_eq!(goes_on_with().await, Value::Null);
+        waits_until(own_ms, i64::MAX).await;
+        assert_eq!(goes_on_with().await, Value::Null);
+        allow(&both).await;
+        waits_until(now + HOUR_MS, now + 2 * HOUR_MS).await;
+
+        // The first login's reset comes, and its new reading a little later.
+        first_reads(100.0, now - 1_000, now - 10_000);
+        state.other_resets.came_at(&agent(), now - 1_000);
+        waits_until(now, now + 10 * 60_000).await;
+        first_reads(5.0, now + 5 * HOUR_MS, now);
+        state.other_resets.came_at(&agent(), now - 1_000);
+        let held = crate::agent_recovery::advance(&state, &agent()).await;
+        assert_eq!(held, Ok(Released));
+        assert_eq!(selected_provider(&state).await, "codex");
+        let opens = fixture.codex.opens.lock().unwrap().clone();
+        assert_eq!(opens[0].execution_profile, fixture.codex_login);
+    }
+}
+
 /// An agent that an earlier version left waiting for its reset, with a Claude
 /// Code login already allowed, keeps its wait: what was set aside stays so.
 #[tokio::test]

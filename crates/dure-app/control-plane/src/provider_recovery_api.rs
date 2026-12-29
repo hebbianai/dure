@@ -326,7 +326,7 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .map_err(store_error)?;
-            state.goal_wakeup.notify_one();
+            crate::agent_recovery::other_reset::settings_changed(state);
             let (go_on_with, terminals_go_on_with) = beside_policy(&mut policy);
             let registered = state
                 .store
@@ -514,6 +514,9 @@ pub(crate) async fn invoke(
                     .await
                     .map_err(store_error)?,
             };
+            if request.pinned.is_some() {
+                crate::agent_recovery::other_reset::settings_changed(state);
+            }
             let pinned_at_ms = pin.filter(|pin| pin.pinned).map(|pin| pin.chosen_at_ms);
             let mut result = json!({
                 "schemaVersion": 1,
@@ -736,7 +739,7 @@ pub(crate) async fn invoke(
                     Some(json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "providerId": other.provider_id,
+                        "providerId": other.login.provider_id,
                     }))
                 })
                 .collect();
