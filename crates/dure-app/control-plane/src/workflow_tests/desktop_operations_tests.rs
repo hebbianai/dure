@@ -29,11 +29,7 @@ async fn this_backend_has_every_operation_the_desktop_sends() {
             )
             .await
             .unwrap_or_else(|_| panic!("{name} did not answer"));
-            if request.operation == crate::pull_requests::review::PERSON_ANSWER
-                && !cfg!(any(target_os = "macos", target_os = "linux"))
-            {
-                assert_eq!(answer.unwrap_err().code, "backend_expectation_mismatch");
-            } else if let Err(error) = answer {
+            if let Err(error) = answer {
                 // The last one would mean that nothing was asked of the
                 // operation: each has a refusal of its own for such a body.
                 let not_asked = [

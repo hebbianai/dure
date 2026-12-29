@@ -68,12 +68,26 @@ pub(crate) async fn dispatch(
         .unwrap_or_else(|message| json!({"schemaVersion":1,"state":"refused","message":message})))
 }
 
+/// A whole pull request's paths must not crowd every other question out of
+/// one answer.
+const LISTED_FILES: usize = 50;
+
+fn said(name: &str, q: &Review) -> String {
+    match &q.details.reason {
+        Some(reason) => format!("Not yet from {name}: {reason}"),
+        None => format!("{name} already said yes to this commit."),
+    }
+}
+
 fn waiting_question(q: &Review, reader: &str) -> Value {
     let d = &q.details;
     let mut item = json!({"id":q.id.to_string(),"authorId":d.author,"readerId":q.reader,
         "number":d.number,"url":d.url,"head":q.head,"reader":reader,"askedMs":d.asked});
     if let Some(files) = &d.files {
         item["files"] = json!(files);
+    }
+    if let Some(more) = d.more_files {
+        item["moreFiles"] = json!(more);
     }
     item
 }
@@ -249,10 +263,7 @@ async fn run(
         {
             let (_, name) = names(state, &author, &q.reader).await?;
             if q.reader != reader {
-                return Err(match &q.details.reason {
-                    Some(reason) => format!("Not yet from {name}: {reason}"),
-                    None => format!("{name} already said yes to this commit."),
-                });
+                return Err(said(&name, q));
             }
             return Ok(result(q, &name, false));
         }
@@ -640,6 +651,15 @@ pub(crate) async fn decide(
                 q.id
             );
         }
+        if let Some(q) = current
+            && person
+            && q.reader == *reader
+            && !q.by_person
+            && q.state != "waiting"
+            && q.details.base == rev.base_ref_name
+        {
+            return said(&name, q);
+        }
         format!(
             "PR #{} now waits for {name}'s yes on {} against {}.",
             event.pull_request.number,
@@ -661,6 +681,10 @@ pub(crate) async fn decide(
                 old.details.number,
                 &old.head[..7]
             ));
+        }
+        // The card can be a minute old. The person never saw this answer.
+        if person && old.state != "waiting" && !old.by_person {
+            return Err(said(&name, old));
         }
         if old.opening != event.event_id || reply.person_head.is_some_and(|shown| shown != old.head)
         {
@@ -737,6 +761,12 @@ pub(crate) async fn decide(
                 .unwrap_or(now),
         );
         q.details.files = observation.files;
+        if let Some(files) = &mut q.details.files
+            && files.len() > LISTED_FILES
+        {
+            q.details.more_files = Some(files.len() - LISTED_FILES);
+            files.truncate(LISTED_FILES);
+        }
         q.details.backend = observation.backend;
         q.details.project = observation.project;
         if let Some(current) = observation.current {

@@ -335,6 +335,7 @@ export const work: Record<string, string> = {
 	"work.side.team.personNotYet": "내가 아직 승인하지 않았습니다: {reason}",
 	"work.review.noAnswer": "{reader}가 {time}부터 답하지 않았습니다.",
 	"work.review.changes": "{author}의 {pr}에서 변경한 파일입니다.",
+	"work.review.moreFiles": "외 {count}개",
 	"work.review.unreadFiles": "{author}의 {pr}에서 {reader}가 읽어야 할 파일을 변경했습니다.",
 	"work.review.moved": "이제 {pr}는 {base} 기준 {head} 커밋에 대한 {reader}의 승인을 기다립니다.",
 	"work.review.signedApp": "{reader} 대신 답하기는 서명된 macOS 앱에서만 할 수 있습니다.",

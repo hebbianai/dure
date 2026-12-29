@@ -335,6 +335,7 @@ export const work: Record<string, string> = {
 	"work.side.team.personNotYet": "Você ainda não aprovou: {reason}",
 	"work.review.noAnswer": "{reader} não responde desde {time}.",
 	"work.review.changes": "O {pr} de {author} altera estes arquivos:",
+	"work.review.moreFiles": "e mais {count}",
 	"work.review.unreadFiles": "O {pr} de {author} altera arquivos que {reader} deve ler.",
 	"work.review.moved": "O {pr} agora aguarda a aprovação de {reader} para o commit {head} com base em {base}.",
 	"work.review.signedApp": "Só é possível responder no lugar de {reader} no app assinado para macOS.",

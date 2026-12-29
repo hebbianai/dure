@@ -132,8 +132,8 @@ async fn unreadable_files_are_absent_and_the_person_releases_the_next_question()
 }
 
 #[tokio::test]
-async fn the_person_can_revise_a_final_answer_and_both_messages_keep_their_speaker() {
-    let p = asked().await;
+async fn an_answer_the_person_has_not_seen_stands_and_their_own_can_be_revised() {
+    let mut p = asked().await;
     let yes = p.card().await;
     let mut no = yes.clone();
     no["answer"] = json!("not-yet");
@@ -143,6 +143,25 @@ async fn the_person_can_revise_a_final_answer_and_both_messages_keep_their_speak
     }
     no["reason"] = json!("  Keep it.  ");
     assert_eq!(p.reader_answer(&no).await["state"], "not-yet");
+    assert_eq!(
+        p.person(&yes).await["message"],
+        "Not yet from Finch:   Keep it.  "
+    );
+    assert_eq!(p.waiting().await, json!([]));
+    let q = p.question().await.unwrap();
+    p.deliver().await;
+    let pr = format!("PR #12 ({}) at {}", p.pull.url, q.head);
+    assert_eq!(
+        p.told(&format!("Not yet from Finch on {pr}: \"  Keep it.  \"")),
+        1
+    );
+    assert_eq!(p.told("The person said yes"), 0);
+    p.push("next");
+    p.see().await;
+    p.show_revision();
+    let yes = p.card().await;
+    no["id"] = yes["id"].clone();
+    no["head"] = yes["head"].clone();
     assert_eq!(p.person(&yes).await["state"], "yes");
     let q = p.question().await.unwrap();
     let refusal = format!(
@@ -153,10 +172,6 @@ async fn the_person_can_revise_a_final_answer_and_both_messages_keep_their_speak
     assert_eq!(p.waiting().await, json!([]));
     p.deliver().await;
     let pr = format!("PR #12 ({}) at {}", p.pull.url, q.head);
-    assert_eq!(
-        p.told(&format!("Not yet from Finch on {pr}: \"  Keep it.  \"")),
-        1
-    );
     assert_eq!(p.told(&format!("The person said yes to {pr}.")), 1);
     assert_eq!(p.person(&no).await["state"], "not-yet");
     p.deliver().await;
@@ -243,6 +258,21 @@ async fn the_person_answers_only_the_full_head_the_forge_still_reports() {
     assert_eq!(p.person(&next).await["state"], "yes");
     assert!(p.question().await.unwrap().by_person);
     assert_eq!(p.waiting().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_very_large_pull_request_lists_some_files_and_how_many_more() {
+    let mut p = Project::enabled().await;
+    for n in 0..60 {
+        fs::write(p.checkout.join(format!("{n}.sql")), "").unwrap();
+    }
+    p.push("last.sql");
+    p.see().await;
+    p.card().await;
+    let shown = &p.waiting().await[0];
+    let more = shown["moreFiles"].as_u64().unwrap();
+    assert_eq!(shown["files"].as_array().unwrap().len(), 50);
+    assert_eq!(more, 12);
 }
 
 #[tokio::test]

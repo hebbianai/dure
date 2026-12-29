@@ -62,6 +62,9 @@ pub struct Details {
     pub asked: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
+    /// How many paths `files` leaves out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_files: Option<usize>,
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -114,6 +117,7 @@ impl Review {
                 base,
                 asked,
                 files: None,
+                more_files: None,
                 backend: None,
                 project: None,
                 reason: None,

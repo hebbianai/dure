@@ -335,6 +335,7 @@ export const work: Record<string, string> = {
 	"work.side.team.personNotYet": "你尚未批准：{reason}",
 	"work.review.noAnswer": "{reader} 自 {time} 起一直没有答复。",
 	"work.review.changes": "{author} 的 {pr} 更改了以下文件：",
+	"work.review.moreFiles": "还有 {count} 个",
 	"work.review.unreadFiles": "{author} 的 {pr} 更改了 {reader} 应该阅读的文件。",
 	"work.review.moved": "{pr} 现在正等待 {reader} 批准基于 {base} 的提交 {head}。",
 	"work.review.signedApp": "只有在经过签名的 macOS 应用中才能代替 {reader} 答复。",

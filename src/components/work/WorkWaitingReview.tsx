@@ -46,7 +46,7 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 	projectId: string;
 	stack: readonly string[];
 }) {
-	const { reader, askedMs, number, url, head, files, canAnswer } = question;
+	const { reader, askedMs, number, url, head, files, moreFiles, canAnswer } = question;
 	const today = useLocalDayTick();
 	const heading = useId();
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -100,6 +100,7 @@ export function WorkWaitingReview({ question, author, projectId, stack }: {
 				{files && files.length > 0 && (
 					<ul className="space-y-1">
 						{files.map((path) => <li key={path}><FilePath path={path} className="text-muted-foreground" /></li>)}
+						{moreFiles && <li className="text-muted-foreground">{t("work.review.moreFiles", { count: moreFiles.toLocaleString(currentLang()) })}</li>}
 					</ul>
 				)}
 				{canAnswer ? (

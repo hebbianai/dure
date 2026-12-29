@@ -71,6 +71,9 @@ it("names the date without a weekday and leaves every long path whole and select
 	expect(screen.getByText("Finch hasn't answered since Jul 19, 2:05 PM.")).toBeTruthy();
 	const shown = [...document.querySelectorAll("li code[data-selectable]")];
 	expect(shown.map((node) => node.textContent)).toEqual(files);
+	expect(document.body.textContent).not.toContain("more");
+	act(() => useAgentAttention.setState({ waitingReviews: [{ ...review, files, moreFiles: 3412 }] }));
+	expect(document.body.textContent).toContain("and 3,412 more");
 	expect(shown.every((node) => node.querySelector("wbr"))).toBe(true);
 });
 

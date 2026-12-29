@@ -131,6 +131,7 @@ async fn hand_over(state: &ServiceState, project: &str) -> Result<(), String> {
             Ok(Some(reason)) => explain(state, &q, &reason, Some(old.revision)).await?,
             Ok(None) if available(state, author, &reader.id).await.is_ok() => {
                 q.details.files = old.details.files;
+                q.details.more_files = old.details.more_files;
                 q.details.backend = reader.backend.clone();
                 // An answer or a push in between wins.
                 store.save_review(&q, version, None).await.map_err(failed)?;

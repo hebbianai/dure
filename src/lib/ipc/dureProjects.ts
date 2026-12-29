@@ -129,6 +129,8 @@ export interface WaitingReview {
 	readonly head: string;
 	readonly askedMs: number;
 	readonly files?: readonly string[];
+	/** How many paths the backend left out of `files`. */
+	readonly moreFiles?: number;
 	readonly authority: DureBackendRouteAuthorityV1;
 	readonly canAnswer: boolean;
 }
@@ -157,16 +159,17 @@ export async function readWaitingReviews(profiles: readonly DureBackendProfileSu
 function waitingReview(value: unknown, authority: DureBackendRouteAuthorityV1, canAnswer: boolean): WaitingReview {
 	const question = asRecord(value);
 	if (!question) invalidReader();
-	const { id, authorId, readerId, reader, number, url, head, askedMs, files } = question;
+	const { id, authorId, readerId, reader, number, url, head, askedMs, files, moreFiles } = question;
 	if (
 		typeof id !== "string" || !/^[1-9]\d*$/.test(id) ||
 		!isDureDomainIdV1(authorId) || !isDureDomainIdV1(readerId) ||
 		typeof reader !== "string" || !reader.trim() || !positiveInteger(number) ||
 		typeof url !== "string" || !url.startsWith("https://") || !url.endsWith(`/pull/${number}`) ||
 		!isReviewHead(head) || !nonNegativeInteger(askedMs) || askedMs > 8.64e15 ||
-		(files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length)))
+		(files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length))) ||
+		(moreFiles !== undefined && !positiveInteger(moreFiles))
 	) invalidReader();
-	return { id, authorId, readerId, reader, number, url, head, askedMs, files, authority, canAnswer };
+	return { id, authorId, readerId, reader, number, url, head, askedMs, files, moreFiles, authority, canAnswer };
 }
 
 /** A person's decision stays on the generation and full commit they saw. */
