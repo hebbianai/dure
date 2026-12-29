@@ -59,7 +59,7 @@ pub fn provider_wiring_status(
             managed_hooks_published: crate::managed_hooks::claude_settings_available(),
         },
         codex: CodexWiring {
-            notify_published: crate::managed_hooks::codex_notify_command().is_some(),
+            notify_published: crate::managed_hooks::codex_reports(),
             overlay,
         },
     })
