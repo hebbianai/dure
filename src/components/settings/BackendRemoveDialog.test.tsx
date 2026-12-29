@@ -262,7 +262,8 @@ describe("the dialog that removes a backend", () => {
 				screen.getByText("Agents that Dure runs there over SSH count too."),
 			).toBeTruthy();
 			expect(screen.getAllByRole("listitem")).toHaveLength(1);
-			fireEvent.click(screen.getByRole("button", { name: stopOne }));
+			expect(screen.queryByRole("button", { name: stopOne })).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 			await screen.findByText(
 				"Its 1 schedule is paused. If you keep the backend, turn it on again in Automations.",
 			);
@@ -296,7 +297,7 @@ describe("the dialog that removes a backend", () => {
 
 		it("tells what happens to an active schedule when removing without a stop attempt", async () => {
 			open([read({ schedules: ["daily"] })]);
-			await screen.findByText("1 schedule will be paused.");
+			await screen.findByText("1 schedule stops.");
 		});
 
 		it("can close during a stop without confirming its late plan", async () => {

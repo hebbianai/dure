@@ -306,9 +306,12 @@ export function BackendRemoveDialog({
 					<DialogActionFooter
 						onCancel={onClose}
 						confirmLabel={t(
-							agents.length === 1
-								? "settings.backends.remove.agents.stopOne"
-								: "settings.backends.remove.agents.stopMany",
+							// None of them stopped when asked: don't promise it again.
+							blocked.length === agents.length
+								? "settings.backends.remove.tryAgain"
+								: agents.length === 1
+									? "settings.backends.remove.agents.stopOne"
+									: "settings.backends.remove.agents.stopMany",
 							{ count: agents.length },
 						)}
 						disabled={stage !== null}

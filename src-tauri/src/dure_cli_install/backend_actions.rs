@@ -94,6 +94,9 @@ enum BackendAction {
     /// Takes the profile out here; the backend stays on its server.
     Remove,
     RemovalPlan,
+    /// Pauses the schedules there and stops the agents a removal waits for,
+    /// then gives the plan of what is left.
+    StopForRemoval,
     /// Takes the backend off its server, then its profiles out here.
     RemoveBackend,
 }
@@ -123,7 +126,7 @@ impl BackendAction {
             Self::Repin | Self::RepinIfUpdated => ["backend", "repin"],
             Self::PinAgain => ["profiles", "add"],
             Self::Remove => ["profiles", "remove"],
-            Self::RemovalPlan | Self::RemoveBackend => ["backend", "remove"],
+            Self::RemovalPlan | Self::StopForRemoval | Self::RemoveBackend => ["backend", "remove"],
         }
     }
 
@@ -160,7 +163,7 @@ impl BackendAction {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
             Self::Check | Self::RemovalPlan => CHECK_TIMEOUT,
-            Self::RemoveBackend => REMOVAL_TIMEOUT,
+            Self::StopForRemoval | Self::RemoveBackend => REMOVAL_TIMEOUT,
             Self::Repin | Self::RepinIfUpdated | Self::PinAgain => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
@@ -175,7 +178,7 @@ impl BackendAction {
             Self::Repin | Self::RepinIfUpdated => (PROFILES_API, "dure.backend_profiles.repin"),
             Self::PinAgain => (PROFILES_API, "dure.backend_profiles.add"),
             Self::Remove => (PROFILES_API, "dure.backend_profiles.remove"),
-            Self::RemovalPlan => (REMOVAL_API, "dure.backend.remove.plan"),
+            Self::RemovalPlan | Self::StopForRemoval => (REMOVAL_API, "dure.backend.remove.plan"),
             Self::RemoveBackend => (REMOVAL_API, "dure.backend.remove.done"),
         }
     }
@@ -183,7 +186,7 @@ impl BackendAction {
     /// The stage lines it prints.
     fn progress(self) -> Progress {
         match self {
-            Self::RemovalPlan => Progress {
+            Self::StopForRemoval => Progress {
                 kind: REMOVAL_PROGRESS.kind,
                 stages: &["schedules", "agents"],
             },
@@ -196,12 +199,14 @@ impl BackendAction {
     /// the host can't take the release ran, and says no, and so did a look at a
     /// backend that can't be removed now.
     fn done_on_refusal(self) -> bool {
-        matches!(self, Self::Check | Self::RemovalPlan)
+        matches!(self, Self::Check | Self::RemovalPlan | Self::StopForRemoval)
     }
 
     fn max_output_bytes(self) -> usize {
         match self {
-            Self::RemovalPlan | Self::RemoveBackend => MAX_REMOVAL_OUTPUT_BYTES,
+            Self::RemovalPlan | Self::StopForRemoval | Self::RemoveBackend => {
+                MAX_REMOVAL_OUTPUT_BYTES
+            }
             _ => MAX_INSTALL_OUTPUT_BYTES,
         }
     }
@@ -390,15 +395,21 @@ pub(crate) async fn dure_backend_removal_plan(
     on_stage: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, BackendUpdateError> {
     let progress = on_stage.map(|id| id.channel_on(webview));
-    run_action(BackendAction::RemovalPlan, profile_id, None, move |command| {
+    let sessions = stop_agents.unwrap_or_default();
+    let action = if sessions.is_empty() {
+        BackendAction::RemovalPlan
+    } else {
+        BackendAction::StopForRemoval
+    };
+    run_action(action, profile_id, None, move |command| {
         let mut command = command.clone();
-        if let Some(sessions) = stop_agents.filter(|ids| !ids.is_empty()) {
+        if action == BackendAction::StopForRemoval {
             command.arg("--stop-agents");
             for id in sessions {
                 command.arg(format!("--session={id}"));
             }
         }
-        whole_report(BackendAction::RemovalPlan, &command, |stage| {
+        whole_report(action, &command, |stage| {
             if let Some(channel) = &progress {
                 let _ = channel.send(stage);
             }
