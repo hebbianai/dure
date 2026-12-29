@@ -645,7 +645,12 @@ async fn settle_prepared_on(
         {
             // Settle each batch member by its own sender kind: child results
             // and inbox messages retry once with a duplicate note, while
-            // person messages and `dure send` stay unconfirmed (#5208).
+            // person messages and `dure send` stay unconfirmed (#5208). A
+            // prepared batch turn start on `Recovery::Attach` leaves its
+            // `TurnStarted` row open on the still-running runtime, so only
+            // steer drains or replaced runtimes requeue there.
+            let is_drain =
+                crate::agent_queued_steer::is_drained_on(connection, &effect.intent).await?;
             effect.state = AgentTurnEffectStateV1::Uncertain;
             effect.provider_receipt = Some(serde_json::json!({
                 "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
@@ -658,7 +663,7 @@ async fn settle_prepared_on(
                 false,
                 false,
                 true,
-                continues && !queues_steers,
+                continues && !queues_steers && (is_drain || replacing),
             )
             .await?;
             continue;
@@ -4996,16 +5001,19 @@ async fn close_rejected_start_turn_on(
         return Ok(None);
     };
     let failed_at_ms = completion.updated_at_ms;
-    let is_batch = read_prepared_batch_meta_on(
+    let batch_meta = read_prepared_batch_meta_on(
         connection,
         &binding.interaction_session_id,
         &receipt.intent.client_message_id,
     )
-    .await?
-    .is_some();
+    .await?;
     let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
         && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-    if unconfirmed && !is_batch {
+    if unconfirmed
+        && batch_meta
+            .as_ref()
+            .is_none_or(|batch| batch.primary_protected)
+    {
         say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }
     let turn_id = active_turn.turn_id;

@@ -2323,19 +2323,50 @@ async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfi
 
     // Both `Sent` members stay unconfirmed with one error row each and are not requeued.
     let page = tail(&store).await;
-    let unconfirmed_ids: Vec<&str> = page
-        .items
+    let unconfirmed_rows: Vec<(i64, &str)> = page
+        .rows
         .iter()
         .filter_map(|row| match &row.item.body {
             AgentTimelineItemBodyV1::Error { code, .. }
                 if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
             {
-                row.item.client_message_id.as_deref()
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .map(|id| (row.sequence, id.as_str()))
             }
             _ => None,
         })
         .collect();
-    assert_eq!(unconfirmed_ids, vec!["start-live-1", "start-live-4"]);
+    assert_eq!(
+        unconfirmed_rows
+            .iter()
+            .map(|(_, id)| *id)
+            .collect::<Vec<_>>(),
+        vec!["start-live-1", "start-live-4"]
+    );
+    // Primary's unconfirmed Error row sits immediately before TurnFailed so
+    // `CLOSED_UNCONFIRMED_SQL` and frontend `closesUnconfirmedStart` match it.
+    let turn_failed_seq = page
+        .rows
+        .iter()
+        .find_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                ..
+            } if row
+                .item
+                .client_message_id
+                .as_ref()
+                .map(AgentClientMessageIdV1::as_str)
+                == Some("start-live-1") =>
+            {
+                Some(row.sequence)
+            }
+            _ => None,
+        })
+        .expect("TurnFailed row for start-live-1");
+    assert_eq!(unconfirmed_rows[0].0 + 1, turn_failed_seq);
     for sent_id in ["start-live-1", "start-live-4"] {
         let id = AgentClientMessageIdV1::new(sent_id).unwrap();
         let effect = store
@@ -2380,7 +2411,7 @@ async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfi
         )
         .await
         .unwrap();
-    let dure_app::AgentInputReceiptV1::Queued { receipt: q2 } = q2.input.unwrap() else {
+    let dure_app::AgentInputReceiptV1::Queued { receipt: q2 } = q2.unwrap() else {
         panic!("expected queued receipt for start-live-2-queued");
     };
     assert_eq!(q2.intent.input, "remote inbox update");
@@ -2512,13 +2543,16 @@ async fn unanswered_batch_start_after_backend_stop_retries_backend_once_and_mark
     let rt2 = replace_runtime(&store, 1, 2, 220).await;
     let page = tail(&store).await;
     let unconfirmed_ids: Vec<&str> = page
-        .items
+        .rows
         .iter()
         .filter_map(|row| match &row.item.body {
             AgentTimelineItemBodyV1::Error { code, .. }
                 if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
             {
-                row.item.client_message_id.as_deref()
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .map(AgentClientMessageIdV1::as_str)
             }
             _ => None,
         })
@@ -2726,7 +2760,7 @@ async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeat
             .inspect_agent_input(session, &AgentClientMessageIdV1::new(id).unwrap())
             .await
             .unwrap();
-        let dure_app::AgentInputReceiptV1::Queued { receipt } = inspected.input.unwrap() else {
+        let dure_app::AgentInputReceiptV1::Queued { receipt } = inspected.unwrap() else {
             panic!("expected queued receipt for {id}");
         };
         assert_eq!(receipt.intent.input, expected_text);
@@ -2786,8 +2820,12 @@ async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeat
         );
         if expected_id == "ref-start-2-queued" {
             let page = tail(&store).await;
-            assert!(page.items.iter().any(|row| {
-                row.item.client_message_id.as_deref() == Some("ref-start-2-queued")
+            assert!(page.rows.iter().any(|row| {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .map(AgentClientMessageIdV1::as_str)
+                    == Some("ref-start-2-queued")
                     && matches!(
                         &row.item.body,
                         AgentTimelineItemBodyV1::Notice { notice, .. }

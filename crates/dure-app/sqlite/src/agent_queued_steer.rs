@@ -302,6 +302,8 @@ async fn is_refused_start_effect_on(
               AND starter.client_message_id = started.client_message_id \
              WHERE e.interaction_session_id = ?1 \
                AND e.client_message_id = ?2 \
+               AND (e.client_message_id = started.client_message_id \
+                    OR e.timeline_sequence = started.sequence + 1) \
                AND e.state = 'failed' \
                AND starter.state = 'failed' \
                AND COALESCE(json_extract(e.provider_receipt_json, '$.errorCode'), '') NOT IN (?4, ?5) \
@@ -426,7 +428,7 @@ pub(crate) async fn select_batch_on(
         if is_context_action_input(id.as_str(), context_input_id.as_deref()) {
             break;
         }
-        if for_steer && requeued(&queued.intent).is_err() {
+        if requeued(&queued.intent).is_err() {
             break;
         }
         if turn_effect_on(connection, session, id).await?.is_some() {
