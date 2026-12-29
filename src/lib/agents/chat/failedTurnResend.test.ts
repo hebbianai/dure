@@ -118,7 +118,7 @@ describe("a failed turn that held a deleted message (#5119)", () => {
 	};
 	/** An idle session whose first turn held `before` and ended, and whose
 	 * second held `held` and failed, with the message the store kept. */
-	const after = (
+	const failing = (
 		held: Body[],
 		userInput: string | null = null,
 		before: Body[] = [words],
@@ -147,36 +147,36 @@ describe("a failed turn that held a deleted message (#5119)", () => {
 	};
 
 	it("names the turn's message where the store kept none of it to send again", () => {
-		expect(failedTurnHeldDeleted(after([deleted(), overloaded]))).toBe("second");
+		expect(failedTurnHeldDeleted(failing([deleted(), overloaded]))).toBe("second");
 		// Also where the agent had begun: there is still nothing to send.
 		const answer: Body = { type: "message", role: "assistant", markdown: "Starting." };
-		expect(failedTurnHeldDeleted(after([deleted(), answer, overloaded]))).toBe("second");
+		expect(failedTurnHeldDeleted(failing([deleted(), answer, overloaded]))).toBe("second");
 	});
 
 	it("names none while a message of the turn stands, which is sent again", () => {
-		expect(failedTurnHeldDeleted(after([words, deleted(), overloaded], "finish the report"))).toBeUndefined();
-		expect(canResendFailedTurn(after([words, deleted(), overloaded], "finish the report"))).toBe(true);
+		expect(failedTurnHeldDeleted(failing([words, deleted(), overloaded], "finish the report"))).toBeUndefined();
+		expect(canResendFailedTurn(failing([words, deleted(), overloaded], "finish the report"))).toBe(true);
 	});
 
 	it("names none for a failure that offers no second try anyway", () => {
-		expect(failedTurnHeldDeleted(after([deleted()]))).toBeUndefined();
+		expect(failedTurnHeldDeleted(failing([deleted()]))).toBeUndefined();
 		const unconfirmed: Body = { type: "provider_evidence", namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "second", unconfirmed: true } };
-		expect(failedTurnHeldDeleted(after([deleted(), unconfirmed]))).toBeUndefined();
+		expect(failedTurnHeldDeleted(failing([deleted(), unconfirmed]))).toBeUndefined();
 	});
 
 	it("names none for a delete that the failed turn's own rows don't show", () => {
 		// The row that only tells of the delete stands where it happened.
-		expect(failedTurnHeldDeleted(after([deleted({}), overloaded]))).toBeUndefined();
+		expect(failedTurnHeldDeleted(failing([deleted({}), overloaded]))).toBeUndefined();
 		// A message of an earlier turn.
-		expect(failedTurnHeldDeleted(after([overloaded], null, [deleted()]))).toBeUndefined();
+		expect(failedTurnHeldDeleted(failing([overloaded], null, [deleted()]))).toBeUndefined();
 	});
 
 	it("names none once the failure was answered, or while a message waits", () => {
 		const held = [deleted(), overloaded];
-		const failure = after(held).page!.latestFailure!.itemId;
-		expect(failedTurnHeldDeleted(after(held, null, [words], { resentFailureItemId: failure }))).toBeUndefined();
+		const failure = failing(held).page!.latestFailure!.itemId;
+		expect(failedTurnHeldDeleted(failing(held, null, [words], { resentFailureItemId: failure }))).toBeUndefined();
 		const waits = [{ clientMessageId: "third", sequence: 9, preview: "and the tests" }];
-		expect(failedTurnHeldDeleted(after(held, null, [words], { queuedMessages: waits }))).toBeUndefined();
+		expect(failedTurnHeldDeleted(failing(held, null, [words], { queuedMessages: waits }))).toBeUndefined();
 	});
 });
 
