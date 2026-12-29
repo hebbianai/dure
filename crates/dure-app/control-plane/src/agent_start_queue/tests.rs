@@ -247,7 +247,7 @@ fn set_memory(state: &ServiceState, memory: Option<MemoryPressure>) {
         },
         |prev| ProcessorLoad {
             one_minute: Some(if prev.load_level == "critical" {
-                17.0
+                prev.logical_cores.unwrap_or(8) as f64 * 2.5
             } else {
                 1.0
             }),
@@ -1025,6 +1025,9 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
         notify: None,
         no_recovery: false,
         ephemeral: false,
+        memory_only: false,
+        hand_off: None,
+        schedule: false,
     };
     state
         .store
@@ -2889,4 +2892,620 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     assert_eq!(late_retry["alreadyStarted"], true);
     assert_eq!(late_retry["queueId"], restored_id);
     assert_eq!(late_retry["agentId"], started["agentId"]);
+}
+
+#[tokio::test]
+async fn memory_guard_queues_only_when_memory_critical_ignores_load_and_unknown_and_paces_drain() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
+    let caps = vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()];
+
+    // Missing capability is refused when `onlyWhenMemoryShort` is sent.
+    let missing = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-no-cap",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-no-cap", "codex", "Need cap"),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "backend_capability_required");
+
+    // Load alone ("critical" CPU load, normal memory) MUST NOT hold an agent start.
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(47.0),
+            logical_cores: Some(16),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(16 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let load_only = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-load-only",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-load-only", "codex", "Go under load"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(load_only["queued"], false);
+
+    // Unreadable memory ("unknown") MUST let the start go ahead.
+    set_memory(&state, Some(MemoryPressure::default()));
+    let unreadable = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-unknown",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-unknown", "codex", "Go when unknown"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unreadable["queued"], false);
+
+    // Elevated memory (42%) MUST NOT hold the start.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(20 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let elevated = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-elevated",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-elevated", "codex", "Go when elevated"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(elevated["queued"], false);
+
+    // Queue one regular --when-room item first so automatic memory items sit at #2 and #3.
+    let regular = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "regular-1",
+            "start": start_body("regular-1", "codex", "Regular queued work"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(regular["item"]["position"], 1);
+
+    // Critical memory (50% compressor share): automatic agent starts wait in line.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(24 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let queued_1 = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued_1["queued"], true);
+    assert_eq!(queued_1["item"]["position"], 2);
+    assert_eq!(queued_1["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(queued_1["item"]["waitReason"]["memoryCritical"], true);
+    assert!(queued_1["item"]["waitReason"].get("loadCritical").is_none());
+
+    let queued_2 = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-2",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-2", "codex", "Wait for memory 2"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued_2["queued"], true);
+    assert_eq!(queued_2["item"]["position"], 3);
+
+    // Different prompt under the same idempotency key is refused.
+    let conflict = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Different prompt"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "agent_spawn_idempotency_conflict");
+
+    // While memory is still critical, tick launches nothing.
+    let now = now_ms().unwrap();
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+
+    // Now memory recovers, while CPU load stays critical (47 on 16 cores)!
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(16 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    // Repeating the same key BEFORE tick launches it still returns the exact same place (#2).
+    let retry_same = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry_same["queued"], true);
+    assert_eq!(retry_same["item"]["queueId"], queued_1["item"]["queueId"]);
+    assert_eq!(retry_same["item"]["position"], 2);
+
+    // Tick under critical CPU load + normal memory: regular --when-room stays waiting for load,
+    // while memory-only starts pace one per tick so they are never held by load alone.
+    agent_start_queue::tick(&state, now + 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let after_first_tick = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let remaining: Vec<&str> = after_first_tick["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["idempotencyKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, vec!["regular-1", "mem-auto-2"]);
+
+    // Once mem-auto-1 has started, repeating its key returns `queued: false` so CLI reads its receipt.
+    let after_launch = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps,
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_launch["queued"], false);
+
+    // Second tick under critical CPU load + normal memory starts mem-auto-2 too.
+    agent_start_queue::tick(&state, now + 2_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn memory_guard_names_up_to_three_resting_direct_reports_without_waking_them() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 7]).await;
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+
+    let spawn_one = |key: String, name: &'static str, parent: Option<String>| {
+        let state = &state;
+        let authority = &authority;
+        async move {
+            let mut body = json!({
+                "schemaVersion": 1,
+                "idempotencyKey": key,
+                "note": format!("Work for {name}"),
+                "name": name,
+                "providerId": "codex",
+                "place": { "kind": "no_project" },
+                "permissionOverride": "require_approvals",
+            });
+            if let Some(parent_id) = parent {
+                body["parentAgent"] = json!({ "agentId": parent_id });
+                body["startedByAgent"] = json!(true);
+            }
+            let res = crate::agent_start::start(
+                state,
+                authority,
+                crate::agent_start::Source::DesktopOrCli,
+                &body,
+            )
+            .await
+            .unwrap();
+            AgentIdV1::new(res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap()
+        }
+    };
+
+    let lead = spawn_one("lead-key".into(), "lead", None).await;
+    let other_lead = spawn_one("other-lead-key".into(), "other-lead", None).await;
+    let mut own_reports = Vec::new();
+    for (idx, name) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
+        let child = spawn_one(format!("own-{idx}"), name, Some(lead.as_str().to_owned())).await;
+        crate::service_fixture::put_to_rest(&state, &child, &format!("rest-own-{idx}")).await;
+        own_reports.push(child);
+    }
+    let unrelated = spawn_one(
+        "other-report-key".into(),
+        "outsider",
+        Some(other_lead.as_str().to_owned()),
+    )
+    .await;
+    crate::service_fixture::put_to_rest(&state, &unrelated, "rest-other").await;
+
+    let launches_before = launcher.requests().len();
+
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    // Even with --no-parent (no parentAgent on `start`), `callerClaim` identifies
+    // the caller so its own resting reports (capped at 3) are named without waking anyone.
+    let queued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-with-resting",
+            "onlyWhenMemoryShort": true,
+            "callerClaim": { "agentId": lead.as_str() },
+            "start": start_body("mem-with-resting", "codex", "Audit metrics"),
+        }),
+        vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued["queued"], true);
+    let resting = queued["restingAgents"].as_array().unwrap();
+    assert_eq!(resting.len(), 3, "capped at 3 resting reports: {queued}");
+    let resting_ids: Vec<&str> = resting
+        .iter()
+        .map(|entry| entry["agentId"].as_str().unwrap())
+        .collect();
+    for id in &resting_ids {
+        assert!(
+            own_reports.iter().any(|own| own.as_str() == *id),
+            "must only name caller's own reports: {id}"
+        );
+        assert_ne!(*id, unrelated.as_str());
+    }
+    // Reading resting agents must NEVER wake or end any agent.
+    assert_eq!(launcher.requests().len(), launches_before);
+    let listed_resting = crate::agent_runtime_resting::list(&state, &json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let still_resting: BTreeSet<&str> = listed_resting["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["agentId"].as_str())
+        .collect();
+    for child in &own_reports {
+        assert!(
+            still_resting.contains(child.as_str()),
+            "{child} must stay resting"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory_clears() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 3]).await;
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let caller_res = crate::agent_start::start(
+        &state,
+        &authority,
+        crate::agent_start::Source::DesktopOrCli,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "handoff-caller",
+            "note": "Coordinate work",
+            "name": "caller",
+            "providerId": "codex",
+            "place": { "kind": "no_project" },
+            "permissionOverride": "require_approvals",
+        }),
+    )
+    .await
+    .unwrap();
+    let caller =
+        AgentIdV1::new(caller_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+    let reporter_res = crate::agent_start::start(
+        &state,
+        &authority,
+        crate::agent_start::Source::DesktopOrCli,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "handoff-reporter",
+            "note": "Report progress",
+            "name": "reporter",
+            "providerId": "codex",
+            "place": { "kind": "no_project" },
+            "permissionOverride": "require_approvals",
+            "parentAgent": { "agentId": caller.as_str() },
+            "startedByAgent": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let reporter =
+        AgentIdV1::new(reporter_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+
+    let brief = "Take over invoice tests\nCheck currency rounding too";
+    let hand_off_req = json!({
+        "schemaVersion": 1,
+        "caller": { "agentId": caller.as_str() },
+        "retryKey": "ho-1",
+        "reporters": [reporter.as_str()],
+        "brief": brief,
+    });
+    let reserved = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(reserved["state"], "start", "{reserved}");
+    let key = reserved["key"].as_str().unwrap().to_string();
+
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    let queued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": key,
+            "onlyWhenMemoryShort": true,
+            "callerClaim": { "agentId": caller.as_str() },
+            "handOffReporters": [reporter.as_str()],
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": key,
+                "note": brief,
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "permissionOverride": "require_approvals",
+                "parentAgent": { "agentId": caller.as_str() },
+                "startedByAgent": true,
+            },
+        }),
+        vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued["queued"], true);
+    assert_eq!(queued["item"]["position"], 1);
+    assert_eq!(launcher.requests().len(), 2);
+
+    // Repeating the same hand-off while queued yields the same key & place.
+    let reserved_again = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(reserved_again["state"], "start");
+    assert_eq!(reserved_again["key"], key);
+
+    // Memory clears -> queue launches the child and completes the hand-off automatically.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(12 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let now = now_ms().unwrap();
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 3);
+
+    let recent = state.store.recent_hand_off(&caller, 0).await.unwrap();
+    let (recipient, summary, _) = recent.expect("queued hand-off must complete on launch");
+    assert_eq!(summary, "Take over invoice tests");
+
+    let replayed = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(replayed["state"], "handed", "{replayed}");
+    assert_eq!(replayed["agentId"], recipient);
+    assert_eq!(replayed["replay"], true);
+}
+
+#[tokio::test]
+async fn scheduled_run_waits_for_short_memory_while_manual_run_now_starts_immediately() {
+    use dure_app::{ScheduleIdV1, ScheduleLaunchStateV1, SchedulePutRequestV1};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 3]).await;
+    crate::workflow_tests::schedule_runtime_tests::prepare_project(&root, &state).await;
+
+    let schedule_id = ScheduleIdV1::new("nightly-audit").unwrap();
+    let put: SchedulePutRequestV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "scheduleId": "nightly-audit",
+        "expectedRevision": 0,
+        "idempotencyKey": "sched-put-1",
+        "name": "Nightly audit",
+        "enabled": true,
+        "expression": "* * * * *",
+        "timezone": "UTC",
+        "runTemplate": {
+            "projectId": "project-1",
+            "providerId": "codex",
+            "permissionMode": "default",
+            "worktree": { "kind": "project_root" },
+            "prompt": "Run nightly checks",
+        },
+    }))
+    .unwrap();
+    state.store.put_schedule(&put, 60_000).await.unwrap();
+
+    // Critical memory: automatic scheduled occurrence waits in `agent_start_queue`.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    crate::schedule_runtime::tick(&state, 120_000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["title"], "Nightly audit");
+    assert_eq!(items[0]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(items[0]["waitReason"]["memoryCritical"], true);
+    let first_sched_key = items[0]["idempotencyKey"].as_str().unwrap().to_string();
+
+    // Manual Run now (person start) launches IMMEDIATELY even while memory is critical.
+    state
+        .store
+        .run_schedule_once(&schedule_id, 1, "manual-run-1", 121_000)
+        .await
+        .unwrap();
+    crate::schedule_runtime::tick(&state, 121_000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    // A second scheduled minute under critical memory also queues without being skipped
+    // with `schedule_skipped_folder_question`.
+    crate::schedule_runtime::tick(&state, 180_000)
+        .await
+        .unwrap();
+    let listed2 = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items2 = listed2["items"].as_array().unwrap();
+    assert_eq!(items2.len(), 2);
+    let second_queue_id = items2[1]["queueId"].as_str().unwrap().to_string();
+    let second_sched_key = items2[1]["idempotencyKey"].as_str().unwrap().to_string();
+
+    // Removing the second queued scheduled run marks it cancelled and omits `restore`.
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": second_queue_id }),
+    )
+    .await
+    .unwrap();
+    assert!(removed.get("restore").is_none());
+    let (second_occ, _) = state
+        .store
+        .schedule_occurrence(&second_sched_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_occ.launch_state, ScheduleLaunchStateV1::Failed);
+    assert_eq!(
+        second_occ.error_code.as_deref(),
+        Some(crate::schedule_runtime::REMOVED_FROM_QUEUE)
+    );
+
+    // Memory clears while CPU load is critical -> queue launches the remaining scheduled run!
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(47.0),
+            logical_cores: Some(16),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(14 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    agent_start_queue::tick(&state, 181_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+    let (first_occ, _) = state
+        .store
+        .schedule_occurrence(&first_sched_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_occ.launch_state, ScheduleLaunchStateV1::Started);
+    assert!(first_occ.operation_id.is_some());
+    let empty = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
 }

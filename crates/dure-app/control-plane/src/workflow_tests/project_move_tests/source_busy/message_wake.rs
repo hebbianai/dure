@@ -762,6 +762,7 @@ async fn team_corrections_wake_a_resting_agent() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn wake_policy_leaves_a_resting_lead_asleep_until_its_digest() {
     let lead = rested("codex").await;
     lead.state

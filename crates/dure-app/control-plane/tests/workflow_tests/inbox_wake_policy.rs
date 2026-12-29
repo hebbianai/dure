@@ -154,9 +154,7 @@ async fn wake_batch_starter_sets_a_parentless_plan_and_cannot_change_it_on_repla
         &state.projects_catalog_path,
         "send-delivery-project".into(),
         "Send delivery fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
