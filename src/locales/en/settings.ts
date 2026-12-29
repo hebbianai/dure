@@ -8,7 +8,7 @@ export const settingsEnglishTranslations = {
 	"settings.custom.title": "Add by address",
 	"settings.custom.readOnly": "Read-only",
 	"settings.custom.address": "MCP address",
-	"settings.custom.description": "Sign in through your browser. Agents can use only tools the service marks as read-only. What they read goes to their AI service.",
+	"settings.custom.description": "Sign in through your browser. Agents can use only tools the service marks as read-only. What they read goes to their AI service. Use an AI service that doesn't train on your data.",
 	"settings.custom.invalid": "Enter a public HTTPS address without credentials or a fragment.",
 	"settings.custom.registration": "Dure can’t connect because this service requires manual registration, approval, or a client file.",
 	"settings.custom.noTools": "Dure can’t connect because this service offers no tools marked as read-only.",

@@ -5,7 +5,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.title": "Adicionar por endereço",
 	"settings.custom.readOnly": "Somente leitura",
 	"settings.custom.address": "Endereço MCP",
-	"settings.custom.description": "Entre pelo navegador. Os agentes só podem usar ferramentas que o serviço marca como somente leitura. Os dados lidos são enviados ao serviço de IA que eles usam.",
+	"settings.custom.description": "Entre pelo navegador. Os agentes só podem usar ferramentas que o serviço marca como somente leitura. Os dados lidos são enviados ao serviço de IA que eles usam. Use um serviço de IA que não treine modelos com seus dados.",
 	"settings.custom.invalid": "Insira um endereço HTTPS público sem credenciais nem fragmentos.",
 	"settings.custom.registration": "O Dure não pode se conectar porque este serviço exige registro manual, aprovação ou um arquivo de cliente.",
 	"settings.custom.noTools": "O Dure não pode se conectar porque este serviço não oferece ferramentas marcadas como somente leitura.",

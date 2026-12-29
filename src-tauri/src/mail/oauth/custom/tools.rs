@@ -10,6 +10,8 @@ use dure_app::app_sign_in::relay::{
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+const MAX_INSPECTED_TOOLS: usize = 2048;
+
 pub(super) fn session(saved: &Saved, action: &Action) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
     let mut session = Session::open(|| {
@@ -44,6 +46,9 @@ pub(super) fn run(
             let Some(name) = row["name"].as_str().filter(|s| valid_tool_name(s)) else {
                 continue;
             };
+            if names.len() >= MAX_INSPECTED_TOOLS {
+                return Err(Error::TooLong);
+            }
             if !names.insert(name.to_owned()) {
                 return Err(Error::Unavailable);
             }
@@ -51,7 +56,7 @@ pub(super) fn run(
             if hints["readOnlyHint"].as_bool() != Some(true)
                 || hints
                     .get("destructiveHint")
-                    .is_some_and(|v| v.as_bool() != Some(false))
+                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
                 || !row["inputSchema"].is_object()
             {
                 continue;

@@ -5,7 +5,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.title": "アドレスで追加",
 	"settings.custom.readOnly": "読み取り専用",
 	"settings.custom.address": "MCP アドレス",
-	"settings.custom.description": "ブラウザでサインインします。エージェントはサービスが読み取り専用と明示したツールだけを使えます。読み取った内容は利用中の AI サービスに送信されます。",
+	"settings.custom.description": "ブラウザでサインインします。エージェントはサービスが読み取り専用と明示したツールだけを使えます。読み取った内容は利用中の AI サービスに送信されます。データを学習に使わない AI サービスを利用してください。",
 	"settings.custom.invalid": "認証情報やフラグメントを含まない公開 HTTPS アドレスを入力してください。",
 	"settings.custom.registration": "このサービスでは手動登録、承認、またはクライアントファイルが必要なため、Dure から接続できません。",
 	"settings.custom.noTools": "このサービスには読み取り専用と明示されたツールがないため、Dure から接続できません。",

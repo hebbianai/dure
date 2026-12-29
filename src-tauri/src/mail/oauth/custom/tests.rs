@@ -96,7 +96,7 @@ fn registration_refusal_and_callback_issuer_are_unambiguous() {
 
 #[test]
 fn every_call_relists_and_rejects_absent_destructive_or_ambiguous_hints() {
-    let read = json!({"name":"find","inputSchema":{},"annotations":{"readOnlyHint":true}});
+    let read = json!({"name":"find","inputSchema":{},"annotations":{"readOnlyHint":true,"destructiveHint":null}});
     let action = Action::CallTool {
         tool: "find".into(),
         arguments: json!({}),
@@ -140,6 +140,14 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
         registration(201, body.to_string().as_bytes(), redirect).unwrap(),
         "public"
     );
+    for secret in [Value::Null, json!("")] {
+        let mut with_empty_secret = body.clone();
+        with_empty_secret["client_secret"] = secret;
+        assert_eq!(
+            registration(201, with_empty_secret.to_string().as_bytes(), redirect).unwrap(),
+            "public"
+        );
+    }
     assert!(registration(201, body.to_string().as_bytes(), "other").is_err());
     for (status, body) in [
         (400, json!({"error":"unsupported_client_registration"})),
@@ -158,6 +166,7 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
         ("resource", json!("https://other.example")),
         ("token_type", json!("Basic")),
         ("access_token", json!("")),
+        ("refresh_token", json!("bad\ntoken")),
         ("expires_in", json!(0)),
     ] {
         let mut invalid = body.clone();
@@ -177,6 +186,21 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
     assert!(refresh(&bytes, false).unwrap().is_none());
     assert!(matches!(refresh(&bytes, true), Err(Error::Reconnect)));
     assert!(!revoke(&bytes).unwrap());
+}
+
+#[test]
+fn revocation_accepts_pruned_clients_and_unsupported_access_token_revocation() {
+    assert!(revoke_outcome(200, b"", "refresh_token").unwrap());
+    assert!(revoke_outcome(401, b"", "refresh_token").unwrap());
+    for error in ["invalid_token", "invalid_client", "invalid_grant"] {
+        let body = json!({"error": error}).to_string();
+        assert!(revoke_outcome(400, body.as_bytes(), "access_token").unwrap());
+    }
+    let unsupported = br#"{"error":"unsupported_token_type"}"#;
+    assert!(!revoke_outcome(400, unsupported, "access_token").unwrap());
+    assert!(revoke_outcome(400, unsupported, "refresh_token").is_err());
+    assert!(revoke_outcome(500, b"", "access_token").is_err());
+    assert!(revoke_outcome(400, br#"{"error":"server_error"}"#, "access_token").is_err());
 }
 
 #[test]

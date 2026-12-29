@@ -73,7 +73,9 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
 			<SettingRow title={name} desc={custom
-				? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
+				? name !== host && host
+					? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
+					: <span>{t("settings.custom.readOnly")}</span>
 				: issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
@@ -165,6 +167,7 @@ export function AppsPage() {
 	const [error, setError] = useState<string>();
 	const [missing, setMissing] = useState<AppConnection>();
 	const [address, setAddress] = useState("");
+	const [addressBlurred, setAddressBlurred] = useState(false);
 	const parsed = parseCustomAppAddress(address);
 	const [customError, setCustomError] = useState<string>();
 	const [adding, setAdding] = useState(false);
@@ -231,7 +234,10 @@ export function AppsPage() {
 		try {
 			const list = await (action.command === "custom_connect" ? customConnect(action.address) : mailConnections(action));
 			if (!list) return;
-			if (action.command === "custom_connect") setAddress("");
+			if (action.command === "custom_connect") {
+				setAddress("");
+				setAddressBlurred(false);
+			}
 			if (list.missingSignIn) setMissing(current);
 			if (revision === latest.current) setApps(list);
 			setAdding(false);
@@ -299,16 +305,24 @@ export function AppsPage() {
 					<p className="text-sm text-muted-foreground">{t("settings.custom.description")}</p>
 					<FormField label={t("settings.custom.address")} className="min-w-0">
 						<Input type="url" autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp"
-							value={address} disabled={busy} onChange={e => { setAddress(e.target.value); setCustomError(undefined); }} />
+							value={address} disabled={busy}
+							onBlur={() => setAddressBlurred(true)}
+							onChange={e => {
+								setAddress(e.target.value);
+								if (!e.target.value.trim()) setAddressBlurred(false);
+								setCustomError(undefined);
+							}} />
 					</FormField>
 					<div className="flex flex-wrap items-center justify-between gap-2">
-						<span className="min-w-0 text-sm font-medium" dir="ltr" aria-live="polite">{parsed?.host}</span>
+						<span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" aria-live="polite">
+							{parsed ? t("settings.issues.browser", { host: parsed.host }) : null}
+						</span>
 						<Button size="sm" variant="outline" disabled={busy || !parsed} onClick={() => {
 							ask(undefined);
 							if (parsed) void change({ command: "custom_connect", address: parsed.address });
 						}}>{t("settings.issues.connect")}</Button>
 					</div>
-					<ErrorText>{customError ? t(customError) : address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>
+					<ErrorText>{customError ? t(customError) : (addressBlurred || address.includes("://")) && address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>
 					{connections.filter(connection => connection.service === "custom").map(row)}
 				</section>
 			)}

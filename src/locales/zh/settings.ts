@@ -5,7 +5,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.title": "通过地址添加",
 	"settings.custom.readOnly": "只读",
 	"settings.custom.address": "MCP 地址",
-	"settings.custom.description": "在浏览器中登录。智能体只能使用服务明确标记为只读的工具。读取的内容会发送到智能体使用的 AI 服务。",
+	"settings.custom.description": "在浏览器中登录。智能体只能使用服务明确标记为只读的工具。读取的内容会发送到智能体使用的 AI 服务。请使用不会用你的数据训练模型的 AI 服务。",
 	"settings.custom.invalid": "请输入不含凭据或片段的公共 HTTPS 地址。",
 	"settings.custom.registration": "此服务需要手动注册、审批或客户端文件，因此 Dure 无法连接。",
 	"settings.custom.noTools": "此服务没有标记为只读的工具，因此 Dure 无法连接。",

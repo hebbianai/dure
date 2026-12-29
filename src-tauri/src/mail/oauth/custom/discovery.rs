@@ -105,13 +105,9 @@ fn server(document: &Value, issuer: &str) -> Result<Server, Error> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or(Error::NoSelfRegistration)?;
-    if document
-        .get("code_challenge_methods_supported")
-        .is_some_and(|methods| {
-            !methods
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|m| m == "S256"))
-        })
+    if !document["code_challenge_methods_supported"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|m| m == "S256"))
     {
         return Err(Error::SignIn);
     }
@@ -140,6 +136,7 @@ fn server(document: &Value, issuer: &str) -> Result<Server, Error> {
         registration: endpoint(registration)?,
         revocation: document
             .get("revocation_endpoint")
+            .filter(|value| !value.is_null())
             .map(|_| field("revocation_endpoint"))
             .transpose()?,
     })
@@ -190,7 +187,9 @@ pub(super) fn registration(status: u16, body: &[u8], redirect: &str) -> Result<S
             _ => Error::Unavailable,
         });
     }
-    if value.get("client_secret").is_some()
+    if value
+        .get("client_secret")
+        .is_some_and(|secret| !secret.is_null() && secret.as_str() != Some(""))
         || value
             .get("token_endpoint_auth_method")
             .is_some_and(|method| method != "none")
@@ -215,7 +214,8 @@ pub(super) fn register(url: &Url, redirect: &str) -> Result<String, Error> {
         .post(url.clone())
         .json(&json!({
             "client_name":"Dure","redirect_uris":[redirect],
-            "grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"
+            "grant_types":["authorization_code","refresh_token"],
+            "response_types":["code"],"token_endpoint_auth_method":"none"
         }))
         .send()
         .map_err(|_| Error::Unavailable)?;
@@ -247,11 +247,13 @@ fn discovery_uses_the_issuer_and_requires_public_client_registration_and_pkce() 
         Err(Error::NoSelfRegistration)
     ));
     doc["registration_endpoint"] = json!("https://id.example/register");
-    assert!(server(&doc, issuer).is_ok());
-    assert!(server(&doc, "https://other.example").is_err());
+    assert!(server(&doc, issuer).is_err());
     doc["code_challenge_methods_supported"] = json!(["plain"]);
     assert!(server(&doc, issuer).is_err());
     doc["code_challenge_methods_supported"] = json!(["S256"]);
+    doc["revocation_endpoint"] = Value::Null;
+    assert!(server(&doc, issuer).unwrap().revocation.is_none());
+    assert!(server(&doc, "https://other.example").is_err());
     doc["token_endpoint"] = json!("http://id.example/token");
     assert!(server(&doc, issuer).is_err());
 }

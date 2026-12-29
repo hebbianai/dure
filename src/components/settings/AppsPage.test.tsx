@@ -364,10 +364,16 @@ describe("Apps › Add by address", () => {
 		const input = section.getByRole("textbox");
 		const connect = section.getByRole("button", { name: t("settings.issues.connect") }) as HTMLButtonElement;
 		expect(connect.disabled).toBe(true);
+		fireEvent.change(input, { target: { value: "h" } });
+		expect(connect.disabled).toBe(true);
+		expect(section.queryByRole("alert")).toBeNull();
+		fireEvent.blur(input);
+		expect(section.getByRole("alert").textContent).toBe(t("settings.custom.invalid"));
 		fireEvent.change(input, { target: { value: "https://localhost/mcp" } });
 		expect(connect.disabled).toBe(true);
+		expect(section.getByRole("alert").textContent).toBe(t("settings.custom.invalid"));
 		fireEvent.change(input, { target: { value: " https://Docs.Example/mcp " } });
-		expect(section.getByText("docs.example")).toBeTruthy();
+		expect(section.getByText(t("settings.issues.browser", { host: "docs.example" }))).toBeTruthy();
 		expect(action).not.toHaveBeenCalled();
 		action.mockResolvedValueOnce({ connections: [mail, custom] });
 		fireEvent.click(connect);
@@ -385,6 +391,14 @@ describe("Apps › Add by address", () => {
 		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.mail.add") }));
 		await row.findByText("Garden");
 		expect(action).toHaveBeenLastCalledWith("mail_project", { id: custom.id, project: garden, allow: true });
+	});
+
+	it("does not repeat the host when a custom service reports no separate name", async () => {
+		connections = [mail, { ...custom, name: "docs.example" }];
+		show();
+		const row = within(await screen.findByRole("region", { name: "docs.example" }));
+		expect(row.getAllByText("docs.example")).toHaveLength(1);
+		expect(row.getByText(t("settings.custom.readOnly"))).toBeTruthy();
 	});
 
 	it.each([["custom_no_self_registration", "settings.custom.registration"], ["custom_no_read_only_tools", "settings.custom.noTools"]])(

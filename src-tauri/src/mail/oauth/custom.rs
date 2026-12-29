@@ -41,6 +41,7 @@ impl Saved {
             return Ok(false);
         };
         let url = endpoint(raw)?;
+        let mut revoked = false;
         // Revoking a refresh grant need not invalidate its access token.
         for (token, hint) in self
             .refresh_token
@@ -59,16 +60,32 @@ impl Saved {
             )?
             .send()
             .map_err(|_| Error::Unavailable)?;
-            if !reply.status().is_success()
-                && !(reply.status() == 400
-                    && serde_json::from_slice::<Value>(&bounded(reply, 8192)?)
-                        .is_ok_and(|v| v["error"] == "invalid_token"))
-            {
-                return Err(Error::Unavailable);
-            }
+            let status = reply.status().as_u16();
+            let body = if (200..300).contains(&status) || status == 401 {
+                Vec::new()
+            } else {
+                bounded(reply, 8192).map_err(|_| Error::Unavailable)?
+            };
+            revoked |= revoke_outcome(status, &body, hint)?;
         }
-        Ok(true)
+        Ok(revoked)
     }
+}
+
+fn revoke_outcome(status: u16, body: &[u8], hint: &str) -> Result<bool, Error> {
+    if (200..300).contains(&status) || status == 401 {
+        return Ok(true);
+    }
+    if status == 400 {
+        if let Ok(value) = serde_json::from_slice::<Value>(body) {
+            return match value["error"].as_str() {
+                Some("invalid_token" | "invalid_client" | "invalid_grant") => Ok(true),
+                Some("unsupported_token_type") if hint == "access_token" => Ok(false),
+                _ => Err(Error::Unavailable),
+            };
+        }
+    }
+    Err(Error::Unavailable)
 }
 
 #[derive(Deserialize)]
@@ -119,7 +136,7 @@ fn parse_tokens(body: &[u8], resource: &str) -> Result<Tokens, Error> {
         || tokens
             .refresh_token
             .as_ref()
-            .is_some_and(|t| t.0.trim().is_empty())
+            .is_some_and(|t| t.0.trim().is_empty() || t.0.contains(char::is_control))
         || tokens
             .resource
             .as_ref()
