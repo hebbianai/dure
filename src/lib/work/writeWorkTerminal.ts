@@ -93,6 +93,7 @@ async function resumeWorkTerminal(
 	fresh: boolean,
 	panelId?: string,
 ): Promise<TerminalAgent | TeamNotice> {
+	const { resumeEndedAgent } = await import("@/lib/sessions/managed/resumeEndedAgent");
 	const { runtimeBinding: binding } = agent;
 	const conversation = managedConversationId(agent);
 	if (!fresh && !safeOpaqueId(conversation)) return { reason: "terminal.conversation_unknown" };
@@ -106,7 +107,6 @@ async function resumeWorkTerminal(
 		binding.sessionId !== agent.sessionId || !sameManagedCreateSource(currentAgent(agent), agent) ||
 		state.agents.filter(({ id }) => id === agent.id).length !== 1)
 		return { reason: "terminal.changed" };
-	const { resumeEndedAgent } = await import("@/lib/sessions/managed/resumeEndedAgent");
 	await resumeEndedAgent(agent, panelId);
 	const next = currentAgent(agent);
 	if (!next?.runtimeBinding.stopFence || !appKeepsRemoteSession(next) ||
