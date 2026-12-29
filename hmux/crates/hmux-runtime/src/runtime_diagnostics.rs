@@ -18,6 +18,10 @@ const DIAGNOSTICS_DIRECTORY: &str = ".diagnostics";
 const RUNTIME_DIRECTORY: &str = "runtime-v1";
 const RUNTIME_FILE: &str = "runtime.jsonl";
 const LOCK_FILE: &str = ".runtime.lock";
+#[cfg(target_os = "macos")]
+const STARTER_FALLBACK_FILE: &str = "starter-fallback.jsonl";
+#[cfg(target_os = "macos")]
+const STARTER_FALLBACK_LOCK: &str = ".starter-fallback.lock";
 const MAX_RECORD_BYTES: usize = 4 * 1024;
 const PANIC_MESSAGE_BYTES: usize = 1024;
 const PANIC_RECORD_ATTEMPTS: usize = 5;
@@ -540,6 +544,58 @@ impl RotatingFileSink {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarterFallbackRecord<'a> {
+    schema_version: u8,
+    timestamp_unix_ms: String,
+    event: &'static str,
+    workspace_id: &'a str,
+    session_id: &'a str,
+    step: &'a str,
+    elapsed_ms: u64,
+    detail: &'a str,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn record_macos_starter_fallback(
+    discovery_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+    step: &str,
+    elapsed_ms: u64,
+    detail: &str,
+) {
+    if std::env::var("HMUX_RUNTIME_DIAGNOSTICS")
+        .is_ok_and(|value| matches!(value.as_str(), "0" | "off"))
+    {
+        return;
+    }
+    let Ok(mut sink) = RotatingFileSink::open(
+        discovery_root,
+        STARTER_FALLBACK_FILE,
+        STARTER_FALLBACK_LOCK,
+        MAX_FILE_BYTES,
+        ROTATED_FILES,
+    ) else {
+        return;
+    };
+    let record = StarterFallbackRecord {
+        schema_version: 1,
+        timestamp_unix_ms: unix_time_ms().to_string(),
+        event: "macos_starter_fallback",
+        workspace_id,
+        session_id,
+        step,
+        elapsed_ms,
+        detail,
+    };
+    if let Some(payload) = record_payload(&record) {
+        let _ = sink.append(&payload);
+    }
+}
+
 fn record_payload(record: &impl Serialize) -> Option<Vec<u8>> {
     let mut payload = serde_json::to_vec(record).ok()?;
     payload.push(b'\n');
@@ -720,7 +776,11 @@ mod tests {
         let panic_in = |thread: &str, crash: fn(String)| {
             let text = String::from("a-marker-in-a-text\u{20ac}");
             let worker = std::thread::Builder::new().name(thread.into());
-            worker.spawn(move || crash(text)).unwrap().join().unwrap_err();
+            worker
+                .spawn(move || crash(text))
+                .unwrap()
+                .join()
+                .unwrap_err();
         };
         panic_in("cuts-a-text", |text| {
             std::hint::black_box(&text[..text.len() - 1]);
@@ -748,7 +808,10 @@ mod tests {
         let fixed = of("says-a-fixed-text");
         assert_eq!(fixed["panicMessage"], "a text of our own");
         let place = fixed["panicLocation"].as_str().unwrap();
-        assert!(place.contains("hmux-runtime/src/runtime_diagnostics.rs:"), "{place}");
+        assert!(
+            place.contains("hmux-runtime/src/runtime_diagnostics.rs:"),
+            "{place}"
+        );
     }
 
     #[test]

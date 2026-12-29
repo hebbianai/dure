@@ -17,6 +17,7 @@ import {
 	prepareAgentWorktreeRemoval,
 	removePreparedAgentWorktree,
 } from "@/lib/agents/agentWorktreeRemoval";
+import { setLang } from "@/lib/i18n";
 import type { WorktreeRemovalPlan } from "@/lib/scm/worktrees/worktreeRemoval";
 import type { SshHostConfig } from "@/types";
 
@@ -81,6 +82,20 @@ describe("prepared Agent worktree removal", () => {
 			expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
 		},
 	);
+
+	it("removes nothing on a Host whose tools can't be downloaded", async () => {
+		setLang("en");
+		mocks.prepareTrustedSshTarget.mockResolvedValue({ hostId: "host-1" });
+		mocks.prepareRemoteGitCheckoutHelper.mockRejectedValue(
+			new Error("remote_git_checkout_capability_unavailable: host_tools_unreachable: x"),
+		);
+		const plan = { kind: "ssh", hostId: "host-1", repo: "/repo", wtPath: instance.canonicalPath } as const;
+		const hosts = [{ id: "host-1" }] as SshHostConfig[];
+		await expect(prepareAgentWorktreeRemoval(plan, hosts)).rejects.toThrow(
+			"Dure's tools for this host couldn't be downloaded from GitHub. Check this computer's internet connection, then try again.",
+		);
+		expect(mocks.sshExecOnce).not.toHaveBeenCalled();
+	});
 
 	it("preserves confirmed destructive intent across a frontend HMR handoff", async () => {
 		mocks.removeGitCheckoutInstance.mockResolvedValue({

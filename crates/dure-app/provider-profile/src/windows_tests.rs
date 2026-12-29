@@ -426,3 +426,283 @@ pub(super) fn codex(
         notify,
     )
 }
+
+/// A home with a Codex folder and an account's own folder, by its real path.
+fn codex_account() -> (TrustRoot, PathBuf, PathBuf) {
+    let root = TrustRoot::new().unwrap();
+    let home = root.path().to_path_buf();
+    std::fs::create_dir(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/config.toml"), "model = \"own\"\n").unwrap();
+    let account = home.join(".dure/accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    (root, home, account)
+}
+
+fn owner_only(path: &Path) -> bool {
+    Entry::at(path).unwrap().owner_only()
+}
+
+/// Makes `owner` own `path`.
+fn give(path: &Path, owner: &str) {
+    let given = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/setowner", owner])
+        .output()
+        .unwrap();
+    assert!(given.status.success());
+}
+
+/// The person's own folders that an account shows stay where they are when the
+/// account's folder is deleted.
+#[test]
+fn an_account_shows_the_shared_folders_and_goes_without_them() {
+    let (_root, home, account) = codex_account();
+    std::fs::create_dir(home.join(".codex/sessions")).unwrap();
+    std::fs::write(home.join(".codex/sessions/said"), "before").unwrap();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    // A second start finds everything in place.
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(account.join("sessions/said")).unwrap(),
+        "before"
+    );
+    std::fs::write(account.join("history.jsonl"), "said").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.join(".codex/history.jsonl")).unwrap(),
+        "said"
+    );
+    assert!(owner_only(&account.join("config.toml")));
+    std::fs::remove_dir_all(&account).unwrap();
+    assert!(home.join(".codex/sessions/said").is_file());
+    assert_eq!(
+        std::fs::read_to_string(home.join(".codex/history.jsonl")).unwrap(),
+        "said"
+    );
+}
+
+/// Windows finds the folder by either name, and a link is compared as text.
+#[test]
+fn a_provider_s_folder_in_another_case_keeps_its_links() {
+    let (_root, home, account) = codex_account();
+    std::fs::rename(home.join(".codex"), home.join(".Codex")).unwrap();
+    for _ in 0..2 {
+        prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+        overlay_topology::check_links("codex", &home, &account).unwrap();
+    }
+}
+
+#[test]
+fn a_start_that_stops_at_any_step_leaves_the_account_as_it_was() {
+    let (_root, home, account) = codex_account();
+    let names = || {
+        let mut names = std::fs::read_dir(&account)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    std::fs::write(account.join("auth.json"), "sign-in").unwrap();
+    std::fs::create_dir(account.join("sessions")).unwrap();
+    let before = names();
+    let mut stopped = 0;
+    for step in 1.. {
+        let Err(error) = prepare_codex_overlay_for_test(&home, &account, Some(step)) else {
+            break;
+        };
+        assert!(
+            error.starts_with("credential_overlay_fault_injected:"),
+            "{error}"
+        );
+        assert_eq!(names(), before, "step {step}");
+        assert_eq!(
+            std::fs::read_to_string(account.join("auth.json")).unwrap(),
+            "sign-in"
+        );
+        assert!(!Entry::at(&account.join("sessions")).unwrap().is_link());
+        stopped += 1;
+    }
+    assert!(stopped > 6, "{stopped}");
+}
+
+/// Codex writes its sign-in as a new file beside the old one and moves it into
+/// place, so it has the access of the folder around it from the first moment.
+#[test]
+fn a_sign_in_is_closed_when_it_is_written_and_at_the_next_start() {
+    let (_root, home, account) = codex_account();
+    others(&account, Some("R"));
+    let sign_in = account.join("auth.json");
+    std::fs::write(&sign_in, "one").unwrap();
+    assert!(!owner_only(&sign_in));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    for path in [&home.join(".dure/accounts"), &account, &sign_in] {
+        assert!(owner_only(path), "{}", path.display());
+    }
+    let new = account.join(".auth.json.new");
+    std::fs::write(&new, "two").unwrap();
+    std::fs::rename(&new, &sign_in).unwrap();
+    // What an elevated program writes can belong to the Administrators group,
+    // which reads any file anyway. The next start makes it this account's.
+    let written = Entry::at(&sign_in).unwrap();
+    assert!(written.is_this_accounts() && written.kept_from_others());
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    assert!(owner_only(&sign_in));
+    // Opened by itself, it is closed again.
+    others(&sign_in, Some("R"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    assert!(owner_only(&sign_in));
+    assert_eq!(std::fs::read_to_string(&sign_in).unwrap(), "two");
+}
+
+/// A Codex that once ran as administrator leaves files of that group.
+#[test]
+fn what_an_administrator_s_codex_left_becomes_this_account_s() {
+    let (_root, home, account) = codex_account();
+    // Others may read the names in Dure's own folder.
+    others(&home.join(".dure"), Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    let sign_in = account.join("auth.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    let accounts = home.join(".dure/accounts");
+    for path in [&sign_in, &account, &accounts] {
+        give(path, "*S-1-5-32-544");
+        assert!(!owner_only(path));
+    }
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    for path in [&sign_in, &account, &accounts] {
+        assert!(owner_only(path), "{}", path.display());
+    }
+    assert_eq!(std::fs::read_to_string(&sign_in).unwrap(), "sign-in");
+}
+
+/// Closing the account's folder also closes the folders in it that a provider
+/// made there. That is no other folder in their place.
+#[test]
+fn an_opened_account_with_folders_of_its_own_starts_the_first_time() {
+    let (_root, home, account) = codex_account();
+    others(&account, Some("RX"));
+    let user = std::env::var("USERNAME").unwrap();
+    let skills = account.join("skills");
+    for folder in [&account.join("memories"), &skills, &skills.join(".system")] {
+        std::fs::create_dir(folder).unwrap();
+        // An elevated test would leave it to the Administrators group.
+        give(folder, &user);
+        assert!(Entry::at(folder).unwrap().others_may_open());
+    }
+    std::fs::write(skills.join(".system/.codex-system-skills.marker"), "1").unwrap();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    for name in ["memories", "skills"] {
+        assert!(Entry::at(&account.join(name)).unwrap().is_link(), "{name}");
+    }
+}
+
+/// The history is one file with a name in both folders, so it has one access
+/// list. Closing the account's folder can only take readers from it.
+#[test]
+fn closing_an_opened_account_keeps_the_shared_history_in_place() {
+    let (_root, home, account) = codex_account();
+    let shared = home.join(".codex/history.jsonl");
+    others(&home.join(".codex"), Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    std::fs::write(&shared, "said").unwrap();
+    assert!(Entry::at(&shared).unwrap().others_may_open());
+    others(&account, Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    let (one, other) = (
+        Entry::at(&shared).unwrap(),
+        Entry::at(&account.join("history.jsonl")).unwrap(),
+    );
+    assert_eq!(one.id(), other.id());
+    assert!(!one.others_may_open() && !one.others_may_write());
+    std::fs::write(&shared, "said more").unwrap();
+    assert!(Entry::at(&home.join(".codex")).unwrap().others_may_open());
+}
+
+/// Closed, it would pass for this account's own.
+#[test]
+fn what_others_may_have_changed_is_refused_and_stays() {
+    for open_folder in [true, false] {
+        let (_root, home, account) = codex_account();
+        prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+        let sign_in = account.join("auth.json");
+        std::fs::write(&sign_in, "sign-in").unwrap();
+        let open = if open_folder { &account } else { &sign_in };
+        others(open, Some("M"));
+        let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
+        assert!(
+            refused.contains("other accounts on this computer may change it"),
+            "{refused}"
+        );
+        assert!(!owner_only(open));
+        others(open, None);
+        prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    }
+}
+
+#[test]
+fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
+    let (_root, home, account) = codex_account();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    std::fs::write(home.join("elsewhere"), "sign-in").unwrap();
+    std::fs::hard_link(home.join("elsewhere"), account.join("auth.json")).unwrap();
+    let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
+    assert!(
+        refused.starts_with("credential_file_untrusted:"),
+        "{refused}"
+    );
+}
+
+/// The backend shows a refusal only as one short line without a path.
+fn says_which_folder_and_what_to_do(refused: &str, folder: &str) {
+    let message = refused
+        .strip_prefix("credential_directory_untrusted: ")
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(message.starts_with(folder), "{refused}");
+    assert!(
+        message.ends_with("take their access away under Properties, Security"),
+        "{refused}"
+    );
+    assert!(
+        message.len() <= 240 && !message.contains(['/', '\\', '~', '\n']),
+        "{refused}"
+    );
+}
+
+/// Codex's sandbox runs commands as accounts of its own, which it lets read
+/// the person's folder. Dure takes nothing of that away.
+#[test]
+fn who_may_read_the_person_s_own_folder_stays_as_it_is() {
+    let (_root, home, account) = codex_account();
+    let own = home.join(".codex");
+    others(&own, Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    for path in [&own, &own.join("sessions"), &own.join("history.jsonl")] {
+        assert!(Entry::at(path).unwrap().others_may_open());
+    }
+    // The account's copy of the settings is its own.
+    assert!(owner_only(&account.join("config.toml")));
+    // `IO` is a right only to what is made in the folder from now on.
+    for rights in ["M", "(IO)M"] {
+        others(&own, None);
+        others(&own, Some(rights));
+        let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
+        says_which_folder_and_what_to_do(&refused, "your user folder's .codex");
+    }
+}
+
+/// Another program can let its accounts read the names in Dure's folder, and
+/// some of what lies in it. An account's start leaves that alone.
+#[test]
+fn dure_s_own_folder_stays_readable_and_may_be_changed_by_nobody_else() {
+    let (_root, home, _) = codex_account();
+    let dure = home.join(".dure");
+    others(&dure, Some("RX"));
+    platform::own_dure_root(&dure).unwrap();
+    assert!(Entry::at(&dure).unwrap().others_may_open());
+    others(&dure, Some("M"));
+    let refused = platform::own_dure_root(&dure).unwrap_err();
+    says_which_folder_and_what_to_do(&refused, "Dure's own folder .dure");
+    std::fs::remove_dir_all(&dure).unwrap();
+    platform::own_dure_root(&dure).unwrap();
+    assert!(owner_only(&dure));
+}

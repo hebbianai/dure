@@ -84,6 +84,7 @@ mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
 pub mod claude_process_relay;
+pub mod macos_starter_cleanup;
 #[cfg(windows)]
 pub mod cli_command;
 mod conversation_folder;

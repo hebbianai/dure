@@ -91,6 +91,8 @@ hmux/crates/hmux-local-platform/Cargo.toml
 hmux/crates/hmux-local-platform/src
 hmux/crates/hmux-session-protocol/Cargo.toml
 hmux/crates/hmux-session-protocol/src
+hmux/crates/hmux-session-starter/Cargo.toml
+hmux/crates/hmux-session-starter/src
 hmux/crates/hmux-ssh-transport/Cargo.toml
 hmux/crates/hmux-ssh-transport/src
 hmux/crates/terminal-core-ghostty/Cargo.toml

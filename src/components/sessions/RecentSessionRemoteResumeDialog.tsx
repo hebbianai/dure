@@ -10,6 +10,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import { t } from "@/lib/i18n";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
 import type { RecentSessionRegistrationDecision } from "@/lib/sessions/recentWork";
@@ -76,7 +77,9 @@ export function RecentSessionRemoteResumeDialog({
 				t(
 					"sessions.remoteResume.openFailed",
 					{
-						reason: cause instanceof Error ? cause.message : String(cause),
+						reason:
+							serverStartFailure(cause) ??
+							(cause instanceof Error ? cause.message : String(cause)),
 					},
 				),
 			);
