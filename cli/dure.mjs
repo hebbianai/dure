@@ -29,7 +29,7 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
 import { permissionProblem, RUN_OPTIONS_HINT, requestedRunProvider, runParentProblem, runPermissions, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
-import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
+import { CHILD_RESULT_NOTIFY_MODES, runNotifications } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
@@ -1673,7 +1673,7 @@ async function cmdAgentSpawn(sub, opts) {
     agentName: opts.name,
     agentNameSupplied: true,
     worktree: dedicatedWorktree,
-    executionProfile,
+    executionProfile, explicitAccount: opts.account !== undefined,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
@@ -1840,9 +1840,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
-  let notify, handOff;
+  let notify, notifyBatchMs, handOff;
   try {
-    notify = runNotifyPolicy(opts.notify, runParent.parent);
+    ({ notify, notifyBatchMs } = runNotifications(opts, runParent.parent));
     if (opts.handOff) {
       const { planHandOff } = await import("./lib/run-hand-off.mjs");
       handOff = await planHandOff({ opts, backend, registry: clientRegistry, caller: runParent.parent,
@@ -1864,7 +1864,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
-      runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
+      runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined && notifyBatchMs === undefined ? opts.runtime : "terminal",
       descriptor: loadServer(),
       presenting: presentationTarget.state === "requested",
       profile: backend.profile,
@@ -1880,10 +1880,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
-  if (opts.whenRoom) return (await import("./lib/run-queue.mjs")).runQueuedAgent(opts, { projectPath, providerId, worktree, executionProfile, runInterface, runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs });
+  if (opts.whenRoom) return (await import("./lib/run-queue.mjs")).runQueuedAgent(opts, { projectPath, providerId, worktree, executionProfile, runInterface, runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs });
   const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, explicitAccount: opts.account !== undefined, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -1900,7 +1900,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     ...runInterface,
     parent: runParent.parent, parentSource: runParent.source, startedByAgent: runParent.startedByAgent,
     sendDelivery: opts.sendDelivery,
-    notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
+    notify, notifyBatchMs, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,
     deadlineMs,
     json: opts.json === true, verbose: opts.verbose === true,
@@ -3674,7 +3674,7 @@ async function main() {
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, wakeUrgency: opts.wakeUrgency, name: opts.recipientName, restingAgentId: opts.restingAgentId, restingSession: opts.restingSession, notAgent: opts.notAgent });
       },
       fail,
     });

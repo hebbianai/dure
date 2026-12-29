@@ -384,6 +384,18 @@ impl StoreState {
         request: OpenInteractionRequest,
         fingerprint: String,
     ) -> Result<OpenInteractionReceipt, StoreError> {
+        self.open_with_hold(request, fingerprint, None)
+    }
+
+    /// An inbox can accept a Message without requesting a prompt. Commit
+    /// that choice with its Event so a restart between open and wake cannot
+    /// strand a held message. Replays always return the current delivery.
+    pub fn open_with_hold(
+        &mut self,
+        request: OpenInteractionRequest,
+        fingerprint: String,
+        hold: Option<crate::domain::WakeReasonCode>,
+    ) -> Result<OpenInteractionReceipt, StoreError> {
         let key = open_key(&request);
         if let Some(entry) = self.idempotency.get(&key) {
             return match (&entry.receipt, entry.fingerprint == fingerprint) {
@@ -468,6 +480,33 @@ impl StoreState {
         )?;
         let mut deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
         self.supersede(&record, &mut deliveries, request.opened_at_ms);
+        if !blocks_dispatch {
+            for receipt in &mut deliveries {
+                // A replacement follows its own urgency, even if the older
+                // copy was quiet. Preserve ordinary Host refusal evidence.
+                if hold.is_none()
+                    && !receipt
+                        .wake
+                        .as_ref()
+                        .is_some_and(DeliveryWakeReceipt::intentional_hold)
+                {
+                    continue;
+                }
+                receipt.wake = hold.clone().map(|reason_code| DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(reason_code),
+                    updated_at_ms: request.opened_at_ms,
+                });
+                if let Some(entry) = self
+                    .deliveries
+                    .iter_mut()
+                    .find(|entry| entry.receipt.receipt_id == receipt.receipt_id)
+                {
+                    entry.receipt.wake.clone_from(&receipt.wake);
+                }
+            }
+        }
         let mut events = vec![opened_event];
         if blocks_dispatch {
             let dispatch = &mut self.dispatches[dispatch_index];
@@ -768,11 +807,16 @@ impl StoreState {
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();
         let claim = matches!(request.transition, DeliveryWakeTransition::Claim);
+        let batch = current.is_some_and(DeliveryWakeReceipt::intentional_hold);
         let digest = match &request.transition {
+            DeliveryWakeTransition::TriggeredBatch {
+                effect_ref,
+                through,
+            } => Some((effect_ref.clone(), *through, true)),
             DeliveryWakeTransition::TriggeredDigest {
                 effect_ref,
                 through,
-            } => Some((effect_ref.clone(), *through)),
+            } => Some((effect_ref.clone(), *through, false)),
             _ => None,
         };
         let replacement = match request.transition {
@@ -811,6 +855,7 @@ impl StoreState {
                 })
             }
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredBatch { effect_ref, .. }
             | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| wake.state == DeliveryWakeState::Uncertain) =>
             {
@@ -844,6 +889,7 @@ impl StoreState {
             DeliveryWakeTransition::Request => None,
             DeliveryWakeTransition::Claim => None,
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredBatch { effect_ref, .. }
             | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Triggered
@@ -861,6 +907,7 @@ impl StoreState {
                 None
             }
             DeliveryWakeTransition::Triggered { .. }
+            | DeliveryWakeTransition::TriggeredBatch { .. }
             | DeliveryWakeTransition::TriggeredDigest { .. }
             | DeliveryWakeTransition::QueuedUntilNextTurn { .. } => {
                 return Err(StoreError::StateConflict {
@@ -879,10 +926,11 @@ impl StoreState {
         let applied = replacement.is_some();
         if let Some(replacement) = replacement {
             self.deliveries[delivery_index].receipt.wake = Some(replacement);
-            if let Some((effect_ref, through)) = digest {
+            if let Some((effect_ref, through, batch)) = digest {
                 self.cover_digested_wakes(
                     delivery_index,
                     through,
+                    batch,
                     &effect_ref,
                     request.transitioned_at_ms,
                 );
@@ -891,7 +939,7 @@ impl StoreState {
         Ok(TransitionDeliveryWakeReceipt {
             delivery: self.deliveries[delivery_index].receipt.clone(),
             applied,
-            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index)),
+            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index, batch)),
         })
     }
 

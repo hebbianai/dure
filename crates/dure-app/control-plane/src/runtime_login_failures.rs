@@ -146,6 +146,16 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
         .find(|known| *known == code)
 }
 
+/// Whether a launch preparation refusal reports conflicting own entries in an
+/// account folder where Dure links shared provider state
+/// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`).
+pub(crate) fn is_own_entries_check(detail: Option<&str>) -> bool {
+    matches!(
+        preparation_check(detail),
+        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
+    )
+}
+
 /// Why an account can't be used when preparing its folder failed `check`,
 /// and what fixes it, in the CLI's words for that check
 /// (`PREPARATION_CHECK_WORDS`): the end of a sentence that says whose

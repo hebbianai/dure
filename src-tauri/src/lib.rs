@@ -57,6 +57,7 @@ mod files;
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod folder_trust;
+mod project_accounts;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_notifications;
 mod full_window;
@@ -2761,6 +2762,12 @@ pub fn run() {
             folder_trust::server::server_projects_trust,
             folder_trust::server::server_folder_trust_given,
             folder_trust::server::server_folder_trust_take_back,
+            project_accounts::project_accounts_set,
+            project_accounts::project_accounts_clear,
+            project_accounts::project_accounts_allow_manual_move,
+            project_accounts::server_project_accounts_set,
+            project_accounts::server_project_accounts_clear,
+            project_accounts::server_project_accounts_sign_move,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

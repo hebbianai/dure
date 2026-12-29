@@ -18,6 +18,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 use dure_private_files::Entry;
+use dure_session_runtime::workflow_launch::started_hosts::{Generation, StartedHosts};
 use hmux_client::{
     LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
@@ -31,6 +32,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant};
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
 use crate::backend_runtime_root::endpoint_in;
 use crate::claude_conversation_host::{
@@ -39,7 +41,6 @@ use crate::claude_conversation_host::{
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::exact_path;
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
@@ -54,7 +55,6 @@ use crate::structured_provider_runtime::{
     replacement_provider_conversation_ref, replacement_target_conversation_matches,
     runs_session_generation, transition_owns_structured_source,
 };
-use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 #[cfg(test)]
 mod credential_detail_tests;

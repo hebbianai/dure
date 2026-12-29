@@ -125,6 +125,12 @@ pub trait AgentStartQueueStore: Send + Sync {
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, Vec<QueuedStartEntryV1>>;
 
+    fn finish_queued_agent_start<'a>(
+        &'a self,
+        item: &'a QueuedStartRecordV1,
+        receipt: &'a AgentSpawnJournalReceiptV1,
+    ) -> DomainStoreFuture<'a, ()>;
+
     fn remove_queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
@@ -272,6 +278,7 @@ const ALLOWED_QUEUED_START_FIELDS: &[&str] = &[
     "parentClaim",
     "startedByAgent",
     "sendDelivery",
+    "notifyBatchMs",
     "includePresentationProject",
 ];
 
@@ -489,6 +496,7 @@ impl Drop for StartQueueClaim {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueueEnqueueBodyV1 {
+    pub issue: Option<String>,
     pub schema_version: u16,
     pub idempotency_key: String,
     pub start: Value,
@@ -1005,6 +1013,7 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
             notify: incoming.notify.clone(),
             no_recovery: incoming.no_recovery,
             ephemeral: incoming.ephemeral,
+            issue: None,
         },
         provider_id: core.provider_id,
         note: core.note,
@@ -1073,6 +1082,8 @@ pub trait QueuedStartHost: Sync {
     fn store(&self) -> &Self::Store;
     fn tracker(&self) -> &Arc<StartQueueTracker>;
     fn wake(&self);
+    fn issue_changed(&self);
+    fn issue_repository(&self, root: PathBuf) -> QueueFuture<'_, Option<String>>;
     fn config(&self) -> QueueHostStaticConfig<'_>;
     fn map_error(&self, error: QueueError) -> Self::Error;
     fn prompt_matches_receipt(
@@ -1312,6 +1323,14 @@ pub async fn invoke_agent_start_queue<H: QueuedStartHost>(
     {
         return Err(host.map_error(QueueError::CapabilityRequired));
     }
+    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
+        && !body["issue"].is_null()
+        && !required_capabilities
+            .iter()
+            .any(|cap| cap == crate::WORK_CLAIM_PROGRESS_CAPABILITY)
+    {
+        return Err(host.map_error(QueueError::CapabilityRequired));
+    }
     // Mirror `agent_start::supported`: provider Auto stays gated on
     // `agent_spawn.provider_choice.v1` (#4605) so CLI/Work callers cannot open
     // it through the queue ahead of general run.
@@ -1351,17 +1370,39 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
     host.validate_enqueue(&incoming, &core)?;
     let title = agent_preview_title(core.name.as_deref(), &core.note);
-    let project_name = host
+    let place = host
         .lookup_place(&incoming.start)
         .await
         .map_err(|err| match err {
             HostPlaceError::InvalidBody => host.map_error(QueueError::Invalid(None)),
             HostPlaceError::Lookup(err) => err,
-        })?
-        .map(|place| place.display_name);
-    let prepared = build_prepared_queued_start(host.store(), &incoming, core, title, project_name)
-        .await
-        .map_err(|err| host.map_error(err))?;
+        })?;
+    let mut prepared = build_prepared_queued_start(
+        host.store(),
+        &incoming,
+        core,
+        title,
+        place.as_ref().map(|place| place.display_name.clone()),
+    )
+    .await
+    .map_err(|err| host.map_error(err))?;
+    if let Some(issue) = incoming.issue {
+        if issue.starts_with('0')
+            || !issue.bytes().all(|c| c.is_ascii_digit())
+            || issue.parse::<u64>().is_err()
+        {
+            return Err(host.map_error(QueueError::Invalid(None)));
+        }
+        let root = place
+            .ok_or_else(|| host.map_error(QueueError::Invalid(None)))?
+            .root;
+        let repository = host.issue_repository(root).await.ok_or_else(|| {
+            host.map_error(QueueError::Invalid(Some(
+                "An issue needs a Git repository.".into(),
+            )))
+        })?;
+        prepared.request.issue = Some(Box::new(super::QueuedIssueV1 { repository, issue }));
+    }
     let now = current_now_ms().map_err(|err| host.map_error(err))?;
     let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
@@ -1432,6 +1473,9 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         )
         .await
         .map_err(|err| host.map_error(QueueError::from_store(err)))?;
+    if record.request.issue.is_some() {
+        host.issue_changed();
+    }
     host.tracker().mark_waiting();
     host.wake();
     Ok(json!({
@@ -1548,10 +1592,7 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
     };
     let now = current_now_ms().map_err(|err| host.map_error(err))?;
     if let Err(reason) = check_item_eligibility(host, &item, now, ProbePolicy::Fresh, true).await {
-        let _ = host
-            .store()
-            .update_queued_agent_start_wait(&item.queue_id, Some(&reason), now)
-            .await;
+        record_wait(host, &item, &reason, now).await;
         return Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)));
     }
     match execute_queued_start(host, &item, true).await {
@@ -1564,22 +1605,18 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
                 host.tracker().note_started_terminal(agent_id);
             }
             host.tracker().clear_probe_caches();
-            let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
         }
         Ok(QueuedStartOutcome::AlreadyLaunched {
             agent_id,
             operation_id,
-        }) => {
-            let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
-            Ok(json!({
-                "schemaVersion": 1,
-                "queueId": item.queue_id,
-                "alreadyStarted": true,
-                "agentId": agent_id,
-                "operationId": operation_id,
-            }))
-        }
+        }) => Ok(json!({
+            "schemaVersion": 1,
+            "queueId": item.queue_id,
+            "alreadyStarted": true,
+            "agentId": agent_id,
+            "operationId": operation_id,
+        })),
         Ok(QueuedStartOutcome::ParkedFolderTrust { payload }) => {
             host.tracker().clear_probe_caches();
             let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
@@ -1655,6 +1692,12 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
         return Err(host.map_error(QueueError::NotFound));
     };
     let defaults = host.store().provider_launch_defaults().await.ok();
+    if removed
+        .as_ready()
+        .is_some_and(|item| item.request.issue.is_some())
+    {
+        host.issue_changed();
+    }
     let (queue_id, projected, restore) = match &removed {
         QueuedStartEntryV1::Ready(item) => (
             item.queue_id.clone(),
@@ -1703,6 +1746,22 @@ async fn limit_set<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
     Ok(json!({ "schemaVersion": 1, "room": computer_room(host).await }))
 }
 
+async fn record_wait<H: QueuedStartHost>(
+    host: &H,
+    item: &QueuedStartRecordV1,
+    reason: &QueuedStartWaitReasonV1,
+    now: i64,
+) {
+    if let Ok(true) = host
+        .store()
+        .update_queued_agent_start_wait(&item.queue_id, Some(reason), now)
+        .await
+        && item.request.issue.is_some()
+    {
+        host.issue_changed();
+    }
+}
+
 /// Returns `true` when the item's journal receipt already settled it (removed
 /// or marked terminal failed) and the caller should skip further work on it.
 async fn reconcile_queued_receipt<H: QueuedStartHost>(
@@ -1721,10 +1780,15 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     };
     match existing.state {
         AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
-            let _ = host
+            if host
                 .store()
-                .remove_queued_agent_start(&listed.queue_id)
-                .await;
+                .finish_queued_agent_start(listed, &existing)
+                .await
+                .is_ok()
+                && listed.request.issue.is_some()
+            {
+                host.issue_changed();
+            }
             true
         }
         AgentSpawnJournalStateV1::RetryRequired
@@ -1751,10 +1815,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
                 }
             };
             if listed.wait_reason.as_ref() != Some(&reason) {
-                let _ = host
-                    .store()
-                    .update_queued_agent_start_wait(&listed.queue_id, Some(&reason), observed_at_ms)
-                    .await;
+                record_wait(host, listed, &reason, observed_at_ms).await;
             }
             true
         }
@@ -1827,10 +1888,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 None | Some(QueuedStartWaitReasonV1::ComputerBusy { .. })
             ) && listed.wait_reason.as_ref() != Some(&busy)
             {
-                let _ = host
-                    .store()
-                    .update_queued_agent_start_wait(&listed.queue_id, Some(&busy), observed_at_ms)
-                    .await;
+                record_wait(host, &listed, &busy, observed_at_ms).await;
             }
         }
         return Ok(());
@@ -1853,10 +1911,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             check_item_eligibility(host, &listed, observed_at_ms, ProbePolicy::Cached, false).await
         {
             if listed.wait_reason.as_ref() != Some(&reason) {
-                let _ = host
-                    .store()
-                    .update_queued_agent_start_wait(&listed.queue_id, Some(&reason), observed_at_ms)
-                    .await;
+                record_wait(host, &listed, &reason, observed_at_ms).await;
             }
             continue;
         }
@@ -1875,10 +1930,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         if !current_room.has_room() {
             let reason = current_room.busy_reason();
             if item.wait_reason.as_ref() != Some(&reason) {
-                let _ = host
-                    .store()
-                    .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
-                    .await;
+                record_wait(host, &item, &reason, observed_at_ms).await;
             }
             break;
         }
@@ -1891,15 +1943,12 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 if is_terminal {
                     host.tracker().note_started_terminal(agent_id);
                 }
-                let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
                 host.tracker().clear_probe_caches();
                 if !computer_room(host).await.has_room() {
                     break;
                 }
             }
-            Ok(QueuedStartOutcome::AlreadyLaunched { .. }) => {
-                let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
-            }
+            Ok(QueuedStartOutcome::AlreadyLaunched { .. }) => {}
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
                 host.tracker().clear_probe_caches();
@@ -1988,7 +2037,7 @@ enum AttemptKeyResolution {
     TerminalFailed(String),
 }
 
-async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
+async fn resolve_attempt_key<S: AgentSpawnJournalStore + AgentStartQueueStore>(
     store: &S,
     item: &QueuedStartRecordV1,
     folder_waiting_code: &str,
@@ -2008,6 +2057,7 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
         match receipt.state {
             AgentSpawnJournalStateV1::Succeeded
             | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+                store.finish_queued_agent_start(item, &receipt).await?;
                 return Ok(AttemptKeyResolution::AlreadyLaunched(
                     receipt.plan.agent_id,
                     receipt.operation_id,
@@ -2016,6 +2066,7 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
             AgentSpawnJournalStateV1::RetryRequired
                 if queued_receipt_failure_code(&receipt) == folder_waiting_code =>
             {
+                store.finish_queued_agent_start(item, &receipt).await?;
                 return Ok(AttemptKeyResolution::AlreadyLaunched(
                     receipt.plan.agent_id,
                     receipt.operation_id,
@@ -2054,6 +2105,9 @@ async fn execute_queued_start<H: QueuedStartHost>(
     {
         AttemptKeyResolution::UseKey(key) => key,
         AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
+            if item.request.issue.is_some() {
+                host.issue_changed();
+            }
             return Ok(QueuedStartOutcome::AlreadyLaunched {
                 agent_id,
                 operation_id,
@@ -2090,6 +2144,16 @@ async fn execute_queued_start<H: QueuedStartHost>(
         applied_receipt.plan.launch.interaction_profile() == AgentInteractionProfileV1::NativeCli;
     match applied_receipt.state {
         AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+            // If the write fails the receipt will be reconciled on the next pass.
+            if host
+                .store()
+                .finish_queued_agent_start(item, &applied_receipt)
+                .await
+                .is_ok()
+                && item.request.issue.is_some()
+            {
+                host.issue_changed();
+            }
             Ok(QueuedStartOutcome::Launched {
                 payload: applied,
                 agent_id: applied_receipt.plan.agent_id,
@@ -2127,10 +2191,7 @@ async fn record_start_failure_code<H: QueuedStartHost>(
         host.is_login_failure_code(code),
         host.config().folder_declined_code,
     );
-    let _ = host
-        .store()
-        .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
-        .await;
+    record_wait(host, item, &reason, observed_at_ms).await;
     reason
 }
 

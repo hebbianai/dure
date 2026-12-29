@@ -145,3 +145,7 @@ pub(crate) const ADD_SCHEDULE_AUTO_PAUSE: &str =
     "ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT";
 pub(crate) const ADD_SCHEDULE_PROGRESS_START: &str =
     "ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER";
+// A writer that predates the marker can enable and disable a schedule again.
+// Only the revision that removal actually paused counts.
+pub(crate) const ADD_SCHEDULE_REMOVAL_PAUSE: &str =
+    "ALTER TABLE schedules ADD COLUMN removal_pause_revision INTEGER";

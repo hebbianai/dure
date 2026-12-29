@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "currentBuildId": "dure-control-plane/v137-slack-connector-removed",
-  "previousBuildId": "dure-control-plane/v136-unused-operations-removed",
+  "currentBuildId": "dure-control-plane/v138-work-claim-progress",
+  "previousBuildId": "dure-control-plane/v137-slack-connector-removed",
   "identity": {
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
@@ -57,6 +57,7 @@
       "agent_runtime.inspect",
       "agent_runtime.follow_checks.v1",
       "agent_runtime.follow_reviews.v1",
+      "agent_runtime.inbox_wake_policy.v1",
       "agent_runtime.keep_awake.v1",
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
@@ -191,6 +192,7 @@
       "schedule.interaction_preference_v1",
       "schedule.agent_target_v1",
       "schedule.progress_v1",
+      "schedule.removal_pause_v1",
       "schedule.cleanup_v1",
       "schedule.inspect",
       "schedule.run_once",
@@ -210,6 +212,7 @@
       "folder_trust.projects.v1",
       "project_accounts.v1",
       "project_accounts.signed.v1",
+      "project_accounts.manual_move.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",
@@ -217,6 +220,7 @@
       "agent_goal.v1",
       "work_claim.v1",
       "work_claim.per_issue.v1",
+      "work_claim.progress.v1",
       "heavy_turn.v1",
       "storage.v1",
       "storage.time_limit.v1",
@@ -250,13 +254,15 @@
     "platformCapabilities": {
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
-        "apps.relay.v1"
+        "apps.relay.v1",
+        "backend.app_answers.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
         "account_usage.collect.antigravity.v1",
-        "account_usage.collect.grok.v1"
+        "account_usage.collect.grok.v1",
+        "backend.app_answers.v1"
       ]
     }
   }

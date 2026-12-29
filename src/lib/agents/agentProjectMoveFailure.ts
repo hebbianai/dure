@@ -1,5 +1,9 @@
 import { ownLoginCause, underWayWords } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
+import {
+	PROJECT_ACCOUNTS_MOVE_WIDENS_CODE,
+	PROJECT_ACCOUNTS_NOT_ALLOWED_CODE,
+} from "@/lib/ipc/dureProjectAccounts";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	type AgentProjectMoveRefusal,
@@ -120,6 +124,15 @@ export function agentProjectMoveFailure(
 		};
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };
+	}
+	if (
+		code === PROJECT_ACCOUNTS_NOT_ALLOWED_CODE ||
+		code === PROJECT_ACCOUNTS_MOVE_WIDENS_CODE
+	) {
+		return {
+			message: t("agents.projectAccounts.mainWindowOnly"),
+			startOver: false,
+		};
 	}
 	// The conversation may be stopped, so the move says only that it didn't
 	// happen, not that the agent keeps running.

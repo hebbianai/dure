@@ -88,6 +88,9 @@ impl Dictation {
         if self.recording.is_some() {
             return Err(DictationError::AlreadyRecording);
         }
+        if !self.engine.supported() {
+            return Err(DictationError::EngineUnsupported);
+        }
         if !self.store.installed(self.engine.as_ref()) {
             return Err(DictationError::ModelMissing);
         }
@@ -579,6 +582,37 @@ mod tests {
         bench.dictation.start(&Stop::default()).unwrap();
         assert!(bench.dictation.finish(&Stop::default()).is_ok());
         assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn unsupported_engines_do_not_open_the_device_or_prompt_for_a_model() {
+        struct Unsupported;
+        impl Engine for Unsupported {
+            fn id(&self) -> &'static str {
+                "unsupported"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &MODEL
+            }
+            fn supported(&self) -> bool {
+                false
+            }
+            fn load(&self, _: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
+                panic!("unsupported engine must not load")
+            }
+        }
+        let mut bench = bench(voice());
+        bench.dictation.set_engine(Arc::new(Unsupported)).unwrap();
+        for installed in [false, true] {
+            if installed {
+                put(&bench);
+            }
+            assert_eq!(
+                bench.dictation.start(&Stop::default()).err(),
+                Some(DictationError::EngineUnsupported)
+            );
+            assert_eq!(*bench.open.lock().unwrap(), 0);
+        }
     }
 
     #[test]

@@ -201,6 +201,44 @@ describe("external workspace action", () => {
 		});
 	});
 
+	it("opens the original nested Windows worktree even with a longer verbatim parent", async () => {
+		const base = fixture();
+		const panel = paneSnapshot("slot", "fileviewer", {
+			path: "c:/work/APP/UI/file.ts",
+			source: "local",
+		});
+		const dockview = { getPanel: () => panel };
+		const worktreePath = "C:\\Work\\App\\ui";
+		const receipt = await openExternalWorkspaceForPane(
+			{ spaceId: "space-1", panelId: panel.id, targetId: "cursor" },
+			{
+				...base.dependencies,
+				dockview: () => dockview,
+				state: () => ({
+					...base.dependencies.state(),
+					agents: [{ ...localAgent, worktreePath }],
+					projects: [{ ...localProject, path: "  \\\\?\\C:\\Work\\App  " }],
+				}),
+			},
+		);
+		expect(receipt.kind).toBe("agent");
+		expect(base.open).toHaveBeenCalledWith(worktreePath, "cursor");
+		expect(base.openFile).not.toHaveBeenCalled();
+	});
+
+	it("opens a standalone POSIX file whose name contains a literal backslash", async () => {
+		const base = fixture();
+		const path = "/repo\\other/notes.md";
+		const panel = paneSnapshot("slot", "fileviewer", { path, source: "local" });
+		const dockview = { getPanel: () => panel };
+		await openExternalWorkspaceForPane(
+			{ spaceId: "space-1", panelId: panel.id, targetId: "cursor" },
+			{ ...base.dependencies, dockview: () => dockview },
+		);
+		expect(base.openFile).toHaveBeenCalledWith(path, "cursor");
+		expect(base.open).not.toHaveBeenCalled();
+	});
+
 	it("opens the registered local project containing a file outside Agent worktrees", async () => {
 		const base = fixture();
 		const path = "/repo/docs/guide.md";

@@ -22,16 +22,33 @@ const queueBackend = (capabilities = [AGENT_SPAWN_QUEUE_CAPABILITY]) => ({
 });
 
 describe("dure run --when-room", () => {
-  it("parses --when-room and refuses it with cloud options, hand-off, issue or --provider auto", () => {
+  it("parses --when-room and refuses it with cloud options, hand-off or --provider auto", () => {
     const opts = parseOpts(["--when-room", "--provider", "codex", "Audit logs"], { run: true });
     expect(opts.whenRoom).toBe(true);
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, cloud: true })).toMatch(/--when-room.*--cloud/);
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
-    expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toMatch(/--issue without --when-room/);
+    expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true })).toMatch(/explicit --provider with --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
+  });
+
+  it("only assigns queued issues on a backend that records them", async () => {
+    const capability = "work_claim.progress.v1";
+    const requestBackend = vi.fn(async () => ({ result: { item: {} } }));
+    const input = { projectPath: "/repo", providerId: "codex", issue: "5212",
+      prompt: "Work", idempotencyKey: "run-issue", requestBackend };
+    const old = await enqueueAgentRun({ ...input, backend: queueBackend() });
+    expect(old.ok).toBe(false);
+    expect(old.error.message).toMatch(/--issue without --when-room/);
+    expect(requestBackend).not.toHaveBeenCalled();
+    const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, capability]);
+    expect((await enqueueAgentRun({ ...input, backend })).ok).toBe(true);
+    expect(requestBackend).toHaveBeenCalledWith(backend.profile, expect.objectContaining({
+      requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, capability],
+      body: expect.objectContaining({ issue: "5212" }),
+    }));
   });
 
   it.each(["cline", "oh-my-pi"])("only queues an explicit %s approval choice on a capable backend", async (providerId) => {
@@ -400,4 +417,17 @@ describe("dure runs queue", () => {
       "#1\tqueue-future01\t-\tFrom newer version\tneeds a newer Dure version",
     ].join("\n"));
   });
+});
+
+it("keeps a starter's batch window through a queued launch and requires its capability", async () => {
+  const policy = "agent_runtime.inbox_wake_policy.v1";
+  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, item: { position: 1 } } }));
+  const start = { projectPath: "/repo", providerId: "claude", interactionPreference: "native_cli",
+    notifyBatchMs: 60000, prompt: "Review", idempotencyKey: "run-batch", requestBackend };
+  const older = await enqueueAgentRun({ ...start, backend: queueBackend() });
+  expect(older.error?.code).toBe("backend_capability_unsupported");
+  expect(requestBackend).not.toHaveBeenCalled();
+  await enqueueAgentRun({ ...start, backend: queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, policy]) });
+  expect(requestBackend.mock.calls[0][1]).toMatchObject({ requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, policy],
+    body: { start: { notifyBatchMs: 60000, interactionPreference: "native_cli" } } });
 });

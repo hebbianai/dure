@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const nativeBoundary = vi.hoisted(() => ({
   observeProcessMembers: vi.fn(),
@@ -300,8 +300,14 @@ it.each([
     failure: "retirement deadline",
     pointObservation: [member(owner, "live"), member(child, "live")],
     expectedMessage: "exact process group did not retire before the deadline",
-    timeoutMs: 0,
-    delay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+    timeoutMs: 1_000,
+    // The wait passes the deadline on the test's clock, so a slow runner can't
+    // reach it in an earlier step.
+    delay: async () => {
+      const late = performance.now() + 2_000;
+      const clock = vi.spyOn(performance, "now").mockReturnValue(late);
+      onTestFinished(() => clock.mockRestore());
+    },
   },
 ])("fails closed after an $failure", async ({
   delay,

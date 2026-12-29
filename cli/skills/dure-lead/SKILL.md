@@ -46,6 +46,10 @@ dure whoami --json
   worker brief. It adds `lead:approved`. Existing labels keep their color
   and description.
 
+For a busy inbox, `dure runs notify AGENT --batch 10m` groups routine
+reports into one wake (`--batch off` flushes it). People, Decisions and
+attention still arrive at once. Use `dure send AGENT --quiet` for records.
+
 ## 2. Split the goal into tracked work items
 
 - Cut the goal into **2–6 items** that are each independently mergeable,
@@ -161,11 +165,10 @@ removes it with its pane; its worktree and conversation are kept. Under the
 review policy keep it until its pull request is merged, because it may still
 have review feedback to address.
 
-Before waiting, check what the final step will need. Start preparing it early,
-for example by building the baseline while tests run.
-Do independent work first unless it would slow the work in progress.
-Set a time to expect news. If it passes, check the cause once and clear it
-or name the decision needed and who can make it.
+Before waiting, prepare what the final step will need (for example, build the
+baseline while tests run). Do independent work first unless it slows active
+work. Set a deadline for news; when it passes, check once and clear it or
+name the decision and who can make it.
 
 Loop until every item is merged, handed back, escalated or (review policy)
 green and waiting for review. Dispatch ready items up to the cap. Re-check
@@ -238,16 +241,14 @@ the tracking issue still shows that item as in progress.
   send was refused and is kept nowhere: send it again once the text is gone.
 - **Everything waits for a folder answer.** §3. Report and wait; do not work
   around it with another account or provider on your own.
-- **The CLI is not what this guide says.** `dure skills status` reports
-  whether installed skills are outdated, and `dure run --help` is the truth
-  for flags. Report the mismatch instead of inventing spellings.
+- **The CLI differs from this guide.** Run `dure skills status` to check for
+  outdated skills; `dure run --help` is the truth for flags. Report mismatches
+  instead of guessing.
 
-Never `/exit`, kill a PID or delete a worktree to "clean up"; `dure remove` is
-the lifecycle command for a finished worker, and it is optional. It removes the
-agent for good, so never use it on a lead: its workers and unread Messages don't
-follow. To end a session and keep the agent, use `dure stop AGENT --keep`.
-`dure runs switch-account AGENT --account ACCOUNT` previews a move of the same
-agent, and `--confirm-restart` makes it.
+Never `/exit`, kill a PID or delete a worktree to "clean up"; use `dure remove`
+for a finished worker (never on a lead, whose workers and unread Messages don't
+follow). Use `dure stop AGENT --keep` to stop and keep an agent, and
+`dure runs switch-account AGENT --account ACCOUNT [--confirm-restart]` to move accounts.
 
 ## 6. Merge and report
 
