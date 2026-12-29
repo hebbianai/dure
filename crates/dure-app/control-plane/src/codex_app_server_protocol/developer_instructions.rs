@@ -1,5 +1,14 @@
 use serde_json::{Value, json};
 
+/// Codex can run its commands on Windows as an account of its own, which can't
+/// read the folder where Dure keeps what a person attaches. Codex doesn't try
+/// again without its sandbox by itself: the model has to ask. Empty elsewhere.
+pub(crate) const ATTACHED_FILES: &str = if cfg!(windows) {
+    "When a message names an attached file and your sandbox can't read it, request approval to run that read outside the sandbox."
+} else {
+    ""
+};
+
 pub(crate) fn config_read_params(cwd: Option<&str>) -> Value {
     match cwd {
         Some(cwd) => json!({"cwd": cwd, "includeLayers": false}),
