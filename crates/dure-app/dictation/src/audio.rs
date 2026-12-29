@@ -84,6 +84,29 @@ impl Speech {
         }
     }
 
+    /// Stop can arrive before live polling has measured a full second of
+    /// room noise. Only use a shorter estimate when the *whole* sound after
+    /// a settled pause is stationary. Ignore quiet padding at the edges,
+    /// but keep pauses between words as evidence that the level changed.
+    pub(crate) fn check_residual_noise(&mut self) {
+        let mut frames = self.samples.chunks_exact(FRAME_SAMPLES).map(frame_rms);
+        let audible = |level: &f32| *level >= self.threshold;
+        let (Some(first), Some(last)) = (frames.find(audible), frames.rfind(audible)) else {
+            return;
+        };
+        let mut levels = Levels::default();
+        levels.add(first);
+        levels.add(last);
+        for rms in frames {
+            levels.add(rms);
+        }
+        if levels.count >= MIN_VOICE_FRAMES
+            && let Some(room) = levels.stationary()
+        {
+            self.threshold = self.threshold.max(threshold_for_floor(room));
+        }
+    }
+
     // A short word after a pause belongs to a longer recording.
     // Restore enough quiet for the click filter and the engine's minimum input.
     pub(crate) fn after_pause(mut self) -> Self {
@@ -152,10 +175,33 @@ fn has_sustained_voice(samples: &[f32], threshold: f32, required: usize) -> bool
 #[derive(Clone, Debug, Default)]
 struct NoiseFloor {
     level: Option<f32>,
-    window_min: f32,
-    window_max: f32,
-    window_sum: f32,
-    window_frames: usize,
+    window: Levels,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Levels {
+    min: f32,
+    max: f32,
+    sum: f32,
+    count: usize,
+}
+
+impl Levels {
+    fn add(&mut self, rms: f32) {
+        self.min = if self.count == 0 {
+            rms
+        } else {
+            self.min.min(rms)
+        };
+        self.max = self.max.max(rms);
+        self.sum += rms;
+        self.count += 1;
+    }
+
+    fn stationary(&self) -> Option<f32> {
+        let mean = self.sum / self.count as f32;
+        (mean <= MAX_NOISE_FLOOR && self.max <= self.min * STATIONARY_RANGE_RATIO).then_some(mean)
+    }
 }
 
 impl NoiseFloor {
@@ -192,36 +238,16 @@ impl NoiseFloor {
             }
         }
 
-        if self.window_frames == 0 {
-            self.window_min = rms;
-            self.window_max = rms;
-            self.window_sum = rms;
-        } else {
-            self.window_min = self.window_min.min(rms);
-            self.window_max = self.window_max.max(rms);
-            self.window_sum += rms;
-        }
-        self.window_frames += 1;
-
-        if self.window_frames >= STATIONARY_WINDOW_FRAMES {
-            self.finish_window();
+        self.window.add(rms);
+        if self.window.count >= STATIONARY_WINDOW_FRAMES {
+            if let Some(room) = self.window.stationary()
+                && room > self.level.unwrap_or_default()
+            {
+                self.level = Some(room);
+            }
+            self.window = Levels::default();
         }
     }
-
-    fn finish_window(&mut self) {
-        let mean = self.window_sum / self.window_frames as f32;
-        if mean <= MAX_NOISE_FLOOR
-            && self.window_max <= self.window_min * STATIONARY_RANGE_RATIO
-            && mean > self.level.unwrap_or_default()
-        {
-            self.level = Some(mean);
-        }
-        self.window_frames = 0;
-    }
-}
-
-fn frame_size(sound: &Captured) -> usize {
-    (sound.sample_rate as usize / FRAMES_PER_SECOND).max(1) * usize::from(sound.channels.max(1))
 }
 
 /// Scan complete 20 ms frames once, even if a device splits a frame across
@@ -243,23 +269,10 @@ impl Pause {
     /// Reset phrase-local counters after draining audio, while retaining the
     /// learned ambient noise floor for subsequent phrases and silence.
     pub fn after_release(&mut self) {
-        // Don't mix the previous phrase into a new stationary window.
-        let level = self.floor.level();
-        *self = Self::default();
-        self.floor.level = level;
-    }
-
-    /// The recorder kept collecting sound while a phrase was being read.
-    /// Account for the remaining frames without scheduling any more reads.
-    pub fn finish_after_pause(&mut self, sound: &Captured) {
-        while self.boundary(sound).is_some() {}
-        // Only shorten the stationarity check if it covers the entire tail.
-        // The last few quiet frames must not set the floor for earlier words.
-        if self.floor.window_frames >= MIN_VOICE_FRAMES
-            && self.scanned == self.floor.window_frames * frame_size(sound)
-        {
-            self.floor.finish_window();
-        }
+        self.scanned = 0;
+        self.quiet = 0;
+        self.voiced_run = 0;
+        self.waiting_for_voice = false;
     }
 
     // Leave the reader free for a pause instead of starting a guess in quiet.
@@ -268,7 +281,8 @@ impl Pause {
     }
 
     pub fn boundary(&mut self, sound: &Captured) -> Option<(usize, PhraseEnd)> {
-        let frame = frame_size(sound);
+        let frame = (sound.sample_rate as usize / FRAMES_PER_SECOND).max(1)
+            * usize::from(sound.channels.max(1));
         for moment in sound.samples[self.scanned..].chunks_exact(frame) {
             self.scanned += frame;
             let rms = frame_rms(moment);

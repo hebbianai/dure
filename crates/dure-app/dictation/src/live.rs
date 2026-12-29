@@ -189,29 +189,28 @@ impl Live {
         }
         self.append(tail);
         let sound = self.sound.take().expect("appended tail");
-        if self.has_settled() && self.released_prefix == Some(PhraseEnd::Pause) {
-            self.pause.finish_after_pause(&sound);
-        }
         let floor = self.pause.noise_floor();
+        let after_phrase = self.has_settled() && self.released_prefix == Some(PhraseEnd::Pause);
+        let read = |frames: &[f32]| {
+            let mut speech = Speech::from_frames_with_floor(&sound, frames, floor);
+            if after_phrase {
+                speech.check_residual_noise();
+            }
+            if self.released_prefix.is_some() {
+                speech.after_pause()
+            } else {
+                speech
+            }
+        };
         if self.rejected_through > 0 {
             // The reader already found no words. Retry only if it can hear
             // more speech, including a short word that arrived during the read.
-            let more = Speech::from_frames_with_floor(
-                &sound,
-                &sound.samples[self.rejected_through..],
-                floor,
-            )
-            .after_pause();
+            let more = read(&sound.samples[self.rejected_through..]);
             if !more.has_voice() {
                 return more;
             }
         }
-        let speech = Speech::from_captured_with_floor(&sound, floor);
-        if self.released_prefix.is_some() {
-            speech.after_pause()
-        } else {
-            speech
-        }
+        read(&sound.samples)
     }
 
     pub fn phrase(&self, end: PhraseEnd) -> Reading {
@@ -404,17 +403,18 @@ mod tests {
     #[test]
     fn stop_ignores_steady_noise_after_a_settled_pause_even_before_a_full_window() {
         for ms in [200, 320, 800, 1200] {
-            for polled in [0, 100] {
+            for (polled, padding) in [(0, 0), (100, 0), (0, 400), (100, 180)] {
                 let mut live = Live::default();
                 answer(
-                    live.poll(|| Some(audio(900, 600))).unwrap(),
+                    live.poll(|| Some(audio(900, 600 + padding))).unwrap(),
                     "여기까지",
                     1400,
                 );
                 if polled > 0 {
                     assert!(live.poll(|| Some(room_noise(0.008, polled, 0))).is_none());
                 }
-                let rest = room_noise(0.008, ms - polled, polled / 20);
+                let mut rest = room_noise(0.008, ms - polled, polled / 20);
+                rest.samples.extend(audio(0, padding).samples);
                 let tail = live.end(rest, &Stop::default());
                 assert!(!tail.has_voice(), "{ms} ms with {polled} ms already polled");
                 assert_eq!(live.finish(None).text, "여기까지");
@@ -431,6 +431,16 @@ mod tests {
             word.samples.fill(0.008);
             assert!(live.end(word, &Stop::default()).has_voice());
         }
+    }
+
+    #[test]
+    fn a_gap_between_soft_words_is_not_stationary_room_noise() {
+        let mut live = Live::default();
+        answer(live.poll(|| Some(audio(900, 600))).unwrap(), "준비", 100);
+        let mut words = audio(120, 100);
+        words.samples[..120 * 16].fill(0.008);
+        words.samples.extend([0.008; 100 * 16]);
+        assert!(live.end(words, &Stop::default()).has_voice());
     }
 
     #[test]
