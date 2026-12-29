@@ -66,6 +66,7 @@ pub(crate) fn check_local_desktop_peer(
     {
         if can_prove_desktop(state) {
             return dure_backend_client::peer::desktop(stream)
+                .filter(|signed| opened.is_some_and(|opened| opened.runs_as(signed)))
                 .map(|_| true)
                 .ok_or("backend_operation_unavailable");
         }
@@ -82,7 +83,9 @@ pub(crate) fn check_local_desktop_peer(
         {
             return Err("backend_operation_unavailable");
         }
-        if peer.is_none() || dure_backend_client::peer::exact_peer(stream).as_ref() != Some(&exact)
+        if peer.is_none()
+            || !opened.is_some_and(|opened| opened.runs_as(&exact))
+            || dure_backend_client::peer::exact_peer(stream).as_ref() != Some(&exact)
         {
             return Err("backend_operation_unavailable");
         }

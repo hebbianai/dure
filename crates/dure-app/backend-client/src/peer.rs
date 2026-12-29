@@ -128,6 +128,14 @@ pub struct Program {
     file: LocalFileIdentity,
 }
 
+impl Program {
+    /// Whether `process` is this program's own, so that what was checked of
+    /// the one holds for the other.
+    pub fn runs_as(&self, process: &Exact) -> bool {
+        self.process == *process
+    }
+}
+
 /// None where the system doesn't say, or the process changed meanwhile.
 pub fn program(stream: &LocalStream) -> Option<Program> {
     #[cfg(target_os = "linux")]
@@ -758,6 +766,18 @@ fn trusted_desktop_binary_path_matches_installed_bundles_and_restricts_local_bui
     );
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+fn another_start(process: &Exact) -> Exact {
+    let mut other = process.clone();
+    #[cfg(target_os = "linux")]
+    other.0.start_marker.push_str("-another-start");
+    #[cfg(target_os = "macos")]
+    {
+        other.0[7] = other.0[7].wrapping_add(1);
+    }
+    other
+}
+
 /// The connection's program is the one that ran when it was accepted.
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[tokio::test]
@@ -766,6 +786,10 @@ async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() 
     let opened = program(&backend).unwrap();
     assert_eq!(program(&backend).as_ref(), Some(&opened));
     assert_eq!(opened.process.process_id(), std::process::id());
+    if let Some(process) = exact_peer(&backend) {
+        assert!(opened.runs_as(&process));
+    }
+    assert!(!opened.runs_as(&another_start(&opened.process)));
     #[cfg(target_os = "linux")]
     {
         let another_file = tempfile::NamedTempFile::new().unwrap();
