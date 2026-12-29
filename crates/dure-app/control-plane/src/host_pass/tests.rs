@@ -38,7 +38,7 @@ pub(crate) struct FakeHosts {
 
 impl FakeHosts {
     pub(crate) async fn new() -> Self {
-        let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
         let receipt = root.path().join("probe-receipt.json");
         let calls = root.path().join("probe-calls");
         let inspected = root.path().join("show-calls");
