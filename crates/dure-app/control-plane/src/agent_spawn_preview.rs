@@ -86,14 +86,50 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+enum PreviewError {
+    Raw(String),
+    Final(BackendDispatchError),
+}
+
+impl PreviewError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Raw(message) => message,
+            Self::Final(error) => error.message,
+        }
+    }
+}
+
+impl From<String> for PreviewError {
+    fn from(message: String) -> Self {
+        Self::Raw(message)
+    }
+}
+
+impl From<&str> for PreviewError {
+    fn from(message: &str) -> Self {
+        Self::Raw(message.to_owned())
+    }
+}
+
+impl From<BackendDispatchError> for PreviewError {
+    fn from(error: BackendDispatchError) -> Self {
+        if error.details.is_some() {
+            Self::Final(error)
+        } else {
+            Self::Raw(error.message)
+        }
+    }
+}
+
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
 ) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None)
+    preview_agent_spawn_raw(state, authority, body, None)
         .await
-        .map_err(|error| error.message)
+        .map_err(PreviewError::into_message)
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -106,6 +142,25 @@ pub(crate) async fn preview_agent_spawn_at(
         bool,
     )>,
 ) -> Result<Value, BackendDispatchError> {
+    match preview_agent_spawn_raw(state, authority, body, resolved).await {
+        Ok(planned) => Ok(planned),
+        Err(PreviewError::Final(error)) => Err(error),
+        Err(PreviewError::Raw(code)) => {
+            Err(crate::agent_spawn_preview_failure(state, body, code).await)
+        }
+    }
+}
+
+async fn preview_agent_spawn_raw(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: &Value,
+    resolved: Option<(
+        &project_catalog::ProjectAuthority,
+        agent_spawn_api::StartIdentity<'_>,
+        bool,
+    )>,
+) -> Result<Value, PreviewError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     let names_account = incoming.execution_profile.is_some();
@@ -321,23 +376,83 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
-    if !cloud && existing.is_none() && provider_notice.is_none() {
-        refuse_unusable_account(state, &request).await?;
-    }
-    let account_notice = match incoming.account_choice {
-        Some(choice) => {
-            account::choose(
-                state,
-                &mut request,
-                names_account,
-                choice,
-                existing.as_ref(),
-                project.root(),
-            )
+    let source_check_deferred = !cloud
+        && existing.is_none()
+        && provider_notice.is_none()
+        && incoming.account_choice == Some(account::Choice::Automatic);
+    let source_blocked_failure = if !cloud && existing.is_none() && provider_notice.is_none() {
+        match state
+            .credential_profiles
+            .check_launch_links(&request.provider_id, &request.execution_profile)
             .await
+        {
+            Ok(()) => {
+                confirm_chat_login(state, &request).await?;
+                None
+            }
+            Err(failure)
+                if source_check_deferred
+                    && crate::runtime_login_failures::is_own_entries_check(
+                        failure.detail.as_deref(),
+                    ) =>
+            {
+                Some(failure)
+            }
+            Err(failure) => {
+                return Err(PreviewError::Final(
+                    Box::pin(occupied_spawn_refusal(
+                        state,
+                        &request,
+                        project.root(),
+                        failure,
+                    ))
+                    .await,
+                ));
+            }
         }
-        None => None,
+    } else {
+        None
     };
+    let original_profile = request.execution_profile.clone();
+    let (account_notice, fallback_alternative) = match incoming.account_choice {
+        Some(choice) => match account::choose(
+            state,
+            &mut request,
+            names_account,
+            choice,
+            source_blocked_failure.is_some(),
+            existing.as_ref(),
+            project.root(),
+        )
+        .await
+        {
+            account::Chosen::Notice(notice) => (Some(notice), None),
+            account::Chosen::Unchanged { alternative } => (None, alternative),
+        },
+        None => (None, None),
+    };
+    if let Some(failure) = source_blocked_failure {
+        if request.execution_profile == original_profile {
+            return Err(PreviewError::Final(
+                occupied_spawn_refusal_with_alternative(failure, fallback_alternative),
+            ));
+        }
+        // `choose` switched off the occupied source folder. Verify the chosen
+        // login before journaling anything; if a simultaneous race makes the
+        // target unusable, refuse with the source's original occupied-folder
+        // failure rather than attributing another account's failure to it.
+        if state
+            .credential_profiles
+            .check_launch_links(&request.provider_id, &request.execution_profile)
+            .await
+            .is_err()
+            || confirm_chat_login(state, &request).await.is_err()
+        {
+            return Err(PreviewError::Final(
+                occupied_spawn_refusal_with_alternative(failure, None),
+            ));
+        }
+    }
     if !cloud
         && existing.is_none()
         && request.prompt_digest.is_some()
@@ -417,18 +532,12 @@ pub(crate) async fn preview_agent_spawn_at(
 const LOGIN_PROBE: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 1_500 });
 
-/// Refuses a start whose account can't serve it while nothing is recorded: no
-/// Run, worktree, conversation or first message is left behind (#3532). The
-/// account can still change afterwards, so apply and launch check it again.
-async fn refuse_unusable_account(
+/// Refuses a start whose Chat login is unavailable while nothing is recorded:
+/// no Run, worktree, conversation or first message is left behind (#3532).
+async fn confirm_chat_login(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
 ) -> Result<(), String> {
-    state
-        .credential_profiles
-        .check_launch_links(&request.provider_id, &request.execution_profile)
-        .await
-        .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
     // A terminal shows its provider's own sign-in; a Chat can't start without
     // one.
     if !agent_spawn_api::starts_as_chat(&state.agent_providers, request) {
@@ -456,6 +565,36 @@ async fn refuse_unusable_account(
             Some(detail) => format!("{}: {detail}", error.code),
             None => error.code,
         })
+}
+
+/// Converts a launch-link failure into a terminal refusal, attaching an
+/// eligible signed-in alternative (`details.alternative`) when the account
+/// folder holds conflicting own entries (#3530, #5218).
+async fn occupied_spawn_refusal(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    root: &std::path::Path,
+    failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> BackendDispatchError {
+    let own_entries =
+        crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref());
+    let alternative = if own_entries {
+        account::alternative_for_blocked_folder(state, request, root).await
+    } else {
+        None
+    };
+    occupied_spawn_refusal_with_alternative(failure, alternative)
+}
+
+fn occupied_spawn_refusal_with_alternative(
+    failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+    alternative: Option<String>,
+) -> BackendDispatchError {
+    let mut refused = account_refusal(agent_spawn_apply::spawn_preparation_error(&failure));
+    if let Some(alternative) = alternative {
+        refused = refused.with_details(json!({ "alternative": alternative }));
+    }
+    refused
 }
 
 /// A preview's refusal as clients get it. One for the account is final for

@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
+import { accountRefusal } from "../cli/lib/spawn-credential-refusal.mjs";
 import {
   chmodSync,
   cpSync,
@@ -425,6 +426,119 @@ describe("agent spawn query contract", () => {
       // Any other remote text stays private.
       expect(remoteRefusalDetails(profile(), { code, message: `${code}: private locator` }))
         .not.toHaveProperty("remoteMessage");
+    },
+  );
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "names the affected account, alternative and safe commands on %s preview refusal (#5218)", async (code) => {
+      const remote = {
+        ...profile(),
+        id: "remote-box",
+        transport: { kind: "ssh" },
+        expected: {
+          ...profile().expected,
+          capabilities: ["agent_spawn.start.v1", "agent_spawn.account_choice.v3"],
+        },
+      };
+      const blockedMessage = `${code}: the account folder has its own plugins and sessions where Dure ` +
+        "links the shared ones from the provider's home; leave them intact; use another account or add a new one";
+      const preview = async ({ backendProfile = remote, message = blockedMessage, alternative } = {}) =>
+        collectAgentSpawnQuery({
+          action: "preview",
+          newAgent: true,
+          projectId: "demo-project",
+          providerId: "codex",
+          agentName: "demo",
+          worktree: { kind: "project_root" },
+          prompt: "Fix it",
+          idempotencyKey: "spawn-request-1",
+          executionProfile: {
+            kind: "credential_reference",
+            reference_id: "codex-work",
+            credential_generation: "gen-work",
+          },
+          accountChoice: "automatic",
+          backend: { profile: backendProfile },
+          requestBackend: async () => {
+            throw new BackendTransportError("backend_transport_remote_error", {
+              details: remoteRefusalDetails(backendProfile, {
+                code,
+                message,
+                details: { disposition: "terminal", ...(alternative ? { alternative } : {}) },
+              }),
+            });
+          },
+        });
+
+      const withAlt = await preview({ alternative: "codex-home" });
+      expect(withAlt.error).toMatchObject({
+        remoteCode: code,
+        accountId: "codex-work",
+        alternative: "codex-home",
+      });
+      const textWithAlt = formatAgentSpawnQuery(withAlt);
+      expect(textWithAlt).toContain("Account codex-work cannot be used. The account folder has its own plugins and sessions");
+      expect(textWithAlt).toContain("Use another account: start a new Run with --account codex-home");
+      expect(textWithAlt).toContain("Sign in separately: dure accounts add codex --backend remote-box --name <new-name>");
+      expect(textWithAlt).toContain("dure accounts forget codex --account codex-work --backend remote-box");
+
+      const local = {
+        ...remote,
+        id: "local",
+        transport: { kind: "local" },
+      };
+      const withoutAlt = await preview({ backendProfile: local, message: `${code}: private locator` });
+      expect(withoutAlt.error).toMatchObject({ remoteCode: code, accountId: "codex-work" });
+      expect(withoutAlt.error.alternative).toBeUndefined();
+      const textWithoutAlt = formatAgentSpawnQuery(withoutAlt);
+      expect(textWithoutAlt).toContain("Account codex-work cannot be used.");
+      expect(textWithoutAlt).toContain("List accounts: dure accounts list codex, then start a new Run with --account <other-account>");
+      expect(textWithoutAlt).toContain("Sign in separately: dure accounts add codex --name <new-name>");
+      expect(textWithoutAlt).toContain("dure accounts forget codex --account codex-work");
+      expect(textWithoutAlt).not.toContain("--backend local");
+      expect(JSON.stringify(withoutAlt)).not.toContain("private locator");
+
+      // Legacy <= v0.3.90 wording and truncated `and N more` lists still render
+      // with the safe guidance.
+      const legacy = await preview({
+        message: `${code}: the account folder has its own plugins, sessions and 3 more where Dure ` +
+          "links the shared ones from the provider's home; move them out of the folder and try again",
+      });
+      expect(formatAgentSpawnQuery(legacy)).toContain(
+        "Account codex-work cannot be used. The account folder has its own plugins, sessions and 3 more",
+      );
+
+      // Unreviewed error objects carrying `accountId` never bypass sanitization
+      // in `formatAgentSpawnQuery` / `spawnUnavailableText`.
+      const unreviewed = formatAgentSpawnQuery({
+        kind: "dure.agent_spawn.error",
+        error: { remoteCode: code, accountId: "codex-work", message: `${code}: /Users/secret/path` },
+      });
+      expect(unreviewed).not.toContain("/Users/secret/path");
+      expect(unreviewed).toContain("dure accounts add PROVIDER --name NEW_NAME");
+
+      // Direct callers of `accountRefusal` validate `accountId` and `alternative`
+      // and fall back to `register` for providers without backend sign-in.
+      const invalidIds = accountRefusal(code, blockedMessage, {
+        accountId: "../bad",
+        providerId: "codex",
+        backendId: "remote-box",
+        alternative: "bad id; rm -rf",
+      });
+      expect(invalidIds).not.toHaveProperty("accountId");
+      expect(invalidIds.message).not.toContain("../bad");
+      expect(invalidIds.message).not.toContain("rm -rf");
+
+      const invalidAlt = accountRefusal(code, blockedMessage, {
+        accountId: "codex-work",
+        providerId: "kimi",
+        backendId: "remote-box",
+        alternative: "bad id; rm -rf",
+      });
+      expect(invalidAlt.accountId).toBe("codex-work");
+      expect(invalidAlt.message).not.toContain("rm -rf");
+      expect(invalidAlt.message).toContain("dure accounts list kimi --backend remote-box");
+      expect(invalidAlt.message).toContain("dure accounts register kimi --backend remote-box --dir kimi-<new-name>");
     },
   );
 

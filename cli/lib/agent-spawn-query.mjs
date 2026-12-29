@@ -1328,7 +1328,7 @@ export async function collectAgentSpawnQuery({
   }
   const profile = backend?.profile;
   const failure = (error) => backendFailureReport(action, error, profile, startedAt, effectiveDeadlineMs,
-    (detail) => spawnFailureDetail(detail, request));
+    (detail) => spawnFailureDetail(detail, request, profile));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended, startedByAgent) : {};

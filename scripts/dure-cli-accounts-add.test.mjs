@@ -337,6 +337,37 @@ test("--code waits out what the provider says just before it signs in", async ()
   assert.match(f.output.at(-1), /^Signed claude in on backend vm and registered it as account claude-work\./u);
 });
 
+test("re-signing in a blocked account on a remote backend includes --backend in conflict commands (#5218)", async () => {
+  const listing = {
+    schemaVersion: 1,
+    policy: null,
+    signedOut: [],
+    profiles: [{
+      schemaVersion: 1,
+      providerId: "codex",
+      referenceId: "codex-work",
+      credentialGeneration: "credential-v2-new",
+    }],
+    blockedProfiles: [{
+      providerId: "codex",
+      referenceId: "codex-work",
+      credentialGeneration: "credential-v2-new",
+      check: "credential_overlay_wrong_type",
+      entries: ["plugins", "sessions"],
+    }],
+    logins: [{ credentialGeneration: "credential-v2-new", signedIn: true, usage: null }],
+  };
+  const f = fixture(backend(
+    { start: [signedIn("codex", "codex-work", 1, { registeredAs: "codex-work" })] },
+    { listing },
+  ));
+  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--backend", "vm"], f.options), true);
+  const text = f.output.join("\n");
+  assert.ok(text.includes("folder conflict"));
+  assert.ok(text.includes("Sign in separately: dure accounts add codex --backend vm --name <new-name>."));
+  assert.ok(text.includes("Forget this ID: dure accounts forget codex --account codex-work --backend vm."));
+});
+
 test("--code without a sign-in that waits for one says why and how to start one", async () => {
   for (const [reply, expected] of [
     [signedIn("claude", "claude-work", 4), `No claude sign-in ${ID} on backend vm waits for a code. ` +

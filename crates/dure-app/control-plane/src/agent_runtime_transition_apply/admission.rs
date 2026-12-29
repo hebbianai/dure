@@ -1156,13 +1156,6 @@ async fn load_or_admit(
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
-fn is_own_entries_check(detail: Option<&str>) -> bool {
-    matches!(
-        crate::runtime_login_failures::preparation_check(detail),
-        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
-    )
-}
-
 /// Convert a target login launch failure into its wire refusal, enriching
 /// occupied-folder conflicts (`credential_overlay_wrong_type` /
 /// `credential_overlay_wrong_target`) with the next usable account that has
@@ -1175,7 +1168,8 @@ async fn occupied_target_refusal(
     target_execution_profile: &AgentExecutionProfileV1,
     failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> crate::BackendDispatchError {
-    let own_entries = is_own_entries_check(failure.detail.as_deref());
+    let own_entries =
+        crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref());
     let mut refused = crate::BackendDispatchError::from(failure);
     if !own_entries || target_provider_id != &source.provider_id {
         return refused;
@@ -1244,7 +1238,7 @@ async fn refuse_occupied_or(
         .credential_profiles
         .check_launch_links(target_provider_id, target_execution_profile)
         .await
-        && is_own_entries_check(failure.detail.as_deref())
+        && crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref())
     {
         return occupied_target_refusal(
             state,

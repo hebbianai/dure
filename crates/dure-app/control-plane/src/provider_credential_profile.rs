@@ -345,6 +345,10 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Listed accounts the source is signed in to itself, by any login.
     pub(crate) own: Vec<ProviderCredentialProfileV1>,
+    /// Subset of `own` that are not themselves signed out or exhausted for the
+    /// requested model, eligible when leaving an occupied folder that is not
+    /// at a usage limit (#5218).
+    pub(crate) own_usable: Vec<ProviderCredentialProfileV1>,
     /// Read-only predictions cannot prepare a launch to verify a target.
     /// Keep the listing's sign-out result alongside the room it reported.
     pub(crate) listed_signed_out: Vec<ProviderCredentialProfileV1>,
@@ -2522,7 +2526,11 @@ where
             if own {
                 pool.own.push(account.profile.clone());
             }
-            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
+            let login_unusable = login.signed_in == Some(false) || login.exhausted_for_model(model);
+            if own && !login_unusable {
+                pool.own_usable.push(account.profile.clone());
+            }
+            if own || login_unusable {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }

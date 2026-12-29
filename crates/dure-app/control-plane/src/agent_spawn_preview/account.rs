@@ -57,9 +57,23 @@ pub(crate) struct Launch<'a> {
     /// Whether the account the request names is weighed too. The choice is
     /// then none when that one comes first or has no recent reading.
     pub(crate) may_stay: bool,
+    /// Whether another registered folder signed in to the same provider
+    /// account is eligible (true when leaving an occupied account folder
+    /// that is not at a usage limit, #5218).
+    pub(crate) allow_own: bool,
+    /// Whether candidates without a weekly reading are skipped so the chosen
+    /// login can carry a `Notice::First` reading.
+    pub(crate) require_week: bool,
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Pick {
+    may_stay: bool,
+    allow_own: bool,
+    require_week: bool,
 }
 
 /// Who needs an account.
@@ -77,14 +91,43 @@ pub(crate) enum Need<'a> {
     },
 }
 
+pub(super) enum Chosen {
+    Notice(Notice),
+    /// The request keeps its account. When `source_blocked` was true,
+    /// `alternative` carries any eligible signed-in account with clean links
+    /// that could not be auto-selected (for example, one lacking a weekly
+    /// reading for `Notice::First`), avoiding a second pool scan.
+    Unchanged {
+        alternative: Option<String>,
+    },
+}
+
+/// Whether `source` is currently exhausted in SQLite (from a recent usage
+/// reading or an Agent's reported rate limit). Fails closed on a store error
+/// so `allow_own` never sends work to another folder of a rate-limited
+/// provider account (#5218).
+async fn source_exhausted_in_store(
+    state: &ServiceState,
+    provider: &dure_app::ProviderIdV1,
+    source: &AgentExecutionProfileV1,
+    now: i64,
+) -> bool {
+    match state.store.provider_recovery_exhausted(provider, now).await {
+        Ok(exhausted) => exhausted.iter().any(|profile| profile.is_login(source)),
+        Err(_) => true,
+    }
+}
+
 pub(super) async fn choose(
     state: &ServiceState,
     request: &mut AgentSpawnPreviewIntentV1,
     names_account: bool,
     choice: Choice,
+    source_blocked: bool,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
-) -> Option<Notice> {
+) -> Chosen {
+    let unchanged = Chosen::Unchanged { alternative: None };
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
         let planned = &receipt.plan.request;
@@ -109,15 +152,20 @@ pub(super) async fn choose(
             }
         {
             request.execution_profile = planned.execution_profile.clone();
-            return Some(Notice::Planned);
+            return Chosen::Notice(Notice::Planned);
         }
     }
-    let now = crate::now_ms().ok()?;
+    let Ok(now) = crate::now_ms() else {
+        return unchanged;
+    };
     let model = request.model.as_ref().map(|selection| selection.as_str());
-    let login = state
+    let Some(login) = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
-        .await?;
+        .await
+    else {
+        return unchanged;
+    };
     let Some(limit) = login.launch_limit(model, now) else {
         // The system login can't be listed. A start that names it keeps it,
         // and one that names no account takes a listed one.
@@ -127,11 +175,15 @@ pub(super) async fn choose(
             || (system && names_account)
             || !login.allows_alternative(source)
         {
-            return None;
+            return unchanged;
         }
-        let (profile, notice) = first(state, request, model, now, root).await?;
-        request.execution_profile = profile;
-        return Some(notice);
+        return match first(state, request, model, now, root, source_blocked).await {
+            Ok((profile, notice)) => {
+                request.execution_profile = profile;
+                Chosen::Notice(notice)
+            }
+            Err(alternative) => Chosen::Unchanged { alternative },
+        };
     };
     if existing.is_none() && login.allows_alternative(source) {
         // Leave room for preview's own login check. Failure to establish
@@ -143,7 +195,7 @@ pub(super) async fn choose(
         .await
         {
             if choice == Choice::Fixed {
-                return Some(Notice::Limit {
+                return Chosen::Notice(Notice::Limit {
                     limit,
                     alternative: profile.reference_id().map(str::to_owned),
                 });
@@ -151,7 +203,7 @@ pub(super) async fn choose(
             request.execution_profile = profile;
         }
     }
-    Some(Notice::Limit {
+    Chosen::Notice(Notice::Limit {
         limit,
         alternative: None,
     })
@@ -159,26 +211,83 @@ pub(super) async fn choose(
 
 /// The account to take first while the request's own has room, when that is
 /// another one. The agent stays as selected without a week to say why.
+/// When `source_blocked` is true, the selected folder cannot launch, so the
+/// selector never stays on it and allows another clean folder of the same
+/// provider account unless SQLite records an active rate limit on the source
+/// (#5218). Returns `Err(alternative)` when no weekly account could be
+/// auto-selected but a non-weekly clean signed-in candidate was seen.
 async fn first(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
-) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let choice = chosen(state, request, model, now, root, true);
+    source_blocked: bool,
+) -> Result<(AgentExecutionProfileV1, Notice), Option<String>> {
+    let allow_own = source_blocked
+        && !source_exhausted_in_store(state, &request.provider_id, &request.execution_profile, now)
+            .await;
+    let pick = Pick {
+        may_stay: !source_blocked,
+        allow_own,
+        require_week: source_blocked,
+    };
+    let mut fallback = None;
+    let choice = chosen_with_fallback(state, request, model, now, root, pick, &mut fallback);
     let limit = std::time::Duration::from_millis(650);
-    let profile = tokio::time::timeout(limit, choice).await.ok()??;
-    let login = state
+    let profile = match tokio::time::timeout(limit, choice).await {
+        Ok(Some(profile)) => profile,
+        _ => return Err(fallback),
+    };
+    let Some(login) = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, &profile, now)
-        .await?;
-    let (left_percent, resets_at_ms) = login.week_left(model, now)?;
+        .await
+    else {
+        return Err(fallback);
+    };
+    let Some((left_percent, resets_at_ms)) = login.week_left(model, now) else {
+        return Err(fallback.or_else(|| profile.reference_id().map(str::to_owned)));
+    };
     let notice = Notice::First {
         left_percent,
         resets_at_ms,
     };
-    Some((profile, notice))
+    Ok((profile, notice))
+}
+
+/// An eligible signed-in account with clean links to suggest beside an
+/// occupied-folder spawn refusal when `choose` did not already scan the pool
+/// (#5218).
+pub(super) async fn alternative_for_blocked_folder(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    root: &std::path::Path,
+) -> Option<String> {
+    let now = crate::now_ms().ok()?;
+    let model = request.model.as_ref().map(|selection| selection.as_str());
+    let login = state
+        .credential_profiles
+        .observe_profile_login(&request.provider_id, &request.execution_profile, now)
+        .await?;
+    if !login.allows_alternative(&request.execution_profile) {
+        return None;
+    }
+    let allow_own = login.launch_limit(model, now).is_none()
+        && !source_exhausted_in_store(state, &request.provider_id, &request.execution_profile, now)
+            .await;
+    let pick = Pick {
+        may_stay: false,
+        allow_own,
+        require_week: false,
+    };
+    let profile = tokio::time::timeout(
+        std::time::Duration::from_millis(650),
+        chosen(state, request, model, now, root, pick),
+    )
+    .await
+    .ok()??;
+    profile.reference_id().map(str::to_owned)
 }
 
 pub(crate) async fn alternative(
@@ -188,7 +297,12 @@ pub(crate) async fn alternative(
     now: i64,
     root: &std::path::Path,
 ) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false).await
+    let pick = Pick {
+        may_stay: false,
+        allow_own: false,
+        require_week: false,
+    };
+    chosen(state, request, model, now, root, pick).await
 }
 
 async fn chosen(
@@ -197,7 +311,20 @@ async fn chosen(
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
-    may_stay: bool,
+    pick: Pick,
+) -> Option<AgentExecutionProfileV1> {
+    let mut unused = None;
+    chosen_with_fallback(state, request, model, now, root, pick, &mut unused).await
+}
+
+async fn chosen_with_fallback(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    model: Option<&str>,
+    now: i64,
+    root: &std::path::Path,
+    pick: Pick,
+    fallback: &mut Option<String>,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
@@ -209,7 +336,7 @@ async fn chosen(
     {
         return None;
     }
-    candidate(
+    candidate_with_fallback(
         state,
         provider,
         source,
@@ -218,9 +345,12 @@ async fn chosen(
         Need::Start(Launch {
             request,
             root,
-            may_stay,
+            may_stay: pick.may_stay,
+            allow_own: pick.allow_own,
+            require_week: pick.require_week,
             included_room: None,
         }),
+        fallback,
     )
     .await
     .map(|account| account.execution_profile())
@@ -244,6 +374,8 @@ pub(crate) async fn for_cloud(
         request,
         root,
         may_stay,
+        allow_own: false,
+        require_week: false,
         included_room: Some(included_room),
     };
     candidate(
@@ -266,6 +398,19 @@ pub(crate) async fn candidate(
     model: Option<&str>,
     now: i64,
     need: Need<'_>,
+) -> Option<dure_app::ProviderRecoveryAccountV1> {
+    let mut unused = None;
+    candidate_with_fallback(state, provider, source, model, now, need, &mut unused).await
+}
+
+async fn candidate_with_fallback(
+    state: &ServiceState,
+    provider: &dure_app::ProviderIdV1,
+    source: &AgentExecutionProfileV1,
+    model: Option<&str>,
+    now: i64,
+    need: Need<'_>,
+    fallback: &mut Option<String>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
     let (launch, matching, offered, moves_terminal, run) = match need {
         Need::Start(launch) => {
@@ -325,6 +470,9 @@ pub(crate) async fn candidate(
             .ok()?
     };
     let excluded = &mut pool.set_aside.unusable;
+    if launch.is_some_and(|launch| launch.allow_own) {
+        excluded.retain(|profile| !pool.own_usable.contains(profile));
+    }
     excluded.extend(pool.set_aside.other_organization);
     let own = &pool.own;
     let stays = |profile: &dure_app::ProviderCredentialProfileV1| {
@@ -432,6 +580,16 @@ pub(crate) async fn candidate(
                 .await
                 .is_ok()
         {
+            if launch.is_some_and(|launch| launch.require_week)
+                && !pool
+                    .rooms
+                    .iter()
+                    .any(|room| room.usage.profile == account.profile && room.week.is_some())
+            {
+                fallback.get_or_insert_with(|| account.profile.reference_id.clone());
+                excluded.push(account.profile);
+                continue;
+            }
             return Some(account);
         }
         excluded.push(account.profile);

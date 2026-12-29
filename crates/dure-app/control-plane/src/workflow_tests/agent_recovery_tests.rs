@@ -2307,6 +2307,22 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
             .workspace_trusted(provider_id, directory, workspace)
     }
 
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), provider_credential_profile::ProviderCredentialLaunchFailureV1> {
+        self.delegate.check_links(provider_id, directory)
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        self.delegate.blocked_links(provider_id, directory)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -5256,6 +5272,472 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
             (login(id), Value::Null)
         );
     }
+}
+
+/// An automatic start whose selected account folder holds conflicting own
+/// entries skips that folder for an eligible signed-in account instead of
+/// failing before selection (#5218). Fixed and exhausted-pool refusals still
+/// fail without recording a Run, naming any eligible alternative in `details`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_folder() {
+    use dure_app::AgentSpawnJournalStore as _;
+    let now = now_ms().unwrap() / 1000;
+    let accounts = ["work", "home", "same", "corp"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        // `same` is a separate clean folder signed in to the same Codex
+        // provider account as `work`; `corp` belongs to a company org.
+        write_provider_login(home, "codex", Some("codex-same"), "personal-work", "plus");
+        write_provider_login(home, "codex", Some("codex-corp"), "company-corp", "team");
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let home_dir = state.descriptor.database_path.parent().unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .execution_profile()
+    };
+    let set_policy = async |key: &str, revision, ids: &[&str]| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: vec![],
+                    go_on_with: None,
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let write_usage = |snapshots: Value| {
+        fs::write(
+            home_dir.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": snapshots}).to_string(),
+        )
+        .unwrap();
+    };
+    let reading = |id: &str, five_hour: f64, weekly: f64, hours: i64| {
+        json!({
+            "credentialId": id, "capturedAt": now - 60, "attemptedAt": now - 60, "error": null,
+            "rateLimits": [{
+                "limitId": "codex", "usedPercent": five_hour, "resetsAt": now + 600,
+                "usedPercentWeekly": weekly, "weeklyResetsAt": now + hours * 3600
+            }]
+        })
+    };
+    let start_wire = |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({
+            "schemaVersion": 1, "idempotencyKey": key, "note": "Describe the changes",
+            "providerId": "codex", "place": {"kind": "project", "projectId": "child-result-project"},
+            "worktree": {"kind": "project_root"}, "prepareOnly": true,
+            "executionProfile": login(id), "accountChoice": choice
+        });
+        wire
+    };
+
+    // Populate `work`'s own `plugins` and `sessions` directories, matching the
+    // conflict reported when a Codex account folder holds its own shared dirs.
+    let work_dir = home_dir.join("accounts/codex-work");
+    fs::create_dir_all(work_dir.join("plugins/store")).unwrap();
+    fs::create_dir_all(work_dir.join("sessions/own")).unwrap();
+
+    // 1. Automatic selection skips occupied `work` even when `work` has no
+    // recent usage reading (the normal case when Codex's usage check fails on
+    // a blocked folder), and starts on clean signed-in `home`.
+    let listed = set_policy("work-and-home", policy.revision, &["work", "home"]).await;
+    write_usage(json!([reading("home", 30.0, 20.0, 22)]));
+    let skipped = dispatch(&state, &start_wire("auto-unread-work", "work", "automatic"))
+        .await
+        .unwrap();
+    assert_eq!(
+        skipped["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+    assert_eq!(
+        skipped["accountNotice"],
+        json!({"reason": "first", "leftPercent": 80, "resetsAtMs": (now + 22 * 3600) * 1000})
+    );
+
+    // 2. Even if `work` has a cached reading whose week ends sooner than
+    // `home`'s, automatic selection must not stay on occupied `work`.
+    write_usage(json!([
+        reading("work", 10.0, 5.0, 2),
+        reading("home", 30.0, 20.0, 22)
+    ]));
+    let skipped_sooner = dispatch(&state, &start_wire("auto-sooner-work", "work", "automatic"))
+        .await
+        .unwrap();
+    assert_eq!(
+        skipped_sooner["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+
+    // 3. Fixed selection keeps `work`, refuses with the occupied-folder check
+    // and names `home` as `details.alternative` without recording a Run.
+    let fixed_err = dispatch(&state, &start_wire("fixed-blocked", "work", "fixed"))
+        .await
+        .unwrap_err();
+    assert_eq!(fixed_err.code, "credential_overlay_wrong_type");
+    assert_eq!(fixed_err.disposition, BackendFailureDispositionV1::Terminal);
+    assert!(
+        fixed_err.message.contains("plugins and sessions"),
+        "{}",
+        fixed_err.message
+    );
+    assert_eq!(fixed_err.details, Some(json!({"alternative": "home"})));
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("fixed-blocked")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Legacy `agent_spawn.preview` also preserves `details.alternative`.
+    let mut legacy_wire = orchestration_backend_request(&state, "preview", "", Value::Null);
+    legacy_wire.operation = "agent_spawn.preview".into();
+    legacy_wire.expected.required_capabilities = vec!["agent_spawn.preview.v2".into()];
+    legacy_wire.body = json!({
+        "schemaVersion": 1, "idempotencyKey": "legacy-blocked", "projectId": "child-result-project",
+        "providerId": "codex", "agentName": "demo", "worktree": {"kind": "project_root"},
+        "executionProfile": login("work")
+    });
+    let legacy_err = dispatch(&state, &legacy_wire).await.unwrap_err();
+    assert_eq!(legacy_err.code, "credential_overlay_wrong_type");
+    assert_eq!(legacy_err.details, Some(json!({"alternative": "home"})));
+
+    // 4. Another clean folder signed in to the SAME provider account (`same`)
+    // is eligible when `work` is only folder-blocked (not at a usage limit),
+    // but NOT when `work` is at its usage limit.
+    let listed = set_policy("work-and-same", listed.revision, &["work", "same"]).await;
+    write_usage(json!([reading("same", 20.0, 10.0, 12)]));
+    let same_account = dispatch(
+        &state,
+        &start_wire("auto-same-account", "work", "automatic"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        same_account["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("same"))
+    );
+    write_usage(json!([
+        reading("work", 100.0, 20.0, 12),
+        reading("same", 20.0, 10.0, 12)
+    ]));
+    let same_at_limit = dispatch(
+        &state,
+        &start_wire("auto-same-at-limit", "work", "automatic"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(same_at_limit.code, "credential_overlay_wrong_type");
+    assert_eq!(same_at_limit.details, None);
+
+    // 5. Organization boundary is preserved: automatic selection never crosses
+    // from personal `work` to company `corp`, and refusal names no alternative.
+    let listed = set_policy("work-and-corp", listed.revision, &["work", "corp"]).await;
+    write_usage(json!([reading("corp", 10.0, 10.0, 10)]));
+    let cross_org = dispatch(&state, &start_wire("auto-cross-org", "work", "automatic"))
+        .await
+        .unwrap_err();
+    assert_eq!(cross_org.code, "credential_overlay_wrong_type");
+    assert_eq!(cross_org.details, None);
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("auto-cross-org")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 6. When no other eligible account is on the recovery list, automatic
+    // selection refuses cleanly with no alternative and no recorded Run.
+    set_policy("work-only", listed.revision, &["work"]).await;
+    let alone = dispatch(&state, &start_wire("auto-alone", "work", "automatic"))
+        .await
+        .unwrap_err();
+    assert_eq!(alone.code, "credential_overlay_wrong_type");
+    assert_eq!(alone.details, None);
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("auto-alone")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Covers the remaining occupied-folder selection invariants (#5218):
+/// wrong-target symlinks, SQLite-recorded exhaustion blocking `allow_own`,
+/// signed-out `same` filtering, recovery groups, and single-pass weekly vs
+/// 5h-only fallback handling.
+#[cfg(unix)]
+#[tokio::test]
+async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and_weekly_fallback() {
+    let now = now_ms().unwrap() / 1000;
+    let accounts = ["work", "same", "short", "home", "corp"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        write_provider_login(home, "codex", Some("codex-same"), "personal-work", "plus");
+        write_provider_login(home, "codex", Some("codex-corp"), "company-corp", "team");
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let home_dir = state.descriptor.database_path.parent().unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let account_of = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .clone()
+    };
+    let login = |id: &str| account_of(id).execution_profile();
+    let set_policy = async |key: &str,
+                            revision,
+                            ids: &[&str],
+                            groups: Vec<dure_app::ProviderRecoveryGroupV1>| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups,
+                    go_on_with: None,
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let write_usage = |snapshots: Value| {
+        fs::write(
+            home_dir.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": snapshots}).to_string(),
+        )
+        .unwrap();
+    };
+    let weekly_reading = |id: &str, five_hour: f64, weekly: f64, hours: i64| {
+        json!({
+            "credentialId": id, "capturedAt": now - 60, "attemptedAt": now - 60, "error": null,
+            "rateLimits": [{
+                "limitId": "codex", "usedPercent": five_hour, "resetsAt": now + 600,
+                "usedPercentWeekly": weekly, "weeklyResetsAt": now + hours * 3600
+            }]
+        })
+    };
+    let five_hour_only = |id: &str, five_hour: f64| {
+        json!({
+            "credentialId": id, "capturedAt": now - 60, "attemptedAt": now - 60, "error": null,
+            "rateLimits": [{
+                "limitId": "codex", "usedPercent": five_hour, "resetsAt": now + 600
+            }]
+        })
+    };
+    let start_wire = |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({
+            "schemaVersion": 1, "idempotencyKey": key, "note": "Describe the changes",
+            "providerId": "codex", "place": {"kind": "project", "projectId": "child-result-project"},
+            "worktree": {"kind": "project_root"}, "prepareOnly": true,
+            "executionProfile": login(id), "accountChoice": choice
+        });
+        wire
+    };
+
+    // 1. `credential_overlay_wrong_target` (foreign symlink) is skipped by
+    // automatic selection and carries `details.alternative` on fixed refusal.
+    let elsewhere = home_dir.join("elsewhere-sessions");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home_dir.join("accounts/codex-work/sessions")).unwrap();
+
+    let listed = set_policy("wrong-target", policy.revision, &["work", "home"], vec![]).await;
+    write_usage(json!([weekly_reading("home", 20.0, 25.0, 18)]));
+    let skipped = dispatch(
+        &state,
+        &start_wire("wrong-target-auto", "work", "automatic"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        skipped["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+    let fixed_wrong_target = dispatch(&state, &start_wire("wrong-target-fixed", "work", "fixed"))
+        .await
+        .unwrap_err();
+    assert_eq!(fixed_wrong_target.code, "credential_overlay_wrong_target");
+    assert_eq!(
+        fixed_wrong_target.details,
+        Some(json!({"alternative": "home"}))
+    );
+
+    // 2. Single-pass `require_week`: skip a 5h-only candidate (`short`) to
+    // select a weekly candidate (`home`), and when only `short` is eligible,
+    // refuse `work` while surfacing `short` as `details.alternative`.
+    let listed = set_policy(
+        "short-and-home",
+        listed.revision,
+        &["work", "short", "home"],
+        vec![],
+    )
+    .await;
+    write_usage(json!([
+        five_hour_only("short", 5.0),
+        weekly_reading("home", 40.0, 30.0, 20)
+    ]));
+    let picked_weekly = dispatch(
+        &state,
+        &start_wire("weekly-over-short", "work", "automatic"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        picked_weekly["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+    let listed = set_policy("short-only", listed.revision, &["work", "short"], vec![]).await;
+    write_usage(json!([five_hour_only("short", 5.0)]));
+    let short_fallback = dispatch(&state, &start_wire("short-only-auto", "work", "automatic"))
+        .await
+        .unwrap_err();
+    assert_eq!(short_fallback.code, "credential_overlay_wrong_target");
+    assert_eq!(
+        short_fallback.details,
+        Some(json!({"alternative": "short"}))
+    );
+
+    // 3. Recovery groups bound automatic skip: grouping `work` with `corp`
+    // excludes ungrouped personal `home` and selects `corp`.
+    let group = dure_app::ProviderRecoveryGroupV1 {
+        name: "Work group".into(),
+        accounts: vec!["work".into(), "corp".into()],
+    };
+    let listed = set_policy(
+        "grouped",
+        listed.revision,
+        &["work", "home", "corp"],
+        vec![group],
+    )
+    .await;
+    write_usage(json!([
+        weekly_reading("home", 10.0, 10.0, 4),
+        weekly_reading("corp", 20.0, 20.0, 16)
+    ]));
+    let grouped = dispatch(&state, &start_wire("grouped-auto", "work", "automatic"))
+        .await
+        .unwrap();
+    assert_eq!(
+        grouped["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("corp"))
+    );
+
+    // 4. Signed-out `same` is excluded from `own_usable`.
+    set_policy("work-and-same", listed.revision, &["work", "same"], vec![]).await;
+    write_usage(json!([
+        {"credentialId": "same", "capturedAt": null, "attemptedAt": now - 10,
+            "error": "codex_usage_not_signed_in", "rateLimits": []}
+    ]));
+    let same_signed_out = dispatch(&state, &start_wire("same-signed-out", "work", "automatic"))
+        .await
+        .unwrap_err();
+    assert_eq!(same_signed_out.code, "credential_overlay_wrong_target");
+    assert_eq!(same_signed_out.details, None);
+
+    // 5. SQLite-recorded exhaustion on `work` (with no JSON snapshot for `work`)
+    // disables `allow_own` so neither automatic selection nor fixed refusal
+    // routes to `same`, which shares the exhausted provider account.
+    write_usage(json!([weekly_reading("same", 10.0, 10.0, 10)]));
+    state
+        .store
+        .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
+            profile: account_of("work").profile,
+            used_percent: Some(100.0),
+            observed_at_ms: now_ms().unwrap() - 60_000,
+        })
+        .await
+        .unwrap();
+    let store_exhausted_auto = dispatch(
+        &state,
+        &start_wire("store-exhausted-auto", "work", "automatic"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(store_exhausted_auto.code, "credential_overlay_wrong_target");
+    assert_eq!(store_exhausted_auto.details, None);
+    let store_exhausted_fixed = dispatch(
+        &state,
+        &start_wire("store-exhausted-fixed", "work", "fixed"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        store_exhausted_fixed.code,
+        "credential_overlay_wrong_target"
+    );
+    assert_eq!(store_exhausted_fixed.details, None);
 }
 
 #[tokio::test]

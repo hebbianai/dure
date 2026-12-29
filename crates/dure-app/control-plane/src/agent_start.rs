@@ -391,21 +391,13 @@ pub(crate) async fn start(
         nonce: &nonce,
         started_by_agent: incoming.started_by_agent,
     };
-    let mut planned = match crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
         Some((project, identity, !resolved.owned)),
     )
-    .await
-    {
-        Ok(planned) => planned,
-        Err(error) if error.details.is_some() => return Err(error),
-        Err(error) => {
-            let code = error.message;
-            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
-        }
-    };
+    .await?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);

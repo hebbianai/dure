@@ -4808,10 +4808,10 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
-                Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
-            }
+            boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
         }
         "agent_spawn.apply" => {
             let body: agent_spawn_apply::AgentSpawnApplyBody =

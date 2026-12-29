@@ -1,7 +1,18 @@
 // What `dure run` says when an agent didn't start because of its account, and
 // what to do.
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
-import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import {
+  accountFolderSentence,
+  OWN_ENTRY_CHECKS,
+} from "./contracts/account-preparation-check.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
+
+// Marks a refusal message already produced by `accountRefusal` so
+// `spawnUnavailableText` preserves contextual guidance without bypassing
+// sanitization on unreviewed error objects. Stays out of JSON output.
+const reviewedAccountRefusal = Symbol("reviewed account refusal");
 
 /** Codex's answer that it has no login it can use for a chat: none is stored,
  * or Codex can no longer renew the stored one. */
@@ -43,18 +54,75 @@ const ACCOUNT_REFUSALS = {
     "the command again.",
 };
 
+/** Safe, copy-pasteable CLI commands for recovering from an occupied account
+ * folder, shared by spawn refusals and `dure accounts list` (#5218). */
+export function blockedAccountCommands({ providerId, accountId, backendId }) {
+  const backendArgs = typeof backendId === "string" && backendId.length > 0 && backendId !== "local"
+    ? ["--backend", backendId]
+    : [];
+  const provider = isDureDomainIdV1(providerId) ? providerId : "PROVIDER";
+  const canSignIn = provider === "PROVIDER" ||
+    (Object.hasOwn(PROVIDERS, provider) && PROVIDERS[provider].backendSignIn === true);
+  const separateSignIn = canSignIn
+    ? `${dureCommandLine(["accounts", "add", provider, ...backendArgs])} --name <new-name>`
+    : `${dureCommandLine(["accounts", "register", provider, ...backendArgs])} --dir ${provider}-<new-name>`;
+  return {
+    list: dureCommandLine(["accounts", "list", provider, ...backendArgs]),
+    separateSignIn,
+    forget: dureCommandLine(["accounts", "forget", provider, "--account", accountId, ...backendArgs]),
+  };
+}
+
+/** Guidance for an account folder blocked by its own conflicting entries when
+ * the request names the registered account (`accountId`), provider, backend,
+ * and any backend-suggested alternative (#5218). */
+function occupiedAccountGuidance({ code, message, accountId, providerId, backendId, alternative }) {
+  const sentence = accountFolderSentence({ code, message });
+  const conflict = sentence
+    ? `Account ${accountId} cannot be used. ${sentence}`
+    : `Account ${accountId} cannot be used. The account folder has its own files, folders or links where Dure shares provider state. Registering the same folder again won't clear the conflict. Leave it intact if a session uses it.`;
+  const commands = blockedAccountCommands({ providerId, accountId, backendId });
+  const otherStep = alternative
+    ? `Use another account: start a new Run with --account ${quoteArgument(alternative)} (omit --idempotency-key or use a new key).`
+    : `List accounts: ${commands.list}, then start a new Run with --account <other-account> (omit --idempotency-key or use a new key).`;
+  const addStep = `Sign in separately: ${commands.separateSignIn}`;
+  const forgetStep = `To stop Dure from picking ${accountId} while leaving its folder intact: ${commands.forget}`;
+  return [conflict, otherStep, addStep, forgetStep].join("\n");
+}
+
 /** Only reviewed codes select advice. The remote `message` stays private,
  * but for the entries of the account folder that block its shared links,
- * which a start names as a switch does (#1319, #2733). */
-export function accountRefusal(code, message) {
+ * which a start names as a switch does (#1319, #2733, #5218). */
+export function accountRefusal(code, message, { accountId, providerId, backendId, alternative } = {}) {
   if (!Object.hasOwn(ACCOUNT_REFUSALS, code)) return undefined;
-  return { message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code] };
+  const validAccount = isDureDomainIdV1(accountId) ? accountId : undefined;
+  if (OWN_ENTRY_CHECKS.includes(code) && validAccount) {
+    const validAlternative = isDureDomainIdV1(alternative) ? alternative : undefined;
+    return {
+      [reviewedAccountRefusal]: true,
+      accountId: validAccount,
+      message: occupiedAccountGuidance({
+        code,
+        message,
+        accountId: validAccount,
+        providerId,
+        backendId,
+        alternative: validAlternative,
+      }),
+    };
+  }
+  return {
+    [reviewedAccountRefusal]: true,
+    message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code],
+  };
 }
 
 /** The text for a spawn request the backend refused with `error`. */
 export function spawnUnavailableText(error) {
   const code = error.remoteCode ?? error.code;
-  const said = accountRefusal(code, error.message)?.message ?? error.message;
+  const said = error?.[reviewedAccountRefusal] === true
+    ? error.message
+    : (accountRefusal(code, error.message)?.message ?? error.message);
   return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
 }
 

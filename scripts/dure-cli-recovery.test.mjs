@@ -756,6 +756,75 @@ test("accounts list says when a sign-in ends once within a week and exposes logi
   );
 });
 
+test("accounts list discloses blocked account folders in text and json (#5218)", async () => {
+  const { home, environment } = localAccountsFixture();
+  const result = {
+    schemaVersion: 1,
+    policy: null,
+    signedOut: [],
+    profiles: [
+      claudeProfile("acc-blocked", "credential-v2-blocked"),
+      claudeProfile("acc-wrong-target", "credential-v2-target"),
+      claudeProfile("acc-clean", "credential-v2-clean"),
+    ],
+    blockedProfiles: [
+      {
+        providerId: "claude",
+        referenceId: "acc-blocked",
+        credentialGeneration: "credential-v2-blocked",
+        check: "credential_overlay_wrong_type",
+        entries: ["plugins", "sessions"],
+      },
+      {
+        providerId: "claude",
+        referenceId: "acc-wrong-target",
+        credentialGeneration: "credential-v2-target",
+        check: "credential_overlay_wrong_target",
+        entries: ["plugins", "sessions"],
+        more: 2,
+      },
+      // Malformed entry names are ignored so arbitrary backend strings never surface.
+      {
+        providerId: "claude",
+        referenceId: "acc-clean",
+        credentialGeneration: "credential-v2-clean",
+        check: "credential_overlay_wrong_type",
+        entries: ["../escape"],
+      },
+    ],
+    logins: [
+      { credentialGeneration: "credential-v2-blocked", signedIn: true, usage: null },
+      { credentialGeneration: "credential-v2-target", signedIn: true, usage: null },
+      { credentialGeneration: "credential-v2-clean", signedIn: true, usage: null },
+    ],
+  };
+  const human = accountsCommand({ result, kind: "ssh", home, environment });
+  assert.equal(await human.run(), true);
+  const text = human.output.join("\n");
+  assert.match(text, /acc-blocked\s+name unknown\s+folder conflict · usage unknown/);
+  assert.ok(text.includes("The account folder has its own plugins and sessions where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one."));
+  assert.ok(text.includes("The account folder has its own plugins, sessions and 2 more where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one."));
+  assert.ok(text.includes("Sign in separately: dure accounts add claude --backend shared --name <new-name>."));
+  assert.ok(text.includes("Forget this ID: dure accounts forget claude --account acc-blocked --backend shared."));
+  assert.doesNotMatch(text, /acc-clean.*folder conflict/);
+  assert.ok(!text.includes("../escape"));
+
+  const jsonCmd = accountsCommand({ result, kind: "ssh", home, environment, args: ["--json"] });
+  assert.equal(await jsonCmd.run(), true);
+  const accounts = JSON.parse(jsonCmd.output[0]).registeredAccounts;
+  assert.deepEqual(accounts[0].blockedFolder, {
+    check: "credential_overlay_wrong_type",
+    names: ["plugins", "sessions"],
+    more: 0,
+  });
+  assert.deepEqual(accounts[1].blockedFolder, {
+    check: "credential_overlay_wrong_target",
+    names: ["plugins", "sessions"],
+    more: 2,
+  });
+  assert.equal(accounts[2].blockedFolder, undefined);
+});
+
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-work": "credential-v2-work", "claude-copy": "credential-v2-work" },
