@@ -657,7 +657,14 @@ it("offers a move Dure couldn't tell of again, and a press that finds the agent 
 });
 
 it("offers a move that asks about the folder again, for a person who said no", async () => {
-	const asks = new AccountSwitchFailure("account_move_asks_folder", "Choose Trust.");
+	const asks = new AccountSwitchFailure(
+		"account_move_asks_folder",
+		"Choose Trust.",
+		new DureBackendRequestError("agent_spawn_waiting_for_folder_trust", "Waiting.", {
+			kind: "operation",
+			disposition: "retry_same",
+		}),
+	);
 	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(asks));
 	const hook = renderHook(() => useUsageLimitHandoff(props));
 	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
@@ -665,7 +672,8 @@ it("offers a move that asks about the folder again, for a person who said no", a
 		await hook.result.current.requestProviderMove().catch(() => undefined);
 	});
 	expect(hook.result.current.providerMoveFailure).toMatchObject({ failed: false });
-	expect(hook.result.current.providerMove).toMatchObject({ moving: false });
+	await waitFor(() => expect(hook.result.current.providerMove).toMatchObject({ provider: "codex" }));
+	expect(hook.result.current.providerMove?.moving).toBeUndefined();
 });
 
 // A press that may still get there leaves its failure open, and its line,
