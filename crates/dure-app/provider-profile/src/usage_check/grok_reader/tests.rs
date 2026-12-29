@@ -154,8 +154,10 @@ fn a_login_variable_is_known_in_any_case_where_names_have_none() {
 }
 
 /// Finds each program in the home's `bin`, as a launch would on its PATH.
+#[cfg(unix)]
 struct HomeBin;
 
+#[cfg(unix)]
 impl Launches for HomeBin {
     async fn launch_command(
         program: &'static str,
@@ -174,6 +176,7 @@ impl Launches for HomeBin {
 
 /// A program that prints `version`, notes every other call in the home's
 /// `calls` and answers `usage --json` with `usage`, a shell command.
+#[cfg(unix)]
 fn install(home: &Path, name: &str, version: &str, usage: &str) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -193,6 +196,7 @@ esac
     );
 }
 
+#[cfg(unix)]
 fn signed_in_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".grok")).unwrap();
@@ -200,6 +204,7 @@ fn signed_in_home() -> tempfile::TempDir {
     home
 }
 
+#[cfg(unix)]
 async fn check(home: &Path) -> Result<GrokUsageReading, &'static str> {
     let programs = GrokUsage::<HomeBin>::prepare(home).await?;
     let account = UsageAccount {
@@ -209,6 +214,7 @@ async fn check(home: &Path) -> Result<GrokUsageReading, &'static str> {
     GrokUsage::<HomeBin>::read(&programs, home, &account, &home.join(".grok")).await
 }
 
+#[cfg(unix)]
 fn calls(home: &Path) -> Vec<String> {
     std::fs::read_to_string(home.join("calls"))
         .unwrap_or_default()
@@ -217,13 +223,16 @@ fn calls(home: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 const UNIFIED: &str = "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]";
 
+#[cfg(unix)]
 fn prints(answer: &Value) -> String {
     format!("echo '{answer}'")
 }
 
 /// Two names of one program are one login, read once.
+#[cfg(unix)]
 #[tokio::test]
 async fn two_names_of_the_program_are_read_once() {
     let home = signed_in_home();
@@ -240,6 +249,7 @@ async fn two_names_of_the_program_are_read_once() {
 
 /// An older program under either name can hold another login and can take
 /// `usage` as a prompt: it is asked nothing but its version.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_older_program_is_never_asked_for_usage() {
     let home = signed_in_home();
@@ -258,6 +268,7 @@ async fn an_older_program_is_never_asked_for_usage() {
 
 /// A program that could not say its version is not taken for an older one,
 /// which would drop the last reading.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_program_that_could_not_be_asked_is_not_called_missing() {
     let home = signed_in_home();
@@ -272,6 +283,7 @@ async fn a_program_that_could_not_be_asked_is_not_called_missing() {
     assert!(check(home.path()).await.is_ok());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn an_expired_login_a_missing_one_and_a_missing_program_are_told_apart() {
     let home = signed_in_home();
