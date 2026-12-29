@@ -15,7 +15,7 @@ export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "sw
   "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]);
 /** The actions run-review.mjs reads, with the options each takes besides --backend and --json. */
 const REVIEW_OPTIONS = Object.freeze({ review: ["reader"], answer: [] });
-const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent"]);
+const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue"]);
 
 /** How long --when-idle waits by default, and at most, in seconds. */
 export const WHEN_IDLE_MAX_SECONDS = 86_400;
@@ -43,9 +43,11 @@ const ELSEWHERE = Object.freeze({
 const PARENT_CHOICES = ["parent", "no-parent", "run-parent"];
 /** Parent takes only its own options, and no other action takes them. */
 export const PARENT_OPTIONS = new Set([...PARENT_CHOICES, "backend", "json"]);
+/** Queue takes only its own options, and no other action takes --first. */
+export const QUEUE_OPTIONS = new Set(["first", "backend", "json"]);
 const CONVERSATION_ONLY = ["provider", "name", "idempotency-key", "worktree"];
 const NOT_WITH_CONVERSATION = ["cwd", "space", "cursor", "move-plan", "when-idle", "without-background-work", "stop-processes",
-  "timeout", "permission-override", "anyway", ...PARENT_CHOICES];
+  "timeout", "permission-override", "anyway", "first", ...PARENT_CHOICES];
 
 const first = (checks) => {
   for (const check of checks) {
@@ -93,6 +95,13 @@ function parentProblem(given, values, words) {
   ]);
 }
 
+/** What is wrong with `dure runs queue`: an option of another action, named
+ * from the options as typed, which have no `rest`. */
+function queueProblem(given, values) {
+  const other = values.rest === undefined && Object.keys(values).find((option) => given(option) && !QUEUE_OPTIONS.has(option));
+  return other ? `dure runs queue takes no --${other}: only --first (with up), --backend and --json.` : undefined;
+}
+
 /** What is wrong with `dure runs review` or `answer`: an option of another
  * action, named from the options as typed, which have no `rest`. */
 function reviewProblem(given, values, action) {
@@ -110,6 +119,7 @@ function actionProblem(given, read, words, switchValues) {
   const onlyForConversation = CONVERSATION_ONLY.find(given);
   return first([
     () => PARENT_CHOICES.some(given) && "--parent, --no-parent and --run-parent go with dure runs parent.",
+    () => given("first") && "--first goes with dure runs queue up.",
     () => given("reader") && "--reader goes with dure runs review.",
     () => given("anyway") && action !== "switch-account" && "--anyway goes with dure runs switch-account.",
     () => (given("agent") || given("new-agent")) && "--agent and --new-agent go with dure runs resume --conversation ID --provider ID.",
@@ -190,6 +200,7 @@ export function runsUsage(values, words, switchValues = {}) {
     () => given("conversation") && (conversationProblem(given, read, words) ?? "This dure runs resume --conversation can't be read."),
     () => !known && `dure runs has no ${action}. ${Object.hasOwn(ELSEWHERE, action) ? ELSEWHERE[action] : `Its actions: ${EVERY_ACTION.join(", ")}.`}`,
     () => action === "parent" && (parentProblem(given, values, words) ?? "The agents or the parent of this dure runs parent can't be read."),
+    () => action === "queue" && (queueProblem(given, values) ?? "This dure runs queue can't be read."),
     () => Object.hasOwn(REVIEW_OPTIONS, action) && (reviewProblem(given, values, action) ?? `This dure runs ${action} can't be read.`),
     () => actionProblem(given, read, words, switchValues),
   ]) ?? `This dure runs ${action} can't be read.`;

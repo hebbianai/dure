@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	describeDictationModelRow,
 	dictationModelMeta,
@@ -6,7 +6,7 @@ import {
 	hasActiveModelDownload,
 	hasInstalledActiveModel,
 } from "@/lib/dictation/dictationModels";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { DictationModelEntryWire, DictationModelsStateWire } from "@/lib/ipc/dictation";
 
 function entry(overrides: Partial<DictationModelEntryWire> & { id: string }): DictationModelEntryWire {
@@ -39,6 +39,20 @@ describe("dictationModels", () => {
 			expect(meta.tradeoffKey).toMatch(/^settings\.general\.dictation\.model\./);
 		}
 		expect(dictationModelMeta("future-model").name).toBe("future-model");
+	});
+
+	it("names Turbo as the speed reference regardless of which model is the default", () => {
+		const previous = currentLang();
+		onTestFinished(() => setLang(previous));
+		setLang("en");
+		for (const [id, speed] of [
+			["whisper-base-q5_1", "17 times as fast as Turbo"],
+			["whisper-small-q5_1", "5 times as fast as Turbo"],
+			["whisper-large-v3-q5_0", "10–15% slower than Turbo"],
+		] as const) {
+			expect(t(dictationModelMeta(id).tradeoffKey)).toContain(speed);
+		}
+		expect(t(dictationModelMeta("whisper-large-v3-turbo-q5_0").tradeoffKey)).not.toMatch(/default/i);
 	});
 
 	it("shows active default as ready, installed alternatives as Use + removable, and uninstalled choices as Download and use", () => {

@@ -1,6 +1,8 @@
 // The scenes of Remove backend (#2245) for backend-host-setup.fixture.tsx, over
 // plans as `dure backend remove <ID> --json` gives them: `remove` has the rows that offer it, one that can't be reached
-// and one that is gone; `remove-agents`, `remove-quiet`, `remove-reading`,
+// and one that is gone. On build-box, open Remove backend… in `remove-agents`,
+// then click Stop in `remove-stopping` to hold the progress step. `remove-partial`
+// and `remove-paused` open on the two outcomes. `remove-quiet`, `remove-reading`,
 // `remove-unreachable`, `remove-team`, `remove-app` and `remove-update` answer
 // the dialog that Remove backend… opens on build-box, and so do
 // `remove-silent`, `remove-hung`, `remove-broken`, `remove-linked`,
@@ -52,11 +54,13 @@ const plan = (changes: {
 	continues?: boolean;
 	staying?: readonly string[];
 	skills?: boolean;
+	preparation?: Pick<BackendRemovalPlan, "canStopAgents" | "stoppedAgents" | "stopTotal" | "pausedSchedules">;
 }): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
 		token: changes.refusal ? null : "mxtvhe6w-e1075ac5d0b2b6fe",
 		refusal: changes.refusal ?? null,
+		...changes.preparation,
 		continues: changes.continues === true,
 		profilesHere: ["build-box"],
 		linked: changes.linked ?? [],
@@ -90,18 +94,30 @@ const REMOVAL_AGENTS = [
 	{ sessionId: "s-login", provider: "claude", cwd: "/home/dure/work/shop", name: "login", stateKnown: true },
 	{ sessionId: "s-search", provider: "codex", cwd: "/home/dure/work/shop/.worktrees/search-index", name: null, stateKnown: true },
 	{ sessionId: "s-elsewhere", provider: "codex", cwd: "/home/dure/work/api", name: "Review the API", stateKnown: false },
+	{ sessionId: "s-notes", provider: "claude", cwd: "/home/dure/work/docs", name: "Release notes", stateKnown: true, overSsh: true },
 ];
 const refused = (code: string, message: string) =>
 	plan({ refusal: { code, message } });
+const schedules = ["nightly-tests", "dependency-check"];
+const phones = ["Mina's iPhone", "Studio iPad"];
+const running = {
+	code: "backend_remove_agents_running",
+	message: "These agents are running there. Removing the backend needs them stopped. They stay readable. Agents that Dure runs there over SSH count too.",
+};
+const before = plan({
+	refusal: running,
+	preparation: { canStopAgents: true },
+	stops: { agents: REMOVAL_AGENTS, schedules, phones },
+});
 const PLANS: Record<string, BackendRemovalPlanRead> = {
-	"remove-agents": plan({
-		refusal: { code: "backend_remove_agents_running", message: "agents are running there, or may be. Stop them first" },
-		stops: {
-			agents: REMOVAL_AGENTS,
-			schedules: ["nightly-tests", "dependency-check"],
-			phones: ["Mina's iPhone", "Studio iPad"],
-		},
+	"remove-agents": before,
+	"remove-stopping": before,
+	"remove-partial": plan({
+		refusal: running,
+		preparation: { canStopAgents: true, stoppedAgents: REMOVAL_AGENTS.slice(0, 2), stopTotal: 4, pausedSchedules: schedules },
+		stops: { agents: REMOVAL_AGENTS.slice(2).map((agent) => ({ ...agent, cannotStop: true })), phones },
 	}),
+	"remove-paused": plan({ preparation: { pausedSchedules: schedules }, stops: { phones } }),
 	"remove-phones": plan({
 		stops: {
 			schedules: ["nightly-tests", "dependency-check"],
@@ -145,10 +161,11 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 		},
 	}),
 	"remove-many-agents": plan({
-		refusal: { code: "backend_remove_agents_running", message: "agents are running there, or may be. Stop them first" },
+		refusal: running,
+		preparation: { canStopAgents: true },
 		stops: {
 			agents: Array.from({ length: 14 }, (_, index) => ({
-				...REMOVAL_AGENTS[index % 3],
+				...REMOVAL_AGENTS[index % REMOVAL_AGENTS.length],
 				sessionId: `s-${index}`,
 				name: `Agent ${index + 1}`,
 			})),
@@ -177,11 +194,16 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 };
 /** What the page does in `scene`: it reads the scene's plan and changes nothing. */
 export const removalIn = (scene: string): BackendRemoval => ({
-	readPlan: () => {
-		const answer = PLANS[scene];
+	readPlan: (_profileId, stop) => {
+		if (stop) {
+			stop.onStage("agents");
+			if (scene === "remove-stopping") return new Promise(() => {});
+		}
+		const answer = PLANS[stop ? scene === "remove-partial" ? "remove-paused" : "remove-partial" : scene];
 		return answer ? Promise.resolve(answer) : new Promise(() => {});
 	},
 	remove: () => {},
+	resumeSchedules: () => Promise.resolve(),
 	lookAgain: () => Promise.resolve(),
 	forget: () => {},
 });

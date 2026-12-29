@@ -1,4 +1,4 @@
-use hmux_host::terminal_replay::ControllerDraftEdit;
+use hmux_host::terminal_replay::{ControllerDraftEdit, InterruptKey};
 
 /// How one accepted PTY write changes the Host's unsubmitted-input authority.
 ///
@@ -27,10 +27,8 @@ pub(crate) enum ControllerInputEffect {
     /// accept a suggestion the line editor draws after it, which the Host
     /// sees on its screen.
     MayAcceptSuggestion,
-    /// A bare Escape. It cannot insert text, and during a provider-reported
-    /// working turn it may be a person interrupting that turn, which Claude
-    /// Code reports through no hook.
-    RequestsInterrupt,
+    /// Escape or Ctrl+C. The program determines which can cancel a turn.
+    RequestsInterrupt(InterruptKey),
     /// Terminal control traffic such as focus and pointer reports.
     ControlOnly,
 }
@@ -43,12 +41,10 @@ pub(crate) enum DraftFold {
     Bytes,
     /// Apply this one edit, whatever bytes the terminal encoded the key as.
     Edit(ControllerDraftEdit),
-    /// Record an interrupt request if the provider reports a working turn,
-    /// and consume fresh-prompt authority; the draft keeps its count but a
-    /// line editor may have acted on the key, so Dure stops offering to
-    /// resolve it until the next counted edit.
-    InterruptRequest,
-    /// A key that inserts nothing, such as Ctrl+C or Delete: consume
+    /// One interrupt key, with the same draft accounting as a key that
+    /// cannot insert text.
+    InterruptRequest(InterruptKey),
+    /// A key that inserts nothing, such as Delete: consume
     /// fresh-prompt authority, and stop offering to resolve the draft until
     /// the next counted edit, as for Escape.
     NonInsertingKey,
@@ -67,7 +63,7 @@ impl ControllerInputEffect {
             Self::DraftCapable => DraftFold::Bytes,
             Self::ErasesCharacter => DraftFold::Edit(ControllerDraftEdit::Erased(1)),
             Self::EditsDraft => DraftFold::Edit(ControllerDraftEdit::EditedUncounted),
-            Self::RequestsInterrupt => DraftFold::InterruptRequest,
+            Self::RequestsInterrupt(key) => DraftFold::InterruptRequest(key),
             Self::NonInsertingKey => DraftFold::NonInsertingKey,
             Self::MayAcceptSuggestion => DraftFold::MayAcceptSuggestion,
             Self::ControlOnly => DraftFold::WriteOnly,
@@ -97,7 +93,7 @@ impl ControllerInputEffect {
             | Self::EditsDraft
             | Self::NonInsertingKey
             | Self::MayAcceptSuggestion
-            | Self::RequestsInterrupt => true,
+            | Self::RequestsInterrupt(_) => true,
             Self::ControlOnly => false,
         }
     }
@@ -147,8 +143,8 @@ const CHORD: u32 = 0x0f;
 
 /// The effect of a structured key that can never put text into a line
 /// editor on its own, or `None` for a key that may. Escape, Shift+Tab, End,
-/// Delete, Insert, F1-F24 and Ctrl+C change no draft, and a bare Escape also
-/// asks a running agent turn to stop; Right inserts only a suggestion a line
+/// Delete, Insert, F1-F24 and Ctrl+C change no draft, and Escape or Ctrl+C can
+/// ask a running agent turn to stop; Right inserts only a suggestion a line
 /// editor shows after the cursor; Backspace erases one character; Left, Home
 /// and Ctrl+Backspace change a draft in a way the Host cannot count. The
 /// Host encodes the physical code, so a named key must also be its own code,
@@ -163,7 +159,9 @@ fn non_inserting_key_effect(
     let named = key.code.is_empty() || key.code == key.key;
     let shift_or_control_only = chord & !(SHIFT | CONTROL) == 0;
     let effect = match key.key.as_str() {
-        "Escape" if named && chord == 0 => ControllerInputEffect::RequestsInterrupt,
+        "Escape" if named && chord == 0 => {
+            ControllerInputEffect::RequestsInterrupt(InterruptKey::Escape)
+        }
         // Shift+Insert pastes in PSReadLine and many terminals.
         "Insert" if named && chord == 0 => ControllerInputEffect::NonInsertingKey,
         "Tab" if named && chord == SHIFT => ControllerInputEffect::NonInsertingKey,
@@ -179,7 +177,7 @@ fn non_inserting_key_effect(
             ControllerInputEffect::NonInsertingKey
         }
         "c" | "C" if key.code == "KeyC" && chord == CONTROL => {
-            ControllerInputEffect::NonInsertingKey
+            ControllerInputEffect::RequestsInterrupt(InterruptKey::ControlC)
         }
         name if named && shift_or_control_only && is_function_key(name) => {
             ControllerInputEffect::NonInsertingKey
@@ -265,8 +263,18 @@ mod tests {
         const CAPS_LOCK: u32 = 1 << 4;
         const NUM_LOCK: u32 = 1 << 5;
         for (key, code, modifiers, effect) in [
-            ("Escape", "Escape", 0, RequestsInterrupt),
-            ("Escape", "", NUM_LOCK, RequestsInterrupt),
+            (
+                "Escape",
+                "Escape",
+                0,
+                RequestsInterrupt(InterruptKey::Escape),
+            ),
+            (
+                "Escape",
+                "",
+                NUM_LOCK,
+                RequestsInterrupt(InterruptKey::Escape),
+            ),
             ("Tab", "Tab", SHIFT, NonInsertingKey),
             ("Tab", "Tab", SHIFT | CAPS_LOCK, NonInsertingKey),
             ("ArrowLeft", "ArrowLeft", 0, EditsDraft),
@@ -289,8 +297,18 @@ mod tests {
             ("Insert", "Insert", 0, NonInsertingKey),
             ("F1", "F1", 0, NonInsertingKey),
             ("F24", "F24", CONTROL, NonInsertingKey),
-            ("c", "KeyC", CONTROL, NonInsertingKey),
-            ("C", "KeyC", CONTROL | CAPS_LOCK, NonInsertingKey),
+            (
+                "c",
+                "KeyC",
+                CONTROL,
+                RequestsInterrupt(InterruptKey::ControlC),
+            ),
+            (
+                "C",
+                "KeyC",
+                CONTROL | CAPS_LOCK,
+                RequestsInterrupt(InterruptKey::ControlC),
+            ),
         ] {
             assert_eq!(
                 key_effect(key, code, modifiers),
@@ -368,10 +386,12 @@ mod tests {
             ControllerInputEffect::MayAcceptSuggestion.draft_fold(),
             DraftFold::MayAcceptSuggestion
         );
-        assert_eq!(
-            ControllerInputEffect::RequestsInterrupt.draft_fold(),
-            DraftFold::InterruptRequest
-        );
+        for key in [InterruptKey::Escape, InterruptKey::ControlC] {
+            assert_eq!(
+                ControllerInputEffect::RequestsInterrupt(key).draft_fold(),
+                DraftFold::InterruptRequest(key)
+            );
+        }
         assert_eq!(
             ControllerInputEffect::ControlOnly.draft_fold(),
             DraftFold::WriteOnly
@@ -387,7 +407,8 @@ mod tests {
             ControllerInputEffect::EditsDraft,
             ControllerInputEffect::NonInsertingKey,
             ControllerInputEffect::MayAcceptSuggestion,
-            ControllerInputEffect::RequestsInterrupt,
+            ControllerInputEffect::RequestsInterrupt(InterruptKey::Escape),
+            ControllerInputEffect::RequestsInterrupt(InterruptKey::ControlC),
         ] {
             assert!(effect.awaits_echo(), "{effect:?}");
         }

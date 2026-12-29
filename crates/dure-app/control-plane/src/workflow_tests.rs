@@ -1,8 +1,8 @@
 mod interaction_progress;
-mod new_agent_tests;
+pub(crate) mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
-mod provider_move_tests;
+pub(crate) mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -214,7 +214,7 @@ async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64)
 }
 
 #[derive(Clone)]
-enum LaunchOutcome {
+pub(crate) enum LaunchOutcome {
     Succeed,
     AdvancedAfterProviderPathExists {
         session_id: &'static str,
@@ -230,7 +230,7 @@ enum LaunchOutcome {
 }
 
 #[derive(Clone)]
-struct FakeLauncher {
+pub(crate) struct FakeLauncher {
     outcomes: Arc<StdMutex<VecDeque<LaunchOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     provider_state_environments: Arc<StdMutex<Vec<hmux_client::ProviderStateEnvironment>>>,
@@ -248,7 +248,7 @@ impl FakeLauncher {
         }
     }
 
-    fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
+    pub(crate) fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -432,7 +432,7 @@ enum DeliveryOutcome {
 }
 
 #[derive(Clone)]
-struct FakePromptDeliverer {
+pub(crate) struct FakePromptDeliverer {
     outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
     limit_menu_dismiss_outcomes: Arc<StdMutex<VecDeque<WorkflowLimitMenuDismissOutcomeV1>>>,
@@ -1824,6 +1824,7 @@ async fn fixture_with_source_launch_authority(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2137,6 +2138,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -3857,7 +3859,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     );
 }
 
-fn make_fixture_mutation_authority(state: &mut ServiceState) {
+pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {
     let descriptor_root = state.canonical_descriptor_path.parent().unwrap();
     state.descriptor.schema_version = 3;
     state.descriptor.socket_path =

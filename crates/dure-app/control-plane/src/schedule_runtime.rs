@@ -633,7 +633,6 @@ async fn start_agent(
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    let digest = Sha256::digest(occurrence.idempotency_key.as_bytes());
     let agent_name = crate::agent_spawn_api::agent_name::made_up_agent_name(
         "scheduled",
         &occurrence.idempotency_key,
@@ -645,8 +644,7 @@ async fn start_agent(
     let worktree = match &template.worktree {
         ScheduleWorkspacePolicyV1::ProjectRoot {} => json!({ "kind": "project_root" }),
         ScheduleWorkspacePolicyV1::Dedicated { base_commit_sha } => {
-            let mut worktree =
-                json!({ "kind": "dedicated", "branch": format!("automation-{digest:x}") });
+            let mut worktree = json!({ "kind": "dedicated", "branch": lifecycle::automation_branch(&occurrence.idempotency_key) });
             if let Some(sha) = base_commit_sha {
                 worktree["baseCommitSha"] = json!(sha);
             }

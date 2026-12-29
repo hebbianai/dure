@@ -2,7 +2,7 @@ import { readAccountsToShare } from "@/lib/agents/accountConversationSharing";
 import {
 	accountSwitchFailure,
 	sharingNotAgreed,
-	terminalMoveFailure,
+	providerMoveFailure,
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import {
@@ -129,7 +129,7 @@ export function requestAgentCredentialTransition({
 			} catch (error) {
 				const kept =
 					movesProvider && targetProviderId
-						? terminalMoveFailure(agent, targetProviderId, error)
+						? providerMoveFailure(agent, targetProviderId, error)
 						: undefined;
 				if (kept) throw kept;
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {

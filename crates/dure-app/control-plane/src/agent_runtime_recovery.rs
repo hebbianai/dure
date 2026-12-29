@@ -467,7 +467,7 @@ impl StableRuntimeRequests {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn leave_without_provider(&self, binding: &AgentInteractionBindingV1) {
         self.hold(&binding.agent_id, binding.runtime.clone(), Retry::Resume);
     }

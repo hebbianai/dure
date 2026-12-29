@@ -4,7 +4,7 @@
 // pasted as in a Chat agent's box, or dropped anywhere on the conversation,
 // over the real team store and actions, with the workspace's upload stubbed.
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ReactNode, useMemo, useSyncExternalStore } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -20,6 +20,7 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamAttachment } from "@/lib/team/teamModel";
+import { stubSmallPictureDrawing } from "@/test/smallPictureStub";
 import { type PastedFile, pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
 
 const ORG = "org-mine";
@@ -212,5 +213,48 @@ describe("files brought to a Work conversation's box", () => {
 		await settle();
 		expect(uploaded()).toEqual([["image.png", "image/png", "ABC"]]);
 		expect(posts[0]).toMatchObject({ body: "the screen", attachments: [{ name: "image.png" }] });
+	});
+
+	it("shows small image thumbnails for pasted and dropped images while non-images stay filename chips", async () => {
+		const stub = stubSmallPictureDrawing();
+		try {
+			await conversation();
+			fireEvent.drop(
+				box(),
+				dragged([
+					text("plan.pdf", "application/pdf", "%PDF plan"),
+					text("photo.jpg", "image/jpeg", "jpeg"),
+				]),
+			);
+			await settle();
+			fireEvent.paste(box(), pastedPicture());
+
+			const photo = await screen.findByRole("img", { name: "photo.jpg" });
+			const pasted = await screen.findByRole("img", { name: "image.png" });
+			const photoSlot = photo.closest('[data-slot="attachment-picture"]');
+			const pastedSlot = pasted.closest('[data-slot="attachment-picture"]');
+			expect(photoSlot).not.toBeNull();
+			expect(pastedSlot).not.toBeNull();
+			expect(photo.getAttribute("title")).toBe("photo.jpg");
+			expect(pasted.getAttribute("title")).toBe("image.png");
+			expect(chips()).toEqual(["plan.pdf"]);
+
+			// Removing a thumbnail drops only that image.
+			expect(
+				screen.getAllByRole("button", {
+					name: t("agents.chat.attachmentRemove"),
+				}),
+			).toHaveLength(3);
+			fireEvent.click(
+				within(pastedSlot as HTMLElement).getByRole("button", {
+					name: t("agents.chat.attachmentRemove"),
+				}),
+			);
+			expect(screen.queryByRole("img", { name: "image.png" })).toBeNull();
+			expect(screen.getByRole("img", { name: "photo.jpg" })).toBeTruthy();
+			expect(chips()).toEqual(["plan.pdf"]);
+		} finally {
+			stub.restore();
+		}
 	});
 });

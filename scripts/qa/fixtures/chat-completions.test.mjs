@@ -108,3 +108,47 @@ test("the direct smoke rejects a completion credited to an empty launch", async 
   expect(send).not.toHaveBeenCalled();
   expect(stop).toHaveBeenCalledOnce();
 });
+
+test.each(["cline", "continue", "command-code"])("%s needs no OSC record to prove the quiet turn", async (providerId) => {
+  const model = {};
+  const evidence = { providerId, modelRequests: [] };
+  let turns = 0;
+  let working = false;
+  const stop = vi.fn();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(50_000);
+  try {
+    await checkProgramTurns({
+      drawn: true, binary: providerId, args: [], model, evidence,
+      start: async () => ({
+        editor: () => true, idleEditor: () => true, stop,
+        show: async () => ({
+          agentIdentity: { agent: providerId },
+          agentRuntimeState: {
+            lifecycle: "running", activity: working ? "working" : "waiting",
+            source: "controller_input", turn_completed_count: String(turns),
+          },
+        }),
+        async send(text) {
+          evidence.modelRequests.push(text);
+          working = true;
+          if (text === "DURE_QUIET") model.quietStarted = 5000;
+          model.release = () => { working = false; turns++; };
+        },
+      }),
+      async advanceModel() {
+        model.release();
+        model.release = undefined;
+      },
+      async waitFor(observe, label) {
+        const observed = await observe();
+        if (!observed) throw new Error(label);
+        return observed;
+      },
+    });
+  } finally {
+    clock.mockRestore();
+  }
+  expect(evidence.quietMs).toBe(45_000);
+  expect(turns).toBe(2);
+  expect(stop).toHaveBeenCalledOnce();
+});

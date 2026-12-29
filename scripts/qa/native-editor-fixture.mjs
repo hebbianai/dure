@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { chatCompletionServer } from "./fixtures/chat-completions.mjs";
+import { chatCompletionServer, checkProgramTurns } from "./fixtures/chat-completions.mjs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -23,7 +23,7 @@ function prompt(body) {
   return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
 }
 
-export async function checkEditor({ provider, binary, version, args = [], configure, multilineLong = false, trustBrief }) {
+export async function checkEditor({ provider, binary, version, args = [], configure, quietTool, directArgs = args, multilineLong = false, trustBrief }) {
   const runtime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
   const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
   const executable = path.resolve(process.env[binary]);
@@ -57,6 +57,9 @@ export async function checkEditor({ provider, binary, version, args = [], config
     }
     throw new Error("Timed out waiting for " + description);
   };
+  const model = {};
+  const evidence = { providerId: provider, modelRequests: [] };
+  let direct = false;
   const server = chatCompletionServer(provider, (body) => {
     // Title generation is a separate request after the first answer.
     if (!body.tools?.length && (
@@ -64,6 +67,20 @@ export async function checkEditor({ provider, binary, version, args = [], config
       || (provider === "continue" && !body.stream && prompt(body).startsWith("Given the following... please reply with a title"))
     )) return { content: "Fixture" };
     assert(body.stream, "expected a streaming conversation");
+    if (direct) {
+      const message = prompt(body);
+      if (message === "DURE_QUIET" && body.messages.at(-1).role !== "tool") {
+        assert(!model.quietStarted, "the quiet command must run only once");
+        assert(body.tools.some((tool) => tool.function.name === quietTool.name));
+        model.quietStarted = performance.now();
+        return { tool: quietTool };
+      }
+      evidence.modelRequests.push(message);
+      return { content: "FINISHED", hold() {
+        assert(!model.release);
+        return new Promise((resolve) => { model.release = resolve; });
+      } };
+    }
     const turn = requests.push(body);
     return { content: "REPLY_" + turn, hold(response) {
       response.on("close", () => {
@@ -74,37 +91,55 @@ export async function checkEditor({ provider, binary, version, args = [], config
   }, (error) => { failure = error; });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const file = (name) => path.join(workspace, name);
+  const stopBridge = async () => {
+    fs.writeFileSync(file("stop-provider"), "stop");
+    if (fs.existsSync(file("provider-child.json"))) {
+      await waitFor(() => fs.existsSync(file("provider-exit.json")), "owned provider to exit");
+      const read = (name) => JSON.parse(fs.readFileSync(file(name), "utf8"));
+      assert.equal(read("provider-exit.json").waitedPid, read("provider-child.json").pid);
+    }
+  };
   try {
     configure({ env, write, workspace, url: "http://127.0.0.1:" + server.address().port + "/v1" });
     assert.equal((await execute(executable, ["--version"], options)).stdout.trim(), version);
-    const sessionId = "native-" + provider;
-    const request = Buffer.from(JSON.stringify({
-      schema: "hmux-managed-create-v1", schemaVersion: 1, idempotencyKey: sessionId,
-      sessionId, workspaceId: sessionId + "-workspace", providerId: provider, permissionMode: "default",
-      providerCwd: workspace, initialRows: 40, initialColumns: provider === "command-code" ? 80 : 100,
-      command: ["python3", bridge, executable, ...args],
-    }));
-    const frame = Buffer.alloc(4 + request.length);
-    frame.writeUInt32BE(request.length);
-    request.copy(frame, 4);
-    const stdout = await new Promise((resolve, reject) => {
-      const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
-        { ...options, encoding: "buffer" }, (error, output) => error ? reject(error) : resolve(output));
-      child.stdin.end(frame);
-    });
-    const created = JSON.parse(stdout.subarray(4).toString());
-    assert.equal(created.state, "completed", JSON.stringify(created));
-    const session = (await command(["ls"])).find((entry) => entry.session_id === sessionId);
-    assert(session);
-    const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
-      "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
-    const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
-    // The Host checks the style and cursor. The plain read can only show
-    // the shape, and placeholder copy changes after the first turn.
-    const hasEditor = (rows) => provider === "continue"
-      ? /│ ● ?▋/u.test(rows)
-      : /─{8,}\s*\n *❯[^\n]*\n *─{8,}/u.test(rows);
-    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+    const start = async (suffix, program) => {
+      const sessionId = "native-" + provider + suffix;
+      const request = Buffer.from(JSON.stringify({
+        schema: "hmux-managed-create-v1", schemaVersion: 1, idempotencyKey: sessionId,
+        sessionId, workspaceId: sessionId + "-workspace", providerId: provider, permissionMode: "default",
+        providerCwd: workspace, initialRows: 40, initialColumns: provider === "command-code" ? 80 : 100,
+        command: program,
+      }));
+      const frame = Buffer.alloc(4 + request.length);
+      frame.writeUInt32BE(request.length);
+      request.copy(frame, 4);
+      const stdout = await new Promise((resolve, reject) => {
+        const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
+          { ...options, encoding: "buffer" }, (error, output) => error ? reject(error) : resolve(output));
+        child.stdin.end(frame);
+      });
+      const created = JSON.parse(stdout.subarray(4).toString());
+      assert.equal(created.state, "completed", JSON.stringify(created));
+      const session = (await command(["ls"])).find((entry) => entry.session_id === sessionId);
+      assert(session);
+      const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
+        "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
+      const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
+      // The Host checks the style and cursor. The plain read can only show
+      // the shape, and placeholder copy changes after the first turn.
+      const hasEditor = (rows) => provider === "continue"
+        ? /│ ● ?▋/u.test(rows)
+        : /─{8,}\s*\n *❯[^\n]*\n *─{8,}/u.test(rows);
+      const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+      const show = () => command(["session", "show", sessionId]);
+      const stop = () => command(["kill", sessionId, "--workspace", session.workspace_id,
+        "--expected-fence-json", JSON.stringify(fence), "--runtime", runtime]);
+      const editor = async () => hasEditor(await screen());
+      const send = (text) => submitGuardedText(command, target, text);
+      return { session, sessionId, fence, screen, hasEditor, target, show, stop, editor, idleEditor: editor, send };
+    };
+    const { session, sessionId, fence, screen, hasEditor, target } =
+      await start("", ["python3", bridge, executable, ...args]);
     const atTrust = (rows) => rows.includes("Do you trust the files in this folder?")
       && rows.includes("❯ 1. Yes, proceed") && rows.includes("2. No, exit");
     const initialScreen = trustBrief ? atTrust : hasEditor;
@@ -117,8 +152,8 @@ export async function checkEditor({ provider, binary, version, args = [], config
       await waitFor(() => replies.length, "model request");
       replies.shift()();
     };
-    // These providers have no turn hooks. The Host's estimate stays
-    // working for 30 s. Read the completed reply or the local idle prompt.
+    // The bridge owns a second PTY. Check the Host's activity separately
+    // with the provider launched directly, as in the Goose smoke.
     const editorIdle = async (count) => {
       const rows = await screen();
       if (provider === "cline") return rows.includes("* REPLY_" + count) && hasEditor(rows);
@@ -209,16 +244,23 @@ export async function checkEditor({ provider, binary, version, args = [], config
       assert.equal(prompt(requests.at(-1)), followUp);
     }
     assert(!failure, String(failure));
-    console.log(provider, version, "passed", requests.length, "model requests including interruption");
+    await stopBridge();
+    direct = true;
+    await checkProgramTurns({
+      start, binary: executable, args: directArgs, waitFor, model, evidence, drawn: true,
+      async advanceModel() {
+        const release = model.release;
+        model.release = undefined;
+        release();
+      },
+    });
+    assert(!failure, String(failure));
+    console.log(provider, version, "passed", requests.length, "model requests including interruption", evidence);
   } finally {
+    model.release?.();
     for (const release of replies) release();
     server.close();
     server.closeAllConnections();
-    fs.writeFileSync(file("stop-provider"), "stop");
-    if (fs.existsSync(file("provider-child.json"))) {
-      await waitFor(() => fs.existsSync(file("provider-exit.json")), "owned provider to exit");
-      const read = (name) => JSON.parse(fs.readFileSync(file(name), "utf8"));
-      assert.equal(read("provider-exit.json").waitedPid, read("provider-child.json").pid);
-    }
+    if (!direct) await stopBridge();
   }
 }

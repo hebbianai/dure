@@ -127,7 +127,7 @@ fn installed_codex_wrapper() -> Option<PathBuf> {
                 .map(|dir| dir.join("codex"))
                 .find(|path| path.exists())
         })
-        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| dunce::canonicalize(&path).ok())
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
 #[test]
 fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_starts() {
     let root = crate::fixture_files::private_root();
-    let root = root.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(root.path()).unwrap();
     let launcher = root.join("launcher");
     write_fixture_executable(&launcher, "#!/bin/sh\nexit 97\n");
     let codex = root.join("codex");
@@ -211,7 +211,10 @@ fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_start
     install("2");
     fs::remove_dir_all(root.join("1")).unwrap();
     assert_eq!(configuration.provider.current().unwrap(), before);
-    assert_eq!(before.canonicalize().unwrap(), root.join("2").join("codex"));
+    assert_eq!(
+        dunce::canonicalize(&before).unwrap(),
+        root.join("2").join("codex")
+    );
 
     // A program others may rewrite is refused as before, for this provider only.
     fs::set_permissions(
@@ -1943,26 +1946,23 @@ struct PhasePolicy {
 }
 
 fn required_executable(name: &str) -> PathBuf {
-    let path = PathBuf::from(
+    let path = dunce::canonicalize(PathBuf::from(
         std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required for this QA test")),
-    )
-    .canonicalize()
+    ))
     .unwrap();
     assert!(path.is_file(), "{name} is not a file");
     path
 }
 
 fn explicit_real_profile(name: &str, ambient_name: &str) {
-    let expected = PathBuf::from(
+    let expected = dunce::canonicalize(PathBuf::from(
         std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required for real Codex QA")),
-    )
-    .canonicalize()
+    ))
     .unwrap();
-    let ambient = PathBuf::from(
+    let ambient = dunce::canonicalize(PathBuf::from(
         std::env::var_os(ambient_name)
             .unwrap_or_else(|| panic!("{ambient_name} must match {name} for real Codex QA")),
-    )
-    .canonicalize()
+    ))
     .unwrap();
     assert_eq!(ambient, expected, "real Codex QA profile mismatch");
 }
@@ -2468,15 +2468,15 @@ fn initialized_codex_runtime_matrix_1_5_20_reattaches_backend_and_cleans_exactly
         explicit_real_profile("DURE_SCALE_CODEX_SQLITE_HOME", "CODEX_SQLITE_HOME");
     }
     let (credential_home, credential) = if provider_mode == "real" {
-        let credential_home = PathBuf::from(
+        let credential_home = dunce::canonicalize(PathBuf::from(
             std::env::var_os("DURE_SCALE_DURE_HOME")
                 .expect("DURE_SCALE_DURE_HOME is required for real Codex QA"),
-        )
-        .canonicalize()
+        ))
         .unwrap();
-        let codex_home = PathBuf::from(std::env::var_os("DURE_SCALE_CODEX_HOME").unwrap())
-            .canonicalize()
-            .unwrap();
+        let codex_home = dunce::canonicalize(PathBuf::from(
+            std::env::var_os("DURE_SCALE_CODEX_HOME").unwrap(),
+        ))
+        .unwrap();
         assert_eq!(
             codex_home.parent(),
             Some(credential_home.join("accounts").as_path())

@@ -10,6 +10,7 @@ mod dialog_answer;
 mod dismissed_prompt;
 mod draft_guard_scope;
 mod draft_resolution;
+mod drawn_turn;
 mod dropped_prompt;
 mod emptied_line;
 mod gemini;

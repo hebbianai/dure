@@ -99,13 +99,21 @@ function FolderQuestionCard({
 					showToast(
 						schedule
 							? t("agents.folderTrust.schedulePaused", { schedule, folder })
-							: t("agents.folderTrust.notStarted", { agent, folder }),
+							: question.moves
+								? t("agents.folderTrust.notMoved", { agent, provider: names.provider, folder })
+								: t("agents.folderTrust.notStarted", { agent, folder }),
 						{ ms: FOLDER_NOTE_MS, path: folder },
 					);
 			} else if (outcome.kind === "folder_changed")
 				showErrorToast(t("agents.folderTrust.folderChanged"));
 			else if (outcome.kind !== "other_app")
-				followTrust(outcome, { provider: names.provider, folder, agent, profile: question.server });
+				followTrust(outcome, {
+					provider: names.provider,
+					folder,
+					agent,
+					moves: question.moves,
+					profile: question.server,
+				});
 		} catch (error) {
 			// Replaced or not by now, the next Trust says.
 			setTaken(false);
@@ -165,7 +173,9 @@ function FolderQuestionCard({
 					? t("agents.folderTrust.askedBy", { asker: names.askedBy, agent })
 					: schedule
 						? t("agents.folderTrust.forSchedule", { schedule })
-						: t("agents.folderTrust.forAgent", { agent })}
+						: question.moves
+							? t("agents.folderTrust.forMove", { agent, provider: names.provider })
+							: t("agents.folderTrust.forAgent", { agent })}
 			</p>
 			<p
 				id={effectId}
@@ -286,13 +296,20 @@ export function followTrust(
 		provider,
 		folder,
 		agent,
+		moves,
 		profile = "local",
-	}: { provider: string; folder: string; agent: string; profile?: string },
+	}: { provider: string; folder: string; agent: string; moves?: boolean; profile?: string },
 ): void {
 	if (outcome.kind === "still_untrusted")
-		showErrorToast(t("agents.folderTrust.stillUntrusted", { provider, folder }));
+		showErrorToast(
+			t(moves ? "agents.folderTrust.moveStillWaits" : "agents.folderTrust.stillUntrusted", { provider, folder }),
+		);
 	else if (outcome.kind === "failed")
-		showErrorToast(t("agents.folderTrust.startFailed", { agent }));
+		showErrorToast(
+			moves
+				? t("agents.folderTrust.moveFailed", { agent, provider })
+				: t("agents.folderTrust.startFailed", { agent }),
+		);
 	else for (const agentId of outcome.agentIds) listStarted(agentId, profile);
 }
 

@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 /// and the driver answers with the start it holds. Any other refusal fails
 /// the attach rather than going through the driver.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Codex isn't supported on Windows yet (#1954)")]
 async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -97,7 +98,7 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
             }
         })
     };
-    let mut child = Command::new("/bin/cat")
+    let mut child = Command::new(crate::fixture_programs::UNTIL_INPUT_ENDS)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(true)
@@ -107,7 +108,7 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
     let options = DriverOptions {
         endpoint: endpoint.clone(),
         upstream: upstream_path,
-        executable: PathBuf::from("/bin/cat"),
+        executable: PathBuf::from(crate::fixture_programs::UNTIL_INPUT_ENDS),
         arguments: Vec::new(),
     };
     let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
