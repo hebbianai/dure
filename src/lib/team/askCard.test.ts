@@ -8,6 +8,7 @@ import {
 	FIELD_ANSWER_BYTES,
 	fieldsAnswer,
 	keptFor,
+	messageDisplayBody,
 	pastesLines,
 	secretCardView,
 	secretSourceText,
@@ -17,6 +18,8 @@ import {
 	withinFieldBytes,
 } from "@/lib/team/askCard";
 import type { TeamAnswerValue, TeamAsk, TeamHeldSecret } from "@/lib/team/teamModel";
+import { teamEnglishTranslations } from "@/locales/en/team";
+import { team as teamKoreanTranslations } from "@/locales/ko/team";
 
 it("shares source wording for computer, named and unnamed phone cards", () => {
 	const words = (key: string, vars?: Record<string, string>) => vars?.phone ?? key;
@@ -154,6 +157,31 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 	};
 	const open: TeamAsk = { response: secret, state: "open", project: "app" };
 	const answered: TeamAsk = { response: secret, state: "answered", settledBy: 4, project: "app" };
+	it.each([
+		["en", teamEnglishTranslations, "Given once", "Declined"],
+		["ko", teamKoreanTranslations, "한 번 줬습니다", "거절했습니다"],
+	] as const)("formats secret replies from the structured answer and known ending in %s", (_, catalog, accepted, declined) => {
+		const t = (key: string) => catalog[key];
+		const reply = (body: string, given: boolean) => ({ body, answers: { seq: 3, value: { kind: "secret" as const, given } } });
+		expect(messageDisplayBody(reply("npm token: given, once", true), t)).toBe(`npm token: ${accepted}`);
+		expect(messageDisplayBody(reply("npm token: not given", false), t)).toBe(`npm token: ${declined}`);
+		expect(messageDisplayBody(reply("prod: npm token: given, once", true), t)).toBe(`prod: npm token: ${accepted}`);
+		// Without a structured answer value, keep the original words.
+		expect(messageDisplayBody({ body: "npm token: given, once", answers: { seq: 3 } }, t)).toBe("npm token: given, once");
+		// Mismatched or unknown ending, blank label, or edited/deleted replies stay as written.
+		for (const unchanged of [
+			reply("npm token: not given", true),
+			reply("npm token: given, once", false),
+			reply("arbitrary text", true),
+			reply(": given, once", true),
+			reply("   : not given", false),
+			{ ...reply("npm token: given, once", true), deletedAtMs: 1 },
+			{ ...reply("npm token: given, once", true), editedAtMs: 1 },
+		]) {
+			expect(messageDisplayBody(unchanged, t)).toBe(unchanged.body);
+		}
+	});
+
 	const held = (state: TeamHeldSecret["state"]): TeamHeldSecret => ({
 		seq: 3,
 		givenAtMs: 1_000,

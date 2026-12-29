@@ -43,14 +43,6 @@ const MARK = "installed first";
 
 const dureHome = path.join(process.env.USERPROFILE, ".dure");
 const EVERYONE = "*S-1-1-0";
-/** What Dure writes anew directly in its folder while it runs, without a list
- * of its own: open to whoever may read the folder until Dure's next start.
- * Nothing that signs a person in and no conversation belongs here. */
-const OPEN_UNTIL_THE_NEXT_START = new Set([
-  "client-view-identity.json",
-  "hmux-connection-diagnostics.json",
-  "usage-scan-cache-v6.json",
-]);
 
 /** Another program lets its accounts read what is in the profile, as an agent's
  * sandbox does. When Dure starts, it closes all it has there. */
@@ -70,7 +62,7 @@ function openToOthers() {
 
 const closedToOthers = () =>
   eventually("everything in Dure's folder is closed to other accounts", () => {
-    const open = openToOthers().filter((entry) => !OPEN_UNTIL_THE_NEXT_START.has(entry));
+    const open = openToOthers();
     if (open.length > 0) console.log(`Open to others: ${open.slice(0, 20).join(", ")}`);
     return open.length === 0;
   });

@@ -1008,6 +1008,6 @@ async fn close(opened: Option<Opened>) {
     if let Some(opened) = opened
         && let Err(error) = opened.store.close().await
     {
-        record_work_failed(WorkStep::Close, None, &error);
+        record_work_failed(WorkStep::Close, None, &PersonalError::Store(error));
     }
 }

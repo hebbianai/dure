@@ -1081,6 +1081,7 @@ async fn schedule_auto_pauses_after_three_project_account_refusals() {
                 idempotency_key: "sched-put-1".into(),
                 name: "Scheduled check".into(),
                 enabled: true,
+                paused_by_removal: false,
                 expression: "* * * * *".into(),
                 timezone: "UTC".into(),
                 target: ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {

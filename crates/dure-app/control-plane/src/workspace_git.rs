@@ -91,6 +91,24 @@ pub(crate) trait CreationOwnerLedger: Send + Sync {
     fn has_finished<'a>(&'a self, operation: &'a OperationIdV1) -> CreationOwnerFuture<'a>;
 }
 
+/// A checkout reservation's operation is the spawn that made it. Only a spawn
+/// the journal records as stopped can have abandoned its reservation; a missing
+/// or unreadable receipt proves nothing.
+impl CreationOwnerLedger for dure_app_sqlite::SqliteDomainStore {
+    fn has_finished<'a>(&'a self, operation: &'a OperationIdV1) -> CreationOwnerFuture<'a> {
+        use dure_app::{AgentSpawnJournalStateV1, AgentSpawnJournalStore};
+        Box::pin(async move {
+            matches!(
+                self.agent_spawn_receipt(operation).await,
+                Ok(Some(receipt)) if matches!(
+                    receipt.state,
+                    AgentSpawnJournalStateV1::RetryRequired | AgentSpawnJournalStateV1::Failed
+                )
+            )
+        })
+    }
+}
+
 /// Without a ledger, a reservation only ever yields to its own operation.
 #[derive(Clone, Default)]
 pub(crate) struct GitWorkspaceAcquirer {

@@ -5,7 +5,6 @@
 use dure_app::AgentIdV1;
 
 use super::personal::PersonalError;
-use crate::BackendDispatchError;
 use crate::backend_log::event::{
     AgentId, Reason, SystemCode, SystemRefusal, WorkStep, work_step_failed,
 };
@@ -26,17 +25,10 @@ pub(crate) fn record_work_failed(
     ));
 }
 
-/// Its code is a text from run time, so the log has none for it.
-impl SystemRefusal for BackendDispatchError {
-    fn system_code(&self) -> Option<SystemCode> {
-        None
-    }
-}
-
 impl SystemRefusal for PersonalError {
     fn system_code(&self) -> Option<SystemCode> {
         match self {
-            Self::Unopened(error) | Self::Store(error) => error.system_code(),
+            Self::Unopened(error) | Self::Store(error) => super::host::store_system_code(error),
             Self::Storage(error) => error.system_code(),
             _ => None,
         }
@@ -46,7 +38,7 @@ impl SystemRefusal for PersonalError {
         match self {
             Self::Closed => Reason::of("not_hosted"),
             Self::Unavailable(_) => Reason::of("unavailable"),
-            Self::Unopened(error) | Self::Store(error) => error.reason(),
+            Self::Unopened(error) | Self::Store(error) => Reason::of(error.code()),
             Self::Storage(_) => Reason::of("storage"),
         }
     }
