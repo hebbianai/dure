@@ -120,6 +120,20 @@ describe("phone New", () => {
 		expect(root.textContent).toContain(warning);
 	});
 
+	it("names Oh My Pi's versions only for Oh My Pi", async () => {
+		const { root } = setup({ offer: async () => answered({
+			...newOffer, commandApproval: "asks", commandApprovalInTerminal: true,
+			providers: [{ providerId: "later", label: "Later" }],
+			defaults: { providerId: "later", permissionOverride: "require_approvals" },
+			permissions: ["require_approvals"],
+		}) });
+		await settle();
+		runLine(root).click();
+		choose(root, t("new.permissions"));
+		expect(root.textContent).toContain("Later asks before it runs a command and shows its questions only in its terminal.");
+		expect(root.textContent).not.toContain("15.5");
+	});
+
 	it("shows a saved Cline bypass in the permissions row", async () => {
 		const offer = { ...newOffer, providers: [{ providerId: "cline", label: "Cline" }],
 			defaults: { providerId: "cline", permissionOverride: "bypass_approvals" as const },

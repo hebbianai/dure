@@ -61,6 +61,28 @@ describe("provider launch defaults CLI contract", () => {
     expect(formatProviderLaunchDefaults(report).split("\n")).toContain(notice);
   });
 
+  it.each([
+    [[], { cline: "Cline runs commands without asking, unless you changed that in Cline." }],
+    [["agent_spawn.command_approval.v1"], undefined],
+  ])("says that an older backend doesn't make Cline ask (capabilities %j)", async (capabilities, notices) => {
+    const saved = { ...current, defaults: { cline: { permissionMode: "bypass_approvals" } } };
+    const idempotencyKey = "cline-asks-again";
+    const target = profile("local", "local");
+    const report = await collectProviderLaunchDefaults({
+      action: "set", providerId: "cline", permissionMode: "require_approvals", idempotencyKey,
+      backend: { profile: { ...target, expected: { ...target.expected, capabilities } } },
+      requestBackend: async (_profile, { operation, body }) => {
+        if (operation === "provider_launch_defaults.get") return response({ schemaVersion: 1, document: saved });
+        return response({ schemaVersion: 1, receipt: {
+          schemaVersion: 1, idempotencyKey, expectedRevision: 4, disposition: "updated", updatedAtMs: 10,
+          document: { ...saved, revision: 5, defaults: body.defaults, fingerprint: "sha256:" + "e".repeat(64) },
+        } });
+      },
+    });
+    expect(report.complete).toBe(true);
+    expect(report.permissionNotices).toEqual(notices);
+  });
+
   it("shows which saved bypass will fall back to provider rules without rewriting it", async () => {
     const bypass = { permissionMode: "bypass_approvals" };
     const document = { ...current, defaults: { droid: bypass, opencode: bypass, kiro: bypass, cline: bypass } };

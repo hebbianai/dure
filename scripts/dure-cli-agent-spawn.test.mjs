@@ -475,7 +475,7 @@ describe("agent spawn query contract", () => {
       for (const state of ["background", "headless"]) {
         const output = formatAgentRun(applied(value), { presentation: { state } });
         expect(output).toContain(message);
-        expect(output).toContain("Versions before 15.5 run commands without asking.");
+        expect(output).toContain("A version before 15.5, or one started by an older Dure, runs commands without asking.");
       }
       value.plan.request.permissionMode = "skip_permissions";
       expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain(message);

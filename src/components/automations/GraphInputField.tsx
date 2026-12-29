@@ -21,6 +21,7 @@ import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
 
 export function GraphInputField({
 	commandApproval,
+	inheritsBypass,
 	field,
 	spec,
 	node,
@@ -32,6 +33,8 @@ export function GraphInputField({
 	onSelect,
 }: {
 	commandApproval: boolean | null;
+	/** What a step without a mode of its own gets on that computer. */
+	inheritsBypass: boolean;
 	field: string;
 	spec: FieldContract;
 	node: WorkflowNode;
@@ -54,6 +57,7 @@ export function GraphInputField({
 			: undefined;
 	const literal = binding?.kind === "literal" ? binding.value : "";
 	const text = typeof literal === "string" ? literal : JSON.stringify(literal);
+	const skips = binding ? text === "skip_permissions" : inheritsBypass;
 	const setLiteral = (value: GraphValue) =>
 		onChange({ kind: "literal", value });
 	const inputId = `graph-input-${node.nodeId}-${field}`;
@@ -74,7 +78,7 @@ export function GraphInputField({
 					? t("automations.graph.directoryHelp")
 					: field === "script"
 						? t("automations.graph.scriptHelp")
-						: field === "permissionMode" && text !== "skip_permissions" && node.inputs.providerId?.kind === "literal"
+						: field === "permissionMode" && !skips && node.inputs.providerId?.kind === "literal"
 							? commandApprovalHint(String(node.inputs.providerId.value), commandApproval)
 							: undefined
 			}

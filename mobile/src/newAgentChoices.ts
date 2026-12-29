@@ -45,8 +45,9 @@ function permissionDescription(offer: NewOffer | undefined, id: string | undefin
 		? PROVIDERS[known].label
 		: offer?.providers.find((provider) => provider.providerId === id)?.label ?? id;
 	if (approval(offer, id) === "does_not_ask") return t("new.permission.withoutAsking", { agent });
-	if (offer?.commandApprovalInTerminal)
-		return t("new.permission.terminalOnly", { agent });
+	if (!offer?.commandApprovalInTerminal) return undefined;
+	const sentence = t("new.permission.terminalOnly", { agent });
+	return id === "oh-my-pi" ? `${sentence} ${t("new.permission.ohMyPiVersions")}` : sentence;
 }
 
 /** An account with what the person should know of it before the choice. */

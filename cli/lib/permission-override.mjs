@@ -58,13 +58,13 @@ export function approvalRefusal(profile, provider, override) {
  * default and the backend's age, so the line doesn't claim it. */
 export function terminalApprovalLines(provider, permissionMode) {
   if (permissionMode === "skip_permissions" || permissionMode === "bypass_approvals" || !policyFor(provider)?.terminalApprovalOption) return [];
-  return [nameFor(provider) + " shows its questions only in its terminal. Versions before 15.5 run commands without asking."];
+  return [nameFor(provider) + " shows its questions only in its terminal. A version before 15.5, or one started by an older Dure, runs commands without asking."];
 }
 
-export function permissionNotice(provider, override) {
+export function permissionNotice(provider, override, profile) {
   const policy = policyFor(provider);
   const name = nameFor(provider);
-  if (override === "require_approvals" && policy?.commandApproval === "does_not_ask") {
+  if (override === "require_approvals" && (policy?.commandApproval === "does_not_ask" || approvalRefusal(profile, provider, override))) {
     return `${name} runs commands without asking, unless you changed that in ${name}.`;
   }
   if (override === "bypass_approvals" && !policy?.skipArgument) {
