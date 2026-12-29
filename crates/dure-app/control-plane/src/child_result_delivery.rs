@@ -4233,6 +4233,7 @@ mod tests {
             terminal: None,
             unfinished_delivered: None,
             unfinished_checked_at_ms: 0,
+            unfinished_checked_with_host: false,
         };
         let (sender, changes) = broadcast::channel(2);
         let mut deliveries = ChildResultDeliveries {
