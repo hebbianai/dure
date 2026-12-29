@@ -879,6 +879,7 @@ async fn a_restart_over_background_work_leaves_the_change_to_the_session_it_star
 /// A provider that keeps two servers and a stubborn one running in process
 /// sessions of their own, as scripts started in the background. A later start
 /// finds them started.
+#[cfg(unix)]
 const PROVIDER_WITH_SERVERS: &str = r#"#!/bin/sh
 folder="${0%/*}"
 if [ ! -f "$folder/servers.ready" ]; then
@@ -897,6 +898,8 @@ exec sleep 300
 /// The person reads the names, agrees to two of the three, and the real stop
 /// of a real Host ends exactly those: one asked to end, one that ignores
 /// that. An app that sends no list stops nothing, as before (#4681).
+// It ends its provider's servers with Unix signals.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn a_restart_stops_the_processes_it_named_and_no_other() {
@@ -1020,6 +1023,8 @@ async fn a_restart_stops_the_processes_it_named_and_no_other() {
 }
 
 /// An app from before the list sends none, and the restart stops nothing.
+// It ends its provider's server with a Unix signal.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn a_restart_without_a_list_stops_no_process() {

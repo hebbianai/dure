@@ -1113,8 +1113,10 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
   });
 
   test.each([
-    ["a workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["a release workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["an unrelated workflow", { changing: ".github/workflows/full-verification-of-main.yml" }, true],
     ["a script's test", { changing: "scripts/build-latest-json.test.mjs" }, true],
+    ["an unrelated QA script", { changing: "scripts/qa/lib/ui-capture-plan.mjs" }, true],
     ["the app", { changing: "src/lib/changed.ts" }, true],
     ["package.json's version alone", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, version: "0.2.29" })) }, true],
     ["package.json beyond its version", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, private: !manifest.private })) }, false],

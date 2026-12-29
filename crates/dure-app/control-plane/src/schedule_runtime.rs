@@ -736,7 +736,7 @@ async fn spawn_occurrence(
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
-        .map_err(|error| (None, error.code))?;
+        .map_err(|error| (None, error.into_coded()))?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(
         preview
             .get("receipt")

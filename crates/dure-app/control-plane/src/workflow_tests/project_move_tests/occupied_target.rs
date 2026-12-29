@@ -16,8 +16,7 @@ async fn register_target_account(
     directory_name: &str,
 ) -> (AgentExecutionProfileV1, PathBuf) {
     let dir = root.path().join("accounts").join(directory_name);
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&dir).unwrap();
     let registered = state
         .credential_profiles
         .register(
@@ -73,6 +72,7 @@ fn working_activity() -> AgentActivityEvidence {
 /// the active files and running session intact, still returns busy for an
 /// empty or unknown target, and switches normally once idle (#3530).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_or_unknown() {
     let (root, _destination, mut state, runtime) = structured::fixture("codex", false, false).await;
     make_fixture_mutation_authority(&mut state);
@@ -161,7 +161,7 @@ async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_o
         register_target_account(&root, &state, "wrong-link-account", "codex-wrong-link").await;
     let outside = root.path().join("other-sessions");
     fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, wrong_target_dir.join("sessions")).unwrap();
+    link_directory(&outside, wrong_target_dir.join("sessions")).unwrap();
 
     let wrong_target_err = agent_runtime_transition_apply::apply(
         &state,
@@ -248,6 +248,7 @@ async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_o
 /// folder conflict before asking to interrupt work, while empty and unknown
 /// targets keep the existing busy refusal (#3530).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn busy_terminal_surfaces_occupied_target_before_busy_without_blocking_empty_or_unknown() {
     let (root, _destination, mut state, launcher) = setup(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -399,6 +400,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
 /// the next usable account with room in `details.alternative` for both busy
 /// and idle sources (#3530).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn provider_recovery_lists_blocked_profiles_and_refusal_names_alternative() {
     use dure_app::{
         ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,

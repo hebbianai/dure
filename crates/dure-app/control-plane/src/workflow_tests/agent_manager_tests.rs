@@ -229,9 +229,7 @@ async fn a_choice_overrides_the_run_parent_without_changing_the_run() {
         &state.projects_catalog_path,
         "manager-project".into(),
         "Manager fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -431,7 +429,10 @@ fn pin_servers(state: &ServiceState, home: &str, [a, b]: [&str; 2]) {
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             profile(remote_profile("remote-a", false), a),
             profile(other, b),
         ],

@@ -56,9 +56,7 @@ pub(super) async fn register_child_project(state: &ServiceState) -> TempDir {
         &state.projects_catalog_path,
         "child-result-project".into(),
         "Child result fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -2252,7 +2250,9 @@ async fn spawn_child_with_failed_prompt(
     let repository = register_child_project(state).await;
     // Claude's brief never rides its launch command: the Host is given it to type.
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude", "/bin/sh", false,
+        "claude",
+        crate::fixture_programs::shell().to_str().unwrap(),
+        false,
     ));
     fields["providerId"] = json!("claude");
     let child = apply_registered_child(state, fields, Some("fix the issue")).await;
