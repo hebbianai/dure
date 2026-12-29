@@ -1339,11 +1339,13 @@ fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
 }
 
 fn descriptor_socket_path_is_valid(root: &Path, descriptor: &ServiceDescriptor) -> bool {
-    backend_runtime_root::from_durable(root)
-        .and_then(|runtime_root| {
-            runtime_root.control_plane_socket(descriptor.schema_version, &descriptor.generation)
-        })
-        .is_ok_and(|expected| descriptor.socket_path == expected)
+    backend_runtime_root::from_durable(root).is_ok_and(|runtime_root| {
+        runtime_root.may_serve_at(
+            descriptor.schema_version,
+            &descriptor.generation,
+            &descriptor.socket_path,
+        )
+    })
 }
 
 fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolchainIdentity> {
