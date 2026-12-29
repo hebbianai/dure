@@ -237,6 +237,33 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn every_claimed_branch_of_one_agent_is_watched_once() {
+    let mut f = Fixture::new().await;
+    let put = async |f: &Fixture, issue: &str, branch: &str, at| {
+        let mut claim = f.claim(branch);
+        claim["issue"] = json!(issue);
+        let body = json!({"schemaVersion":1,"claim":claim,"keepOtherIssues":true});
+        f.state
+            .store
+            .put_work_claim(&serde_json::from_value(body).unwrap(), at, None)
+            .await
+            .unwrap();
+    };
+    put(&f, "1", "one", T0).await;
+    put(&f, "2", "two", T0).await;
+    put(&f, "3", "one", T0 + 1).await;
+    let mut watched = f.wake(T0 + MINUTE).await;
+    watched.sort();
+    assert_eq!(watched, ["one", "two"]);
+    // Refreshing the second branch must not hide a merge since the last poll.
+    put(&f, "2", "two", T0 + 130 * MINUTE).await;
+    f.forge
+        .show("two", pull_request(1, Some("2026-12-06T02:00:00Z")));
+    f.wake(T0 + 131 * MINUTE).await;
+    assert_eq!(f.history().await.len(), 2);
+}
+
+#[tokio::test]
 async fn agent_process_must_still_match_the_live_generation_when_making_a_claim() {
     let mut f = Fixture::new().await;
     f.host(

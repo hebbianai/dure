@@ -114,6 +114,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.unreachable": "Can't reach {server}.",
 	"work.conversation.notRead": "This conversation couldn't be read.",
 	"work.conversation.copySessionId": "Copy session ID",
+	"work.conversation.copyAgentId": "Copy agent ID",
 	"work.new.greeting": "What should we work on?",
 	"work.new.title": "New",
 	"work.new.agent": "New agent",

@@ -19,6 +19,15 @@ describe("a Work row's menu (#2965)", () => {
 		expect(actions({ appAgent: true, hasSessionId: true })).toEqual(["pin", "openBeside", "hide", "delete"]);
 	});
 
+	it("keeps the agent ID next to the ID offered in each menu, even before the first message", () => {
+		expect(actions({ appAgent: true, hasAgentId: true, inHeader: true, hasSessionId: true }))
+			.toEqual(["pin", "copySessionId", "copyAgentId"]);
+		expect(actions({ appAgent: true, hasAgentId: true }))
+			.toEqual(["pin", "openBeside", "copyAgentId", "hide", "delete"]);
+		expect(actions({ hasAgentId: true, unread: false }))
+			.toEqual(["unread", "openBeside", "copy", "copyAgentId", "hide"]);
+	});
+
 	it("offers nothing that needs the agent's record for an agent this app doesn't list", () => {
 		expect(actions({ appAgent: false, unread: true })).toEqual(["read", "openBeside", "copy", "hide"]);
 		// A mute known by chance still has no agent here to set it on.

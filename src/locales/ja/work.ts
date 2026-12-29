@@ -115,6 +115,7 @@ export const work: Record<string, string> = {
 	"work.conversation.busyServer": "{server} の Dure バックエンドの応答が遅れています。Dure は引き続き応答を待っています。",
 	"work.conversation.notRead": "この会話を読み込めませんでした。",
 	"work.conversation.copySessionId": "セッションID をコピー",
+	"work.conversation.copyAgentId": "エージェントID をコピー",
 	"work.new.greeting": "何に取り組みましょうか？",
 	"work.new.title": "新規",
 	"work.new.agent": "新しいエージェント",

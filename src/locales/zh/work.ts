@@ -115,6 +115,7 @@ export const work: Record<string, string> = {
 	"work.conversation.busyServer": "{server} 上的 Dure 后端响应较慢。Dure 仍在等待。",
 	"work.conversation.notRead": "无法读取此对话。",
 	"work.conversation.copySessionId": "复制会话 ID",
+	"work.conversation.copyAgentId": "复制智能体 ID",
 	"work.new.greeting": "我们来做些什么？",
 	"work.new.title": "新建",
 	"work.new.agent": "新智能体",

@@ -176,6 +176,9 @@ pub enum ProbePolicy {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct AlternativeRoomKey {
+    pub project_id: ProjectIdV1,
+    pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    pub parent: Option<AgentSpawnParentV1>,
     pub provider_id: ProviderIdV1,
     pub execution_profile: AgentExecutionProfileV1,
     pub model: Option<String>,
@@ -538,6 +541,15 @@ pub struct QueueLimitSetBodyV1 {
     pub max_working: Option<u32>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedStartParentClaimV1 {
+    #[serde(default)]
+    pub agent_id: Option<AgentIdV1>,
+    #[serde(default)]
+    pub session: Option<AgentSpawnParentV1>,
+}
+
 /// Domain fields of a queued `agent_spawn.start` body. Control-plane-specific
 /// fields (`place`, `accountChoice`, `worktree`, `parentClaim`) are validated
 /// by the control plane alongside the allowlist enforced in [`Self::parse`].
@@ -574,6 +586,8 @@ pub struct QueuedStartCoreV1 {
     pub parent: Option<AgentSpawnParentV1>,
     #[serde(default)]
     pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    #[serde(default)]
+    pub parent_claim: Option<QueuedStartParentClaimV1>,
     #[serde(default)]
     pub parent_client: Option<AgentSpawnParentClientV1>,
     #[serde(default)]
@@ -685,6 +699,23 @@ impl QueuedStartCoreV1 {
         Ok(())
     }
 
+    #[must_use]
+    pub fn effective_parent_agent(&self) -> Option<AgentSpawnParentAgentV1> {
+        self.parent_agent.clone().or_else(|| {
+            self.parent_claim
+                .as_ref()
+                .and_then(|c| c.agent_id.clone())
+                .map(|agent_id| AgentSpawnParentAgentV1 { agent_id })
+        })
+    }
+
+    #[must_use]
+    pub fn effective_parent(&self) -> Option<AgentSpawnParentV1> {
+        self.parent
+            .clone()
+            .or_else(|| self.parent_claim.as_ref().and_then(|c| c.session.clone()))
+    }
+
     pub fn preview_intent(
         &self,
         project_id: ProjectIdV1,
@@ -707,8 +738,8 @@ impl QueuedStartCoreV1 {
             model: self.model.clone(),
             effort: self.effort.clone(),
             interaction_preference: self.interaction_preference,
-            parent: self.parent.clone(),
-            parent_agent: self.parent_agent.clone(),
+            parent: self.effective_parent(),
+            parent_agent: self.effective_parent_agent(),
             parent_client: self.parent_client.clone(),
             send_delivery: self.send_delivery,
         }
@@ -754,6 +785,9 @@ pub struct ObservedComputerLoad {
 
 #[derive(Clone, PartialEq)]
 struct AutoRoomKey {
+    project_id: Option<ProjectIdV1>,
+    parent_agent: Option<AgentSpawnParentAgentV1>,
+    parent: Option<AgentSpawnParentV1>,
     model: Option<AgentSpawnModelSelectionV1>,
     effort: Option<AgentSpawnEffortSelectionV1>,
     interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
@@ -763,8 +797,11 @@ struct AutoRoomKey {
 }
 
 impl AutoRoomKey {
-    fn from_core(core: &QueuedStartCoreV1) -> Self {
+    fn from_core(core: &QueuedStartCoreV1, project_id: Option<ProjectIdV1>) -> Self {
         Self {
+            project_id,
+            parent_agent: core.effective_parent_agent(),
+            parent: core.effective_parent(),
             model: core.model.clone(),
             effort: core.effort.clone(),
             interaction_preference: core.interaction_preference,
@@ -1064,6 +1101,7 @@ pub trait QueuedStartHost: Sync {
     fn check_auto_room<'a>(
         &'a self,
         core: &'a QueuedStartCoreV1,
+        project_id: Option<&'a ProjectIdV1>,
     ) -> QueueFuture<'a, Result<(), (String, Option<Value>)>>;
 
     /// Returns `None` when the provider CLI is not installed, `Some(true)` when
@@ -1155,8 +1193,11 @@ async fn check_item_eligibility<H: QueuedStartHost>(
                 from_launch: false,
             },
         })?;
+    let project_id = place
+        .as_ref()
+        .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok());
     if core.provider_id.as_str() == "auto" {
-        let key = AutoRoomKey::from_core(&core);
+        let key = AutoRoomKey::from_core(&core, project_id.clone());
         if matches!(probe, ProbePolicy::Cached | ProbePolicy::CachedOnly)
             && let Some(cached) = host.tracker().cached_auto_room(&key, now_ms)
         {
@@ -1167,7 +1208,7 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         }
         let model = core.model.as_ref().map(|m| m.as_str().to_owned());
         let outcome = host
-            .check_auto_room(&core)
+            .check_auto_room(&core, project_id.as_ref())
             .await
             .map_err(|(code, details)| parse_auto_room_error(code, details.as_ref(), model));
         let expires = auto_room_cache_expiry(&outcome, now_ms);
@@ -1212,10 +1253,7 @@ async fn check_item_eligibility<H: QueuedStartHost>(
             return Err(unsupported_plan_wait_reason(&core, perm));
         }
     }
-    let project_id = place
-        .as_ref()
-        .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok())
-        .unwrap_or_else(|| ProjectIdV1::new("no-project").unwrap());
+    let project_id = project_id.unwrap_or_else(|| ProjectIdV1::new("no-project").unwrap());
     let root = place
         .as_ref()
         .map_or_else(|| Path::new("."), |p| p.root.as_path());
@@ -1550,12 +1588,12 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         }
         Ok(QueuedStartOutcome::StageFailed { code }) => {
             let reason = record_start_failure_code(host, &item, &code, None, now).await;
-            update_probe_cache_after_failure(host, &item, &code, &reason, now);
+            update_probe_cache_after_failure(host, &item, &code, &reason, now).await;
             Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)))
         }
         Err((code, details)) => {
             let reason = record_start_failure_code(host, &item, &code, details.as_ref(), now).await;
-            update_probe_cache_after_failure(host, &item, &code, &reason, now);
+            update_probe_cache_after_failure(host, &item, &code, &reason, now).await;
             Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)))
         }
     }
@@ -1725,7 +1763,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     }
 }
 
-fn update_probe_cache_after_failure<H: QueuedStartHost>(
+async fn update_probe_cache_after_failure<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     code: &str,
@@ -1735,8 +1773,12 @@ fn update_probe_cache_after_failure<H: QueuedStartHost>(
     if code == "agent_spawn_no_provider_room"
         && let Ok(core) = QueuedStartCoreV1::parse(&item.request.start_body)
         && core.provider_id.as_str() == "auto"
+        && let Ok(place) = host.lookup_place(&item.request.start_body).await
     {
-        let key = AutoRoomKey::from_core(&core);
+        let project_id = place
+            .as_ref()
+            .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok());
+        let key = AutoRoomKey::from_core(&core, project_id);
         let outcome = Err(reason.clone());
         let expires = auto_room_cache_expiry(&outcome, observed_at_ms);
         host.tracker()
@@ -1869,13 +1911,13 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             Ok(QueuedStartOutcome::StageFailed { code }) => {
                 let reason =
                     record_start_failure_code(host, &item, &code, None, observed_at_ms).await;
-                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms);
+                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms).await;
             }
             Err((code, details)) => {
                 let reason =
                     record_start_failure_code(host, &item, &code, details.as_ref(), observed_at_ms)
                         .await;
-                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms);
+                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms).await;
             }
         }
     }
@@ -2399,7 +2441,15 @@ mod tests {
     #[test]
     fn probe_cache_honors_one_minute_ttl_earlier_reset_and_clear() {
         let tracker = StartQueueTracker::default();
+        let proj_a = ProjectIdV1::new("proj-a").unwrap();
+        let proj_b = ProjectIdV1::new("proj-b").unwrap();
+        let parent_a = AgentSpawnParentAgentV1 {
+            agent_id: AgentIdV1::new("agent-parent-a").unwrap(),
+        };
         let key = AutoRoomKey {
+            project_id: Some(proj_a.clone()),
+            parent_agent: Some(parent_a.clone()),
+            parent: None,
             model: None,
             effort: None,
             interaction_preference: None,
@@ -2420,6 +2470,18 @@ mod tests {
         assert_eq!(tracker.cached_auto_room(&key, 14_999), Some(reset_soon));
         assert_eq!(tracker.cached_auto_room(&key, 15_000), None);
 
+        // Different project or parent must never reuse the cached auto room answer.
+        let other_project = AutoRoomKey {
+            project_id: Some(proj_b.clone()),
+            ..key.clone()
+        };
+        let no_parent = AutoRoomKey {
+            parent_agent: None,
+            ..key
+        };
+        assert_eq!(tracker.cached_auto_room(&other_project, 14_999), None);
+        assert_eq!(tracker.cached_auto_room(&no_parent, 14_999), None);
+
         let reset_later = Err(QueuedStartWaitReasonV1::UsageLimit {
             provider_id: Some("claude".into()),
             account_name: None,
@@ -2430,6 +2492,9 @@ mod tests {
         assert_eq!(exp_later, 10_000 + PROBE_CACHE_TTL_MS);
 
         let alt_key = AlternativeRoomKey {
+            project_id: proj_a,
+            parent_agent: Some(parent_a),
+            parent: None,
             provider_id: ProviderIdV1::new("claude").unwrap(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             model: None,
@@ -2442,6 +2507,23 @@ mod tests {
         };
         tracker.cache_alternative_room(alt_key.clone(), alt, 10_000, 25_000);
         assert_eq!(tracker.cached_alternative_room(&alt_key, 24_999), Some(alt));
+        // Same folder with a different project or without the parent must not hit.
+        let alt_other_project = AlternativeRoomKey {
+            project_id: proj_b,
+            ..alt_key.clone()
+        };
+        let alt_no_parent = AlternativeRoomKey {
+            parent_agent: None,
+            ..alt_key.clone()
+        };
+        assert_eq!(
+            tracker.cached_alternative_room(&alt_other_project, 24_999),
+            None
+        );
+        assert_eq!(
+            tracker.cached_alternative_room(&alt_no_parent, 24_999),
+            None
+        );
         tracker.clear_probe_caches();
         assert_eq!(tracker.cached_alternative_room(&alt_key, 24_999), None);
     }
