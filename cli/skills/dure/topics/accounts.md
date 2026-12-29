@@ -29,13 +29,11 @@ dure accounts usage --hours 24     # calls and tokens per agent, for Claude and 
 dure accounts usage --hours 24 --compare  # include the preceding 24 hours
 ```
 
-Usage reads provider records on the selected backend. When available,
-the list combines logins by agent ID. On each model, MODEL gives the agent's
-share of the host's recorded tokens on that model. FORKS gives its forks'
-share of that agent's tokens on the model. These unweighted counts include
-cache reads and reported writes. They cannot predict plan consumption.
-Use `--account` for a single login. In JSON, `agents` holds the combined
-view and `rows` keeps the detail per login.
+Usage groups the selected host's logs by agent ID across logins when supported.
+For each model, MODEL is the agent's share of all recorded tokens on that model.
+FORKS is its forks' share of the agent's tokens on that model. Counts include
+cache reads and reported writes. They don't measure plan use.
+Use `--account` for one login. JSON keeps per-login `rows` alongside `agents`.
 
 Under an agent's total,
 `itself` counts its conversation, `its forks` counts its subagents and forks,
