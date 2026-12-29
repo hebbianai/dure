@@ -674,6 +674,10 @@ async fn settle_prepared_on(
             false
         };
         effect.state = if own && continues && !queues_steers && !already_retried_unanswered {
+            effect.provider_receipt = Some(serde_json::json!({
+                "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE,
+                "recovered": true
+            }));
             AgentTurnEffectStateV1::Failed
         } else {
             if sent == Some(true)
@@ -4016,17 +4020,12 @@ async fn complete_turn_effect_on(
         ));
     }
     if receipt.state != AgentTurnEffectStateV1::Prepared {
-        let normalized_mixed_batch_unconfirmed = receipt.state == AgentTurnEffectStateV1::Failed
-            && receipt
-                .provider_receipt
-                .as_ref()
-                .and_then(|value| value.get("errorCode"))
-                .and_then(Value::as_str)
-                == Some(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
-            && dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref());
+        let normalized_unanswered = receipt.state == AgentTurnEffectStateV1::Failed
+            && completion.state == AgentTurnEffectStateV1::Failed
+            && dure_app::agent_input_is_unanswered(receipt.provider_receipt.as_ref())
+            && dure_app::agent_input_is_unanswered(completion.provider_receipt.as_ref());
         if receipt.state == completion.state
-            && (receipt.provider_receipt == completion.provider_receipt
-                || normalized_mixed_batch_unconfirmed)
+            && (receipt.provider_receipt == completion.provider_receipt || normalized_unanswered)
         {
             receipt.newly_prepared = false;
             return Ok(receipt);
@@ -4468,17 +4467,23 @@ async fn write_turn_outcome_on(
             let unconfirmed_receipt = Some(serde_json::json!({
                 "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
             }));
-            let unanswered_receipt = (!from_recovery).then(|| {
+            let unanswered_receipt = Some(if from_recovery {
+                serde_json::json!({
+                    "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE,
+                    "recovered": true
+                })
+            } else {
                 serde_json::json!({
                     "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
                 })
             });
+            let allow_requeue =
+                !reserved && batch_retry_unanswered && (!from_recovery || primary_is_drain);
             let primary_protected = batch.primary_protected
                 || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
                     == Some(true);
-            let primary_requeue = !reserved
+            let primary_requeue = allow_requeue
                 && !primary_protected
-                && batch_retry_unanswered
                 && !crate::agent_queued_steer::original_unanswered_on(connection, &receipt.intent)
                     .await?;
             let (primary_state, primary_receipt) = if primary_requeue {
@@ -4514,7 +4519,7 @@ async fn write_turn_outcome_on(
             .await
             .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
             if !reserved {
-                if primary_protected {
+                if primary_protected && (primary_is_drain || from_recovery) {
                     say_unconfirmed_on(connection, binding, &receipt.intent, receipt.updated_at_ms)
                         .await?;
                 } else if primary_requeue {
@@ -4546,9 +4551,8 @@ async fn write_turn_outcome_on(
                     )
                     .await?;
                 let member_effect = turn_effect_on(connection, session, member_id).await?;
-                let member_requeue = !reserved
+                let member_requeue = allow_requeue
                     && !member_protected
-                    && batch_retry_unanswered
                     && match &member_effect {
                         Some(effect) => {
                             !crate::agent_queued_steer::original_unanswered_on(
@@ -4935,15 +4939,7 @@ async fn close_rejected_start_turn_on(
     let failed_at_ms = completion.updated_at_ms;
     let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
         && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-    let batch_unprotected_primary = unconfirmed
-        && read_prepared_batch_meta_on(
-            connection,
-            &binding.interaction_session_id,
-            &receipt.intent.client_message_id,
-        )
-        .await?
-        .is_some_and(|batch| !batch.primary_protected);
-    if unconfirmed && !batch_unprotected_primary {
+    if unconfirmed {
         say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }
     let turn_id = active_turn.turn_id;

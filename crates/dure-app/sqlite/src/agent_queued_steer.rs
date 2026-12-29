@@ -271,7 +271,8 @@ async fn is_refused_fallback_on(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
          WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-           AND state = 'failed')",
+           AND state = 'failed' AND provider_receipt_json IS NOT NULL \
+           AND COALESCE(json_extract(provider_receipt_json, '$.recovered'), 0) = 0)",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(original)
@@ -613,33 +614,6 @@ pub(crate) async fn given_again_on(
     .fetch_one(connection)
     .await
     .map_err(|error| map_sqlx("read_input_given_again", error))
-}
-
-/// Whether any member ID in a combined batch carries a protected sender mark
-/// (`agent_person_inputs` or `agent_sent_inputs`), so crash recovery and
-/// unconfirmed reporting treat the whole batch as protected (#5208).
-pub(crate) async fn any_member_protected_on(
-    connection: &mut SqliteConnection,
-    session: &AgentInteractionSessionIdV1,
-    member_ids: &[AgentClientMessageIdV1],
-) -> Result<bool, DomainStoreErrorV1> {
-    for id in member_ids {
-        let protected: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
-                WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
-             OR EXISTS(SELECT 1 FROM agent_sent_inputs \
-                WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
-        )
-        .bind(session.as_str())
-        .bind(id.as_str())
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_batch_member_sender", error))?;
-        if protected {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// A drain keeps its sender marks until its outcome, even across a

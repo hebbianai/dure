@@ -1060,12 +1060,27 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     &original.intent.client_message_id,
                 )
                 .await?;
+                let original_began_turn: bool = if original_queued.is_none() {
+                    sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+                         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+                           AND body_type = 'lifecycle' AND lifecycle_state = 'turn_started')",
+                    )
+                    .bind(intent.interaction_session_id.as_str())
+                    .bind(original.intent.client_message_id.as_str())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|error| map_sqlx("enqueue_agent_turn", error))?
+                } else {
+                    false
+                };
                 let same_text = original.intent.input == intent.input
                     || original_queued
                         .as_ref()
                         .is_some_and(|queued| queued.intent.input == intent.input);
                 if same_text
-                    && (matches!(route, AgentQueuedInputRouteV1::Sent) || original_queued.is_none())
+                    && (matches!(route, AgentQueuedInputRouteV1::Sent)
+                        || (original_queued.is_none() && !original_began_turn))
                 {
                     return Err(conflict(
                         &intent.client_message_id,

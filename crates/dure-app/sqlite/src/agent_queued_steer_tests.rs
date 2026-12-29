@@ -1488,7 +1488,13 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
         .unwrap()
         .unwrap();
     assert_eq!(primary_eff.state, AgentTurnEffectStateV1::Failed);
-    assert_eq!(primary_eff.provider_receipt, None);
+    assert_eq!(
+        primary_eff.provider_receipt,
+        Some(json!({
+            "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE,
+            "recovered": true
+        }))
+    );
 
     let unconfirmed_ids: Vec<String> = tail(&store)
         .await
@@ -1522,15 +1528,16 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
         );
     }
 
-    // Late provider evidence confirms the primary: every batch member becomes
-    // accepted, the Backend fallback is taken back, and the Sent unconfirmed
-    // lines are confirmed.
+    // Late provider evidence on a replacement runtime confirms the primary:
+    // every batch member becomes accepted, the Backend fallback is taken back,
+    // and the Sent unconfirmed lines are confirmed.
+    let rt2 = replace_runtime(&store, 1, 2, base_ms + 25_000).await;
     store
         .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: 1,
             interaction_session_id: session.clone(),
             event: dure_app::AgentProviderEventIdentityV1 {
-                runtime: runtime(1),
+                runtime: rt2,
                 sequence: 1,
             },
             source_fingerprint: "late-accept-mixed-batch".into(),
@@ -1706,21 +1713,24 @@ async fn batch_without_answer_retries_backend_once_protects_sent_and_stops_accep
     );
 
     // If that retry batch ALSO gets no answer, neither Backend message is
-    // sent a THIRD time.
-    store
-        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
-            schema_version: 1,
-            interaction_session_id: session.clone(),
-            runtime: rt2.clone(),
-            client_message_id: retry_batch.effect.intent.client_message_id,
-            state: AgentTurnEffectStateV1::Failed,
-            provider_receipt: Some(json!({
-                "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
-            })),
-            updated_at_ms: base_ms + 20_003,
-        })
-        .await
-        .unwrap();
+    // sent a THIRD time, and replaying the completion stays idempotent.
+    let second_unanswered = AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: rt2.clone(),
+        client_message_id: retry_batch.effect.intent.client_message_id,
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({
+            "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
+        })),
+        updated_at_ms: base_ms + 20_003,
+    };
+    for _ in 0..2 {
+        store
+            .complete_agent_turn_effect(&second_unanswered)
+            .await
+            .unwrap();
+    }
     assert!(
         tail(&store).await.queued_inputs.inputs.is_empty(),
         "second unanswered attempt must not requeue a third time"
