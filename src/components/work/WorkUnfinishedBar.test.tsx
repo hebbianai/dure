@@ -304,6 +304,7 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 		const stateLine = screen.getByText(
 			(_content, node) =>
 				node?.tagName === "SPAN" &&
+				node.className.includes("text-meta") &&
 				node.textContent ===
 					"Stopped without a result · 2 commits not pushed on agent/auth",
 		);
