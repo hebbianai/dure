@@ -70,27 +70,40 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
     })
 }
 
+/// Dure's own folder, made when it is missing. Others may read the names in it,
+/// and what lies in it is closed by itself.
+pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
+    changed_by_nobody_else(path, "Dure root", create_private_directory)
+}
+
 /// The person's own folder of the provider, made when it is missing. Who may
 /// read it stays as it is: a provider's sandbox can run commands as an account
 /// of its own that reads there. Nobody else may change it, since accounts take
 /// their settings from it.
 pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
-    const LABEL: &str = "canonical provider state";
-    match reserve_shared_directory(path) {
+    changed_by_nobody_else(path, "canonical provider state", reserve_shared_directory)
+}
+
+fn changed_by_nobody_else(
+    path: &Path,
+    label: &str,
+    make: fn(&Path) -> io::Result<()>,
+) -> Result<PathBuf, String> {
+    match make(path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(typed_error(
                 "credential_directory_create_failed",
-                format!("{LABEL}: {error}"),
+                format!("{label}: {error}"),
             ));
         }
         _ => {}
     }
-    let directory = require_owned_real_directory(path, LABEL)?;
+    let directory = require_owned_real_directory(path, label)?;
     match Entry::at(&directory) {
         Ok(entry) if entry.only_owner_changes() => Ok(directory),
         _ => Err(typed_error(
             "credential_directory_untrusted",
-            format!("{LABEL} may be changed by other accounts on this computer"),
+            format!("{label} may be changed by other accounts on this computer"),
         )),
     }
 }

@@ -186,6 +186,11 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
     Ok(())
 }
 
+/// Dure's own folder, made when it is missing.
+pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
+    create_or_require_owned_directory(path, "Dure root", 0o700)
+}
+
 /// The person's own folder of the provider, made when it is missing.
 pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
     create_or_require_owned_directory(path, "canonical provider state", 0o700)

@@ -601,3 +601,23 @@ fn who_may_read_the_person_s_own_folder_stays_as_it_is() {
         "{refused}"
     );
 }
+
+/// Another program can let its accounts read the names in Dure's folder, and
+/// some of what lies in it. An account's start leaves that alone.
+#[test]
+fn dure_s_own_folder_stays_readable_and_may_be_changed_by_nobody_else() {
+    let (_root, home, _) = codex_account();
+    let dure = home.join(".dure");
+    others(&dure, Some("RX"));
+    platform::own_dure_root(&dure).unwrap();
+    assert!(Entry::at(&dure).unwrap().others_may_open());
+    others(&dure, Some("M"));
+    let refused = platform::own_dure_root(&dure).unwrap_err();
+    assert!(
+        refused.contains("may be changed by other accounts"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(&dure).unwrap();
+    platform::own_dure_root(&dure).unwrap();
+    assert!(owner_only(&dure));
+}

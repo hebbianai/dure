@@ -917,7 +917,7 @@ fn credential_app_root(home: &Path, create: bool) -> Result<PathBuf, String> {
     let legacy_alias = validate_legacy_app_root_alias(home)?;
     let root_path = home.join(crate::app_home::DIR_NAME);
     let root = if create {
-        create_or_require_owned_directory(&root_path, "Dure root", 0o700)?
+        platform::own_dure_root(&root_path)?
     } else {
         require_owned_real_directory(&root_path, "Dure root")?
     };
@@ -988,7 +988,7 @@ pub fn create_account_profile_directory_with_status(
     if safe.is_empty() {
         return Err("The name is empty".to_string());
     }
-    let dure = create_or_require_owned_directory(app_root, "Dure root", 0o700)?;
+    let dure = platform::own_dure_root(app_root)?;
     let account_root =
         create_or_require_owned_directory(&dure.join("accounts"), "account root", 0o700)?;
     let (account_directory, created) = owned_directory_with_status(
