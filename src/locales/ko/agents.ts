@@ -1,4 +1,12 @@
 export const agents: Record<string, string> = {
+	"agents.geminiExtension.local": "Dure가 이 에이전트의 작업, 완료, 승인 요청을 볼 수 없습니다. 그러려면 Gemini에 Dure 확장이 필요합니다.",
+	"agents.geminiExtension.server": "Dure가 이 에이전트의 작업, 완료, 승인 요청을 볼 수 없습니다. 그러려면 {server}의 Gemini에 Dure 확장이 필요합니다.",
+	"agents.geminiExtension.install": "확장 설치",
+	"agents.geminiExtension.later": "나중에",
+	"agents.geminiExtension.title": "Dure Gemini 확장 설치",
+	"agents.geminiExtension.serverTitle": "{server}에 Dure Gemini 확장 설치",
+	"agents.geminiExtension.installed": "설치되었습니다. 이 에이전트는 다음 시작부터, 새 에이전트는 지금부터 Dure에 상태를 알립니다.",
+	"agents.geminiExtension.settings": "여기에는 Gemini용 Dure 확장이 설치되어 있지 않습니다.",
 	"agents.handover.action": "인수인계하고 새 대화 시작",
 	"agents.handover.title": "새 대화를 시작할까요?",
 	"agents.handover.body": "에이전트가 먼저 목표, 마친 일, 남은 일과 변경한 내용을 인수인계로 정리합니다. 같은 폴더에서 같은 계정과 모델로 이 내용을 바탕으로 새 대화를 시작합니다. 이 대화는 기록에 남습니다.",

@@ -498,8 +498,11 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
+  // The extension check runs alongside the start. It never gates an apply.
+  const checking = readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
+  const gemini = request.providerId === "gemini";
+  const hostWarnings = gemini ? [] : await checking;
   if (missingRoute) {
     const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
     const message = missingRoute === "messages_off"
@@ -529,6 +532,12 @@ async function startAgentRun({
     requestBackend,
     verbose,
   });
+  if (gemini && started.receipt?.state === "succeeded") {
+    for (const warning of await checking) {
+      hostWarnings.push(warning);
+      warn(`${warning.message}\n`);
+    }
+  }
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
   if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that

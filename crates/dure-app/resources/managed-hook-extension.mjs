@@ -1,17 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-function ownedDirectory(directory, privateMode = false) {
+function ownedDirectory(directory, forbidden = 0o022) {
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & (privateMode ? 0o077 : 0o022)) !== 0) {
-    throw new Error("Provider extension directory must be owned and not writable by other users");
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & forbidden) !== 0) {
+    throw new Error("Provider extension directory has unsafe ownership or permissions");
   }
 }
 
 /** Dure's copies are private. A provider's installation may also be
  * readable by others and must include its own regular metadata file. */
-function verifyExtension(directory, files, metadata) {
-  const forbidden = metadata ? 0o022 : 0o077;
+function verifyExtension(directory, files, metadata, forbidden = 0o077) {
   const matchesFile = (entry, stat) => stat.isFile() && stat.uid === process.getuid() && (stat.mode & forbidden) === 0
     && (entry === metadata || (stat.size === Buffer.byteLength(files[entry])
       && fs.readFileSync(path.join(directory, entry), "utf8") === files[entry]));
@@ -23,7 +22,7 @@ function verifyExtension(directory, files, metadata) {
     return parents;
   }));
   const visit = (relative) => {
-    ownedDirectory(path.join(directory, relative), !metadata);
+    ownedDirectory(path.join(directory, relative), forbidden);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
       const entry = relative ? path.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
@@ -42,11 +41,13 @@ function verifyExtension(directory, files, metadata) {
 
 /** Recognize the provider's copy without reading or writing its metadata.
  * The provider alone verifies the installation record. */
-export function providerInstalledHookExtension(extensions, name, files, metadata) {
+export function providerInstalledHookExtension(extensions, name, files, metadata, { groupWritable = false } = {}) {
+  // Gemini may install with umask 0002. This exception is read-only.
+  const forbidden = groupWritable ? 0o002 : 0o022;
   try {
-    ownedDirectory(path.dirname(extensions));
-    ownedDirectory(extensions);
-    verifyExtension(path.join(extensions, name), files, metadata);
+    ownedDirectory(path.dirname(extensions), forbidden);
+    ownedDirectory(extensions, forbidden);
+    verifyExtension(path.join(extensions, name), files, metadata, forbidden);
     return true;
   } catch {
     return false;
@@ -58,7 +59,7 @@ export function providerInstalledHookExtension(extensions, name, files, metadata
  * once; afterwards only verify that it is still Dure's. A version's files
  * never change: different files take a new name. */
 export function prepareHookExtension(directory, extensions, files, name = "dure-lifecycle-v1") {
-  ownedDirectory(directory, true);
+  ownedDirectory(directory, 0o077);
   if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
   const parent = path.dirname(extensions);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });

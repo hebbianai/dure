@@ -75,6 +75,15 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
   }
 });
 
+it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (width) => {
+  const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
+  expect(fixture?.viewport.width).toBe(width);
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "installed", "settings"]
+      .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
+  );
+});
+
 describe("ui:capture fixtures", () => {
   it("shows the Work limit warning beside a folder question at three window widths", () => {
     for (const width of [1440, 1000, 720]) {

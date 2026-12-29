@@ -7,8 +7,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 const mocks = vi.hoisted(() => ({
 	openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} })),
 	refreshInstalledProviders: vi.fn(),
+	geminiExtensions: vi.fn(),
 }));
 
+vi.mock("@/lib/ipc/geminiExtension", () => ({ geminiExtensions: mocks.geminiExtensions }));
 vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn: mocks.openStartSignIn }));
 vi.mock("@/components/terminal/TerminalView", () => ({
 	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
@@ -44,6 +46,7 @@ import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { providerPreflight, providerWiringStatus } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -51,7 +54,14 @@ const setInstalled = (providers: Provider[]) => {
 	useStore.setState({ installedAgents: providers });
 };
 
+const missingExtension = {
+	authority: testDureBackendRouteAuthority("backend", "one"),
+	source: "/dure/gemini-extensions/dure-lifecycle-v2",
+	homes: [{ key: "a".repeat(64), directory: null, home: "/home/me", dismissed: true }],
+};
+
 beforeEach(() => {
+	mocks.geminiExtensions.mockReset().mockResolvedValue(undefined);
 	mocks.refreshInstalledProviders.mockReset().mockResolvedValue(true);
 	useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" } });
 	setInstalled([]);
@@ -113,6 +123,7 @@ describe("ProvidersPage 능력 표", () => {
 });
 
 it("does not expose installed Pro-only provider settings in Basic", async () => {
+	mocks.geminiExtensions.mockResolvedValue(missingExtension);
 	useStore.setState({
 		installedAgents: ["gemini"],
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
@@ -131,6 +142,34 @@ describe("ProvidersPage install", () => {
 		vi.mocked(providerPreflight).mockImplementation(async () => {
 			throw new Error("no backend in test");
 		});
+	});
+
+	it("keeps a dismissed Gemini offer in Settings through failure and cancellation until exit zero", async () => {
+		setInstalled(["gemini"]);
+		mocks.geminiExtensions.mockResolvedValue(missingExtension);
+		render(<AccountsPage embedded target={{ route: "providers", provider: "gemini" }} />);
+		const offer = t("agents.geminiExtension.settings");
+		const install = t("agents.geminiExtension.install");
+		expect(await screen.findByText(offer)).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		fireEvent.click(screen.getByText(install));
+		const dialog = await screen.findByRole("dialog", { name: t("agents.geminiExtension.title") });
+		fireEvent.click(await within(dialog).findByText("exit 1"));
+		expect(mocks.openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command", command: "exec env GEMINI_CLI_HOME='/home/me' gemini extensions install '/dure/gemini-extensions/dure-lifecycle-v2'",
+		});
+		expect(await within(dialog).findByText(t("common.retry"))).toBeTruthy();
+		expect(screen.getByText(offer)).toBeTruthy();
+		fireEvent.click(within(dialog).getByText(t("common.retry")));
+		await within(dialog).findByText("exit 0");
+		fireEvent.click(within(dialog).getByText(t("common.cancel")));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(t("agents.geminiExtension.installed"))).toBeNull();
+		fireEvent.click(screen.getByText(install));
+		fireEvent.click(await screen.findByText("exit 0"));
+		expect(await screen.findByText(t("agents.geminiExtension.installed"))).toBeTruthy();
+		expect(screen.queryByText(offer)).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("offers Install where a listed CLI is not installed, runs it over the page, and checks that CLI again after", async () => {

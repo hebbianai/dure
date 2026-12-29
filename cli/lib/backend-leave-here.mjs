@@ -19,7 +19,7 @@ import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { selectedProviders } from "./orchestration-integration-target.mjs";
 import { spawnSync } from "./program-launch.mjs";
-import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, lastChannel, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 import { removeWindowsCliPath } from "./windows-cli-path.mjs";
 
@@ -66,7 +66,7 @@ const isFolder = (path) => lstatSync(path, { throwIfNoEntry: false })?.isDirecto
 export function whatGoes({ home, dureHome, localAppData }) {
   const share = join(home, ".local", "share");
   const releases = join(share, "hebbian-ide-cli");
-  const alone = [releases, dureHome].every((folder) => entries(join(folder, "channels")).length === 0);
+  const alone = lastChannel(releases, dureHome, entries);
   return {
     alone,
     programs: alone
@@ -79,7 +79,7 @@ export function whatGoes({ home, dureHome, localAppData }) {
         .filter((path) => !isFolder(path) || basename(path).startsWith(".command-bridges-")),
       join(dureHome, "managed-backend-hooks"),
       ...CONTROL_EXTENSION_LOCATIONS.map((location) => join(dureHome, location)),
-      ...LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(home, location)),
+      ...(alone ? LIFECYCLE_EXTENSION_LOCATIONS : []).map((location) => join(home, location)),
       ...(localAppData ? [join(localAppData, "hebbian-ide-cli")] : []),
     ],
   };

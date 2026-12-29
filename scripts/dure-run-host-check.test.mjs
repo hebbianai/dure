@@ -22,6 +22,8 @@ async function run(check, { capabilities = [HOST_CHECK_CAPABILITY], transport = 
     if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
     const completed = succeededNativeReceipt();
     completed.plan = preview.plan;
+    completed.completed[1].inputs.provider_id = preview.plan.request.providerId;
+    completed.completed[1].evidence.session.providerId = preview.plan.request.providerId;
     return {
       backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
         capabilities: ["agent_spawn.preview.v2", "agent_spawn.apply"], observedAtMs: Date.now() },
@@ -40,6 +42,14 @@ const NO_SANDBOX = { code: "codex_sandbox_unavailable", cause: "bubblewrap_missi
 const UNWARNED = ["agent_spawn.preview", "agent_spawn.host_check", "agent_spawn.apply"];
 
 describe("dure run on a host that keeps its agent from working", () => {
+  it("tells the person about a missing Gemini extension once without giving an agent a command", async () => {
+    const { report, order } = await run(answer({ code: "gemini_extension_missing" }), { providerId: "gemini" });
+    const message = "Dure doesn't see this Gemini agent's turns or approvals yet. The person installs Dure's extension from the agent's line in Work.";
+    expect(order).toEqual([...UNWARNED, message + "\n"]);
+    expect(order.filter((line) => line.endsWith("\n"))).toEqual([message + "\n"]);
+    expect(report.hostWarnings).toEqual([{ code: "gemini_extension_missing", message }]);
+  });
+
   it("warns before the Run starts that Codex's sandbox can't, and reports it", async () => {
     const { report, order } = await run(answer(NO_SANDBOX));
     expect(order).toEqual(["agent_spawn.preview", "agent_spawn.host_check",

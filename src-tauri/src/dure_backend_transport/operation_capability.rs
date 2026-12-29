@@ -38,6 +38,8 @@ const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 /// Heavy command turn queue (#4860). A backend that predates it simply reports
 /// no waiting heavy commands.
 const HEAVY_TURN: &str = "heavy_turn.v1";
+/// Older hosts still start Gemini. They have no install offer.
+const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -468,6 +470,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
                     | HEAVY_TURN
+                    | GEMINI_EXTENSION
             ) && enabled_in_build(capability)
         })
 }
@@ -919,6 +922,7 @@ mod tests {
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             super::HEAVY_TURN,
+            super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",

@@ -44,17 +44,54 @@ function geminiVersion(executable) {
 // Preview builds use the installation policy of their numeric release.
 const release = /^(?:gemini(?: cli)?\s+)?v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/iu;
 
-function selectExtension(directory, environment, version = "0.0.0") {
+function policy(version) {
   const match = release.exec(version.trim());
   if (!match) return;
-  const home = environment.GEMINI_CLI_HOME || environment.HOME || os.homedir();
-  if (!path.isAbsolute(home)) throw new Error("Gemini home must be absolute");
-  const extensions = path.join(home, ".gemini", "extensions");
-  const installed = (entry) => providerInstalledHookExtension(extensions, ...entry, ".gemini-extension-install.json");
   const [, major, minor, patch] = match.map(Number);
-  if (major === 0 && (minor < 74 || (minor === 74 && patch < 1))) {
+  return major === 0 && (minor < 74 || (minor === 74 && patch < 1)) ? "legacy" : "registered";
+}
+
+function extensionsAt(home) {
+  if (!path.isAbsolute(home)) throw new Error("Gemini home must be absolute");
+  return path.join(home, ".gemini", "extensions");
+}
+
+function installed(extensions, entry) {
+  return providerInstalledHookExtension(extensions, ...entry, ".gemini-extension-install.json", { groupWritable: entry === second });
+}
+
+function registered(extensions) {
+  if (installed(extensions, second)) return "v2";
+  if (installed(extensions, first)) return "v1";
+}
+
+// Only the backend asks. A Settings visit can precede the first agent, so
+// publish the install source here too, without touching any Gemini home.
+function missingHomes(directory, executable, dureHome) {
+  if (policy(geminiVersion(executable)) !== "registered") return [];
+  prepareGeminiExtensionSource(directory);
+  const homes = new Set([process.env.GEMINI_CLI_HOME || process.env.HOME || os.homedir()]);
+  const accounts = path.join(dureHome, "accounts");
+  const owned = (folder) => {
+    const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+    return stat?.isDirectory() && stat.uid === process.getuid();
+  };
+  if (owned(accounts)) {
+    for (const name of fs.readdirSync(accounts).sort()) {
+      const folder = path.join(accounts, name);
+      if (/^gemini-[\p{L}\p{N}_-]+$/u.test(name) && owned(folder)) homes.add(folder);
+    }
+  }
+  return [...homes].filter((home) => !registered(extensionsAt(home)));
+}
+
+function selectExtension(directory, environment, version = "0.0.0") {
+  const mode = policy(version);
+  if (!mode) return;
+  const extensions = extensionsAt(environment.GEMINI_CLI_HOME || environment.HOME || os.homedir());
+  if (mode === "legacy") {
     const [name, files] = first;
-    if (!installed(first)) prepareHookExtension(directory, extensions, files, name);
+    if (!installed(extensions, first)) prepareHookExtension(directory, extensions, files, name);
     return "v1";
   }
 
@@ -62,8 +99,7 @@ function selectExtension(directory, environment, version = "0.0.0") {
   // A failed cleanup or source publication must not disable an existing install.
   try { removeHookExtension(extensions, ...first); } catch { /* Leave inaccessible files alone. */ }
   try { prepareGeminiExtensionSource(directory); } catch { /* The source is only needed for installation. */ }
-  if (installed(second)) return "v2";
-  if (installed(first)) return "v1";
+  return registered(extensions);
 }
 
 /** Direct callers without a CLI keep the original v1 reporter path contract. */
@@ -75,8 +111,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const executable = process.argv[2];
   try {
-    process.stdout.write(executable === undefined ? prepareGeminiExtension(directory)
-      : selectExtension(directory, process.env, geminiVersion(executable)) ?? "");
+    if (executable === "--status") {
+      process.stdout.write(JSON.stringify(missingHomes(directory, process.argv[3], process.argv[4])));
+    } else {
+      process.stdout.write(executable === undefined ? prepareGeminiExtension(directory)
+        : selectExtension(directory, process.env, geminiVersion(executable)) ?? "");
+    }
   } catch (error) {
     process.stderr.write(`Dure Gemini lifecycle unavailable: ${error.message}\n`);
     process.exitCode = 1;
