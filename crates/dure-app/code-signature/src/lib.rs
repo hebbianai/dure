@@ -12,9 +12,8 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::CFURL;
-use security_framework::os::macos::code_signing::{
-    Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode,
-};
+pub use security_framework::os::macos::code_signing::SecRequirement;
+use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecStaticCode};
 
 pub type AuditToken = [u32; 8];
 
@@ -56,14 +55,45 @@ macro_rules! released_app {
     };
 }
 
+/// What identifies the session starter apart from the main app: a version below
+/// every release (`< "0.1"`), build version `"0"`, executable `"Dure"`, and
+/// background-only `LSUIElement`.
+#[macro_export]
+macro_rules! starter_metadata {
+    () => {
+        concat!(
+            "info[CFBundleShortVersionString] < \"0.1\"",
+            " and info[CFBundleVersion] = \"0\"",
+            " and info[CFBundleExecutable] = \"Dure\"",
+            " and info[LSUIElement] exists",
+        )
+    };
+}
+
+/// The code requirement of the released session starter alone.
+#[macro_export]
+macro_rules! released_starter {
+    () => {
+        concat!(
+            $crate::released!("io.hebbian.ade"),
+            " and ",
+            $crate::starter_metadata!(),
+        )
+    };
+}
+
 /// `kSecCSDynamicInformation`: what the kernel holds about a running process.
 const DYNAMIC_INFORMATION: u32 = 1 << 3;
-/// `CS_RUNTIME` and `CS_DEBUGGED` of the kernel's status flags.
+/// `CS_VALID`, `CS_RUNTIME` and `CS_DEBUGGED` of the kernel's status flags.
+const VALID: i64 = 0x0000_0001;
 const RUNTIME: i64 = 0x0001_0000;
 const DEBUGGED: i64 = 0x1000_0000;
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
+    static kSecCodeInfoEntitlements: CFStringRef;
+    static kSecCodeInfoEntitlementsDict: CFStringRef;
+    static kSecCodeInfoIdentifier: CFStringRef;
     static kSecCodeInfoStatus: CFStringRef;
     static kSecCodeInfoUnique: CFStringRef;
     fn SecCodeCopySigningInformation(
@@ -91,6 +121,55 @@ pub fn hardened(token: &AuditToken) -> bool {
         .is_some_and(|status| status & RUNTIME != 0 && status & DEBUGGED == 0)
 }
 
+/// Whether the running process `token` names satisfies `requirement`, is valid
+/// and running under the hardened runtime without a debugger, claims no
+/// entitlements, and matches `expected_code_hash` — all checked against one
+/// validated `SecCode` handle.
+pub fn meets_hardened_without_entitlements(
+    token: &AuditToken,
+    requirement: &SecRequirement,
+    expected_code_hash: &str,
+) -> bool {
+    let Some(code) = running(token) else {
+        return false;
+    };
+    if code.check_validity(Flags::NONE, requirement).is_err() {
+        return false;
+    }
+    let Some(found) = information(code.as_CFTypeRef(), DYNAMIC_INFORMATION) else {
+        return false;
+    };
+    // SAFETY: Security's constant is a live string for the whole process.
+    let status_ok = value(&found, unsafe { kSecCodeInfoStatus })
+        .and_then(|value| value.downcast::<CFNumber>())
+        .and_then(|status| status.to_i64())
+        .is_some_and(|status| {
+            status & VALID != 0 && status & RUNTIME != 0 && status & DEBUGGED == 0
+        });
+    is_signed(&found)
+        && status_ok
+        && entitlements_empty(&found)
+        && code_hash(&found).as_deref() == Some(expected_code_hash)
+}
+
+/// The code hash of the bundle at `path`, in lowercase hex, when every file
+/// in it is as it was signed, it meets `requirement`, and it claims no
+/// entitlements — checked against one validated `SecStaticCode` handle.
+pub fn sealed_code_hash_without_entitlements(
+    path: &Path,
+    requirement: &SecRequirement,
+) -> Option<String> {
+    let url = CFURL::from_path(path, true)?;
+    let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
+    let whole = Flags::STRICT_VALIDATE | Flags::CHECK_ALL_ARCHITECTURES | Flags::CHECK_NESTED_CODE;
+    code.check_validity(whole, requirement).ok()?;
+    let found = information(code.as_CFTypeRef(), 0)?;
+    if !is_signed(&found) || !entitlements_empty(&found) {
+        return None;
+    }
+    code_hash(&found)
+}
+
 /// The code hash of the bundle at `path`, in lowercase hex, when every file
 /// in it is as it was signed and it meets `requirement`.
 pub fn sealed_code_hash(path: &Path, requirement: &SecRequirement) -> Option<String> {
@@ -99,14 +178,43 @@ pub fn sealed_code_hash(path: &Path, requirement: &SecRequirement) -> Option<Str
     let whole = Flags::STRICT_VALIDATE | Flags::CHECK_ALL_ARCHITECTURES | Flags::CHECK_NESTED_CODE;
     code.check_validity(whole, requirement).ok()?;
     let found = information(code.as_CFTypeRef(), 0)?;
-    // SAFETY: as above.
-    let hash = value(&found, unsafe { kSecCodeInfoUnique })?.downcast::<CFData>()?;
+    code_hash(&found)
+}
+
+fn is_signed(found: &CFDictionary<CFString, CFType>) -> bool {
+    // SAFETY: Security's constant is a live string for the whole process.
+    value(found, unsafe { kSecCodeInfoIdentifier })
+        .and_then(|value| value.downcast::<CFString>())
+        .is_some()
+}
+
+fn code_hash(found: &CFDictionary<CFString, CFType>) -> Option<String> {
+    // SAFETY: Security's constant is a live string for the whole process.
+    let hash = value(found, unsafe { kSecCodeInfoUnique })?.downcast::<CFData>()?;
     Some(
         hash.bytes()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     )
+}
+
+fn entitlements_empty(found: &CFDictionary<CFString, CFType>) -> bool {
+    // SAFETY: Security's constants are live strings for the whole process.
+    let raw_empty = match value(found, unsafe { kSecCodeInfoEntitlements }) {
+        None => true,
+        Some(raw) => raw
+            .downcast::<CFData>()
+            .is_some_and(|bytes| bytes.bytes().is_empty()),
+    };
+    // SAFETY: as above.
+    let dict_empty = match value(found, unsafe { kSecCodeInfoEntitlementsDict }) {
+        None => true,
+        Some(dict) => dict
+            .downcast::<CFDictionary>()
+            .is_some_and(|entries| entries.is_empty()),
+    };
+    raw_empty && dict_empty
 }
 
 fn running(token: &AuditToken) -> Option<SecCode> {
@@ -205,5 +313,93 @@ mod tests {
         assert!(is_the_app("Later.app", &version("1.0.0")));
         assert!(!is_the_app("Sessions.app", &version("0.0.1")));
         assert!(!is_the_app("Unversioned.app", ""));
+    }
+
+    #[test]
+    fn the_starters_requirement_and_entitlement_check_distinguish_starter_from_app() {
+        released_starter!().parse::<SecRequirement>().unwrap();
+        let ours: SecRequirement =
+            concat!("identifier \"io.hebbian.ade\" and ", starter_metadata!())
+                .parse()
+                .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let entitlements = root.path().join("entitlements.plist");
+        std::fs::write(
+            &entitlements,
+            "<plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>",
+        )
+        .unwrap();
+
+        let make = |name: &str,
+                    executable: &str,
+                    short: &str,
+                    build: &str,
+                    ui_element: bool,
+                    with_entitlement: bool| {
+            let app = root.path().join(name);
+            let contents = app.join("Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            std::fs::copy("/usr/bin/true", contents.join("MacOS").join(executable)).unwrap();
+            let extra = if ui_element {
+                "<key>LSUIElement</key><true/>"
+            } else {
+                ""
+            };
+            std::fs::write(
+                contents.join("Info.plist"),
+                format!(
+                    "<plist version=\"1.0\"><dict>\
+                     <key>CFBundleExecutable</key><string>{executable}</string>\
+                     <key>CFBundleIdentifier</key><string>io.hebbian.ade</string>\
+                     <key>CFBundleShortVersionString</key><string>{short}</string>\
+                     <key>CFBundleVersion</key><string>{build}</string>\
+                     {extra}</dict></plist>"
+                ),
+            )
+            .unwrap();
+            let mut sign = std::process::Command::new("/usr/bin/codesign");
+            sign.args(["--force", "--sign", "-"]);
+            if with_entitlement {
+                sign.arg("--entitlements").arg(&entitlements);
+            }
+            assert!(sign.arg(&app).status().unwrap().success());
+            app
+        };
+
+        let starter = make("Starter.app", "Dure", "0.0.1", "0", true, false);
+        assert!(sealed_code_hash_without_entitlements(&starter, &ours).is_some());
+
+        let entitled = make("Entitled.app", "Dure", "0.0.1", "0", true, true);
+        assert!(sealed_code_hash(&entitled, &ours).is_some());
+        assert!(sealed_code_hash_without_entitlements(&entitled, &ours).is_none());
+
+        // Unsigned bundle is rejected even against a permissive requirement.
+        let unsigned = root.path().join("Unsigned.app");
+        let unsigned_contents = unsigned.join("Contents");
+        std::fs::create_dir_all(unsigned_contents.join("MacOS")).unwrap();
+        std::fs::copy("/usr/bin/true", unsigned_contents.join("MacOS/Dure")).unwrap();
+        let _ = std::process::Command::new("/usr/bin/codesign")
+            .args(["--remove-signature"])
+            .arg(unsigned_contents.join("MacOS/Dure"))
+            .status();
+        assert!(sealed_code_hash_without_entitlements(&unsigned, &ours).is_none());
+
+        let release_app = make("App.app", "dure", "0.3.99", "399", false, false);
+        assert!(sealed_code_hash_without_entitlements(&release_app, &ours).is_none());
+
+        let wrong_version = make("WrongVer.app", "Dure", "0.1.0", "0", true, false);
+        assert!(sealed_code_hash_without_entitlements(&wrong_version, &ours).is_none());
+
+        let wrong_build = make("WrongBuild.app", "Dure", "0.0.1", "1", true, false);
+        assert!(sealed_code_hash_without_entitlements(&wrong_build, &ours).is_none());
+
+        let no_ui_element = make("Visible.app", "Dure", "0.0.1", "0", false, false);
+        assert!(sealed_code_hash_without_entitlements(&no_ui_element, &ours).is_none());
+
+        assert!(!meets_hardened_without_entitlements(
+            &[0; 8],
+            &ours,
+            &"0".repeat(40),
+        ));
     }
 }

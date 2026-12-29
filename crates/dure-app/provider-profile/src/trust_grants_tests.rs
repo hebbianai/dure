@@ -471,6 +471,7 @@ fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
 
 /// With no record in the person's own login, their accounts have the answer.
 #[test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 fn a_project_is_trusted_in_the_accounts_where_the_own_login_has_no_record() {
     let homes = Homes::new();
     std::fs::remove_file(homes.file("", AGY)).unwrap();

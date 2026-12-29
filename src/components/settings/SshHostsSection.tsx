@@ -20,6 +20,7 @@ import {
 	AddSshHostDialog,
 } from "@/components/ssh/SshHostDialogs";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
+import { SshHostToolsNote } from "@/components/ssh/SshHostToolsNote";
 import { SshHostUnreachedDialog } from "@/components/ssh/SshHostUnreachedDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import {
@@ -195,6 +196,7 @@ export function SshHostsSection({
 											</IconButton>
 										</div>
 									</SettingRow>
+									<SshHostToolsNote host={host} hosts={sshHosts} />
 								</div>
 							);
 						})}
