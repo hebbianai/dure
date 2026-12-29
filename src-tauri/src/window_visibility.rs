@@ -68,10 +68,7 @@ fn caller_is_workspace_window<R: Runtime>(webview: &Webview<R>) -> bool {
             .is_some_and(is_workspace_role)
 }
 
-fn validate_lease(
-    lease: &WindowVisibilityLease,
-    caller_label: &str,
-) -> Result<(), &'static str> {
+fn validate_lease(lease: &WindowVisibilityLease, caller_label: &str) -> Result<(), &'static str> {
     if lease.schema_version != 1 {
         return Err("window_visibility_lease_invalid_schema");
     }
@@ -82,9 +79,7 @@ fn validate_lease(
         return Err("window_visibility_lease_invalid_desktop");
     }
     if let Some(mounted) = &lease.mounted_desktop_ids {
-        if mounted.len() > MAX_MOUNTED_DESKTOPS
-            || !mounted.iter().all(|id| valid_identity(id))
-        {
+        if mounted.len() > MAX_MOUNTED_DESKTOPS || !mounted.iter().all(|id| valid_identity(id)) {
             return Err("window_visibility_lease_invalid_mounted");
         }
     }
@@ -110,11 +105,7 @@ impl WindowVisibilityLeases {
     /// fields changed (new window, Space switch, visibility change, or mounted
     /// Space set changed) or after a stale heartbeat gap, and `Ok(false)` for
     /// a routine unchanged heartbeat refresh.
-    fn set(
-        &self,
-        caller_label: &str,
-        lease: WindowVisibilityLease,
-    ) -> Result<bool, &'static str> {
+    fn set(&self, caller_label: &str, lease: WindowVisibilityLease) -> Result<bool, &'static str> {
         self.set_at(caller_label, lease, Instant::now())
     }
 
@@ -252,11 +243,20 @@ mod tests {
     fn suppresses_change_notifications_on_unchanged_heartbeats() {
         let leases = WindowVisibilityLeases::default();
         assert_eq!(leases.set("main", lease("main", "desk-1", 1_000)), Ok(true));
-        assert_eq!(leases.set("main", lease("main", "desk-1", 3_000)), Ok(false));
-        assert_eq!(leases.set("main", lease("main", "desk-1", 5_000)), Ok(false));
+        assert_eq!(
+            leases.set("main", lease("main", "desk-1", 3_000)),
+            Ok(false)
+        );
+        assert_eq!(
+            leases.set("main", lease("main", "desk-1", 5_000)),
+            Ok(false)
+        );
         // After a sleep/stall gap >= STALE_HEARTBEAT_NOTIFY_MS, notify peers even
         // when presentation fields are unchanged so expired views recover immediately.
-        assert_eq!(leases.set("main", lease("main", "desk-1", 11_000)), Ok(true));
+        assert_eq!(
+            leases.set("main", lease("main", "desk-1", 11_000)),
+            Ok(true)
+        );
         // Also notify when monotonic arrival time exceeds the stale gap even if
         // client-supplied updated_at_ms delta was smaller (e.g. delayed IPC).
         let t0 = Instant::now();
@@ -273,7 +273,10 @@ mod tests {
             ),
             Ok(true)
         );
-        assert_eq!(leases.set("main", lease("main", "desk-2", 13_000)), Ok(true));
+        assert_eq!(
+            leases.set("main", lease("main", "desk-2", 13_000)),
+            Ok(true)
+        );
         assert_eq!(leases.list().len(), 1);
         assert_eq!(leases.list()[0].updated_at_ms, 13_000);
         assert!(leases.remove("main"));
