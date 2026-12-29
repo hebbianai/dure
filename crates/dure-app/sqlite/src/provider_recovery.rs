@@ -7,6 +7,7 @@ use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
+use crate::provider_credential_profiles::RegisteredAccounts;
 
 pub(crate) const CREATE_POLICIES: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_recovery_policies (
@@ -69,6 +70,9 @@ pub(crate) async fn go_on_accounts_on(
     for accounts in &mut providers {
         let provider_id = accounts[0].profile.provider_id.clone();
         let own = read_on(connection, &provider_id).await?;
+        let registered = RegisteredAccounts::read_on(connection, &provider_id)
+            .await?
+            .profiles(&provider_id);
         for account in own
             .filter(|own| own.enabled)
             .into_iter()
@@ -81,6 +85,16 @@ pub(crate) async fn go_on_accounts_on(
                 accounts.push(account);
             }
         }
+        // An account ID listed for the login it had before and for the one it
+        // has now counts as the one it has now.
+        let now: Vec<_> = accounts
+            .iter()
+            .filter(|account| registered.contains(&account.profile))
+            .map(|account| account.profile.reference_id.clone())
+            .collect();
+        accounts.retain(|account| {
+            registered.contains(&account.profile) || !now.contains(&account.profile.reference_id)
+        });
     }
     Ok(providers)
 }

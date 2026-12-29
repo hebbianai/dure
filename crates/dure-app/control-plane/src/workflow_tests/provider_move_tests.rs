@@ -1176,12 +1176,15 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
-    // The last is the reading of an earlier login under the same name.
-    for (last_read, earlier) in [
-        (None, false),
-        (Some(40.0), false),
-        (Some(100.0), false),
-        (Some(100.0), true),
+    // The last two are readings of an earlier login under the same name: once
+    // the person allowed the one it has now, once the earlier one while Claude
+    // Code's own list has the one it has now.
+    for (last_read, earlier, allowed_earlier) in [
+        (None, false, false),
+        (Some(40.0), false, false),
+        (Some(100.0), false, false),
+        (Some(100.0), true, false),
+        (Some(100.0), true, true),
     ] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         make_fixture_mutation_authority(&mut fixture.state);
@@ -1192,12 +1195,13 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
         agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
             .await
             .unwrap();
-        let claude = profile_of("claude", &claude_login);
+        let mut claude = profile_of("claude", &claude_login);
         if last_read.is_some() {
             let mut read = claude.clone();
             if earlier {
                 read.credential_generation = "generation-earlier".into();
             }
+            let allowed = if allowed_earlier { &read } else { &claude }.clone();
             state
                 .store
                 .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
@@ -1207,6 +1211,29 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
                 })
                 .await
                 .unwrap();
+            let now = std::mem::replace(&mut claude, allowed);
+            if allowed_earlier {
+                let own = ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: now.provider_id.clone(),
+                    expected_revision: 0,
+                    idempotency_key: "claude-own".into(),
+                    enabled: true,
+                    accounts: vec![ProviderRecoveryAccountV1 {
+                        profile: now,
+                        name: "Now".into(),
+                    }],
+                    continue_after_reset: false,
+                    groups: Vec::new(),
+                    go_on_with: None,
+                    terminals_go_on_with: None,
+                };
+                state
+                    .store
+                    .put_provider_recovery_policy(&own, 10)
+                    .await
+                    .unwrap();
+            }
         }
         let resets_at_ms = now_ms().unwrap() + 3_600_000;
         stopped_at_a_limit_allowing(state, "codex", claude, Some(resets_at_ms), Vec::new()).await;
