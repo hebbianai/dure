@@ -4,6 +4,8 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+use std::sync::LazyLock;
+
 pub mod claude_permission_mode;
 pub mod cli_channel;
 mod codex_account;
@@ -16,6 +18,8 @@ pub mod managed_environment;
 mod managed_input;
 pub mod program_files;
 mod recorded_resume;
+mod shutdown;
+pub use shutdown::provider_shutdown_message;
 
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
@@ -563,23 +567,6 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         launch_features: &[],
     },
     NativeProviderAdapter {
-        provider_id: "codebuff",
-        executable: "codebuff",
-        command_approval: CommandApproval::Unknown,
-        startup_arguments: &[],
-        prompt_delivery: PromptDelivery::FramedPositional,
-        default_arguments: &[],
-        auto_edit_arguments: None,
-        plan_arguments: None,
-        skip_permissions_argument: None,
-        model_argument: None,
-        effort_argument: None,
-        resume: ResumeArgument::Adjacent(&["--continue"]),
-        exact_identity: ExactIdentity::Any,
-        accepts_input_while_working: false,
-        launch_features: &[],
-    },
-    NativeProviderAdapter {
         provider_id: "kilocode",
         executable: "kilo",
         command_approval: CommandApproval::DoesNotAsk,
@@ -748,8 +735,15 @@ impl<'a> NativeProviderConversationReference<'a> {
     }
 }
 
+static ACTIVE_ADAPTERS: LazyLock<Vec<&NativeProviderAdapter>> = LazyLock::new(|| {
+    ADAPTERS
+        .iter()
+        .filter(|adapter| provider_shutdown_message(adapter.provider_id).is_none())
+        .collect()
+});
+
 pub fn reviewed_native_provider_ids() -> impl ExactSizeIterator<Item = &'static str> {
-    ADAPTERS.iter().map(|adapter| adapter.provider_id)
+    ACTIVE_ADAPTERS.iter().map(|adapter| adapter.provider_id)
 }
 
 /// The wire spelling shared by New on the phone and the generated clients.
@@ -1000,6 +994,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     conversation: NativeProviderConversationReference<'_>,
     initial_prompt: Option<&str>,
 ) -> Result<Option<AgentProviderLaunchPlanV1>, ExtensionFailureCodeV1> {
+    if provider_shutdown_message(provider_id.as_str()).is_some() {
+        return Err(failure("provider_service_ended"));
+    }
     let Some(adapter) = adapter(provider_id) else {
         return Ok(None);
     };
@@ -1291,8 +1288,9 @@ fn exact_ulid_identity(value: &str) -> bool {
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {
-    ADAPTERS
+    ACTIVE_ADAPTERS
         .iter()
+        .copied()
         .find(|adapter| adapter.provider_id == provider_id.as_str())
 }
 
@@ -1830,7 +1828,11 @@ mod tests {
 
     #[test]
     fn every_reviewed_provider_has_one_preflight_plan() {
-        assert_eq!(reviewed_native_provider_ids().len(), 24);
+        let ended = ADAPTERS
+            .iter()
+            .filter(|row| provider_shutdown_message(row.provider_id).is_some())
+            .count();
+        assert_eq!(reviewed_native_provider_ids().len(), ADAPTERS.len() - ended);
         for provider_id in reviewed_native_provider_ids() {
             assert!(native_provider_preflight_plan(&provider(provider_id)).is_some());
         }

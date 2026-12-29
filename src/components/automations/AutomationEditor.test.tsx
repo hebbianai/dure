@@ -836,6 +836,23 @@ describe("AutomationEditor", () => {
 		);
 	});
 
+	it("keeps a shutdown schedule editable and pausable without offering a run", async () => {
+		const { client } = fixture();
+		const schedule = {
+			...providerDefault,
+			runTemplate: { ...providerDefault.runTemplate, providerId: "codebuff" },
+		};
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+		await screen.findByLabelText("Model");
+		expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+		expect(buttonDisabled(screen.getByRole("button", { name: "Pause schedule" }))).toBe(false);
+		const provider = screen.getByLabelText(t("automations.provider"));
+		expect(provider.textContent).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+		chooseSelectValue(provider, "codex");
+		expect(provider.textContent).toContain("Codex");
+	});
+
 	it("uses provider defaults after switching the provider of a saved schedule", async () => {
 		const { client, invokeCommand } = fixture();
 		const onSaved = vi.fn();

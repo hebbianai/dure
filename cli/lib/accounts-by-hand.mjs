@@ -1,11 +1,11 @@
 // Adding a login `dure accounts add` can't sign in on a backend's host: a
 // person runs the provider's own sign-in there, in the account's folder, then
 // registers the folder with `dure accounts register`.
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 
 export const REGISTER_OPERATION = "provider_credential_profile.register";
 
-const catalogEntry = (providerId) => (Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined);
+const catalogEntry = (providerId) => (ACTIVE_PROVIDER_IDS.includes(providerId) ? PROVIDERS[providerId] : undefined);
 
 /** The provider's own sign-in, as run on a backend's host, which may have no
  * browser. */

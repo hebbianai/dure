@@ -93,12 +93,12 @@ pub(super) async fn execute(
             Some(AgentSpawnInteractionPreferenceV1::NativeCli),
             |provider| crate::unattended_interaction_preference(&state.agent_providers, &provider),
         );
-        let preview = crate::preview_agent_spawn(state, &authority, &json!({
+        let preview = crate::agent_spawn_preview::preview_agent_spawn_at(state, &authority, &json!({
             "schemaVersion": 1, "idempotencyKey": task.dispatch_id, "projectId": text("projectId"), "providerId": text("providerId"),
             "agentName": crate::agent_spawn_api::agent_name::made_up_agent_name("workflow", task.dispatch_id.as_str()), "worktree": {"kind": "dedicated", "branch": format!("automation-{digest}")},
             "executionProfile": profile, "interactionPreference": interaction,
             "permissionOverride": permission.as_ref().map(ProviderLaunchPermissionOverrideV1::from_concrete), "promptDigest": AgentSpawnPromptDigestV1::sha256(&prompt),
-        })).await.map_err(|_| failure("agent_preview_failed", false))?;
+         }), None).await.map_err(|error| spawn_failure(error, "agent_preview_failed", false))?;
         let receipt = parse_receipt(preview)?;
         let prior = execution.run().clone();
         execution
@@ -138,7 +138,7 @@ pub(super) async fn execute(
                 crate::start_attendance::Attendance::Nobody,
             )
             .await
-            .map_err(|_| failure("agent_launch_unavailable", true))?;
+            .map_err(|error| spawn_failure(error, "agent_launch_unavailable", true))?;
             parse_receipt(result)?
         }
         _ => receipt,
@@ -160,6 +160,17 @@ fn parse_receipt(value: Value) -> Result<AgentSpawnJournalReceiptV1, ActionFailu
             .ok_or(failure("agent_effect_invalid", true))?,
     )
     .map_err(|_| failure("agent_effect_invalid", true))
+}
+
+fn spawn_failure(
+    error: crate::BackendDispatchError,
+    code: &'static str,
+    uncertain: bool,
+) -> ActionFailure {
+    if crate::agent_spawn_preview::service_ended(&error) {
+        return failure("provider_service_ended", false);
+    }
+    failure(code, uncertain)
 }
 
 fn failure(code: &'static str, uncertain: bool) -> ActionFailure {

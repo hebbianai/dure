@@ -19,7 +19,7 @@ async fn assert_context_observation(fault: ObservationFault) {
             .await
             .unwrap();
         let executable = state.hmux_identity.executable_path.clone();
-        let original = fs::read_to_string(&executable).unwrap();
+        let original = crate::fixture_programs::script_at(&executable);
         let descriptor = state
             .hmux_identity
             .discovery_root

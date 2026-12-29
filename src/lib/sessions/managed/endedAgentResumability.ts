@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import {
 	appKeepsRemoteSession,
 	managedAgentAwaitsFirstStart,
@@ -24,6 +25,7 @@ export function canResumeEndedAgent(
 	agent: Agent,
 	projects: readonly Pick<Project, "id">[],
 ): boolean {
+	if (!isActiveProvider(agent.provider)) return false;
 	if (
 		agent.projectId &&
 		!projects.some((project) => project.id === agent.projectId)

@@ -1,6 +1,7 @@
 // The failed step a start's error carries (#2635). `startStepWords` words it.
+import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { providerRefusal, startStepDetails, type StartStepFailure } from "@/lib/agents/startStepWords";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 
 /** The code of an error that says which step of a start failed. */
@@ -36,4 +37,15 @@ export function startFailureDetails(cause: unknown): string | undefined {
 	if (typeof error?.code !== "string") return undefined;
 	const wordless = error.message === error.code || error.message === t("agents.startFailure.general");
 	return wordless ? error.code : undefined;
+}
+
+export function providerShutdownMessage(providerId?: string): string | undefined {
+	const ended = providerShutdown(providerId, currentLang());
+	return ended && t("agents.startFailure.providerShutdown", ended);
+}
+
+/** Legacy commands and SSH launches can start without a Run preview. */
+export function requireActiveProvider(providerId: string): void {
+	const message = providerShutdownMessage(providerId);
+	if (message) throw Object.assign(new Error(message), { code: "provider_service_ended" });
 }

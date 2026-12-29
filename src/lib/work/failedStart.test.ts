@@ -205,3 +205,13 @@ describe("a start that failed (#3532)", () => {
 		await expect(removeStart(start, { request })).rejects.toThrow(t(key));
 	});
 });
+
+it("keeps only removal for a failed start after shutdown", async () => {
+	const request = { agentName: "old", providerId: "codebuff", executionProfile: { kind: "provider_default" } };
+	const result = await reading({
+		plan: { ...receipt().plan, request },
+		recovery: { ...failed, error_code: "codex_app_server_credential_unavailable" },
+	});
+	expect(result).toMatchObject({ is: "failed", start: { onlyRemove: true, step: { reasonCode: "provider_service_ended" } } });
+	if (result.is === "failed") expect(result.start.login).toBeUndefined();
+});

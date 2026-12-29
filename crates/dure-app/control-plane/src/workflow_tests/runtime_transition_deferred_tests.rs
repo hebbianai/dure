@@ -857,6 +857,7 @@ async fn native_before_sleep(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_source() {
     let (root, mut state, launcher, source, _) =
         native_before_sleep("agy-move", "antigravity").await;
@@ -972,21 +973,25 @@ async fn agy_login(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_terminal_replay_refuses_before_stop_and_allows_repair_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, true).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_chat_to_terminal_replay_can_be_repaired_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, true).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refused_terminal_replacement_leaves_the_repair_available() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, false).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refused_chat_to_terminal_replacement_leaves_the_repair_available() {
     replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, false).await;
 }
@@ -1167,4 +1172,122 @@ async fn replay_first_setup_move(mode: AgentInteractionProfileV1, replay: bool) 
         ready
     );
     assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn shutdown_allows_native_hibernation_but_refuses_wake() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};
+    let (_root, mut state, launcher, source, _) =
+        native_before_sleep("closed-terminal", "codebuff").await;
+    make_fixture_mutation_authority(&mut state);
+    // Removing the dormant agent closes its already stopped Hmux create chain.
+    use hmux_runtime_contract::{
+        MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, ManagedCreateChainStopBrokerResponseV2,
+        ManagedCreateChainStopReceiptV2, ManagedCreateReconcileRequest,
+    };
+    let root = ManagedCreateReconcileRequest::new(
+        "coordinator-create",
+        "coordinator-session",
+        "coordinator-workspace",
+    )
+    .unwrap();
+    let closed = ManagedCreateChainStopReceiptV2::closed(vec![root]).unwrap();
+    let answer = serde_json::to_vec(&ManagedCreateChainStopBrokerResponseV2::Completed(
+        Box::new(closed),
+    ))
+    .unwrap();
+    let mut frame = (answer.len() as u32).to_be_bytes().to_vec();
+    frame.extend(answer);
+    let runtime = &state.hmux_identity.runtime_executable_path;
+    fs::write(runtime.with_extension("closed"), frame).unwrap();
+    write_fixture_executable(
+        runtime,
+        format!(
+            "#!/bin/sh\n[ \"$2\" = {MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2} ] || exit 0\ncat >/dev/null\nexec cat \"$0.closed\"\n"
+        ),
+    );
+    project_move_tests::write_restart_inspection_for(
+        &mut state,
+        "codebuff",
+        json!({}),
+        false,
+        None,
+        "conversation-asleep",
+    );
+    let attempted = hibernate(
+        &state,
+        "sleep-closed",
+        HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: source.agent_id.clone(),
+            expected_source_revision: source.revision,
+            wake_after_stop: false,
+            scheduled_work_holds: false,
+            stop_background_work: false,
+            stop_processes: Vec::new(),
+            ended_conversation: None,
+            expected_idle: None,
+        },
+    )
+    .await;
+    let admitted = state
+        .store
+        .active_agent_runtime_transition(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("hibernation was not admitted: {attempted:?}"));
+    assert_eq!(
+        admitted.deferred_target,
+        Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting)
+    );
+    // The inspection fixture reports a live session indefinitely. Record its
+    // stop as in hibernated_native, using the actual admitted transition.
+    let asleep = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: admitted.updated_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    assert!(asleep.is_dormant());
+    let failure = wake(
+        &state,
+        "wake-closed",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: source.agent_id.clone(),
+            operation_id: asleep.intent.operation_id,
+            expected_journal_revision: asleep.journal_revision,
+            expected_provider_conversation_ref: Some("conversation-asleep".into()),
+            message: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        failure.message,
+        "Codebuff shut down on December 1, 2026. Choose another agent."
+    );
+    crate::agent_runtime_remove_apply::apply(
+        &state,
+        "remove-closed",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: source.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let close = state
+        .store
+        .effective_agent_runtime_close(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(close.state, dure_app::AgentRuntimeCloseStateV1::Stopped);
+    assert!(launcher.requests().is_empty());
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { activeProviderIds, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { cliScriptIdentity } from "./runtime-diagnostics.mjs";
 
 const PROVIDER_CAPABILITIES_API_VERSION = "dure.provider-capabilities/v1";
@@ -13,12 +13,13 @@ Use dure version or diagnostics separately to compare installed runtime builds.`
 
 /** Whether a provider can continue one exact conversation, only its latest, or neither. */
 export function providerResumeSupport(spec) {
+  if (spec.shutdownDate) return "none";
   return typeof spec.resumeId === "function" ? "exact" : spec.resumeCmd ? "latest_only" : "none";
 }
 
 /** Project declarations only. Backend admission owns actual route availability. */
 export function projectProviderCapabilities(catalog = PROVIDERS) {
-  return Object.keys(catalog).sort().map((id) => {
+  return activeProviderIds(catalog).sort().map((id) => {
     const spec = catalog[id];
     return {
       id,
