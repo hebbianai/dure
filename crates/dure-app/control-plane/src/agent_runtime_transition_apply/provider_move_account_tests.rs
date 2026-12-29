@@ -279,6 +279,74 @@ async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it()
     assert_ne!(first.intent.client_message_id, person.client_message_id);
 }
 
+/// A commit refused for good leaves the new provider running with its handover
+/// unread. Nothing reaches it, also while the person goes back and that fails,
+/// and another try at the move adds no second handover.
+#[tokio::test]
+async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    let claude_login = selection().await.execution_profile;
+    // The commit finds another target than the one the move started.
+    sql(
+        state,
+        "CREATE TRIGGER moved AFTER UPDATE ON agent_runtime_transitions \
+         WHEN NEW.state = 'target_started' BEGIN \
+         UPDATE agent_interaction_sessions SET binding_revision = binding_revision + 1; END",
+    )
+    .await;
+    let to_codex = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let _ = agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone()).await;
+    sql(state, "DROP TRIGGER moved").await;
+    let parked = state.store.active_agent_runtime_transition(&agent()).await;
+    let parked = parked.unwrap().unwrap();
+    assert_eq!(
+        parked.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+    );
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    assert_eq!(binding.provider_id.as_str(), "codex");
+    let session = &binding.interaction_session_id;
+    let waiting = async || {
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        queued.unwrap().inputs.len()
+    };
+    let held = async || {
+        let now = crate::now_ms().unwrap();
+        let claimed = state
+            .store
+            .prepare_queued_agent_turn(session, &binding.runtime, now);
+        claimed.await.unwrap().is_none()
+    };
+    assert_eq!(waiting().await, 1);
+    assert!(held().await);
+
+    fixture.claude.missing.store(true, Ordering::SeqCst);
+    let back = AgentRuntimeTransitionApplyBodyV1 {
+        target_provider_id: None,
+        ..go_on_with_codex(&claude_login)
+    };
+    let _ = agent_runtime_transition_apply::apply(state, "move-back", back).await;
+    assert_eq!(waiting().await, 1);
+    assert!(held().await);
+
+    agent_runtime_transition_apply::apply(state, "move-again", to_codex)
+        .await
+        .unwrap();
+    assert_eq!(selected_provider(state).await, "codex");
+    assert_eq!(waiting().await, 1);
+    assert!(!held().await);
+}
+
 /// A recovery group is a boundary for cross-provider moves too: when either
 /// the source login or the target login is named in a recovery group of its
 /// own provider, the move is refused with `"{C} isn't in a group with {A}."`

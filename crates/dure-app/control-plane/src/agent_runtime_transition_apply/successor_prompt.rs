@@ -757,11 +757,17 @@ async fn queue_handover(
     let waiting = state.store.read_queued_agent_turns(session, 0).await.ok()?;
     let mut carried = Vec::new();
     for earlier in waiting.inputs {
-        if !earlier
+        let Some(told) = earlier
             .notice
-            .is_some_and(|notice| notice.from_provider.is_some())
-        {
+            .filter(|notice| notice.from_provider.is_some())
+        else {
             continue;
+        };
+        // An earlier attempt at this same move, whose commit was refused.
+        let same = told.from_provider == chat_notice.from_provider
+            && told.provider == chat_notice.provider;
+        if same && carried.is_empty() {
+            return Some(());
         }
         let id = earlier.client_message_id;
         let Ok(Some(unread)) = conversations.kept(session, &id).await else {

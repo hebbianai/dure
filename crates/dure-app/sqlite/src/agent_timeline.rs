@@ -3487,6 +3487,7 @@ pub(crate) async fn automatic_turn_ready_on(
         && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
             .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
+        && !crate::agent_queue::awaits_handover_on(connection, binding).await?
         && active_turn_for_session(connection, binding)
             .await?
             .is_none()

@@ -465,18 +465,17 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
-/// Whether `binding` is already the provider a move takes the Agent to, while
-/// the move has not settled: that provider knows nothing of the work until it
-/// has the handover, which waits first in the queue when the move commits
-/// (#2857).
-async fn awaits_handover_on(
+/// Whether `binding` runs on another provider than the Agent's unsettled
+/// change of runtime began on: that provider knows nothing of the work until
+/// it has the handover, which waits first in the queue when the move commits
+/// (#2857). It holds too while a change back to the first provider is under
+/// way.
+pub(crate) async fn awaits_handover_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     let moving = active_transition_on(connection, &binding.agent_id).await?;
-    Ok(moving.is_some_and(|moving| {
-        moving.intent.moves_provider() && *moving.intent.target_provider_id() == binding.provider_id
-    }))
+    Ok(moving.is_some_and(|moving| moving.intent.source.provider_id != binding.provider_id))
 }
 
 pub(crate) enum DirectInput {
