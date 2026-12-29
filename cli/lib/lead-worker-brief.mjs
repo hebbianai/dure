@@ -27,6 +27,6 @@ export function workerBrief({ repository, issue, base, branch, checks, mergePoli
     CHECKS: checks ?? "the checks that AGENTS.md or CONTRIBUTING.md names",
   };
   // Fill the selected step and the rest together. User text stays literal.
-  return WORKER_BRIEF.replace("<MERGE>", MERGE_STEPS[step])
+  return WORKER_BRIEF.replace("<MERGE>", () => MERGE_STEPS[step])
     .replace(/<([A-Z]+)>/g, (_, key) => fields[key]);
 }
