@@ -1277,9 +1277,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.error.saveFailed": "无法保存语音模型选择，请重试。",
 	"settings.general.dictation.error.modelInUse": "该语音模型正在使用中，无法移除。",
 	"settings.general.dictation.error.removeFailed": "无法移除该语音模型，请重试。",
-	"settings.general.dictation.model.base.tradeoff": "速度约为默认模型的 17 倍。英语表现良好，韩语和混合语音较粗糙。",
-	"settings.general.dictation.model.small.tradeoff": "速度约为默认模型的 5 倍。英语和韩语表现良好，混合术语误识别较多。",
-	"settings.general.dictation.model.turbo.tradeoff": "默认模型：在英语、韩语和混合语音中兼顾速度与准确率。",
-	"settings.general.dictation.model.large.tradeoff": "比默认模型慢约 10–15%。韩语准确率最高，英语和混合语音与默认模型相近。",
+	"settings.general.dictation.model.base.tradeoff": "速度约为 Turbo 的 17 倍。英语识别效果好，韩语和英韩混合语音的准确率较低。",
+	"settings.general.dictation.model.small.tradeoff": "速度约为 Turbo 的 5 倍。英语和韩语识别效果好，但更容易误识别英韩混合术语。",
+	"settings.general.dictation.model.turbo.tradeoff": "在识别英语、韩语和英韩混合语音时兼顾速度与准确率。",
+	"settings.general.dictation.model.large.tradeoff": "比 Turbo 慢约 10–15%。韩语识别准确率最高，英语和英韩混合语音的识别效果与 Turbo 相近。",
 	"settings.general.dictation.model.unknown.tradeoff": "本地语音转文字模型。",
 };

@@ -1278,9 +1278,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.error.saveFailed": "Não foi possível salvar sua escolha de modelo de fala. Tente novamente.",
 	"settings.general.dictation.error.modelInUse": "Esse modelo de fala está em uso e não pode ser removido.",
 	"settings.general.dictation.error.removeFailed": "Não foi possível remover esse modelo de fala. Tente novamente.",
-	"settings.general.dictation.model.base.tradeoff": "Cerca de 17 vezes mais rápido que o padrão. Bom em inglês; menos preciso em coreano e fala mista.",
-	"settings.general.dictation.model.small.tradeoff": "Cerca de 5 vezes mais rápido que o padrão. Bom em inglês e coreano; erra mais em termos mistos.",
-	"settings.general.dictation.model.turbo.tradeoff": "O padrão: equilíbrio entre velocidade e precisão em inglês, coreano e fala mista.",
-	"settings.general.dictation.model.large.tradeoff": "Cerca de 10–15% mais lento que o padrão. Mais preciso em coreano; semelhante ao padrão em inglês e fala mista.",
+	"settings.general.dictation.model.base.tradeoff": "Cerca de 17 vezes mais rápido que o Turbo. Reconhece bem o inglês, mas é menos preciso em coreano e em falas que misturam os dois idiomas.",
+	"settings.general.dictation.model.small.tradeoff": "Cerca de 5 vezes mais rápido que o Turbo. Reconhece bem o inglês e o coreano, mas erra mais em termos que misturam os dois idiomas.",
+	"settings.general.dictation.model.turbo.tradeoff": "Equilibra velocidade e precisão em inglês, em coreano e em falas que misturam os dois idiomas.",
+	"settings.general.dictation.model.large.tradeoff": "Cerca de 10–15% mais lento que o Turbo. É o mais preciso em coreano e semelhante ao Turbo em inglês e em falas que misturam os dois idiomas.",
 	"settings.general.dictation.model.unknown.tradeoff": "Modelo local de fala para texto.",
 };
