@@ -796,7 +796,7 @@ it.each([
 					...read,
 					codexLogins: read.codexLogins!.map((login) => ({
 						...login,
-						usage: { ...login.usage, capturedAtMs: Date.now(), fiveHour: full },
+						usage: { ...(login.usage as object), capturedAtMs: Date.now(), fiveHour: full },
 					})),
 				} as typeof read);
 			}
@@ -812,6 +812,10 @@ it.each([
 	expect(hook.result.current.providerMoveFailure).toMatchObject({ failed: false });
 	await waitFor(() => expect(hook.result.current.providerMove).toMatchObject({ provider: "codex" }));
 	expect(hook.result.current.providerMove?.moving).toBeUndefined();
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(props.moveTo.perform).toHaveBeenCalledTimes(2);
 	vi.mocked(usageRecent).mockResolvedValue(read);
 });
 
