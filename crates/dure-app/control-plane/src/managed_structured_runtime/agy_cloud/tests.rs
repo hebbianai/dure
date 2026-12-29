@@ -11,7 +11,9 @@ use tokio::process::{Child, ChildStdout};
 fn both_clients_run_on_the_selected_account_and_never_the_host_default() {
     let provider = ProviderIdV1::new("antigravity").unwrap();
     let account = PathBuf::from(absolute("/fixture/login with spaces"));
-    let login = crate::provider_account_process::account_environment(&provider, &account).unwrap();
+    let login =
+        crate::provider_credential_profile::test_support::account_environment(&provider, &account)
+            .unwrap();
     for arg in ["--remote-agent", "agentview"] {
         let command = vec!["/fixture/agy".into(), arg.into()];
         assert!(
