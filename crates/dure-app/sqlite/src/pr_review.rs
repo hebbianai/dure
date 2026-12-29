@@ -250,11 +250,24 @@ impl SqliteDomainStore {
         rows.iter().map(Review::read).collect()
     }
 
-    pub async fn review_still_waiting(&self, question: &Review) -> Result<bool, Error> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pull_request_questions q
-            JOIN pull_request_review_messages m ON m.id=q.revision
-            WHERE q.request_id=? AND q.revision=? AND q.state='waiting' AND (m.delivery<>'cancelled' OR m.reason='reader_ended'))")
-            .bind(question.id).bind(question.revision).fetch_one(&self.pool).await.map_err(failed)
+    /// A reader that left the last commit unanswered has been silent since
+    /// that question, not since the push that replaced it.
+    pub async fn unanswered_since(
+        &self,
+        opening: &str,
+        reader: &AgentIdV1,
+    ) -> Result<Option<i64>, Error> {
+        let newest: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT CASE WHEN state='waiting' THEN json_extract(review_json,'$.asked') END
+             FROM pull_request_questions WHERE opening=? AND reader=? AND revision IS NOT NULL
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(opening)
+        .bind(reader.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(newest.flatten())
     }
 
     /// The latest answer or outstanding question per URL, across all listed Runs.

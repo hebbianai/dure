@@ -236,12 +236,27 @@ async fn the_person_answers_only_the_full_head_the_forge_still_reports() {
         p.question().await.unwrap().details.project,
         q.details.project
     );
-    assert_eq!(p.person(&card).await["state"], "refused");
+    // Pressing the old card again only shows what waits now.
+    assert_eq!(p.person(&card).await, moved);
     let next =
         json!({"schemaVersion":1,"id":question["id"],"head":question["head"],"answer":"yes"});
     assert_eq!(p.person(&next).await["state"], "yes");
     assert!(p.question().await.unwrap().by_person);
     assert_eq!(p.waiting().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_push_the_observer_saw_first_keeps_the_card_and_its_time() {
+    let mut p = asked().await;
+    let (card, old) = (p.card().await, p.question().await.unwrap());
+    p.push("more");
+    p.see().await;
+    p.show_revision();
+    let list = p.waiting().await;
+    assert_ne!(list[0]["id"], card["id"]);
+    assert_eq!(list[0]["askedMs"], old.details.asked);
+    assert_eq!(p.person(&card).await["question"], list[0]);
+    assert_eq!(p.waiting().await, list);
 }
 
 #[tokio::test]

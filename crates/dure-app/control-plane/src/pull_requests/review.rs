@@ -647,7 +647,11 @@ pub(crate) async fn decide(
             rev.base_ref_name
         )
     };
-    let mut moved_since = None;
+    let moved = |q: &Review| {
+        json!({"schemaVersion":1,"state":"moved","base":rev.base_ref_name,
+            "question":waiting_question(q, &name)})
+    };
+    let mut follows = false;
     if let Some(reply) = &answer {
         let old = reply.old;
         let person = reply.person_head.is_some();
@@ -663,17 +667,26 @@ pub(crate) async fn decide(
             return Err(stale(observation.current.as_ref(), person));
         }
         if &old.head != head || old.details.base != rev.base_ref_name {
-            // Only a card for the still-open question can follow the PR.
-            // The answer itself never follows it.
-            if !person
-                || old.revision != observation.version
-                || old.state != "waiting"
-                || !store.review_still_waiting(old).await.map_err(failed)?
-            {
+            // Only the person's card follows the PR, never the answer. The
+            // observer may already have asked about the new revision.
+            if !person || old.state != "waiting" {
+                return Err(stale(observation.current.as_ref(), person));
+            }
+            if let Some(q) = observation.current.as_ref().filter(|q| {
+                q.reader == *reader
+                    && q.state == "waiting"
+                    && q.delivery != "cancelled"
+                    && q.details.base == rev.base_ref_name
+            }) {
+                return Ok(moved(q));
+            }
+            if old.revision != observation.version {
                 return Err(stale(observation.current.as_ref(), person));
             }
             observation.files = owned_files(state, observation.checkout.as_deref(), rev).await;
-            if observation.files.as_ref().is_some_and(Vec::is_empty) {
+            if old.details.project.is_some()
+                && observation.files.as_ref().is_some_and(Vec::is_empty)
+            {
                 store
                     .retire_review(&old.opening, head, Some(old.revision))
                     .await
@@ -682,7 +695,7 @@ pub(crate) async fn decide(
             }
             observation.project = old.details.project.clone();
             observation.backend = old.details.backend.clone();
-            moved_since = Some(old.details.asked);
+            follows = true;
         }
     }
     let q = if let Some(Reply {
@@ -690,7 +703,7 @@ pub(crate) async fn decide(
         choice,
         reason,
         person_head,
-    }) = answer.filter(|_| moved_since.is_none())
+    }) = answer.filter(|_| !follows)
     {
         let person = person_head.is_some();
         if let Some(current) = &observation.current
@@ -717,7 +730,11 @@ pub(crate) async fn decide(
             reader.clone(),
             head.clone(),
             rev.base_ref_name.clone(),
-            moved_since.unwrap_or(now),
+            store
+                .unanswered_since(&event.event_id, reader)
+                .await
+                .map_err(failed)?
+                .unwrap_or(now),
         );
         q.details.files = observation.files;
         q.details.backend = observation.backend;
@@ -777,14 +794,12 @@ pub(crate) async fn decide(
         .map_err(failed)?
         .ok_or("The review changed while Dure checked GitHub. Try again.")?;
     state.pull_requests.review_changed.notify_one();
-    if let Some(asked) = moved_since {
-        if saved.state != "waiting" || saved.details.asked != asked {
-            return Err(stale(Some(&saved), true));
-        }
-        return Ok(
-            json!({"schemaVersion":1,"state":"moved","base":rev.base_ref_name,
-            "question":waiting_question(&saved, &name)}),
-        );
+    if follows {
+        return if saved.state == "waiting" {
+            Ok(moved(&saved))
+        } else {
+            Err(stale(Some(&saved), true))
+        };
     }
     Ok(result(&saved, &name, retried))
 }
