@@ -831,28 +831,6 @@ async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
 }
 
 #[tokio::test]
-async fn shutdown_records_the_failed_schedule_without_launching() {
-    let (root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
-    prepare_project(&root, &state).await;
-    let request: SchedulePutRequestV1 = serde_json::from_value(json!({
-        "schemaVersion": 1, "scheduleId": "old", "expectedRevision": 0,
-        "idempotencyKey": "schedule-create", "name": "Old", "enabled": true,
-        "expression": "* * * * *", "timezone": "UTC",
-        "runTemplate": {"projectId": "project-1", "providerId": "codebuff", "prompt": "Review"},
-    }))
-    .unwrap();
-    state.store.put_schedule(&request, 60_000).await.unwrap();
-    schedule_runtime::tick(&state, 120_000).await.unwrap();
-    let runs = state.store.schedule_occurrences(None, 10).await.unwrap();
-    assert_eq!(
-        runs[0].error_code.as_deref(),
-        Some("provider_service_ended.codebuff")
-    );
-    assert!(runs[0].operation_id.is_none());
-    assert!(launcher.requests().is_empty());
-}
-
-#[tokio::test]
 async fn shutdown_refuses_schedule_creation_but_keeps_old_schedules_editable() {
     use schedule_runtime::{ScheduleForm, invoke};
     let (root, state, launcher, _) = fixture(Vec::new()).await;
@@ -885,6 +863,13 @@ async fn shutdown_refuses_schedule_creation_but_keeps_old_schedules_editable() {
             .is_none()
     );
     state.store.put_schedule(&request, 60_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let runs = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(
+        runs[0].error_code.as_deref(),
+        Some("provider_service_ended.codebuff")
+    );
+    assert!(runs[0].operation_id.is_none());
     body["expectedRevision"] = json!(1);
     body["idempotencyKey"] = json!("edit-closed");
     body["enabled"] = json!(false);
