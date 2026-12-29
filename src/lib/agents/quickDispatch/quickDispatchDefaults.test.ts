@@ -75,6 +75,20 @@ describe("resolveQuickDispatchProject", () => {
 		});
 		expect(project?.id).toBe("p2");
 	});
+	it("selects the original nested Windows project even with a longer verbatim parent", () => {
+		const parent = { ...projects[0], path: "\\\\?\\C:\\Work\\App" };
+		const nested = { ...projects[1], path: "C:\\Work\\App\\ui" };
+		const resolve = (cwd: string) =>
+			resolveQuickDispatchProject({
+				focusCtx: { cwd, source: "local", label: "shell" },
+				agents: [],
+				projects: [parent, nested],
+				allowFallback: false,
+			});
+		expect(resolve("c:/work/APP/UI/src")).toBe(nested);
+		expect(resolve("C:\\Work\\App2")).toBeNull();
+	});
+
 	it("keeps No project when New has no open project", () => {
 		expect(
 			resolveQuickDispatchProject({

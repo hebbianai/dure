@@ -760,3 +760,79 @@ async fn team_corrections_wake_a_resting_agent() {
     assert_eq!(rested.launcher.requests().len(), 1);
     assert_eq!(rested.holds("latest request").await, 1);
 }
+
+#[tokio::test]
+async fn wake_policy_leaves_a_resting_lead_asleep_until_its_digest() {
+    let lead = rested("codex").await;
+    lead.state
+        .store
+        .put_wake_batch(&lead.agent, Some(30000))
+        .await
+        .unwrap();
+    lead.keep("news", "routine report").await.unwrap();
+    assert_eq!(lead.holds("routine report").await, 1);
+    assert_eq!(lead.journal().await, lead.asleep);
+    assert!(lead.launcher.requests().is_empty());
+    crate::interaction_wake::retry_queued_wakes(
+        &lead.state,
+        crate::now_ms().unwrap() + 31000,
+        &mut Default::default(),
+    )
+    .await;
+    assert_eq!(lead.launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn wake_policy_refuses_a_terminal_without_an_inbox() {
+    let lead = rested_with("codex", false).await;
+    let error = crate::inbox_wake_policy::invoke(
+        &lead.state,
+        crate::inbox_wake_policy::PUT,
+        &json!({"schemaVersion":1,"agentId":lead.agent,"batchMs":30000}),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_wake_without_inbox");
+    lead.assert_sleeps_on().await;
+}
+
+#[tokio::test]
+async fn wake_quiet_commits_to_the_resting_inbox_without_a_timer() {
+    let lead = rested("codex").await;
+    let policy = crate::inbox_wake_policy::invoke(
+        &lead.state,
+        crate::inbox_wake_policy::GET,
+        &json!({"schemaVersion":1,"agentId":lead.agent}),
+        None,
+    )
+    .await
+    .unwrap();
+    let session = &policy["restingSession"];
+    let context = invoke_orchestration(
+        &lead.state,
+        "quiet-context",
+        "dispatch.context.get.exact-session",
+        json!({"schemaVersion":1,"restingAgentId":lead.agent,"session":session}),
+    )
+    .await;
+    let opened=invoke_orchestration(&lead.state,"quiet-send","interaction.message.open.exact-session",json!({
+        "schemaVersion":1,"session":session,"restingAgentId":lead.agent,"wakeUrgency":"quiet",
+        "expectedEndpointRef":context["receipt"]["endpointFence"]["endpointRef"],
+        "idempotencyKey":"quiet","interactionId":"quiet","title":"Update","descriptionMarkdown":"quiet text",
+        "openedAtMs":crate::now_ms().unwrap()
+    })).await;
+    assert_eq!(
+        opened["receipt"]["deliveries"][0]["wake"]["reasonCode"],
+        "quiet_until_next_wake"
+    );
+    assert_eq!(lead.holds("quiet text").await, 1);
+    crate::interaction_wake::retry_queued_wakes(
+        &lead.state,
+        crate::now_ms().unwrap() + 8_000_000,
+        &mut Default::default(),
+    )
+    .await;
+    assert!(lead.launcher.requests().is_empty());
+    assert_eq!(lead.journal().await, lead.asleep);
+}

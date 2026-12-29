@@ -1018,7 +1018,10 @@ async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
                 .as_ref()
                 .map(|login| login.usage.clone())
                 .filter(|usage| !usage.is_unknown()),
-            organization: observed.and_then(|login| login.organization),
+            organization: observed
+                .as_ref()
+                .and_then(|login| login.organization.clone()),
+            provider_identity: observed.and_then(|login| login.group_identity),
         };
         for report in &signed_out_reports {
             entry.apply_signed_out_report(report);

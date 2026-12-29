@@ -264,6 +264,7 @@ pub(crate) fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequ
         }
         .into(),
         created_at: "2026-12-06T01:00:00Z".into(),
+        merge_commit: None,
         merged_at: merged_at.map(Into::into),
         closed_at: merged_at.map(Into::into),
         timeline_items: Default::default(),
