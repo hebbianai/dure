@@ -170,6 +170,14 @@ export interface SessionPresentation
 	 * feedback (#3272). Known only where `agentSettings` lists
 	 * `follow_pull_request`; absent means not following. */
 	readonly followPullRequest?: true;
+	/** The agent's own computer picks one pull request for its row menu.
+	 * A newer computer may report a state this phone does not know. */
+	readonly pullRequest?: {
+		readonly number: number;
+		readonly url: string;
+		readonly state: string;
+		readonly checksFailed: boolean;
+	};
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention
 	 * watcher resolved it. The phone's rows say so with the shared row rule.

@@ -645,3 +645,15 @@ it("keeps a shutdown schedule editable and explains its failed occurrence", () =
 		setLang(previous);
 	}
 });
+
+it("explains an unsupported model at save time and on an old schedule", () => {
+	const code = "model_selection_unsupported";
+	const refused = new DureBackendRequestError(code, code, { kind: "contract" });
+	const failed = parseOccurrence({
+		...occurrence, launchState: "failed", operationId: undefined, errorCode: code,
+	});
+	const sentence = t("agents.startFailure.modelUnsupported");
+	expect(scheduleErrorMessage(refused)).toBe(sentence);
+	expect(saysWhyNotStarted(failed)).toBe(true);
+	expect(occurrenceStatus(failed)).toContain(sentence);
+});

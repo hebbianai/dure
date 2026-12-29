@@ -231,7 +231,12 @@ mod tests {
     fn pull_request_following_is_answered_by_this_backend_and_never_forwarded_to_the_screen() {
         struct Follows(Mutex<Vec<(String, bool)>>);
         impl PullRequestFollows for Follows {
-            fn statuses(&self, _: &[&str], _: Duration) -> std::collections::HashMap<String, bool> {
+            fn statuses(
+                &self,
+                _: &[&str],
+                _: Duration,
+            ) -> std::collections::HashMap<String, crate::agent_follow_pr::PullRequestStatus>
+            {
                 Default::default()
             }
             fn set(

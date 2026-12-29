@@ -990,10 +990,11 @@ async fn prepare_passing_fault_on(
 /// (`AgentTimelineFailureV1::is_still`).
 async fn input_on(
     connection: &mut SqliteConnection,
-    session: &dure_app::AgentInteractionSessionIdV1,
+    binding: &dure_app::AgentInteractionBindingV1,
     failure: &dure_app::AgentTimelineFailureV1,
     cause: Option<AccountRecoveryCauseV1>,
 ) -> Result<(String, bool), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
     let input = match (cause, &failure.user_input) {
         // No account and no reset repairs it: a fault that passes.
         (None, _) => dure_app::CONTINUE_AFTER_FAULT_V1.to_owned(),
@@ -1001,21 +1002,38 @@ async fn input_on(
         // Goal continuations deliberately have no human-message row. Retain
         // their original admitted input from the same turn-effect journal.
         // An input the turn's provider refused is not it, as
-        // `FAILED_INPUT_SQL` reads the failure's message.
+        // `FAILED_INPUT_SQL` reads the failure's message, and neither is a
+        // message its sender deleted since, which that read left out
+        // (#5119): the newest admitted input that stands is.
         // A turn with no input of its own, such as one Claude ran on its own
         // to read what its background work returned, is told to continue
-        // (#2790).
-        (Some(cause), None) => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
-            JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
-            AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
-            WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-            AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
-                OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
-            ORDER BY effects.timeline_sequence DESC LIMIT 1")
-            .bind(session.as_str()).bind(failure.item_id.as_str())
-            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?
-            .unwrap_or_else(|| dure_app::continue_stopped_turn(cause)),
+        // (#2790), and so is one whose every message was deleted.
+        (Some(cause), None) => {
+            let admitted = sqlx::query_as::<_, (String, String)>("SELECT json_extract(effects.intent_json, '$.input'), effects.client_message_id FROM agent_timeline_rows AS failed \
+                JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
+                AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
+                WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
+                AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
+                    OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
+                ORDER BY effects.timeline_sequence DESC")
+                .bind(session.as_str()).bind(failure.item_id.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_all(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?;
+            let mut stands = None;
+            for (input, id) in admitted {
+                let gone = crate::agent_deleted_messages::holds_deleted_on(
+                    connection,
+                    binding,
+                    Some(&id),
+                    &input,
+                );
+                if !gone.await? {
+                    stands = Some(input);
+                    break;
+                }
+            }
+            stands.unwrap_or_else(|| dure_app::continue_stopped_turn(cause))
+        }
     };
     let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
         JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
@@ -1109,8 +1127,7 @@ async fn prepare_conversation_on(
     {
         return Ok(None);
     }
-    let (input, is_goal_continuation) =
-        input_on(connection, &source.interaction_session_id, &failure, cause).await?;
+    let (input, is_goal_continuation) = input_on(connection, &source, &failure, cause).await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
         && goal
@@ -1311,13 +1328,8 @@ async fn prepare_turn_on(
         record.failure.user_input =
             crate::agent_timeline::failed_input_of_on(connection, binding, &record.failure.item_id)
                 .await?;
-        (record.input, record.is_goal_continuation) = input_on(
-            connection,
-            &binding.interaction_session_id,
-            &record.failure,
-            cause,
-        )
-        .await?;
+        (record.input, record.is_goal_continuation) =
+            input_on(connection, binding, &record.failure, cause).await?;
     }
     // A goal's turn goes on only while its goal does.
     let stands = stands

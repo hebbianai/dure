@@ -7,6 +7,7 @@ use dure_app::{
     ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
     ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
+use dure_provider_adapter::{MODEL_SELECTION_UNSUPPORTED, native_provider_accepts_model};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -118,6 +119,25 @@ pub(crate) async fn put(
         && let ScheduleTargetV1::RunTemplate(template) = &target
     {
         crate::agent_spawn_preview::require_active_provider(template.provider_id.as_str())?;
+    }
+    if let Some(template) = target.run_template()
+        && template.model.is_some()
+        && !native_provider_accepts_model(&template.provider_id)
+    {
+        // Clients echo the saved model on edits. Keep it unless the edit turns the schedule on.
+        let saved = state
+            .store
+            .schedule(&body.schedule_id)
+            .await
+            .map_err(schedule_store_error)?;
+        if !saved.is_some_and(|schedule| {
+            (!body.enabled || schedule.enabled)
+                && schedule.target.run_template().is_some_and(|old| {
+                    old.provider_id == template.provider_id && old.model == template.model
+                })
+        }) {
+            return Err(BackendDispatchError::terminal(MODEL_SELECTION_UNSUPPORTED));
+        }
     }
     let request = SchedulePutRequestV1 {
         schema_version: body.schema_version,
@@ -858,6 +878,11 @@ async fn go_on_with_occurrence(
 }
 
 fn bounded_error_code(value: &str) -> String {
+    // Keep the reason a stored model failed in the occurrence's single error-code field.
+    if crate::agent_spawn_api::provider_preflight_reason(value) == Some(MODEL_SELECTION_UNSUPPORTED)
+    {
+        return MODEL_SELECTION_UNSUPPORTED.into();
+    }
     let candidate = value.split(':').next().unwrap_or_default();
     if !candidate.is_empty()
         && candidate.len() <= 160

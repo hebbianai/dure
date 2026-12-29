@@ -97,9 +97,10 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
 /// newest under either ID that the turn took. One its provider refused (its
 /// effect failed, and not as unconfirmed, ?6) was never taken. The failure's
 /// own message is kept whatever became of it: a start its provider refused
-/// is what that failure is about.
+/// is what that failure is about. Its ID and its place come with it: the
+/// read goes on below a message its sender deleted ([`failed_input_on`]).
 pub(crate) const FAILED_INPUT_SQL: &str = r#"
-SELECT json_extract(body_json, '$.markdown')
+SELECT json_extract(body_json, '$.markdown'), client_message_id, sequence
 FROM agent_timeline_rows AS message INDEXED BY agent_timeline_rows_user_messages
 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
   AND (turn_id = ?4 OR client_message_id = ?5)
@@ -4822,6 +4823,10 @@ pub(crate) async fn latest_failure_on(
 
 /// The message the failed turn answered (`FAILED_INPUT_SQL`), for the
 /// failure row at `sequence` that names `turn_id` and `client_message_id`.
+/// A message its sender deleted since is not it, the failure's own neither
+/// (#5119), and neither is Dure's notice of a cut turn that holds such a
+/// message: what a failed turn offers for sending again, and what a recovery
+/// gives its agent again, is the newest that still stands, or nothing.
 async fn failed_input_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -4829,16 +4834,29 @@ async fn failed_input_on(
     turn_id: Option<&str>,
     client_message_id: Option<&str>,
 ) -> Result<Option<String>, DomainStoreErrorV1> {
-    sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
-        .bind(binding.interaction_session_id.as_str())
-        .bind(binding.timeline_epoch.as_str())
-        .bind(sequence)
-        .bind(turn_id)
-        .bind(client_message_id)
-        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_agent_failed_input", error))
+    let mut before = sequence;
+    loop {
+        let taken = sqlx::query_as::<_, (String, Option<String>, i64)>(FAILED_INPUT_SQL)
+            .bind(binding.interaction_session_id.as_str())
+            .bind(binding.timeline_epoch.as_str())
+            .bind(before)
+            .bind(turn_id)
+            .bind(client_message_id)
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
+        let Some((markdown, id, at)) = taken else {
+            return Ok(None);
+        };
+        let id = id.as_deref();
+        let gone =
+            crate::agent_deleted_messages::holds_deleted_on(connection, binding, id, &markdown);
+        if !gone.await? {
+            return Ok(Some(markdown));
+        }
+        before = at;
+    }
 }
 
 /// What `AgentTimelineFailureV1::user_input` reads now for the failure row
