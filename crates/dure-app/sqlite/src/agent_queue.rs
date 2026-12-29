@@ -465,6 +465,19 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
+/// Whether `binding` runs on another provider than the Agent's unsettled
+/// change of runtime began on: that provider knows nothing of the work until
+/// it has the handover, which waits first in the queue when the move commits
+/// (#2857). It holds too while a change back to the first provider is under
+/// way.
+pub(crate) async fn awaits_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let moving = active_transition_on(connection, &binding.agent_id).await?;
+    Ok(moving.is_some_and(|moving| moving.intent.source.provider_id != binding.provider_id))
+}
+
 pub(crate) enum DirectInput {
     Start,
     Steer(Option<AgentInputOriginV1>),
@@ -474,14 +487,17 @@ pub(crate) enum DirectInput {
 /// person's steer behind the person's input, and what was sent to the agent
 /// behind the person's input and what was sent before it, as the drain takes
 /// them (#4189). Neither steer waits for the backend's own deliveries.
-/// Replays always return the original effect.
+/// None goes before the handover of a move to another provider
+/// ([`awaits_handover_on`]). Replays always return the original effect.
 pub(crate) async fn ensure_direct_input_order_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
     delivery: DirectInput,
 ) -> Result<(), DomainStoreErrorV1> {
     let session = &intent.interaction_session_id;
+    let binding = required_binding(connection, session).await?;
     let waiting = context::held(connection, session, true).await?
+        || awaits_handover_on(connection, &binding).await?
         || match delivery {
             DirectInput::Start => has_pending_on(connection, session).await?,
             DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
@@ -1286,7 +1302,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
             let binding = validate_current_runtime(&mut tx, session, runtime).await?;
-            if context::held(&mut tx, session, false).await? {
+            if context::held(&mut tx, session, false).await?
+                || awaits_handover_on(&mut tx, &binding).await?
+            {
                 return Ok(None);
             }
             let QueueStart::Open { unanswered, next } =

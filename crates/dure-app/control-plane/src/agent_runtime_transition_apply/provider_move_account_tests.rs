@@ -13,7 +13,7 @@ use crate::BackendFailureDispositionV1;
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
-    agent, company, fixture, go_on_with_codex, personal, selected_provider,
+    agent, company, fixture, go_on_with_codex, personal, selected_provider, sql, the_person_asked,
 };
 
 /// The backend can't tell the person's own command from an agent's: the
@@ -199,6 +199,242 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
     );
     assert_eq!(waiting.client_message_id.as_str(), "person-1");
     assert_eq!(waiting.preview, "Then add the totals.");
+}
+
+/// The handover waits in the Chat before the move commits, so a backend that
+/// ends right after the commit has not lost it. Until then the new provider
+/// takes nothing, neither what waits nor what is sent now.
+#[tokio::test]
+async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    for cut in [
+        "CREATE TRIGGER cut BEFORE UPDATE ON agent_runtime_transitions \
+         WHEN NEW.state = 'committed' BEGIN SELECT RAISE(ABORT, 'cut'); END",
+        "CREATE TRIGGER full BEFORE INSERT ON agent_queued_turns \
+         BEGIN SELECT RAISE(ABORT, 'full'); END",
+    ] {
+        sql(state, cut).await;
+    }
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    let cut_move = async || {
+        agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(selected_provider(state).await, "claude");
+    };
+    cut_move().await;
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    assert_eq!(binding.provider_id.as_str(), "codex");
+    let session = &binding.interaction_session_id;
+    let handover = dure_app::AgentNoticeV1::provider_move(
+        ProviderIdV1::new("claude").unwrap(),
+        ProviderIdV1::new("codex").unwrap(),
+        None,
+    );
+    let notices = async || {
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        let inputs = queued.unwrap().inputs.into_iter();
+        inputs.map(|input| input.notice).collect::<Vec<_>>()
+    };
+    let now = crate::now_ms().unwrap();
+    let person: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": session,
+        "runtime": binding.runtime,
+        "turnId": "turn-person",
+        "clientMessageId": "person-1",
+        "input": "Then add the totals.",
+        "requestedAtMs": now,
+    }))
+    .unwrap();
+    // Nothing waits yet: a message sent now would start a turn.
+    assert!(notices().await.is_empty());
+    let sent = state.store.record_agent_turn_intent(&person, None).await;
+    assert!(sent.is_err(), "{sent:?}");
+
+    sql(state, "DROP TRIGGER full").await;
+    state.store.enqueue_agent_turn(&person, None).await.unwrap();
+    cut_move().await;
+    assert_eq!(notices().await, [Some(handover.clone()), None]);
+    let claim = async || {
+        let claimed = state
+            .store
+            .prepare_queued_agent_turn(session, &binding.runtime, now);
+        claimed.await.unwrap()
+    };
+    assert!(claim().await.is_none());
+
+    sql(state, "DROP TRIGGER cut").await;
+    for _ in 0..2 {
+        agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(selected_provider(state).await, "codex");
+    assert_eq!(notices().await, [Some(handover), None]);
+    let first = claim().await.expect("the queue runs after the commit");
+    assert_ne!(first.intent.client_message_id, person.client_message_id);
+}
+
+/// A commit refused for good leaves the new provider running with its handover
+/// unread. Nothing reaches it, also while the person goes back and that fails,
+/// and another try at the move adds no second handover.
+#[tokio::test]
+async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    // The commit finds another target than the one the move started.
+    sql(
+        state,
+        "CREATE TRIGGER moved AFTER UPDATE ON agent_runtime_transitions \
+         WHEN NEW.state = 'target_started' BEGIN \
+         UPDATE agent_interaction_sessions SET binding_revision = binding_revision + 1; END",
+    )
+    .await;
+    let to_codex = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let _ = agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex.clone()).await;
+    sql(state, "DROP TRIGGER moved").await;
+    let parked = state.store.active_agent_runtime_transition(&agent()).await;
+    let parked = parked.unwrap().unwrap();
+    assert_eq!(
+        parked.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+    );
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    assert_eq!(binding.provider_id.as_str(), "codex");
+    let session = &binding.interaction_session_id;
+    let waiting = async || {
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        queued.unwrap().inputs.len()
+    };
+    let held = async || {
+        let now = crate::now_ms().unwrap();
+        let claimed = state
+            .store
+            .prepare_queued_agent_turn(session, &binding.runtime, now);
+        claimed.await.unwrap().is_none()
+    };
+    assert_eq!(waiting().await, 1);
+    assert!(held().await);
+
+    agent_runtime_transition_apply::apply(state, "move-again", to_codex)
+        .await
+        .unwrap();
+    assert_eq!(selected_provider(state).await, "codex");
+    assert_eq!(waiting().await, 1);
+    assert!(!held().await);
+}
+
+/// An Agent whose move to another provider hasn't settled can't go back yet.
+/// The refusal leaves
+/// what waits where it was, the person's message and an agent's, and the
+/// move, tried again, brings the handover ahead of them. So for a move whose
+/// commit was refused and for one whose first start failed.
+#[tokio::test]
+async fn a_refused_way_back_leaves_what_waits() {
+    for start_fails in [false, true] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        the_person_asked(state, "Export as CSV.").await;
+        let binding = async || {
+            let binding = state.store.agent_interaction_for_agent(&agent()).await;
+            binding.unwrap().unwrap()
+        };
+        if start_fails {
+            let first_failed = &fixture.codex.fail_once_published;
+            first_failed.store(true, Ordering::SeqCst);
+        } else {
+            sql(
+                state,
+                "CREATE TRIGGER moved AFTER UPDATE ON agent_runtime_transitions \
+                 WHEN NEW.state = 'target_started' BEGIN UPDATE agent_interaction_sessions \
+                 SET binding_revision = binding_revision + 1; END",
+            )
+            .await;
+        }
+        let to_codex = go_on_with_codex(&fixture.codex_login);
+        let first = agent_runtime_transition_apply::apply(state, "move", to_codex.clone()).await;
+        assert!(first.is_err(), "{start_fails}");
+        if !start_fails {
+            sql(state, "DROP TRIGGER moved").await;
+        }
+        let parked = binding().await;
+        assert_eq!(parked.provider_id.as_str(), "codex", "{start_fails}");
+        let session = &parked.interaction_session_id;
+        for (id, origin) in [
+            ("person-1", Some(dure_app::AgentInputOriginV1::Person)),
+            ("agent-1", None),
+        ] {
+            let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+                "schemaVersion": 1,
+                "interactionSessionId": session,
+                "runtime": parked.runtime,
+                "turnId": format!("turn-{id}"),
+                "clientMessageId": id,
+                "input": format!("What {id} wrote."),
+                "requestedAtMs": crate::now_ms().unwrap(),
+            }))
+            .unwrap();
+            state.store.enqueue_agent_turn(&sent, origin).await.unwrap();
+        }
+        // What waits, in its order: whether it is the handover, or its ID.
+        let waiting = async || {
+            let queued = state.store.read_queued_agent_turns(session, 0).await;
+            let inputs = queued.unwrap().inputs.into_iter();
+            inputs
+                .map(|input| match input.notice {
+                    Some(_) => "handover".to_owned(),
+                    None => input.client_message_id.to_string(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = waiting().await;
+        assert!(before.ends_with(&["person-1".into(), "agent-1".into()]));
+
+        let back = AgentRuntimeTransitionApplyBodyV1 {
+            target_provider_id: None,
+            target_execution_profile: None,
+            ..to_codex.clone()
+        };
+        let refused = agent_runtime_transition_apply::apply(state, "move-back", back)
+            .await
+            .unwrap_err();
+        // A start that failed without proof that nothing of it runs keeps the
+        // move under way.
+        let code = if start_fails {
+            "agent_runtime_transition_conflict"
+        } else {
+            "agent_runtime_repair_request_invalid"
+        };
+        assert_eq!(refused.code, code);
+        assert_eq!(binding().await, parked, "{start_fails}");
+        assert_eq!(waiting().await, before, "{start_fails}");
+
+        // The move still under way is the same request again.
+        let again = if start_fails { "move" } else { "move-again" };
+        agent_runtime_transition_apply::apply(state, again, to_codex)
+            .await
+            .unwrap();
+        assert_eq!(selected_provider(state).await, "codex", "{start_fails}");
+        assert_eq!(binding().await.timeline_epoch, parked.timeline_epoch);
+        assert_eq!(
+            waiting().await,
+            ["handover", "person-1", "agent-1"],
+            "{start_fails}"
+        );
+    }
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either
