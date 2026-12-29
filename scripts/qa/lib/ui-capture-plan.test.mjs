@@ -139,6 +139,18 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("captures Work suggested replies at both widths and in both themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
+    const views = uiCaptureViews(fixture);
+    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
+      for (const scene of [state, `${state}-narrow`]) {
+        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
+        expect(viewport.width).toBe(scene === state ? 900 : 400);
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows the Work limit warning beside a folder question at three window widths", () => {
     for (const width of [1440, 1000, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];

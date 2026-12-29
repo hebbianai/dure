@@ -310,6 +310,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
+  "chat-moved-to-claude": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["moved_to_claude", "moved_to_claude-ko", "moved_to_claude-narrow", "moved_to_claude-narrow-ko"],
+    about: "A Codex Chat that its person moved to Claude Code at its limit, with the offer to go on that way by itself, in Korean and in a narrow pane",
+  },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 420 },
@@ -579,8 +585,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
-    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
-    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 400, height: 960 } : undefined,
+    scenes: [
+      "one", "three", "partly", "sent", "not-taken", "answered", "kept",
+      ...["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]
+        .flatMap((scene) => [scene, scene + "-narrow"]),
+    ],
+    about: "Question cards in Work and suggested replies under ordinary messages, including long labels, a sent reply and a refusal",
   },
   "work-message-edit": {
     page: "scripts/qa/work-not-delivered.fixture.html",

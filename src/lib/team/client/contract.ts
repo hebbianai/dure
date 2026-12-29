@@ -9,7 +9,7 @@ import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readFound, type TeamSearch } from "@/lib/team/client/searchContract";
-import { readAnswers, readVersion, readAsk } from "@/lib/team/client/askContract";
+import { readAnswers, readQuestion, readVersion } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
@@ -295,7 +295,6 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
-	const ask = readAsk(doc.ask);
 	const answers = readAnswers(doc.answers);
 	return {
 		id: doc.id,
@@ -318,7 +317,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
-		...(ask ? { ask } : {}),
+		...readQuestion(doc),
 		...(answers ? { answers } : {}),
 		...readVersion(doc),
 	};
@@ -480,6 +479,7 @@ function readShownMessage(value: unknown): TeamMessage | undefined {
 			reactions: [],
 			attachments: [],
 			ask: undefined,
+			choices: undefined,
 			answers: undefined,
 			shownAs,
 		};

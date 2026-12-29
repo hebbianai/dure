@@ -4,6 +4,7 @@ import { rightClickSelection } from "@/components/common/rightClickSelection";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { SuggestedReplies } from "@/components/team/TeamChoices";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import {
@@ -40,6 +41,7 @@ import {
 	unnamedAuthor,
 } from "@/lib/team/teamModel";
 import { questionApart } from "@/lib/team/messageContent";
+import { suggestedReplySeq } from "@/lib/team/suggestedReplies";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
@@ -367,6 +369,10 @@ export function TeamMessageRow({
 				{!deleted && (message.ask?.response || message.ask?.permission) && (
 					<TeamAsk conversation={conversation} message={message} />
 				)}
+				{message.choices && controls.answer && organization?.personal && place &&
+					suggestedReplySeq(snapshot, conversation, place, inThread) === seq && (
+						<SuggestedReplies key={message.id} conversation={conversation} seq={seq} choices={message.choices} />
+					)}
 				{!deleted && versions && <TeamVersions conversation={conversation} versions={versions} asked={asked} />}
 				{!deleted && newer !== undefined && <TeamNewerVersion conversation={conversation} seq={newer} />}
 				{!deleted && (

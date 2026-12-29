@@ -58,6 +58,8 @@ import {
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
 import { failedTurnRow, failureLook } from "./agentChatFailureRow";
 import { itemRow, personRow } from "./agentChatRow";
+import type { ReplyKey } from "./personalKept";
+import { bindAgentComposer } from "./agentChatComposer";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
 import { limitResetsText } from "./agentRowText";
@@ -93,6 +95,7 @@ import type { GoOnFailure } from "./unfinishedChoices";
 import { createAgentChatUnfinishedArea } from "./unfinishedNotice";
 
 export interface AgentChatViewOptions extends LoadOptions {
+  readonly replyKey?: ReplyKey;
   readonly agentName?: string;
   readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
@@ -140,6 +143,7 @@ export interface AgentChatViewOptions extends LoadOptions {
 }
 
 export interface AgentChatController {
+  restoreReply(): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
@@ -717,10 +721,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   });
 
-  const giveBack = (text: string) => {
-    input.value = input.value.trim() === "" ? text : `${text}\n${input.value}`;
-  };
-
   function canSend(text: string): boolean {
     return sending === undefined && text.trim() !== "" && fallback === undefined;
   }
@@ -730,6 +730,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     text: string,
     id = actionId(),
     original?: string,
+    expectedInteractionSessionId?: string,
   ): Promise<{ readonly result?: AgentChatActionAnswer; readonly said?: AgentChatNotice }> => {
     let result: AgentChatActionAnswer | undefined;
     let said: AgentChatNotice | undefined;
@@ -743,7 +744,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
     paint();
     try {
-      result = await options.act({ kind: "send", actionId: id, text });
+      result = await options.act({ kind: "send", actionId: id, text, ...(expectedInteractionSessionId ? { expectedInteractionSessionId } : {}) });
       if (result && waitsForHandover(result) && (handingOver || load.active())) held.push(text);
       else said = result && actionNotice("send", result);
     } catch (error) {
@@ -776,14 +777,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     void refresh();
   }
 
-  /** The same, given back to the box where it did not go. */
-  const sendWords = async (text: string) => {
-    await sendMessage(text);
-    if (disposed) return;
-    if (notice?.giveBack) giveBack(text);
-    paint();
-    void refresh();
-  };
+  const { restoreReply, sendWords } = bindAgentComposer({
+    key: options.replyKey, input, send, canSend, paintComposer, actionId,
+    available: () => visible && !disposed && !options.closed && sending === undefined,
+    explain: (key) => { notice = { key, giveBack: true }; },
+    clearReplyNote: () => { if (notice?.giveBack) notice = undefined; },
+    submit: async (text, retry) => {
+      const { result } = await sendMessage(text, retry?.clientId, undefined, retry?.interactionSessionId);
+      return disposed ? undefined : { result, giveBack: notice?.giveBack === true };
+    },
+    settled: () => { paint(); void refresh(); },
+  });
 
   /** Ask the agent to push `changes`. Where that did not go, the question
    * stands again, so the box stays as the person left it. */
@@ -795,16 +799,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     paint();
     void refresh();
   }
-  send.addEventListener("click", () => {
-    const text = input.value;
-    if (!canSend(text)) return;
-    input.value = "";
-    void sendWords(text);
-  });
-  input.addEventListener("input", () => {
-    send.disabled = !canSend(input.value);
-    fitInput();
-  });
 
   /** Do what the failure at `sequence` offers. */
   function recover(sequence: number, recovery: AgentChatRecovery): void {
@@ -842,6 +836,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    restoreReply,
     listed() {
       paintMessages(true);
       unfinishedArea?.paint();
@@ -856,6 +851,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       visible = next;
       followStatus(visible);
       if (visible) {
+        restoreReply();
         void refresh();
       } else {
         load.hide();

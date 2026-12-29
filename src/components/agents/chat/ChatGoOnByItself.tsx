@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { inRecoveryGroup } from "@/lib/agents/accountRecoveryContract";
@@ -10,7 +10,8 @@ import type {
 } from "@/lib/agents/chat/agentConversationTypes";
 import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
-import { allowGoingOn, goesOnByItself, type GoOnList } from "@/lib/agents/goOnByItself";
+import { allowGoingOn, goesOnByItself, goesOnCapabilities, type GoOnList } from "@/lib/agents/goOnByItself";
+import { backendDeclares } from "@/lib/agents/providerMove";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { cn } from "@/lib/utils";
@@ -86,8 +87,20 @@ export function GoOnByItself({
 		executionProfile.kind === "credential_reference"
 			? executionProfile.credential_generation
 			: null;
-	const offered =
-		generation !== null && stoppedAtLimit(stoppedBy) && goesOnByItself(from);
+	const fits =
+		generation !== null && stoppedAtLimit(stoppedBy) && goesOnByItself(from, list);
+	const [declaredBy, setDeclaredBy] = useState<string>();
+	useEffect(() => {
+		if (!fits) return;
+		let shown = true;
+		void backendDeclares(backendProfileId, goesOnCapabilities(target)).then((declares) => {
+			if (shown && declares) setDeclaredBy(backendProfileId);
+		});
+		return () => {
+			shown = false;
+		};
+	}, [fits, backendProfileId, target]);
+	const offered = fits && declaredBy === backendProfileId;
 	const allowed = useBackendLoginNames(
 		offered ? backendProfileId : undefined,
 		from,

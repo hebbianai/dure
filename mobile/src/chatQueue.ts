@@ -42,6 +42,7 @@
  * (`pictures_lost`).
  */
 
+import { agentDraft, type ReplyKey } from "./personalKept";
 import { isCommandError } from "./commandError";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
@@ -221,6 +222,10 @@ export type ReturnReason =
   /** Both: the app closed while it was being sent, so it may have been written, without its pictures. */
   | "uncertain_pictures_lost";
 
+function unconfirmed(reason: ReturnReason | undefined) {
+  return reason === "uncertain" || reason === "uncertain_pictures_lost";
+}
+
 export type Delivery =
   | { readonly kind: "sent"; readonly text: string; readonly waiting?: true }
   | { readonly kind: "kept"; readonly prompt: QueuedPrompt }
@@ -390,6 +395,83 @@ export type ChatEntry =
   | { readonly kind: "queued"; readonly prompt: QueuedPrompt; readonly picturesLost?: true }
   | (GivenBack & { readonly kind: "returned"; readonly picturesLost?: true });
 
+/** Restore the single terminal slot. An interrupted prompt belongs back
+ * in the box unless a live delivery is still waiting for its receipt. */
+export function reopenPrompt(
+  entry: ChatEntry | undefined, inFlight: QueuedPrompt | undefined,
+  giveBack: (text: string, why: Returned, pictures?: readonly PromptPicture[]) => void,
+): QueuedPrompt | undefined {
+  if (inFlight) {
+    if (entry?.kind !== "queued") return inFlight;
+    const { text, pictures, target, queuedAtMs } = entry.prompt;
+    return { text, ...(pictures ? { pictures } : {}), target, queuedAtMs };
+  }
+  if (entry?.kind === "returned") giveBack(entry.text, entry, entry.pictures);
+  if (entry?.kind !== "queued") return undefined;
+  const { prompt, picturesLost } = entry;
+  if (!prompt.interrupted && !picturesLost) return prompt;
+  const reason = prompt.interrupted ? (picturesLost ? "uncertain_pictures_lost" : "uncertain") : "pictures_lost";
+  giveBack(prompt.text, { reason }, prompt.pictures);
+  return undefined;
+}
+
+/** A queued prompt owns the terminal's only storage slot. While it waits,
+ * the visible composer keeps edits in the same paired draft as the tap.
+ * Retire only the replies actually shown, once the terminal has them. */
+export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStorage | undefined, key: string) {
+  const box = owner && agentDraft(owner);
+  // The terminal sends ordinary prompt text. These IDs stay with the local
+  // draft only, so another tap cannot insert an already displayed reply.
+  const initial = storage && readStored(storage).prompts[key];
+  const presses = new Set<string>();
+  if (initial?.kind === "returned" && Array.isArray(initial.pressIds)) {
+    for (const id of initial.pressIds) if (typeof id === "string") presses.add(id);
+  }
+  let shown = 0;
+
+  function retire() {
+    const rest = box?.read()?.replies?.slice(shown);
+    box?.write({ text: "", replies: rest });
+    shown = 0;
+  }
+
+  return {
+    restore(giveBack: (text: string, why: Returned) => void, reason?: ReturnReason) {
+      const waiting = box?.read()?.replies;
+      if (!waiting || shown >= waiting.length) return;
+      const fresh = waiting.slice(shown).filter(({ clientId }) => !clientId || !presses.has(clientId));
+      shown = waiting.length;
+      if (!fresh.length) return retire();
+      for (const reply of fresh) if (reply.clientId) presses.add(reply.clientId);
+      const text = fresh.map((reply) => reply.edited ?? reply.text).filter(Boolean).join(QUEUE_JOINER);
+      const incoming = fresh.some((reply) => reply.uncertain) ? "uncertain" : "unknown";
+      giveBack(text, { reason: unconfirmed(reason) ? reason : incoming });
+    },
+    save(text: string, why: Returned, pictures: readonly PromptPicture[], queued: boolean) {
+      if (!text.trim()) presses.clear();
+      if (queued) {
+        if (!shown) return;
+        if (!text.trim()) return retire();
+        // Keep every press for putBack, with one edit for the combined text.
+        const replies = box?.read()?.replies?.map((reply, i) =>
+          i < shown ? { ...reply, edited: i === 0 ? text : "", uncertain: unconfirmed(why.reason) } : reply);
+        box?.write({ text: "", replies });
+        return;
+      }
+      saveReturnedDraft(storage, key, text, why.reason, pictures, why.retryAtMs, [...presses]);
+      if (!shown) return;
+      const saved = loadChatEntry(storage, key);
+      if (!text.trim() || (saved?.kind === "returned" && saved.text === text)) retire();
+    },
+    queued(prompt: QueuedPrompt) {
+      presses.clear();
+      if (!shown) return;
+      const saved = loadChatEntry(storage, key);
+      if (saved?.kind === "queued" && saved.prompt.text === prompt.text) retire();
+    },
+  };
+}
+
 type StoredEntry =
   | {
       kind: "queued";
@@ -401,7 +483,7 @@ type StoredEntry =
       /** The ids of the pictures it holds (`held`); an older build kept a count. */
       pictures?: readonly string[] | number;
     }
-  | { kind: "returned"; text: string; reason: string; retryAtMs?: number; pictures?: readonly string[] | number };
+  | { kind: "returned"; text: string; reason: string; pressIds?: readonly string[]; retryAtMs?: number; pictures?: readonly string[] | number };
 
 interface StoredQueue {
   readonly version: 1;
@@ -587,8 +669,7 @@ export function loadChatEntry(storage: QueueStorage | undefined, key: string): C
   if (!storage) return undefined;
   const entry = storedEntry(readStored(storage).prompts[key], heldIn(storage).get(key));
   if (entry?.kind !== "returned" || !entry.picturesLost) return entry;
-  const uncertain = entry.reason === "uncertain" || entry.reason === "uncertain_pictures_lost";
-  const reason: ReturnReason = uncertain ? "uncertain_pictures_lost" : "pictures_lost";
+  const reason: ReturnReason = unconfirmed(entry.reason) ? "uncertain_pictures_lost" : "pictures_lost";
   saveReturnedDraft(storage, key, entry.text, reason);
   return { kind: "returned", text: entry.text, reason, picturesLost: true };
 }
@@ -685,7 +766,10 @@ export function saveReturnedDraft(
   reason: ReturnReason,
   pictures: readonly PromptPicture[] = [],
   retryAtMs?: number,
+  pressIds?: readonly string[],
 ): void {
   const empty = text.trim() === "" && pictures.length === 0;
-  writeEntry(storage, key, empty ? undefined : { kind: "returned", text, ...returnedOf({ reason, retryAtMs }) }, pictures);
+  writeEntry(storage, key, empty ? undefined : {
+    kind: "returned", text, ...returnedOf({ reason, retryAtMs }), ...(pressIds?.length ? { pressIds } : {}),
+  }, pictures);
 }
