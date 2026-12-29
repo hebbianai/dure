@@ -818,15 +818,16 @@ it("names the next login once the first one's folder is taken, also after a swit
 		accounts: [
 			...useStore.getState().accounts,
 			{ id: "acc-codex-spare", provider: "codex", name: "Codex spare", dir: "/accounts/codex-spare" },
+			{ id: "acc-spare", provider: "claude", name: "Spare", dir: "/accounts/claude-spare" },
 		],
 	});
-	usage = [...usage, read("acc-codex-spare", 50)];
+	usage = [...usage, read("acc-codex-spare", 50), read("acc-spare", 100)];
 	failedInTerminal("usage_limit", true, 13_110);
 	await screen.findByRole("button", { name: toCodex });
 	await press(toCodex);
 	await screen.findByRole("button", { name: spare });
 	const { result } = renderHook(() => useWorkAccountSwitch(terminal));
-	await act(async () => result.current.switcher?.onSwitch("acc-other"));
+	await act(async () => result.current.switcher?.onSwitch("acc-spare"));
 	expect(calls.move).toHaveBeenCalledTimes(2);
 	expect(screen.getByRole("button", { name: spare })).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
