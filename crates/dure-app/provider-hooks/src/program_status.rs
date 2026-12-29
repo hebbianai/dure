@@ -95,7 +95,8 @@ fn turn_status(app: &str) -> Option<&'static TurnStatus> {
         .find(|entry| entry.app == app)
 }
 
-/// Goose answers even the empty placeholder Dure passes to start its editor.
+/// Only launch plans and saved restart commands from older Dure versions
+/// pass the empty text that Goose answers as a turn.
 /// Match only that argument, never a mention of it inside the brief.
 #[must_use]
 pub fn empty_launch_turn(provider_id: &str, args: &[String]) -> Option<AgentProvider> {
