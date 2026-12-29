@@ -7,7 +7,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::{
     account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
-    client_link, client_outbox, folder_questions, signed_folder_trust, storage_api,
+    client_link, client_outbox, folder_questions, project_accounts, signed_folder_trust,
+    storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +116,8 @@ pub(super) fn policy_for(
         | signed_folder_trust::GIVE
         | signed_folder_trust::GIVE_PROJECTS
         | signed_folder_trust::TAKE_BACK
+        | project_accounts::SET
+        | project_accounts::CLEAR
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"

@@ -1836,3 +1836,275 @@ async fn undo_and_field_recovery_preserve_inherited_permission_when_default_tigh
     agent_start_queue::tick(&state, 300).await.unwrap();
     assert!(launcher.requests().is_empty());
 }
+
+#[tokio::test]
+async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_project_behind_it() {
+    use dure_app::{
+        AgentRecordV1, DomainStore as _, PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectAllowedAccountV1,
+        ProjectAllowedAccountsRecordV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
+        WorkspaceRecordV1,
+    };
+    use dure_provider_profile::login_usage::UsageWindowV1;
+    use dure_provider_profile::write_project_accounts;
+
+    struct ProjectAutoPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for ProjectAutoPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            let mut obs =
+                self.delegate
+                    .observe_login(provider_id, directory, reference_ids, observed_at_ms);
+            obs.signed_in = Some(true);
+            if provider_id.as_str() == "claude" {
+                obs.account = Some("claude-acct-1".into());
+                obs.group_identity = Some(r#"["claude-u1","claude-org1"]"#.into());
+            } else if provider_id.as_str() == "codex" {
+                obs.account = Some("codex-acct-1".into());
+                obs.group_identity = Some(r#"["codex-u1","codex-org1"]"#.into());
+                obs.usage.five_hour = Some(UsageWindowV1 {
+                    used_percent: 10.0,
+                    resets_at_ms: Some(observed_at_ms + 3_600_000),
+                    captured_at_ms: observed_at_ms - 10_000,
+                });
+            }
+            obs
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _provider_id: &'a ProviderIdV1,
+            _environment: &'a hmux_client::ProviderStateEnvironment,
+            _observed_at_ms: i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>>
+        {
+            Box::pin(async { Some(true) })
+        }
+    }
+
+    let (root, mut state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
+    let now = now_ms().unwrap();
+    let now_secs = now / 1000;
+    let reset_secs = now_secs + 3600;
+    // Claude default is full (100%); Codex default has room (10% used).
+    write_claude_default_limit(root.path(), now_secs, 100.0, reset_secs);
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(ProjectAutoPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
+
+    let dir_a = root.path().join("proj-a");
+    let dir_b = root.path().join("proj-b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    crate::service_fixture::trust_in_codex(&state.home, &dir_a);
+    crate::service_fixture::trust_in_codex(&state.home, &dir_b);
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "proj-a".into(),
+        "Project A".into(),
+        dir_a.canonicalize().unwrap().to_str().unwrap().into(),
+    )
+    .unwrap();
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "proj-b".into(),
+        "Project B".into(),
+        dir_b.canonicalize().unwrap().to_str().unwrap().into(),
+    )
+    .unwrap();
+
+    // Restrict Project A to Claude default (which is full); leave Project B unrestricted.
+    write_project_accounts(
+        &state.home,
+        &ProjectAllowedAccountsRecordV1 {
+            schema_version: 1,
+            project_id: ProjectIdV1::new("proj-a").unwrap(),
+            accounts: vec![ProjectAllowedAccountV1 {
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                account_id: PROVIDER_DEFAULT_ACCOUNT_ID_V1.into(),
+                provider_identity: Some(r#"["claude-u1","claude-org1"]"#.into()),
+            }],
+            updated_at_ms: now,
+        },
+    )
+    .unwrap();
+
+    // 1. Project A in front with a full set; Project B behind without a set.
+    let item_a = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-proj-a",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-proj-a",
+                "note": "Project A work",
+                "place": { "kind": "project", "projectId": "proj-a" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+    let item_a_id = item_a["item"]["queueId"].as_str().unwrap().to_owned();
+
+    call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-proj-b",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-proj-b",
+                "note": "Project B work",
+                "place": { "kind": "project", "projectId": "proj-b" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+
+    // Single tick: Project A waits on Claude's limit while Project B starts in the same pass.
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["queueId"], item_a_id);
+    assert_eq!(items[0]["waitReason"]["kind"], "usage_limit");
+    assert_eq!(items[0]["waitReason"]["providerId"], "claude");
+
+    // 2. Parent in Project A targeting Project B in front; standalone Project B behind it.
+    let parent_id = AgentIdV1::new("agent-parent-a").unwrap();
+    let proj_a_id = ProjectIdV1::new("proj-a").unwrap();
+    let ws_id = WorkspaceIdV1::new("ws-parent-a").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: proj_a_id.clone(),
+            root_path: dir_a.to_str().unwrap().into(),
+            display_name: "Project A".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: ws_id.clone(),
+            project_id: proj_a_id,
+            root_path: dir_a.to_str().unwrap().into(),
+            base_commit_sha: None,
+            created_at_ms: 20,
+            updated_at_ms: 20,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: parent_id.clone(),
+            workspace_id: ws_id,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            display_name: "Parent A".into(),
+            created_at_ms: 30,
+            updated_at_ms: 30,
+        })
+        .await
+        .unwrap();
+
+    let helper_b = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-helper-b",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-helper-b",
+                "note": "Helper in B from A",
+                "place": { "kind": "project", "projectId": "proj-b" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+                "parentAgent": { "agentId": parent_id.as_str() },
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+    let helper_b_id = helper_b["item"]["queueId"].as_str().unwrap().to_owned();
+
+    call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-standalone-b",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-standalone-b",
+                "note": "Standalone B work",
+                "place": { "kind": "project", "projectId": "proj-b" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
+    )
+    .await
+    .unwrap();
+
+    // Single tick: helper inheriting Project A's full set waits, while standalone Project B starts.
+    agent_start_queue::tick(&state, now + 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["queueId"], item_a_id);
+    assert_eq!(items[1]["queueId"], helper_b_id);
+    assert_eq!(items[1]["waitReason"]["kind"], "usage_limit");
+    assert_eq!(items[1]["waitReason"]["providerId"], "claude");
+}

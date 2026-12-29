@@ -104,7 +104,7 @@ export function validProjectArguments(action, opts) {
   }
   if (opts.pathSpecified || opts.nameSpecified) return false;
   if (action === "list") return opts.rest.length === 1;
-  if (action === "show") return opts.rest.length === 2 && !!project;
+  if (action === "show" || action === "accounts") return opts.rest.length === 2 && !!project;
   return action === "reader" && !!project && !project.startsWith("-") &&
     (opts.rest.length === 2 || (opts.rest.length === 3 && !!reader && (reader === "--off" || !reader.startsWith("-"))));
 }
