@@ -195,7 +195,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
         fixture_with_delivery(vec![], vec![]).await;
     make_fixture_mutation_authority(&mut state);
     let repository = crate::workspace_git::tests::repository().await;
-    let repository_root = repository.path().canonicalize().unwrap();
+    let repository_root = dunce::canonicalize(repository.path()).unwrap();
     std::fs::write(repository_root.join(".gitignore"), ".env\n").unwrap();
     let run_git = |dir: &std::path::Path, args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -257,7 +257,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
             &dure_app::OperationIdV1::new(format!("release-{name}")).unwrap(),
         )
         .unwrap();
-        (target.canonicalize().unwrap(), instance)
+        (dunce::canonicalize(target).unwrap(), instance)
     };
 
     let (merged, merged_inst) = make_worktree("auto-merged");

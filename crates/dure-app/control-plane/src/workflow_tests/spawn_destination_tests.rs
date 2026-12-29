@@ -6,7 +6,7 @@ async fn unregistered_spawn_path_requires_explicit_project_registration() {
     let (root, state, launcher, _) = fixture(vec![]).await;
     let project_root = root.path().join("unregistered-project");
     fs::create_dir(&project_root).unwrap();
-    let project_root = project_root.canonicalize().unwrap();
+    let project_root = dunce::canonicalize(&project_root).unwrap();
     let child = project_root.join("child");
     fs::create_dir(&child).unwrap();
     let mut wire = orchestration_backend_request(&state, "project-preview", "", Value::Null);
@@ -57,6 +57,7 @@ async fn unregistered_spawn_path_requires_explicit_project_registration() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Claude's integration yet (#1954)")]
 async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     // A host where no Dure app published the managed integration.
@@ -166,9 +167,7 @@ async fn missing_provider_setup(native: bool) {
         &state.projects_catalog_path,
         "provider-setup-project".into(),
         "Provider setup fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -304,7 +303,7 @@ async fn missing_provider_setup(native: bool) {
 async fn existing_checkout_crosses_preview_wire_and_replays_without_recapturing_mutable_work() {
     let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     let reference =
         crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project_root)
             .await;
@@ -419,8 +418,8 @@ async fn existing_branch_crosses_preview_wire_and_launches_at_its_own_commit() {
 async fn spawn_at_destination(existing_branch: bool) {
     let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
-    let destination = project_root.join("custom/work/feature-x");
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
+    let destination = project_root.join("custom").join("work").join("feature-x");
     let expected_base = if existing_branch {
         crate::workspace_git::tests::branch_behind_head(&project_root, "agent/feature-x").await
     } else {
@@ -498,14 +497,14 @@ async fn spawn_at_destination(existing_branch: bool) {
             .unwrap(),
         expected_base
     );
-    assert!(!project_root.join(".worktrees/feature-x").exists());
+    assert!(!project_root.join(".worktrees").join("feature-x").exists());
 }
 
 #[tokio::test]
 async fn existing_branch_refuses_a_new_create_plan_before_recording_a_run() {
     let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "project-branch-taken".into(),
@@ -595,6 +594,7 @@ async fn existing_branch_refuses_a_new_create_plan_before_recording_a_run() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
     let (root, mut state, launcher, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
@@ -602,9 +602,7 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
         &state.projects_catalog_path,
         "links".into(),
         "Links".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -744,7 +742,7 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
 async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
     let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "project-slow-git".into(),
@@ -800,12 +798,13 @@ async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
     assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
     let launches = launcher.requests();
     assert_eq!(launches.len(), 1);
-    let checkout = project_root.join(".worktrees/feature-x");
+    let checkout = project_root.join(".worktrees").join("feature-x");
     assert_eq!(launches[0].working_directory, checkout.to_string_lossy());
     assert!(checkout.join(".git").is_file());
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_start() {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
@@ -813,7 +812,7 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
         "/bin/sh",
     ));
     let repository = crate::workspace_git::tests::repository().await;
-    let project = repository.path().canonicalize().unwrap();
+    let project = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "setup".into(),
@@ -938,6 +937,7 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_checks_the_actual_shared_account_and_its_default_login() {
     let (root, _, _, _) = fixture(vec![]).await;
     let home = root.path();

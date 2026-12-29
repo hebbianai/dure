@@ -81,7 +81,7 @@ impl Lead {
 
     fn delay_host(&mut self, delay: &str) {
         let host = self.root.path().join("hmux-fixture");
-        let script = fs::read_to_string(&host).unwrap();
+        let script = crate::fixture_programs::script_at(&host);
         write_fixture_executable(
             &host,
             format!(

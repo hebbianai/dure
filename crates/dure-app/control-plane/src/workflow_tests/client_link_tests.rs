@@ -34,7 +34,10 @@ pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<Strin
     write_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             second_server(),
         ],
@@ -89,7 +92,10 @@ async fn two_consents_pinning(state: &ServiceState, (a, b): (&str, &str), keys: 
         by_name["transport"]["host"] = json!(GPU);
         by_name["expected"]["generation"] = json!(generation);
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             by_name,
         ]
@@ -345,7 +351,8 @@ async fn consent_holds_only_where_the_profile_pointed() {
 /// `profile` as a pin writes it for a backend of the Dure home at `home`
 /// that serves as `generation`: at that generation's own socket.
 pub(super) fn pinned(mut profile: Value, home: &str, generation: &str) -> Value {
-    let socket = generation_socket_path(Path::new(home), generation);
+    // The other computer's own path, whatever this one is.
+    let socket = format!("{home}/{}", dure_app::generation_socket_name(generation));
     profile["transport"]["endpoint"] = json!({ "kind": "unix_socket", "path": socket });
     profile["expected"]["generation"] = json!(generation);
     profile["expected"]["capabilities"]
@@ -379,7 +386,10 @@ async fn consents_and_relays_outlive_an_update_of_their_backends() {
         pinned(profile, HOME_B, &random_generation().unwrap())
     };
     let pin = |a: Value, b: Value| {
-        let local = local_profile(&state.home.join("backend.sock"));
+        let local = local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        ));
         replace_catalog_profiles(&state.home, vec![local, a, b]);
     };
     let held = [("remote-a>remote-b".to_owned(), true)];
@@ -463,7 +473,10 @@ async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
         pinned(profile, HOME, generation)
     };
     let pin = |a: Value, b: Value| {
-        let local = local_profile(&state.home.join("backend.sock"));
+        let local = local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        ));
         replace_catalog_profiles(&state.home, vec![local, a, b]);
     };
     let mut same = at("remote-b", HOST, &updated);
@@ -498,7 +511,10 @@ async fn messages_turned_off_before_the_other_host_is_pinned_again_stay_off() {
     pin_keys(&state, "remote-b", GPU, &[HOST_KEY]);
     let (before, updated) = (random_generation().unwrap(), random_generation().unwrap());
     let pin = |a: &str, b: &str| {
-        let local = local_profile(&state.home.join("backend.sock"));
+        let local = local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        ));
         let mut by_name = remote_profile("remote-b", false);
         by_name["transport"]["host"] = json!(GPU);
         replace_catalog_profiles(
@@ -566,7 +582,10 @@ async fn two_servers_at_one_address_stay_two_backends() {
     profiles_on_two_hosts(&state);
     pin_keys(&state, "remote-b", HOST, &[OTHER_KEY]);
     let pin = || {
-        let local = local_profile(&state.home.join("backend.sock"));
+        let local = local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        ));
         let remote = |id| {
             let mut profile = remote_profile(id, false);
             // Every backend names itself alike.
@@ -2070,7 +2089,10 @@ async fn a_refused_login_retries_early_only_for_a_changed_profile() {
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             profile,
             second_server(),
         ],
@@ -2454,7 +2476,7 @@ async fn forty_messages_at_once_all_arrive_and_hold_back_no_other_agent() {
     while log.lock().unwrap().settled.len() < 41 {
         assert!(
             std::time::Instant::now() < deadline,
-            "settled {:?}, {:?}",
+            "step {step}, settled {:?}, {:?}",
             log.lock().unwrap().settled,
             state.client_links.state("remote-a")
         );
@@ -2470,7 +2492,15 @@ async fn forty_messages_at_once_all_arrive_and_hold_back_no_other_agent() {
         .await;
         after = read["nextCursor"].clone();
         clock_advances(Duration::from_secs(10)).await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A delivery is under limits of the same clock, so on a slow disk it
+        // has to end before the clock moves on again.
+        let before = log.lock().unwrap().settled.len();
+        for _ in 0..25 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if log.lock().unwrap().settled.len() > before {
+                break;
+            }
+        }
     }
     keeper.abort();
     let settled = log.lock().unwrap().settled.clone();
@@ -2766,7 +2796,10 @@ pub(super) fn profiles_on_two_hosts(
     write_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             gpu,
         ],
@@ -3026,7 +3059,10 @@ async fn a_relay_holds_only_where_both_profiles_pointed() {
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             moved,
         ],
@@ -3134,7 +3170,12 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
 async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_withdrawn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     ssh_references(&state);
-    let local = || local_profile(&state.home.join("backend.sock"));
+    let local = || {
+        local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        ))
+    };
     // The same place, and the same backend under another host name.
     let same_place = remote_profile("remote-b", false);
     let mut alias = remote_profile("remote-b", false);
@@ -3211,7 +3252,10 @@ async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
     ssh_references(&state);
     let catalog = |first: Value| {
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             first,
             remote_profile("remote-b", false),
         ]
@@ -3258,7 +3302,10 @@ async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
     write_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             remote_profile("remote-b", false),
         ],
@@ -3291,7 +3338,10 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     write_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             alias,
         ],
@@ -3308,7 +3358,10 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             same,
         ],
@@ -3469,7 +3522,10 @@ fn two_servers_twice(state: &ServiceState, a2_expects: &str) -> Vec<Value> {
         reached
     };
     vec![
-        local_profile(&state.home.join("backend.sock")),
+        local_profile(&crate::fixture_stream::endpoint(
+            &state.home,
+            "backend.sock",
+        )),
         of("remote-a", HOST, "remote-a"),
         of("remote-a2", A2, a2_expects),
         of("remote-b", GPU, "remote-b"),
@@ -3829,7 +3885,10 @@ async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() 
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             remote_profile("remote-a", false),
             repinned,
         ],
@@ -4147,7 +4206,10 @@ async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
     write_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             real("remote-a", HOST, "generation-1"),
             real("remote-b", GPU, "generation-2"),
         ],
@@ -4166,7 +4228,10 @@ async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
     replace_catalog_profiles(
         &state.home,
         vec![
-            local_profile(&state.home.join("backend.sock")),
+            local_profile(&crate::fixture_stream::endpoint(
+                &state.home,
+                "backend.sock",
+            )),
             real("remote-a", HOST, "generation-1"),
             real("remote-b", GPU, "generation-1"),
         ],
@@ -4269,7 +4334,10 @@ async fn a_profile_removed_and_added_again_as_it_was_starts_without_consent_or_r
     consents_and_relay(&state).await;
     let mut gpu = remote_profile("remote-b", false);
     gpu["transport"]["host"] = json!(GPU);
-    let local = local_profile(&state.home.join("backend.sock"));
+    let local = local_profile(&crate::fixture_stream::endpoint(
+        &state.home,
+        "backend.sock",
+    ));
     record_removals(&state.home, &["remote-a"]);
     replace_catalog_profiles(&state.home, vec![local.clone(), gpu.clone()]);
     // Nothing holds for it from the moment it is recorded.

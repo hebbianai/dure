@@ -423,11 +423,11 @@ async fn spawn_journals_membership_at_destination(
         .await
         .unwrap();
     let registration = committed.checkout_registration.clone().unwrap();
-    let expected_root = repository.path().canonicalize().unwrap().join(if custom {
-        "custom/nested/feature-x"
-    } else {
-        ".worktrees/feature-x"
-    });
+    let expected_root = dunce::canonicalize(repository.path())
+        .unwrap()
+        .join(if custom { "custom" } else { ".worktrees" })
+        .join(if custom { "nested" } else { "" })
+        .join("feature-x");
     assert_eq!(
         registration.instance.canonical_path,
         expected_root.to_string_lossy()

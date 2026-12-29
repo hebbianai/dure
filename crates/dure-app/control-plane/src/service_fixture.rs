@@ -42,7 +42,6 @@ use hmux_client::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 
 pub(crate) use {launch::*, prompt::*, requests::*, structured::*};
@@ -558,7 +557,7 @@ pub(crate) async fn fixture_with_source_launch_authority(
             provider_extension::LeftOutProviders::new(),
         ),
         hmux_identity,
-        agent_directory_root: root.path().join("Dure/Agents"),
+        agent_directory_root: root.path().join("Dure").join("Agents"),
     };
     let state = open_service(
         root.path(),
@@ -766,11 +765,31 @@ fn open_service(
     }
 }
 
+/// The address of the generation `descriptor` names, below `root`.
+pub(crate) fn served_at(root: &Path, descriptor: &ServiceDescriptor) -> PathBuf {
+    crate::backend_runtime_root::from_durable(root)
+        .unwrap()
+        .control_plane_socket(descriptor.schema_version, &descriptor.generation)
+        .unwrap()
+}
+
 pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {
     let descriptor_root = state.canonical_descriptor_path.parent().unwrap();
-    state.descriptor.schema_version = 3;
-    state.descriptor.socket_path =
-        generation_socket_path(descriptor_root, &state.descriptor.generation);
+    #[cfg(unix)]
+    let schema_version = 3;
+    // A backend for Windows has never written an older schema.
+    #[cfg(windows)]
+    let schema_version = SERVICE_DESCRIPTOR_SCHEMA_VERSION;
+    state.descriptor.schema_version = schema_version;
+    #[cfg(windows)]
+    {
+        state.descriptor.control_plane_identity = Some(
+            resolve_control_plane_executable_identity(&state.hmux_identity.executable_path)
+                .unwrap(),
+        );
+        crate::backend_runtime_root::name_for_test(descriptor_root);
+    }
+    state.descriptor.socket_path = served_at(descriptor_root, &state.descriptor);
     state.descriptor.database_path = descriptor_root.join("application-state.sqlite3");
     state.descriptor.hmux_executable_device = Some(state.hmux_identity.executable_device.clone());
     state.descriptor.hmux_executable_inode = Some(state.hmux_identity.executable_inode.clone());

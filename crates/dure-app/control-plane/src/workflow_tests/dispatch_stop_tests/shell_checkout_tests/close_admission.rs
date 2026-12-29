@@ -16,7 +16,7 @@ async fn unbound_source_close_excludes_late_checkout_preparation_real_hmux() {
         "unbound-close-workspace",
         "local-shell",
         PermissionMode::Default,
-        seed.checkout.canonicalize().unwrap(),
+        dunce::canonicalize(&seed.checkout).unwrap(),
         vec![
             "/bin/sh".into(),
             "-c".into(),
