@@ -14,7 +14,7 @@ import {
 } from "./macos-session-starter.mjs";
 
 const IDENTITY = "Developer ID Application: Example Team (8L5WFHS4F9)";
-const BUILD_UUID = "11111111-2222-3333-4444-555555555555";
+const BUILD_UUID = "11111111-2222-3333-4444-5555555555AA";
 const COMMIT = "9cb69f688965949756a4392a7c5547e7bbfb5d4f";
 const VALID_PLIST = Object.freeze({
 	CFBundleIdentifier: "io.hebbian.ade",

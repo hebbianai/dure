@@ -44,7 +44,7 @@ function readInfo(app) {
 }
 
 function readBuildUuid(program) {
-	const out = execFileSync("dwarfdump", ["--uuid", program], { encoding: "utf8" });
+	const out = execFileSync("xcrun", ["dwarfdump", "--uuid", program], { encoding: "utf8" });
 	const matches = [...out.matchAll(/^UUID: ([\dA-F-]{36})\b/gm)];
 	if (matches.length !== 1) throw new Error(`macos_session_starter_uuid_unreadable: ${program}`);
 	return matches[0][1];
