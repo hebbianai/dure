@@ -119,6 +119,58 @@ pub(crate) async fn listed_sessions(
         .collect())
 }
 
+/// Up to `limit` non-scheduled resting direct reports managed by `manager` on
+/// this backend, ordered cleanly-resting first and longest-resting first.
+/// Reading never wakes or stops any agent.
+pub(crate) async fn direct_reports(
+    state: &ServiceState,
+    manager: &AgentIdV1,
+    limit: usize,
+) -> Vec<dure_app::RestingDirectReportV1> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Ok(all_resting) = resting(&state.store).await else {
+        return Vec::new();
+    };
+    let mut matches = Vec::new();
+    for agent in all_resting {
+        if agent.started_by_schedule {
+            continue;
+        }
+        if crate::agent_manager::manager_of(&state.store, &agent.agent_id)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(manager)
+        {
+            continue;
+        }
+        let failed = agent.observed.resting_failure().is_some();
+        matches.push((failed, agent.since_ms, agent.agent_id));
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    matches.truncate(limit);
+    let mut reports = Vec::with_capacity(matches.len());
+    for (_, _, agent_id) in matches {
+        let name = match crate::agent_name::called_now(&state.store, &agent_id).await {
+            Ok(Some(called)) if !called.is_empty() => called,
+            _ => state
+                .store
+                .agent(&agent_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|agent| agent.display_name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| agent_id.to_string()),
+        };
+        reports.push(dure_app::RestingDirectReportV1 { agent_id, name });
+    }
+    reports
+}
+
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
     if *body != json!({"schemaVersion": 1}) {
         return Err("agent_runtime_inspect_request_invalid".into());

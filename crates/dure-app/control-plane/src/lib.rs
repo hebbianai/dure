@@ -328,8 +328,10 @@ pub use provider_extension::provider_runtime_integration_status;
 mod runtime_extension;
 mod workflow_launch;
 
+#[cfg(not(test))]
+use control_plane_build_identity::capabilities as control_plane_capabilities;
 use control_plane_build_identity::{
-    capabilities as control_plane_capabilities, current_build_id as control_plane_build_id,
+    current_build_id as control_plane_build_id,
     identity_api_version as control_plane_identity_api_version,
     identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
@@ -5692,5 +5694,7 @@ pub async fn preflight(
 
 #[cfg(test)]
 mod service_fixture;
+#[cfg(test)]
+use service_fixture::control_plane_capabilities;
 #[cfg(test)]
 mod workflow_tests;

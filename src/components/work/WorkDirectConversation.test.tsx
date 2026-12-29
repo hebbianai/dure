@@ -22,8 +22,9 @@ import * as input from "@/lib/sessions/managed/managedAgentInput";
 import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import * as recovery from "@/lib/sessions/managed/managedConversationRecovery";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { usePressedReplies } from "@/lib/team/suggestedReplies";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -99,7 +100,8 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
+import { withBackend } from "@/lib/work/directConversationView";
+import { conversationKey, type TeamChannelsActions, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -323,6 +325,117 @@ function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = 
 		},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 }
+
+describe("suggested replies in Work", () => {
+	const key = conversationKey("org-test", "dm");
+	const place = draftPlace(key);
+	const group = () => screen.queryByRole("group", { name: t("team.message.suggestedReplies") });
+	const box = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent solo" }));
+	const choices = ["Here", "Over there"];
+	const draft = () => draftAt(useComposerDrafts.getState(), place);
+
+	afterEach(() => {
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
+		usePressedReplies.setState(usePressedReplies.getInitialState());
+	});
+
+	function show() {
+		const app = agent("solo");
+		const source = directSource(app, "dm", { body: "Where?\n1. Here\n2. Over there", choices })!;
+		const snapshot = withBackend(source.snapshot, { answers: true });
+		let finish!: (result: TeamOutcome) => void;
+		const post = vi.fn<TeamChannelsActions["post"]>(() => new Promise<TeamOutcome>((resolve) => { finish = resolve; }));
+		const actions = { ...source.actions, post };
+		const view = (state = snapshot) => (
+			<TeamChannelsProvider source={{ snapshot: state, actions }}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view());
+		return {
+			post,
+			leaveAndReturn: () => {
+				cleanup();
+				render(view());
+			},
+			finish: (result: TeamOutcome) => act(async () => finish(result)),
+			kept: () => rerender(view({
+				...snapshot, unsent: new Map([[key, [{ change: "post", message: "kept", body: choices[0] }]]]),
+			})),
+		};
+	}
+
+	it("posts the label once as a reply and returns focus without changing the draft or its files", async () => {
+		useComposerDrafts.getState().change(place, () => ({
+			body: "Still writing", answers: { seq: 1 },
+			files: [{ fileName: "note.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+		}));
+		const before = draft();
+		const send = show();
+		const replies = await screen.findByRole("group", { name: t("team.message.suggestedReplies") });
+		expect(document.querySelector("[data-slot=team-ask]")).toBeNull();
+		expect(screen.getByText("Where?")).toBeTruthy();
+		const buttons = within(replies).getAllByRole("button");
+		expect(buttons.map((button) => button.textContent)).toEqual(choices);
+		expect(replies.contains(document.activeElement)).toBe(false);
+		buttons[1].focus();
+		fireEvent.click(buttons[1]);
+		expect(document.activeElement).toBe(box());
+		for (const button of buttons) expect(button).toHaveProperty("disabled", true);
+		fireEvent.click(buttons[0]);
+		expect(send.post).toHaveBeenCalledExactlyOnceWith(key, { body: choices[1], answers: 1, mentions: [], files: [] });
+		await send.finish({ taken: true });
+		expect(group()).toBeNull();
+		expect(document.activeElement).toBe(box());
+		expect(draft()).toBe(before);
+	});
+
+	it("sends a reply once when the conversation is left and opened again before the host answers", async () => {
+		const send = show();
+		fireEvent.click(await screen.findByRole("button", { name: choices[1] }));
+		send.leaveAndReturn();
+		const again = await screen.findByRole("button", { name: choices[1] });
+		expect(again).toHaveProperty("disabled", true);
+		fireEvent.click(again);
+		expect(send.post).toHaveBeenCalledOnce();
+		await send.finish({ taken: true });
+		expect(group()).toBeNull();
+		send.leaveAndReturn();
+		await screen.findByText("Where?");
+		expect(group()).toBeNull();
+	});
+
+	it("allows another choice after refusal and leaves a kept reply to the usual unsent list", async () => {
+		const send = show();
+		fireEvent.click(await screen.findByRole("button", { name: choices[1] }));
+		await send.finish({ taken: false, notice: { reason: "denied" } });
+		expect(screen.getByText(t("team.notice.denied"))).toBeTruthy();
+		const again = screen.getByRole("button", { name: choices[0] });
+		expect(again).toHaveProperty("disabled", false);
+		fireEvent.click(again);
+		expect(screen.queryByText(t("team.notice.denied"))).toBeNull();
+		await send.finish({ taken: false, notice: { reason: "not_sent" } });
+		expect(group()).toBeNull();
+		send.kept();
+		expect(screen.getByText(t("team.unsent.post"))).toBeTruthy();
+		expect(document.querySelector("[data-slot=team-unsent]")?.textContent).toContain(choices[0]);
+		expect(group()).toBeNull();
+	});
+
+	it("withdraws the offer while a typed post goes out and until the timeline catches up", async () => {
+		const send = show();
+		await screen.findByRole("button", { name: choices[1] });
+		fireEvent.change(box(), { target: { value: "Somewhere else" } });
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(group()).toBeNull();
+		// A file arriving while the post goes out stays in the box.
+		const later = { fileName: "later.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" };
+		act(() => useComposerDrafts.getState().change(place, () => ({ files: [later] })));
+		await send.finish({ taken: true });
+		expect(draft().files).toEqual([later]);
+		expect(group()).toBeNull();
+	});
+});
 
 describe("writing to an agent over the app's SSH connection (#5113)", () => {
 	const remote = agent("solo", {
