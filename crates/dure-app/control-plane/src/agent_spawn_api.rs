@@ -22,8 +22,6 @@ use crate::pull_requests;
 
 const LOCAL_HMUX_RUNTIME_KIND: &str = "runtime.hmux";
 pub(crate) const PROVIDER_PREFLIGHT_FAILED: &str = "agent_spawn_provider_preflight_failed";
-pub(crate) const COMMAND_APPROVAL: &str = "agent_spawn.command_approval.v1";
-
 const RUNTIME_REQUIRED_CAPABILITIES: [&str; 2] = ["provider-launch", "session-create"];
 
 #[derive(Clone, Debug, Deserialize)]
