@@ -1543,7 +1543,7 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
             sql(
                 &state,
                 "UPDATE agent_recoveries SET attempt_id = 'later', \
-                 record_json = json_set(record_json, '$.attempt_id', 'later')",
+                 record_json = json_set(record_json, '$.attemptId', 'later')",
             )
             .await;
             let late = try_answer(&state, &asked[0], "go_on").await;
