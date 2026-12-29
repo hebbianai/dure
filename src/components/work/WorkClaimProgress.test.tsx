@@ -106,6 +106,11 @@ describe("claimed issues in Work", () => {
 		expect(ghIssueSummaries).toHaveBeenCalledExactlyOnceWith("/repo", [5212, 5213]);
 		fireEvent.click(screen.getByRole("button", { name: "#5212" }));
 		expect(openExternalUrl).toHaveBeenCalledWith(summary.url);
+		// The whole row opens the issue too, and its title is quiet until the pointer is on it.
+		vi.mocked(openExternalUrl).mockClear();
+		fireEvent.click(screen.getByRole("link", { name: summary.title }));
+		expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(summary.url);
+		expect(screen.getByText(summary.title).className.split(" ")).not.toContain("underline");
 		expect(screen.queryByText("Retire old tokens")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: /Finished/ }));
 		expect(screen.getByText("Retire old tokens")).toBeTruthy();

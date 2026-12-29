@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
-import { ExternalTextLink } from "@/components/common/ExternalTextLink";
+import { LinkMenu } from "@/components/common/LinkMenu";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { WholeWords } from "@/components/ui/whole-words";
@@ -52,6 +52,10 @@ function ReviewLine({ review }: { review: NonNullable<TeamJobRow["pullRequests"]
 
 const NUMBER_CHIP_CLASS =
 	"inline-flex max-w-full items-center [overflow-wrap:anywhere] rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums";
+
+/** The whole row is the target; its chips lie above it. */
+const ROW_TARGET_CLASS =
+	"absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 /** The Team tab of a conversation's right side (#2651): one row per job for
  * an agent that manages others, grouped into Waits for you, In progress, and
@@ -158,7 +162,8 @@ function TeamRow({
 	onSelect(key: string): void;
 }) {
 	const when = formatJobTime(row, nowMs);
-	const { selectKey } = row;
+	const { selectKey, issueUrl } = row;
+	const openIssue = !selectKey && issueUrl ? () => void openExternalUrl(issueUrl) : undefined;
 	const agentsLabel =
 		row.agentTitles.length > 0 ? listOf(row.agentTitles) : undefined;
 	const showIssueNumber =
@@ -172,13 +177,26 @@ function TeamRow({
 	const subtitle = row.subtitle ?? (row.unconfirmed ? t("work.conversations.deliveryUnconfirmed") : undefined);
 
 	return (
-		<li className={cn("relative rounded-md", selectKey && "transition-colors hover:bg-glass-tint-hover")}>
+		<li className={cn("group/job relative rounded-md", (selectKey || openIssue) && "transition-colors hover:bg-glass-tint-hover")}>
 			{selectKey && <button
 				type="button"
 				aria-label={row.title}
 				onClick={() => onSelect(selectKey)}
-				className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+				className={ROW_TARGET_CLASS}
 			/>}
+			{/* Nobody's conversation to open: the row is the issue's link. */}
+			{openIssue && issueUrl && (
+				<LinkMenu url={issueUrl} onOpen={openIssue}>
+					<button
+						type="button"
+						role="link"
+						aria-label={row.title}
+						title={issueUrl}
+						onClick={openIssue}
+						className={ROW_TARGET_CLASS}
+					/>
+				</LinkMenu>
+			)}
 			<div className="pointer-events-none relative flex min-w-0 items-start gap-2.5 px-2 py-2">
 				{row.provider ? <AgentActivityGlyph
 					size={14}
@@ -193,13 +211,10 @@ function TeamRow({
 								"min-w-0 flex-1 text-xs text-foreground",
 								row.progress || !selectKey ? "[overflow-wrap:anywhere]" : "truncate",
 								row.waits ? "font-medium" : "font-normal",
+								openIssue && "underline-offset-2 group-hover/job:underline",
 							)}
 						>
-							{!selectKey && row.issueUrl ? (
-								<ExternalTextLink href={row.issueUrl} textOnly className="pointer-events-auto">
-									{row.title}
-								</ExternalTextLink>
-							) : row.title}
+							{row.title}
 						</span>
 						{when && (
 							<span className="shrink-0 text-meta text-muted-foreground tabular-nums">
