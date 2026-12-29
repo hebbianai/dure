@@ -166,7 +166,8 @@ impl<Body: Copy> Message<Body> {
             };
             match code {
                 MACH_MSG_SUCCESS => {}
-                // Somebody else's, and the system threw it away.
+                // One that is too large is somebody else's, and the system threw
+                // it away.
                 MACH_RCV_TOO_LARGE | MACH_RCV_TIMED_OUT | MACH_RCV_INTERRUPTED => continue,
                 code => return Err(io::Error::other(format!("receive: {code:#x}"))),
             }
@@ -200,8 +201,9 @@ impl<Body: Copy> Message<Body> {
     }
 
     fn destroy(mut self) {
-        // SAFETY: a message that was received, or was not sent, owns the
-        // rights and the memory in it.
+        // SAFETY: a message that was received owns the rights and the memory in
+        // it. One that was not sent only borrows them, and says so, unless the
+        // system had already taken copies: then it owns those.
         unsafe { mach_msg_destroy(&mut self.header) };
     }
 }
@@ -562,6 +564,22 @@ pub(crate) mod tests {
         starter[7] = starter[7].wrapping_add(1);
         let heard = desk.hear(&starter, shortly());
         assert_eq!(heard.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn an_order_for_a_starter_that_is_gone_can_be_given_again() {
+        let desk = Desk::open().unwrap();
+        let name = desk.name().to_string();
+        assert!(ask(&name, this_process, Instant::now()).is_err());
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let order = order();
+        let files = [null.as_fd(); 3];
+        assert!(desk.give(&order, files, this_process, soon()).is_err());
+
+        let asking = std::thread::spawn(move || ask(&name, this_process, soon()));
+        desk.give(&order, files, this_process, soon()).unwrap();
+        let given = asking.join().unwrap().unwrap().unwrap();
+        assert_eq!(Order::decode(&given.order).unwrap(), order);
     }
 
     #[test]
