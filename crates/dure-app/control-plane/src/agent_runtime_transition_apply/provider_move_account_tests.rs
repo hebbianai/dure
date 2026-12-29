@@ -347,6 +347,97 @@ async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
     assert!(!held().await);
 }
 
+/// Going back to the provider an unsettled move began on takes along what
+/// waits: the person's message and an agent's, in their order and in the
+/// timeline the Chat shows. The handover, which says that the work moved away,
+/// goes. So for a move whose commit was refused and for one whose first start
+/// failed.
+#[tokio::test]
+async fn going_back_from_an_unsettled_move_takes_along_what_waits() {
+    for start_fails in [false, true] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        the_person_asked(state, "Export as CSV.").await;
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        let claude_login = selection.unwrap().unwrap().execution_profile;
+        let binding = async || {
+            let binding = state.store.agent_interaction_for_agent(&agent()).await;
+            binding.unwrap().unwrap()
+        };
+        let before = binding().await;
+        if start_fails {
+            let first_failed = &fixture.codex.fail_once_published;
+            first_failed.store(true, Ordering::SeqCst);
+        } else {
+            sql(
+                state,
+                "CREATE TRIGGER moved AFTER UPDATE ON agent_runtime_transitions \
+                 WHEN NEW.state = 'target_started' BEGIN UPDATE agent_interaction_sessions \
+                 SET binding_revision = binding_revision + 1; END",
+            )
+            .await;
+        }
+        let to_codex = go_on_with_codex(&fixture.codex_login);
+        let _ = agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex).await;
+        if !start_fails {
+            sql(state, "DROP TRIGGER moved").await;
+        }
+        let on_codex = binding().await;
+        assert_eq!(on_codex.provider_id.as_str(), "codex", "{start_fails}");
+        assert_eq!(selected_provider(state).await, "claude", "{start_fails}");
+        let session = &on_codex.interaction_session_id;
+        for (id, origin) in [
+            ("person-1", Some(dure_app::AgentInputOriginV1::Person)),
+            ("agent-1", None),
+        ] {
+            let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+                "schemaVersion": 1,
+                "interactionSessionId": session,
+                "runtime": on_codex.runtime,
+                "turnId": format!("turn-{id}"),
+                "clientMessageId": id,
+                "input": format!("What {id} wrote."),
+                "requestedAtMs": crate::now_ms().unwrap(),
+            }))
+            .unwrap();
+            state.store.enqueue_agent_turn(&sent, origin).await.unwrap();
+        }
+
+        let back = AgentRuntimeTransitionApplyBodyV1 {
+            target_provider_id: None,
+            ..go_on_with_codex(&claude_login)
+        };
+        agent_runtime_transition_apply::apply(state, "move-back", back)
+            .await
+            .unwrap();
+        assert_eq!(selected_provider(state).await, "claude", "{start_fails}");
+        let after = binding().await;
+        assert_eq!(after.provider_id.as_str(), "claude", "{start_fails}");
+        assert_eq!(after.timeline_epoch, before.timeline_epoch, "{start_fails}");
+        assert!(after.history_complete, "{start_fails}");
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        let waiting: Vec<_> = queued
+            .unwrap()
+            .inputs
+            .into_iter()
+            .map(|input| (input.client_message_id.to_string(), input.notice))
+            .collect();
+        assert_eq!(
+            waiting,
+            [("person-1".into(), None), ("agent-1".into(), None)],
+            "{start_fails}"
+        );
+        let first = state
+            .store
+            .prepare_queued_agent_turn(session, &after.runtime, crate::now_ms().unwrap())
+            .await
+            .unwrap()
+            .expect("the queue runs again");
+        assert_eq!(first.intent.client_message_id.as_str(), "person-1");
+        assert_eq!(first.intent.input, "What person-1 wrote.");
+    }
+}
+
 /// A recovery group is a boundary for cross-provider moves too: when either
 /// the source login or the target login is named in a recovery group of its
 /// own provider, the move is refused with `"{C} isn't in a group with {A}."`

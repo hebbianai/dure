@@ -10,7 +10,7 @@ use dure_app::{
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
     AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
     AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    DomainStoreFuture, ProviderIdV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
@@ -410,6 +410,32 @@ pub(crate) async fn cancel_pending_on(
             at_ms,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// Withdraws the handover to `binding`'s provider that an unsettled move left
+/// unread, when the Agent goes back to `source`, which it moved away from:
+/// that provider knows the work. What else waits comes along.
+pub(crate) async fn withdraw_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    source: &ProviderIdV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    for (id, notice) in crate::remote_message_notices::waiting_on(connection, session).await? {
+        if notice.from_provider.as_ref() != Some(source)
+            || notice.provider.as_ref() != Some(&binding.provider_id)
+        {
+            continue;
+        }
+        if let Some(handover) = receipt_on(connection, session, &id).await?
+            && handover.state == AgentQueuedTurnStateV1::Queued
+        {
+            let canceled = AgentQueuedTurnStateV1::Canceled;
+            record_state_on(connection, binding, &handover.intent, canceled, at_ms).await?;
+        }
     }
     Ok(())
 }
