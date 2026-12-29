@@ -73,6 +73,19 @@ test("local Windows registration of a Codex account goes to the backend", async 
   assert.deepEqual(f.errors, []);
 });
 
+test("on Windows a folder that isn't signed in yet is left to dure accounts add", async () => {
+  const unready = () => { throw remoteError("provider_credential_profile_unavailable"); };
+  const said = async (platform) => {
+    const f = fixture(unready, "local", undefined, "local");
+    assert.equal(await runAccountsCommand(register, { ...f.options, platform }), false);
+    return f.errors.join("\n");
+  };
+  const onWindows = await said("win32");
+  assert.match(onWindows, /dure accounts add codex --name work --backend local/u);
+  assert.doesNotMatch(onWindows, /mkdir|chmod/u);
+  assert.match(await said("darwin"), /mkdir -p/u);
+});
+
 test("Windows registration reads the default destination without bootstrapping a local backend", async ({ onTestFinished }) => {
   const root = mkdtempSync(join(tmpdir(), "dure-register-"));
   const home = join(root, "dure");

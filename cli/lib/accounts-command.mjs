@@ -110,6 +110,7 @@ ${hostSignInLines("codex", "codex-work").join("\n")}
 ${hostSignInLines("claude", "claude-work").at(-1)}
 
 Both folders must belong to the backend's user and be closed to other users.
+On Windows, use dure accounts add codex --name NAME instead.
 Only sign in there: a Run links history, plugins and sessions into the folder
 from the provider's own home (~/.codex, ~/.claude). A session started directly
 in the folder leaves its own copies, and a Run then refuses the folder, naming
@@ -139,11 +140,13 @@ Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
-function registerGuidance({ code, remoteCode }, { providerId, directory }, profile) {
+function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
   if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return ONE_SIGN_IN_ON_WINDOWS;
   const backendId = profile?.id;
-  // Its own sign-in would sign the person's own login in, not the folder's.
-  if (remoteCode === "provider_credential_profile_unavailable" && PROVIDERS[providerId]?.accountsThroughDure) {
+  // Its own sign-in would sign the person's own login in, not the folder's. On
+  // Windows the steps by hand don't close the folder; Dure's sign-in does.
+  if (remoteCode === "provider_credential_profile_unavailable" && (PROVIDERS[providerId]?.accountsThroughDure ||
+    (platform === "win32" && profile && onThisComputer(profile)))) {
     return `Directory ${directory} is not ready on backend ${backendId}. Sign it in with Dure, which ` +
       `registers it too: dure accounts add ${providerId} --name ${directory.slice(providerId.length + 1)} ` +
       `--backend ${backendId}`;
@@ -340,7 +343,7 @@ export async function runAccountsCommand(args, {
   // backend chose for it.
   const refuse = (failure, subject = command) => {
     const profile = backend?.profile;
-    const guidance = action.guidance?.(failure, subject, profile);
+    const guidance = action.guidance?.(failure, subject, profile, platform);
     if (command.json) {
       output(JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.error", action: command.action,
         complete: false, error: { ...failure, ...(profile ? { profileId: profile.id } : {}),
