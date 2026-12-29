@@ -255,7 +255,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
 
 // The input bridge owns another PTY. Only a directly launched program
 // exercises the Host's identification and status attribution together.
-export async function checkProgramTurns({ start, binary, args, waitFor, model, advanceModel, evidence }) {
+export async function checkProgramTurns({ start, binary, args, waitFor, model, advanceModel, evidence, drawn = false }) {
   const { show, send, editor, idleEditor, stop } = await start("status", [binary, ...args]);
   try {
     await waitFor(editor, "direct editor");
@@ -267,30 +267,39 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
     const hermes = evidence.providerId === "hermes";
     const initial = await waitFor(async () => {
       const current = await state();
-      return current?.activity === "waiting" && current.program_status?.state === (hermes ? "idle" : "done") && current;
+      return current?.activity === "waiting" && (drawn || current.program_status?.state === (hermes ? "idle" : "done")) && current;
     }, "empty launch settled");
     assert.equal(Number(initial.turn_completed_count ?? 0), 0, "empty launch counted as a turn");
     const finishTurn = async (name, expected) => {
       const before = await state();
       assert.equal(Number(before.turn_completed_count ?? 0), expected - 1);
       assert.equal(before.activity, "working");
-      assert.equal(before.program_status?.state, "working");
+      if (!drawn) assert.equal(before.program_status?.state, "working");
+      // With no program report, include the time to paint the final screen.
+      const released = performance.now();
       await advanceModel();
-      await waitFor(async () => (await state()).program_status?.state === "done", name + " reported done");
-      const reported = performance.now();
+      if (!drawn) await waitFor(async () => (await state()).program_status?.state === "done", name + " reported done");
+      const reported = drawn ? released : performance.now();
       const finished = await waitFor(async () => {
         const current = await state();
         return current.activity === "waiting" && current;
       }, name + " settled");
       const elapsed = performance.now() - reported;
-      assert(elapsed < (hermes ? 3000 : 2000), name + " waited " + elapsed + " ms after done");
+      assert(elapsed < (drawn || hermes ? 3000 : 2000), name + " waited " + elapsed + " ms after done");
+      if (drawn) {
+        assert.equal(finished.source, "controller_input");
+        assert.equal(finished.program_status, undefined);
+      }
       assert.equal(Number(finished.turn_completed_count), expected);
       evidence[name + "SettleMs"] = elapsed;
     };
     const before = evidence.modelRequests.length;
     await send("DURE_FIRST");
     await waitFor(() => model.release, "direct first message held open");
-    await waitFor(async () => (await state())?.program_status?.state === "working", "first report of work");
+    await waitFor(async () => {
+      const current = await state();
+      return (drawn ? current?.activity : current?.program_status?.state) === "working";
+    }, "first report of work");
     await finishTurn("first", 1);
     await waitFor(idleEditor, "empty after direct first turn");
     await send("DURE_QUIET");
@@ -302,7 +311,7 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
       return model.release;
     }, "quiet command returned to the model");
     evidence.quietMs = performance.now() - model.quietStarted;
-    assert(evidence.quietMs >= 35_000, "the tool must actually wait for sleep");
+    assert(evidence.quietMs >= (drawn ? 45_000 : 35_000), "the tool must actually wait for sleep");
     await finishTurn("quiet", 2);
     await waitFor(idleEditor, "idle after the quiet command");
     assert.equal(evidence.serverError, undefined);
