@@ -108,7 +108,7 @@ impl ChatRuntime {
 
 impl StructuredProviderRuntime for ChatRuntime {
     fn starts_moved_conversations(&self) -> bool {
-        self.provider == "codex"
+        true
     }
     fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
         if self.missing.load(Ordering::SeqCst) {
