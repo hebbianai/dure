@@ -658,15 +658,22 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
         crate::fixture_files::assert_private_directory(&directory);
     }
     assert_eq!(
-        environment.values().get("CODEX_HOME").map(String::as_str),
-        Some(folder.to_str().unwrap())
+        environment.values().get("CODEX_HOME").map(Path::new),
+        Some(folder.as_path())
     );
     // Preparing it again keeps the folder.
     profiles
         .prepare_sign_in_directory(&codex, &name(&codex, "codex-work"))
         .unwrap();
+}
 
-    // A provider can leave an empty directory in place of a shared link.
+/// A provider can leave an empty directory in place of a shared link.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
+async fn a_sign_in_puts_a_shared_link_back_in_place_of_an_empty_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
+    let profiles = registry(&home).await;
     let claude = provider("claude");
     profiles
         .prepare_sign_in_directory(&claude, &name(&claude, "claude-work"))
