@@ -36,7 +36,9 @@ export async function settleDurableAppState(
 			})),
 	});
 	await Promise.all([
-		flushAppStatsStorage(),
+		flushAppStatsStorage().catch((error) => {
+			console.warn("[app-stats] stats flush failed during settlement", error);
+		}),
 		durableChatSubmissionsStorage.flush(),
 	]);
 	return departures;

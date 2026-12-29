@@ -16,6 +16,7 @@ import {
 	durableChatSubmissionsStorage,
 	migrateLegacyChatSubmissionsIfNeeded,
 } from "@/lib/agents/chat/agentChatSubmissionStore";
+import { settleDurableAppState } from "@/lib/persistence/durableAppStateSettlement";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
 	DurableWriteCoordinator,
@@ -290,6 +291,28 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 			localStorage.getItem(APP_STATS_STORE_NAME) ?? "{}",
 		) as { state: { stats: { agentsStarted: number } } };
 		expect(afterDirect.state.stats.agentsStarted).toBe(108);
+
+		// A failed counter write must never block settleDurableAppState (window
+		// close, restart, or agent registration), and the pending delta retries once
+		// storage succeeds again.
+		const origSetItem = localStorage.setItem.bind(localStorage);
+		const failStats = vi
+			.spyOn(localStorage, "setItem")
+			.mockImplementation((key: string, value: string) => {
+				if (key === APP_STATS_STORE_NAME) throw new Error("quota exceeded");
+				return origSetItem(key, value);
+			});
+		try {
+			useStore.getState().bumpStats({ agentsStarted: 1 });
+			await expect(settleDurableAppState()).resolves.toBeDefined();
+		} finally {
+			failStats.mockRestore();
+		}
+		await flushAppStatsStorage();
+		const afterRetry = JSON.parse(
+			localStorage.getItem(APP_STATS_STORE_NAME) ?? "{}",
+		) as { state: { stats: { agentsStarted: number } } };
+		expect(afterRetry.state.stats.agentsStarted).toBe(109);
 	});
 
 	it("skips superseded queued projections and avoids write-number churn on read-only reconcile", async () => {
