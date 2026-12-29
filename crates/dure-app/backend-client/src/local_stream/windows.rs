@@ -294,7 +294,7 @@ impl LocalListener {
             next.connect().await?;
             let further = server_end(address, false)?;
             let accepted = std::mem::replace(&mut *next, further);
-            // Dure starts none of its programs as one, so nobody waits for its first byte.
+            // Its first byte would be refused too, so nobody waits for it.
             if !named_pipe_client_is_restricted(accepted.as_raw_handle()) {
                 return Ok(LocalStream::of(End::Server(accepted)).into());
             }
