@@ -31,7 +31,7 @@ export function sessionChatChannel(
     home: () => ApprovalGate;
     fresh: (hubId: string) => Promise<readonly HubProbeSession[] | undefined>;
     searchChanged: () => void;
-    move: (next: HubProbeSession) => Promise<boolean>;
+    move: (next: HubProbeSession, current: () => boolean) => Promise<boolean>;
   },
 ): Pick<ChatViewOptions,
   "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" |

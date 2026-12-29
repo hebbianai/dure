@@ -3813,12 +3813,12 @@ export function startApp(root: HTMLElement): () => void {
           setState({});
           reconnectLostTerminal();
         }),
-        move: async (next) => {
+        move: async (next, following) => {
           const from = state.screen;
           if (from.kind !== "terminal" || from.view !== "chat" || chat !== created || state.opening) return false;
           const generation = ++sessionOpenGeneration;
           const current = () => !disposed && generation === sessionOpenGeneration && state.screen === from &&
-            chat === created && created.searching();
+            chat === created && following();
           await attach(from.source, next, from.attached.role === "controller", from.returnTo, generation, current, from.watchReason, true);
           return chat !== created;
         },

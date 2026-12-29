@@ -79,13 +79,12 @@ export function createChatSchedule(
 
   // A hub watches the session even before it has a transcript. Keep that
   // watch for the first conversation, then renew when the conversation changes.
-  let firstConversation: string | undefined;
+  const initial = "initial";
   function key(): string | undefined {
     const shown = target.shown();
     if (!wanted || (sources.follow && (followRefused || !shown?.cursor?.transcript))) return undefined;
     if (sources.watch) {
-      firstConversation ??= shown?.conversationId;
-      return shown?.conversationId === firstConversation ? "initial" : `conversation:${shown?.conversationId}`;
+      return shown?.conversationId ? `conversation:${shown.conversationId}` : initial;
     }
     return shown?.conversationId;
   }
@@ -129,7 +128,7 @@ export function createChatSchedule(
     },
     hold(next) {
       wanted = next;
-      watcher?.hold(key());
+      watcher?.hold(key(), sources.watch ? initial : undefined);
     },
   };
 }

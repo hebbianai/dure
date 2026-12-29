@@ -10,15 +10,16 @@ describe("looking for the handover session", () => {
     const session = { session_id: "old", terminal_epoch: "epoch" };
     const fresh = vi.fn<() => Promise<HubProbeSession[] | undefined>>(async () => []);
     const changed = vi.fn();
+    const move = vi.fn(async (_next: HubProbeSession) => false);
     const row = createAgentLoadRow({ load: {
       hubId: "hub", target: { agentId: "a", boxId: "box" }, fresh,
-      terminal: { session, move: vi.fn() },
+      terminal: { session, move },
     } }, true, changed);
     const read = (state: "waiting" | "writing" | "starting") => row.read({
       agent_load_v1: true,
       agent_load: { can_handover: false, can_compact: false, handover: { episode: "h", state } },
     });
-    return { row, fresh, read, changed };
+    return { row, fresh, read, changed, move };
   }
 
   it.each(["waiting", "writing"] as const)("stops looking when the watch returns still %s", async (phase) => {
@@ -36,6 +37,25 @@ describe("looking for the handover session", () => {
     read(phase);
     read("starting");
     expect(fresh).toHaveBeenCalledTimes(3);
+    row.hide();
+  });
+
+  it("counts refused attachments toward the same two minutes as empty listings", async () => {
+    const { row, fresh, read, move } = terminal();
+    read("starting");
+    await vi.advanceTimersByTimeAsync(60_000);
+    fresh.mockResolvedValue([{
+      ready: true, conversation: true, session_id: "next", box_id: "box", presentation: { agentId: "a" },
+    } as HubProbeSession]);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(move).toHaveBeenCalled();
+    expect(row.following()).toBe("h");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(row.following()).toBeUndefined();
+    expect(row.moving()).toBe(false);
+    const attempts = move.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(move).toHaveBeenCalledTimes(attempts);
     row.hide();
   });
 

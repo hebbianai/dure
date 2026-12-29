@@ -29,7 +29,7 @@
  *
  * Leaving a session and coming back makes a new controller while the old one
  * may still be waiting for the computer's answer. A delivery in flight is
- * therefore held per session in [`flights`], outside any controller: a new
+ * therefore held per session in `chatDelivery.ts`, outside any controller: a new
  * controller for that session adopts it, shows it as sending and settles it,
  * and the old one leaves storage alone. A `sending` mark in storage with no
  * flight here can only be a delivery a closed app never heard back from.
@@ -71,6 +71,7 @@ import {
   transcriptFailure,
 } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
+import { chatDelivery, type Flight } from "./chatDelivery";
 import { createChatFrame } from "./chatFrame";
 import { chatStatusClock, compactionCaption, workingWords } from "./workingTurn";
 import type { AskImage } from "./chatImages";
@@ -81,6 +82,7 @@ import {
   editQueuedPrompt,
   enqueuePrompt,
   loadChatEntry,
+  moveChatEntry,
   type PromptTarget,
   type QueuedPrompt,
   type Returned,
@@ -168,29 +170,11 @@ export interface ChatController {
   dispose(): void;
 }
 
-/** One delivery on its way to the computer. */
-interface Flight {
-  readonly prompt: QueuedPrompt;
-  /** What the bubble waits for once the computer has written it. */
-  readonly sent: SentPrompt;
-  readonly result: Promise<DeliveryResult>;
-  /** The controller that settles it: the one that started it, or one that adopted it. */
-  owner: object;
-}
-
-/**
- * Deliveries in flight, by `queueKey`, for as long as this app runs.
- *
- * Module state on purpose: it is the one fact that must outlive the
- * controller that started it. See "Who settles a delivery" above.
- */
-const flights = new Map<string, Flight>();
-
 export function createChatView(options: ChatViewOptions): ChatController {
   const now = options.now ?? (() => Date.now());
   const pollMs = options.pollIntervalMs ?? CHAT_POLL_INTERVAL_MS;
   const key = options.queueKey;
-  const self = {};
+  const deliveries = chatDelivery(key, settle);
   const held = terminalReceipts();
   const load = createAgentLoadRow(options, true, () => { paint(); deliver(); }, () => void refresh());
 
@@ -732,21 +716,16 @@ export function createChatView(options: ChatViewOptions): ChatController {
       }, pollMs);
     }
     if (after.sent !== undefined) {
-      if (delivery.kind === "sent" && delivery.waiting) held.add(after.sent, transcript);
-      else sent = flight.sent;
+      if (delivery.kind === "sent" && delivery.waiting) {
+        held.add(after.sent, transcript, flight.heldBefore);
+        if (transcript) held.read(transcript);
+      } else sent = flight.sent;
       if (note?.kind === "problem") note = undefined;
     }
     paint();
     if (after.sent !== undefined || after.returned) void refresh();
     // What was added during the delivery goes next, if the agent takes it now.
     if (after.sent !== undefined && queued) deliver();
-  }
-
-  /** Wait for a flight, and settle it if it is still this controller's. */
-  async function follow(flight: Flight): Promise<void> {
-    const result = await flight.result;
-    if (flights.get(key) === flight) flights.delete(key);
-    if (flight.owner === self) settle(flight, result);
   }
 
   /** Deliver the queued prompt if the agent takes it now. */
@@ -759,26 +738,18 @@ export function createChatView(options: ChatViewOptions): ChatController {
     // Marked before it leaves: an app that dies now finds it interrupted, not due.
     persist();
     paint();
-    const flight: Flight = {
+    deliveries.start(
       prompt,
-      // From the session's own turn count at this moment, not the last read.
-      sent: sentPrompt(prompt.text, transcript, completedTurns(runtime), admitted, prompt.pictures),
-      owner: self,
-      result: options.send(prompt.text, prompt.target, prompt.pictures ?? [], ...(load.offered() ? [true] : [])).then(
-        (answer): DeliveryResult => ({ kind: "answer", answer }),
-        (error): DeliveryResult => ({ kind: "error", error }),
-      ),
-    };
-    flights.set(key, flight);
-    void follow(flight);
+      sentPrompt(prompt.text, transcript, completedTurns(runtime), admitted, prompt.pictures),
+      options.send(prompt.text, prompt.target, prompt.pictures ?? [], ...(load.offered() ? [true] : [])),
+    );
   }
 
   // What this session left behind: a delivery still in flight in this app, a
   // queued prompt, or text that was given back to the composer.
   const entry = loadChatEntry(options.storage, key);
-  const inFlight = flights.get(key);
+  const inFlight = deliveries.adopt();
   if (inFlight) {
-    inFlight.owner = self;
     delivering = true;
     queued = entry?.kind === "queued"
       ? {
@@ -787,8 +758,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
           target: entry.prompt.target,
           queuedAtMs: entry.prompt.queuedAtMs,
         }
-      : inFlight.prompt;
-    void follow(inFlight);
+      : inFlight;
   } else if (entry?.kind === "queued" && entry.prompt.interrupted) {
     // A closed app never heard back, so the computer may have written it.
     const reason = entry.picturesLost ? "uncertain_pictures_lost" : "uncertain";
@@ -832,17 +802,33 @@ export function createChatView(options: ChatViewOptions): ChatController {
   paint(true);
 
   return {
-    searching: () => !!load.following(),
+    searching: load.blocksReconnect,
     draft() {
       const episode = load.following();
-      return episode ? { episode, text: input.value, pictures: attached(), held: held.texts() } : undefined;
+      return episode ? {
+        episode, text: input.value, pictures: attached(), held: held.texts(),
+        queueKey: key, queued, returned, flight: deliveries.pending(),
+      } : undefined;
     },
     restore(draft) {
       load.arrive(draft.episode);
+      if (draft.queueKey && (draft.queued || draft.returned)) {
+        const next = target();
+        moveChatEntry(options.storage, draft.queueKey, key, next);
+        if (draft.queued) {
+          queued = { ...draft.queued, target: next };
+          delivering = !!deliveries.adopt(draft.queueKey, draft.held, draft.flight);
+        } else if (draft.returned) {
+          returned = draft.returned;
+          note = { kind: "returned", ...returned };
+        }
+      }
       if (input.value !== draft.text) input.value = returnToComposer(draft.text, input.value);
       pictures?.putBack(draft.pictures.filter((p) => !attached().some((item) => item.id === p.id)));
       for (const text of draft.held) held.add(text);
+      if (transcript) held.read(transcript);
       paint();
+      deliver();
     },
     mount(container) {
       frame.mount(container);
@@ -871,13 +857,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
       visible = next;
       followStatus(visible);
       if (visible) {
+        load.resume();
         void refresh();
         void refreshBackground();
         startPolling();
       } else {
         // Hidden by a tab switch or a covering screen: the person left the field.
         frame.release();
-        load.hide();
+        load.pause();
         stopPolling();
       }
       holdWatch();

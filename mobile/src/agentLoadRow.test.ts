@@ -36,6 +36,27 @@ describe("one row above the composer", () => {
     expect(receiveLoad(lost, { agent_load_v1: false }).load).toBeUndefined();
   });
 
+  it("settles the hub's separately titled messages once per user entry", () => {
+    const held = terminalReceipts();
+    for (const text of ["First", "Second", "First"]) held.add(text);
+    const person = (text: string) => ({ role: "user" as const, text });
+    const first = person("Message from the person\n\nFirst");
+    const second = person("Message from the person\n\nSecond");
+    const page = { conversationId: "new", historyComplete: true, entries: [
+      person("I saw Message from the person\n\nFirst"), person("Message from the person\nSecond"),
+      person("Message from the person\n\nSecond part"), { ...first, role: "agent" as const },
+    ] };
+    held.read(page);
+    expect(held.texts()).toEqual(["First", "Second", "First"]);
+    page.entries.push(first, second);
+    held.read(page);
+    held.read(page);
+    expect(held.texts()).toEqual(["First"]);
+    page.entries.push(first);
+    held.read(page);
+    expect(held.texts()).toEqual([]);
+  });
+
   it("settles identical held messages one at a time in the replacement terminal", () => {
     const held = terminalReceipts();
     held.add("continue");

@@ -193,6 +193,13 @@ export function createAgentLoadRow(
       return active() && count ? t("agents.kept.handover") : undefined;
     },
     following: follow.episode,
+    blocksReconnect: follow.blocksReconnect,
+    pause() {
+      follow.pause();
+      state = active() ? { offered: state.offered, load: state.load } : {};
+      draw();
+    },
+    resume: follow.resume,
     arrive: follow.arrive,
     ended() {
       const job = state.load?.handover;

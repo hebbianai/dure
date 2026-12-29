@@ -11,7 +11,7 @@ export interface AgentLoadPort {
   readonly fresh?: () => Promise<readonly HubProbeSession[] | undefined>;
   readonly terminal?: {
     readonly session: Pick<RemoteSession, "session_id" | "terminal_epoch">;
-    readonly move: (next: HubProbeSession) => Promise<boolean>;
+    readonly move: (next: HubProbeSession, current: () => boolean) => Promise<boolean>;
     readonly searchChanged?: () => void;
   };
 }
@@ -22,23 +22,39 @@ export function createHandoverFollow(port: AgentLoadPort | undefined, refresh: (
   let generation = 0;
   let seeking: string | undefined;
   let arrived: string | undefined;
+  let paused = false;
+  let reconnectAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = () => {
-    if (!seeking) return;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  const terminal = port?.terminal;
+
+  function cancelTimers() {
     ++generation;
-    seeking = undefined;
     clearTimeout(timer);
-    port?.terminal?.searchChanged?.();
-  };
-  function start(episode: string) {
-    if (episode === arrived || episode === seeking || !port?.fresh) return;
-    stop();
-    const { fresh, terminal, target } = port;
-    const current = generation;
-    seeking = episode;
+    clearTimeout(reconnect);
+  }
+
+  function stop() {
+    if (!seeking) return;
+    cancelTimers();
+    seeking = undefined;
+    document.removeEventListener("visibilitychange", lookWhileVisible);
     terminal?.searchChanged?.();
+  }
+
+  function lookWhileVisible() {
+    cancelTimers();
+    if (!seeking || paused || document.visibilityState === "hidden" || !port?.fresh) return;
+    const { fresh, target } = port;
+    const current = generation;
     let delay = 1_000;
     let missingSince: number | undefined;
+    // Being offline cannot prove that the successor is missing. It can still
+    // leave the person needing Reconnect, even if a listing never answers.
+    const remaining = reconnectAt - Date.now();
+    if (terminal && remaining > 0) reconnect = setTimeout(() => terminal.searchChanged?.(), remaining);
+    terminal?.searchChanged?.();
+
     async function look() {
       const rows = await fresh().catch(() => undefined);
       if (generation !== current) return;
@@ -49,25 +65,22 @@ export function createHandoverFollow(port: AgentLoadPort | undefined, refresh: (
         refresh();
         return;
       }
+      if (rows) missingSince ??= Date.now();
+      else missingSince = undefined;
       if (terminal && next && !next.agent_chat &&
         (next.session_id !== terminal.session.session_id || next.terminal_epoch !== terminal.session.terminal_epoch)) {
-        missingSince = undefined;
-        const moved = await terminal.move(next);
+        const moved = await terminal.move(next, () => generation === current).catch(() => false);
         if (generation !== current) return;
         if (moved) return stop();
-      } else if (!rows) {
-        // Time offline cannot establish consecutive listings without a successor.
-        missingSince = undefined;
-      } else {
-        const now = Date.now();
-        missingSince ??= now;
-        const remaining = MISSING_MS - (now - missingSince);
+      }
+      if (missingSince !== undefined) {
+        // A listed terminal that refused the attach is still a miss.
+        const remaining = MISSING_MS - (Date.now() - missingSince);
         if (remaining <= 0) {
           stop();
           expired();
           return;
         }
-        // Confirm absence at the deadline, even between two regular polls.
         pause = Math.min(pause, remaining);
       }
       timer = setTimeout(look, pause);
@@ -75,8 +88,28 @@ export function createHandoverFollow(port: AgentLoadPort | undefined, refresh: (
     }
     void look();
   }
+
   return {
-    start, stop, episode: () => seeking,
+    start(episode: string) {
+      if (episode === arrived || episode === seeking || !port?.fresh) return;
+      stop();
+      seeking = episode;
+      reconnectAt = Date.now() + MISSING_MS;
+      document.addEventListener("visibilitychange", lookWhileVisible);
+      lookWhileVisible();
+    },
+    stop,
+    episode: () => seeking,
+    blocksReconnect: () => !!seeking && !paused && Date.now() < reconnectAt,
+    pause() {
+      paused = true;
+      cancelTimers();
+      if (seeking) terminal?.searchChanged?.();
+    },
+    resume() {
+      paused = false;
+      if (seeking) lookWhileVisible();
+    },
     arrive(episode: string) {
       arrived = episode;
       if (seeking === arrived) stop();
