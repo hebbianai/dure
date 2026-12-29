@@ -548,7 +548,23 @@ async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since(
         requested_at_ms: 167,
         ..start_turn()
     };
-    store.enqueue_agent_turn(&kept, None).await.unwrap();
+    // A prior backend could leave this copy after the original was
+    // accepted. Preserve that database shape for the collision check.
+    assert!(store.enqueue_agent_turn(&kept, None).await.is_err());
+    let mut tx = store.pool.begin().await.unwrap();
+    let binding = crate::agent_timeline::required_binding(&mut tx, &session)
+        .await
+        .unwrap();
+    crate::agent_queue::record_state_on(
+        &mut tx,
+        &binding,
+        &kept,
+        AgentQueuedTurnStateV1::Queued,
+        kept.requested_at_ms,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     let message = id("client-message-1");
     let changed = store.withdraw_held_agent_input(&session, &message, 170);
     assert!(changed.await.unwrap());
