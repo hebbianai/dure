@@ -516,6 +516,11 @@ fn a_sign_in_is_closed_when_it_is_written_and_at_the_next_start() {
     let new = account.join(".auth.json.new");
     std::fs::write(&new, "two").unwrap();
     std::fs::rename(&new, &sign_in).unwrap();
+    // What an elevated program writes can belong to the Administrators group,
+    // which reads any file anyway. The next start makes it this account's.
+    let written = Entry::at(&sign_in).unwrap();
+    assert!(written.is_this_accounts() && written.kept_from_others());
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
     assert!(owner_only(&sign_in));
     // Opened by itself, it is closed again.
     others(&sign_in, Some("R"));

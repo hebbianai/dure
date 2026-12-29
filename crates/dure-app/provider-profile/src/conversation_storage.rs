@@ -3853,7 +3853,12 @@ mod tests {
         let sessions = home.join(".claude/sessions");
         fs::create_dir_all(&sessions).unwrap();
 
-        let live_start: u64 = 1_750_000_000_000_000;
+        // Windows counts in steps of 100 nanoseconds from the year 1601 on.
+        let live_start: u64 = if cfg!(windows) {
+            133_944_736_000_000_000
+        } else {
+            1_750_000_000_000_000
+        };
         let live_label = crate::claude_live_session::proc_start_label(live_start).unwrap();
         let other_label =
             crate::claude_live_session::proc_start_label(live_start + 5_000_000_000).unwrap();

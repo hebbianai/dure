@@ -174,11 +174,17 @@ impl WorkspaceTrustRecord {
             .and_then(|name| name.strip_prefix(self.provider))
             .is_some_and(|rest| rest.starts_with('-'))
             && root.parent().and_then(Path::file_name) == Some("accounts".as_ref());
-        dunce::simplified(root).join(if is_account {
+        let path = if is_account {
             self.account_path
         } else {
             self.path
-        })
+        };
+        // Part by part, so that Windows has one kind of slash in it: a path
+        // with both isn't taken for the real one (`trust_file::is_canonical`).
+        dunce::simplified(root)
+            .components()
+            .chain(Path::new(path).components())
+            .collect()
     }
 }
 
