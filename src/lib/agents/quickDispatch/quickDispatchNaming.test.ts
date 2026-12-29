@@ -55,12 +55,12 @@ describe("repoClaimedAgentNames", () => {
 		]);
 	});
 
-	it("claims a worktree's directory in either spelling of a Windows folder", () => {
+	it("claims a worktree's directory on a Windows share", () => {
 		const windows = {
 			branches: [],
-			worktrees: [{ path: "C:/work/app/.worktrees/fix-2", branch: "codex/fix-2", isMain: false }],
+			worktrees: [{ path: "//server/share/app/.worktrees/fix-2", branch: "codex/fix-2", isMain: false }],
 		};
-		expect(repoClaimedAgentNames(windows, "C:\\work\\app")).toEqual(["fix-2"]);
+		expect(repoClaimedAgentNames(windows, "\\\\server\\share\\app")).toEqual(["fix-2"]);
 	});
 
 	it("skips the name a deleted agent left behind in the repository", () => {
