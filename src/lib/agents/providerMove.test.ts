@@ -9,9 +9,9 @@ describe("providerMoveTarget", () => {
 		}
 	});
 
-	it("offers Claude Code to a Codex agent in a terminal, not yet in Chat", () => {
+	it("offers Claude Code to a Codex agent", () => {
 		expect(providerMoveTarget("codex", "default", true)).toBe("claude");
-		expect(providerMoveTarget("codex", "default", false)).toBeUndefined();
+		expect(providerMoveTarget("codex", "default", false)).toBe("claude");
 	});
 
 	it("offers nothing to a terminal of a provider that moves nowhere yet", () => {

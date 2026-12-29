@@ -39,6 +39,7 @@ export const PROVIDERS = {
     // Its Chat runtime records when a refused turn's usage limit resets, so
     // the backend can continue that turn once after the reset.
     limitResetContinuation: true,
+    takesMovedChat: true,
     takesMovedTerminal: true,
     loginCmd: "claude auth login",
     backendSignIn: true,
