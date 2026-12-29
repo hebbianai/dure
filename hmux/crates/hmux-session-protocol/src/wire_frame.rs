@@ -1,12 +1,12 @@
 use super::{
     AgentIdentityProjection, AgentQuestionWait, AgentQuestionWaitResult,
     AgentRuntimeStateProjection, AgentStateReport, AgentStateReportReceipt, ControlReceipt,
-    ControlRelease, ControlRequest, Detach, ErrorFrame, Exit, Hello, HelloAck, Input, InputReceipt,
-    ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
-    ManagedProviderStopReceipt, OutputDelta, ProtocolVersion,
-    ProviderConversationIdentityProjection, ReplayGap, Resize, ResizeReceipt, ScreenSnapshot,
-    ScreenSnapshotRequest, SessionRetirementReceipt, SessionRetirementRequest, StandaloneTerminate,
-    StandaloneTerminateReceipt, WorkingDirectoryProjection,
+    ControlRelease, ControlRequest, Detach, DismissLimitMenu, DismissLimitMenuReceipt, ErrorFrame,
+    Exit, Hello, HelloAck, Input, InputReceipt, ManagedAuthorizationGrantReceipt,
+    ManagedAuthorizationGrantRequest, ManagedProviderStop, ManagedProviderStopReceipt, OutputDelta,
+    ProtocolVersion, ProviderConversationIdentityProjection, ReplayGap, Resize, ResizeReceipt,
+    ScreenSnapshot, ScreenSnapshotRequest, SessionRetirementReceipt, SessionRetirementRequest,
+    StandaloneTerminate, StandaloneTerminateReceipt, WorkingDirectoryProjection,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub enum FrameBody {
     StandaloneTerminateReceipt(StandaloneTerminateReceipt),
     ManagedProviderStop(ManagedProviderStop),
     ManagedProviderStopReceipt(ManagedProviderStopReceipt),
+    DismissLimitMenu(DismissLimitMenu),
+    DismissLimitMenuReceipt(DismissLimitMenuReceipt),
     ManagedAuthorizationGrantRequest(ManagedAuthorizationGrantRequest),
     ManagedAuthorizationGrantReceipt(ManagedAuthorizationGrantReceipt),
     AgentStateReport(AgentStateReport),
@@ -84,6 +86,8 @@ impl FrameBody {
             Self::StandaloneTerminateReceipt(_) => FrameKind::StandaloneTerminateReceipt,
             Self::ManagedProviderStop(_) => FrameKind::ManagedProviderStop,
             Self::ManagedProviderStopReceipt(_) => FrameKind::ManagedProviderStopReceipt,
+            Self::DismissLimitMenu(_) => FrameKind::DismissLimitMenu,
+            Self::DismissLimitMenuReceipt(_) => FrameKind::DismissLimitMenuReceipt,
             Self::ManagedAuthorizationGrantRequest(_) => {
                 FrameKind::ManagedAuthorizationGrantRequest
             }
@@ -127,6 +131,8 @@ pub enum FrameKind {
     StandaloneTerminateReceipt,
     ManagedProviderStop,
     ManagedProviderStopReceipt,
+    DismissLimitMenu,
+    DismissLimitMenuReceipt,
     ManagedAuthorizationGrantRequest,
     ManagedAuthorizationGrantReceipt,
     AgentStateReport,

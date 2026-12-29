@@ -83,6 +83,16 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the Work limit warning beside a folder question at three window widths", () => {
+    for (const width of [1440, 1000, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["light", "dark"].map((theme) => ({ scene: "limit-corner", theme })),
+      );
+    }
+  });
+
   it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];

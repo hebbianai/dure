@@ -16,6 +16,18 @@ function saysDeleted(body: Body): boolean {
 	);
 }
 
+/** The message that `row` says its sender deleted, by its client message ID;
+ * none for any other row. */
+export function deletedMessageId({
+	item,
+}: {
+	readonly item: Pick<AgentTimelineRowV1["item"], "body" | "clientMessageId">;
+}): string | undefined {
+	return item.clientMessageId !== null && saysDeleted(item.body)
+		? item.clientMessageId
+		: undefined;
+}
+
 /** Whether `body` says so in the place of the row that `was` there before
  * the delete: the backend gives a client that row as the fact. */
 function standsFor(body: Body, was: "message" | "unconfirmed"): boolean {
@@ -65,12 +77,9 @@ export function needsResetForDeletedMessage(
 	rows: readonly AgentTimelineRowV1[],
 	deltaRows: readonly AgentTimelineRowV1[],
 ): boolean {
-	const deleted = new Set<string>();
-	for (const { item } of deltaRows) {
-		if (item.clientMessageId !== null && saysDeleted(item.body)) {
-			deleted.add(item.clientMessageId);
-		}
-	}
+	const deleted = new Set(
+		deltaRows.flatMap((row) => deletedMessageId(row) ?? []),
+	);
 	return (
 		deleted.size > 0 &&
 		rows.some(

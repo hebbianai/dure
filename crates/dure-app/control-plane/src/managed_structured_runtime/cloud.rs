@@ -6,6 +6,8 @@ use dure_app::{
     AgentSpawnWorktreePolicyV1, structured_prompt_identity,
 };
 
+pub(crate) const TASK_LIMIT: &str = "Codex Cloud can't take more tasks on this login right now.";
+
 pub(crate) async fn environments(
     provider: &ProviderIdV1,
     directory: &std::path::Path,

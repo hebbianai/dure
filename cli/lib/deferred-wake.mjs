@@ -22,6 +22,29 @@ const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_
 const NOT_READY =
   "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, a question, an approval or a dialog was open, or what a person's Enter opened there (such as a /model list) may still have been on screen, or the agent has not shown since it started that its prompt is ready. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
 
+export const LIMIT_MENU_WAKE_REASON = "hmux_input_limit_menu";
+
+function formatLimitMenuClock(ms, nowMs = Date.now()) {
+  const at = new Date(ms);
+  const now = new Date(nowMs);
+  const sameYear = at.getFullYear() === now.getFullYear();
+  const sameDay = sameYear && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  const options = sameDay
+    ? { hour: "numeric", minute: "2-digit" }
+    : sameYear
+      ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+      : { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  return new Intl.DateTimeFormat("en-US", options).format(at).replaceAll("\u202f", " ");
+}
+
+/** Formats the sender-facing wait line while Antigravity's limit menu is open. */
+export function formatLimitMenuWait(limitResetsAtMs, nowMs = Date.now()) {
+  if (Number.isSafeInteger(limitResetsAtMs) && limitResetsAtMs > nowMs) {
+    return `Waits until Antigravity's limit menu is closed (the limit resets at ${formatLimitMenuClock(limitResetsAtMs, nowMs)})`;
+  }
+  return "Waits until Antigravity's limit menu is closed";
+}
+
 function queuedWakes(deliveries) {
   return Array.isArray(deliveries)
     ? deliveries.filter((delivery) => delivery?.wake?.state === "queued_until_next_turn")
@@ -30,9 +53,17 @@ function queuedWakes(deliveries) {
 
 /** Explains a wake the Host did not write yet, from the receipt's typed wake
  * state. The backend retries the wake prompt; the message itself is never resent. */
-export function deferredWake(deliveries) {
+export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.now() } = {}) {
   const wake = queuedWakes(deliveries)[0]?.wake;
   if (!wake) return null;
+  if (wake.reasonCode === LIMIT_MENU_WAKE_REASON) {
+    return {
+      reason: "wake_deferred",
+      wakeReasonCode: LIMIT_MENU_WAKE_REASON,
+      ...(Number.isSafeInteger(limitResetsAtMs) && limitResetsAtMs > nowMs ? { limitResetsAtMs } : {}),
+      message: formatLimitMenuWait(limitResetsAtMs, nowMs),
+    };
+  }
   return {
     reason: "wake_deferred",
     wakeReasonCode: wake.reasonCode ?? null,

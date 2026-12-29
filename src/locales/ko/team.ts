@@ -68,6 +68,8 @@ export const team: Record<string, string> = {
 	"team.notDelivered.agentApproval": "전달 대기 · {agent}의 승인 요청에 답해 주세요",
 	"team.notDelivered.agentQuestion": "전달 대기 · {agent}의 질문에 답해 주세요",
 	"team.notDelivered.waiting": "{agent}에게 아직 전달되지 않았습니다.",
+	"team.notDelivered.limitMenu": "Antigravity 한도 메뉴가 닫힐 때까지 기다립니다",
+	"team.notDelivered.limitMenuWithReset": "Antigravity 한도 메뉴가 닫힐 때까지 기다립니다(한도는 {time}에 초기화됩니다)",
 	"team.notDelivered.other": "{agent}에게 전달되지 않았습니다.",
 	"team.notDelivered.until": "{time}까지",
 	"team.milestone.started": "시작함",
