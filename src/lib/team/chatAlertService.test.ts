@@ -114,53 +114,59 @@ describe("installChatAlerts", () => {
 		);
 	});
 
-	it("throttles sustained mark bursts on a fixed 2s window, flushes alerts immediately, and flushes on checkpoint/pagehide/stop", async () => {
+	it("flushes first-run marks immediately, throttles sustained bursts on a fixed 2s window, flushes alerts immediately, and flushes on checkpoint/pagehide/stop", async () => {
 		vi.useFakeTimers();
 		const stop = installChatAlerts(store, client);
 		const { keep } = createChatAlertNotifier.mock.calls[0][0];
 
-		// Sustained burst: messages every 500ms for 4.5s -> must flush at 2s and 4s
-		// (never starved by debounce reset) with merged marks.
-		for (let step = 1; step <= 9; step += 1) {
+		// First run (no stored marks yet) flushes immediately so a watch refresh
+		// within 2s observes initialized marks.
+		keep("org-1", { marks: new Map([["c1", 1]]) });
+		expect(writeAlertMarks).toHaveBeenCalledTimes(1);
+		expect(writeAlertMarks.mock.calls[0][1].marks).toEqual(new Map([["c1", 1]]));
+
+		// Sustained burst after initialization: messages every 500ms for 4.5s ->
+		// must flush at 2s and 4s (never starved by debounce reset) with merged marks.
+		for (let step = 2; step <= 10; step += 1) {
 			keep("org-1", { marks: new Map([["c1", step]]) });
 			vi.advanceTimersByTime(500);
 		}
-		expect(writeAlertMarks).toHaveBeenCalledTimes(2);
-		expect(writeAlertMarks.mock.calls[0][1].marks).toEqual(new Map([["c1", 4]]));
-		expect(writeAlertMarks.mock.calls[1][1].marks).toEqual(new Map([["c1", 8]]));
+		expect(writeAlertMarks).toHaveBeenCalledTimes(3);
+		expect(writeAlertMarks.mock.calls[1][1].marks).toEqual(new Map([["c1", 5]]));
+		expect(writeAlertMarks.mock.calls[2][1].marks).toEqual(new Map([["c1", 9]]));
 
-		// Delivered alert flushes immediately and merges pending marks (c1: 9).
+		// Delivered alert flushes immediately and merges pending marks (c1: 10).
 		keep("org-1", {
 			marks: new Map([["c2", 3]]),
 			alerted: [{ conversation: "c2", seq: 4 }],
 		});
-		expect(writeAlertMarks).toHaveBeenCalledTimes(3);
-		expect(writeAlertMarks.mock.calls[2][1]).toEqual({
+		expect(writeAlertMarks).toHaveBeenCalledTimes(4);
+		expect(writeAlertMarks.mock.calls[3][1]).toEqual({
 			marks: new Map([
-				["c1", 9],
+				["c1", 10],
 				["c2", 3],
 			]),
 			alerted: [{ conversation: "c2", seq: 4 }],
 		});
 
 		// Window checkpoint flushes pending marks immediately.
-		keep("org-1", { marks: new Map([["c1", 10]]) });
-		expect(writeAlertMarks).toHaveBeenCalledTimes(3);
+		keep("org-1", { marks: new Map([["c1", 11]]) });
+		expect(writeAlertMarks).toHaveBeenCalledTimes(4);
 		const resume = await checkpointWindowWork();
 		resume();
-		expect(writeAlertMarks).toHaveBeenCalledTimes(4);
-		expect(writeAlertMarks.mock.calls[3][1].marks).toEqual(new Map([["c1", 10]]));
-
-		// pagehide flushes pending marks immediately.
-		keep("org-1", { marks: new Map([["c1", 11]]) });
-		window.dispatchEvent(new Event("pagehide"));
 		expect(writeAlertMarks).toHaveBeenCalledTimes(5);
 		expect(writeAlertMarks.mock.calls[4][1].marks).toEqual(new Map([["c1", 11]]));
 
-		// stop() flushes pending marks immediately.
+		// pagehide flushes pending marks immediately.
 		keep("org-1", { marks: new Map([["c1", 12]]) });
-		stop();
+		window.dispatchEvent(new Event("pagehide"));
 		expect(writeAlertMarks).toHaveBeenCalledTimes(6);
 		expect(writeAlertMarks.mock.calls[5][1].marks).toEqual(new Map([["c1", 12]]));
+
+		// stop() flushes pending marks immediately.
+		keep("org-1", { marks: new Map([["c1", 13]]) });
+		stop();
+		expect(writeAlertMarks).toHaveBeenCalledTimes(7);
+		expect(writeAlertMarks.mock.calls[6][1].marks).toEqual(new Map([["c1", 13]]));
 	});
 });

@@ -5,7 +5,7 @@ import {
 	type DurableProjectionDepartures,
 	rehydrateDurableProjectionRuntime,
 } from "@/lib/persistence/durableProjectionRuntimeCleanup";
-import { durableAppStatsStorage } from "@/lib/settings/appStatsStorage";
+import { flushAppStatsStorage } from "@/lib/settings/appStatsStorage";
 import { rehydrateAppStoreFromDurableStorage, useStore } from "@/store";
 
 /** Reconciles this WebView's latest projection and installs the durable result. */
@@ -36,7 +36,7 @@ export async function settleDurableAppState(
 			})),
 	});
 	await Promise.all([
-		durableAppStatsStorage.flush(),
+		flushAppStatsStorage(),
 		durableChatSubmissionsStorage.flush(),
 	]);
 	return departures;

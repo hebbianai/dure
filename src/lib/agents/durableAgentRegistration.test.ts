@@ -5,6 +5,7 @@ import { normalizePersistedState } from "@/lib/persistence/persistedAppState";
 import {
 	APP_STATS_STORE_NAME,
 	durableAppStatsStorage,
+	flushAppStatsStorage,
 } from "@/lib/settings/appStatsStorage";
 import {
 	applyRehydratedAppStats,
@@ -77,7 +78,7 @@ beforeEach(async () => {
 	projection.before = undefined;
 	projection.fail = false;
 	await durableAppStorage.flush();
-	await durableAppStatsStorage.flush();
+	await flushAppStatsStorage();
 	await durableAppStorage.transact(DURABLE_APP_STORE_NAME, () => ({
 		value: {
 			version: PERSIST_VERSION,

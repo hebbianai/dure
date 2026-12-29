@@ -10,6 +10,8 @@ import {
  * windows whose unchanged 2s heartbeats are not broadcast never momentarily
  * drop from `mountedElsewhere`. */
 const PROACTIVE_REFRESH_LEAD_MS = 1_500;
+const SYNC_ERROR_RETRY_MIN_MS = 2_000;
+const SYNC_ERROR_RETRY_MAX_MS = 10_000;
 
 /** Computes the next timer delay for foreign leases: proactively refreshes each
  * lease before TTL once per `updatedAtMs`, then schedules the exact TTL expiry
@@ -42,13 +44,16 @@ function nextForeignCheckDelayMs(
 function subscribeForWindow(ownLabel: string, changed: () => void): () => void {
 	let disposed = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let retryDelayMs = SYNC_ERROR_RETRY_MIN_MS;
 	const refreshedAtByWindow = new Map<string, number>();
-	const scheduleCheck = () => {
+	const scheduleCheck = (overrideDelayMs?: number) => {
 		clearTimeout(timer);
 		timer = undefined;
 		if (disposed) return;
 		const now = Date.now();
-		const delay = nextForeignCheckDelayMs(ownLabel, now, refreshedAtByWindow);
+		const delay =
+			overrideDelayMs ??
+			nextForeignCheckDelayMs(ownLabel, now, refreshedAtByWindow);
 		if (delay === undefined) return;
 		timer = setTimeout(() => {
 			timer = undefined;
@@ -70,14 +75,22 @@ function subscribeForWindow(ownLabel: string, changed: () => void): () => void {
 			for (const label of [...refreshedAtByWindow.keys()]) {
 				if (!activeLabels.has(label)) refreshedAtByWindow.delete(label);
 			}
-			void syncDesktopVisibilityLeasesFromNative().finally(() => {
+			void syncDesktopVisibilityLeasesFromNative().then((ok) => {
 				if (disposed) return;
 				changed();
-				scheduleCheck();
+				if (ok) {
+					retryDelayMs = SYNC_ERROR_RETRY_MIN_MS;
+					scheduleCheck();
+				} else {
+					const nextRetry = retryDelayMs;
+					retryDelayMs = Math.min(SYNC_ERROR_RETRY_MAX_MS, retryDelayMs * 2);
+					scheduleCheck(nextRetry);
+				}
 			});
 		}, delay);
 	};
 	const stop = subscribeDesktopVisibilityLeases(() => {
+		retryDelayMs = SYNC_ERROR_RETRY_MIN_MS;
 		changed();
 		scheduleCheck();
 	});

@@ -93,7 +93,7 @@ import {
 } from "@/lib/settings/notifyPrefs";
 export { DEFAULT_NOTIFY_PREFS, type AppStats, type NotifyPrefs };
 import {
-  persistAppStats,
+  enqueueAppStatsDelta,
   readInitialAppStats,
   sameAppStats,
 } from "@/lib/settings/appStatsStorage";
@@ -205,8 +205,13 @@ export const useStore = create<AppState>()(
         });
         set({ projects });
       }),
-      ...createAppPrefsStoreSlice(set),
-      stats: readInitialAppStats(),
+      ...createAppPrefsStoreSlice(set, {
+        onBumpStats: (delta) =>
+          enqueueAppStatsDelta(delta, applyRehydratedAppStats),
+      }),
+      stats: readInitialAppStats(undefined, (stats) =>
+        applyRehydratedAppStats(stats),
+      ),
       ...createAccountProfilesStoreSlice(set, get),
       ...createProviderLaunchDefaultsStoreSlice<AppState>(set),
 
@@ -406,26 +411,16 @@ export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
 	);
 }
 
-let applyingRemoteStats = false;
-
-/** Applies stats committed by another window without writing them back. */
+/** Applies authoritative stats committed by this or another window. */
 export function applyRehydratedAppStats(stats: AppStats): void {
 	if (sameAppStats(useStore.getState().stats, stats)) return;
-	applyingRemoteStats = true;
-	try {
-		useStore.setState({ stats });
-	} finally {
-		applyingRemoteStats = false;
-	}
+	useStore.setState({ stats });
 }
 
 // Eagerly migrate any retained chat submissions from legacy `agent-ide` into
 // `agent-ide-chat-submissions` before the first `agent-ide` write strips them.
 void migrateLegacyChatSubmissionsIfNeeded().catch(() => {});
 
-useStore.subscribe((state, previous) => {
+useStore.subscribe(() => {
 	pageWork.counts["write.app"]++;
-	if (!applyingRemoteStats && !sameAppStats(state.stats, previous.stats)) {
-		persistAppStats(state.stats);
-	}
 });

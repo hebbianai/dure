@@ -1,11 +1,12 @@
 // Dedicated durable storage for cumulative activity counters (`AppStats`).
 // Keeping stats outside the main `agent-ide` store ensures periodic work-time
 // updates (~80 bytes) never serialize or rewrite the full workspace state.
+// Increments commit transactionally as coalesced deltas on top of the durable
+// counter values so concurrent windows never lose or regress increments.
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
 	createReferenceAwareLocalStorage,
 	isReadOnlyTauriWindow,
-	rehydrateFromDurableStorage,
 } from "@/lib/persistence/persistStorage";
 import type { AppStats } from "@/lib/settings/notifyPrefs";
 import { publishDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
@@ -16,6 +17,10 @@ const APP_STATS_STORE_VERSION = 1;
 export type PersistedAppStatsState = {
 	stats: AppStats;
 };
+
+type AppStatsDelta = Partial<
+	Pick<AppStats, "agentsStarted" | "prsCreated" | "activeMs">
+>;
 
 function defaultStorage(): Pick<Storage, "getItem"> | undefined {
 	try {
@@ -56,51 +61,8 @@ export function sameAppStats(left: AppStats, right: AppStats): boolean {
 	);
 }
 
-function mergeCounter(
-	base: number | undefined,
-	local: number,
-	remote: number,
-): number {
-	if (base !== undefined && local >= base && remote >= base) {
-		return base + (local - base) + (remote - base);
-	}
-	return Math.max(local, remote);
-}
-
-export function convergeAppStats(
-	base: AppStats | undefined,
-	local: AppStats,
-	remote: AppStats,
-): AppStats {
-	const sinceCandidates = [local.since, remote.since].filter((v) => v > 0);
-	return {
-		agentsStarted: mergeCounter(
-			base?.agentsStarted,
-			local.agentsStarted,
-			remote.agentsStarted,
-		),
-		prsCreated: mergeCounter(
-			base?.prsCreated,
-			local.prsCreated,
-			remote.prsCreated,
-		),
-		activeMs: mergeCounter(base?.activeMs, local.activeMs, remote.activeMs),
-		since:
-			sinceCandidates.length > 0
-				? Math.min(...sinceCandidates)
-				: (base?.since ?? local.since),
-	};
-}
-
 export const durableAppStatsStorage =
 	createReferenceAwareLocalStorage<PersistedAppStatsState>({
-		convergeState: (base, local, remote) => ({
-			stats: convergeAppStats(
-				base?.stats ? normalizeAppStats(base.stats) : undefined,
-				normalizeAppStats(local?.stats),
-				normalizeAppStats(remote?.stats),
-			),
-		}),
 		onCommitted: (name) => void publishDurableStoreChanged(name),
 	});
 
@@ -127,57 +89,137 @@ function readLegacyStats(
 	}
 }
 
+let pendingDelta = { agentsStarted: 0, prsCreated: 0, activeMs: 0 };
+let deltaFlushPromise: Promise<void> | undefined;
+
+function withPendingDelta(base: AppStats): AppStats {
+	return {
+		agentsStarted: base.agentsStarted + pendingDelta.agentsStarted,
+		prsCreated: base.prsCreated + pendingDelta.prsCreated,
+		activeMs: base.activeMs + pendingDelta.activeMs,
+		since: base.since,
+	};
+}
+
+/** Commits additive stats increments transactionally against durable storage.
+ * Coalesces bursts arriving while the writer lock is held into one write and
+ * reconciles the authoritative total back into the caller's store. */
+export function enqueueAppStatsDelta(
+	delta: AppStatsDelta,
+	apply?: (stats: AppStats) => void,
+): void {
+	const agentsStarted = finiteNonNegative(delta.agentsStarted, 0);
+	const prsCreated = finiteNonNegative(delta.prsCreated, 0);
+	const activeMs = finiteNonNegative(delta.activeMs, 0);
+	if (agentsStarted === 0 && prsCreated === 0 && activeMs === 0) return;
+	if (isReadOnlyTauriWindow()) return;
+
+	pendingDelta.agentsStarted += agentsStarted;
+	pendingDelta.prsCreated += prsCreated;
+	pendingDelta.activeMs += activeMs;
+
+	if (deltaFlushPromise) return;
+	const flush = async (): Promise<void> => {
+		try {
+			while (
+				pendingDelta.agentsStarted > 0 ||
+				pendingDelta.prsCreated > 0 ||
+				pendingDelta.activeMs > 0
+			) {
+				let taken = { agentsStarted: 0, prsCreated: 0, activeMs: 0 };
+				try {
+					const committed = await durableAppStatsStorage.transact(
+						APP_STATS_STORE_NAME,
+						(current) => {
+							taken = pendingDelta;
+							pendingDelta = { agentsStarted: 0, prsCreated: 0, activeMs: 0 };
+							const base = current?.state?.stats
+								? normalizeAppStats(current.state.stats)
+								: (readLegacyStats() ?? normalizeAppStats(undefined));
+							const next: AppStats = {
+								agentsStarted: base.agentsStarted + taken.agentsStarted,
+								prsCreated: base.prsCreated + taken.prsCreated,
+								activeMs: base.activeMs + taken.activeMs,
+								since: base.since,
+							};
+							return {
+								value: {
+									version: APP_STATS_STORE_VERSION,
+									state: { stats: next },
+								},
+								result: next,
+							};
+						},
+					);
+					apply?.(withPendingDelta(committed));
+				} catch {
+					// Restore uncommitted increments so a later flush retries them.
+					pendingDelta.agentsStarted += taken.agentsStarted;
+					pendingDelta.prsCreated += taken.prsCreated;
+					pendingDelta.activeMs += taken.activeMs;
+					break;
+				}
+			}
+		} finally {
+			deltaFlushPromise = undefined;
+		}
+	};
+	deltaFlushPromise = flush();
+}
+
+/** Waits for any queued stats delta transactions and storage turns to settle. */
+export async function flushAppStatsStorage(): Promise<void> {
+	while (deltaFlushPromise) {
+		await deltaFlushPromise;
+	}
+	await durableAppStatsStorage.flush();
+}
+
 /** Eagerly copies legacy `agent-ide.state.stats` into `agent-ide-stats` under
  * an atomic transaction before any `agent-ide` write strips the legacy field.
- * Concurrent upgrading windows safely no-op once the first commits while
- * updating `confirmedValue` so subsequent merges keep the migrated baseline. */
+ * Concurrent upgrading windows adopt the committed stats if another window won. */
 export async function migrateLegacyAppStatsIfNeeded(
 	storage: Pick<Storage, "getItem"> | undefined = defaultStorage(),
+	apply?: (stats: AppStats) => void,
 ): Promise<boolean> {
 	if (isReadOnlyTauriWindow()) return false;
+	if (storage?.getItem(APP_STATS_STORE_NAME) !== null) return false;
 	const legacy = readLegacyStats(storage);
 	if (!legacy) return false;
-	return durableAppStatsStorage.transact(
+	const outcome = await durableAppStatsStorage.transact(
 		APP_STATS_STORE_NAME,
 		(current) => {
 			if (current?.state?.stats) {
-				return { value: current, result: false };
+				return {
+					value: current,
+					result: { migrated: false, stats: normalizeAppStats(current.state.stats) },
+				};
 			}
 			return {
 				value: {
 					version: APP_STATS_STORE_VERSION,
 					state: { stats: legacy },
 				},
-				result: true,
+				result: { migrated: true, stats: legacy },
 			};
 		},
 	);
+	apply?.(withPendingDelta(outcome.stats));
+	return outcome.migrated;
 }
 
 /** Loads persisted stats from `agent-ide-stats`, falling back once to legacy
  * `agent-ide.state.stats` so upgrades preserve cumulative counters. */
 export function readInitialAppStats(
 	storage: Pick<Storage, "getItem"> | undefined = defaultStorage(),
+	apply?: (stats: AppStats) => void,
 ): AppStats {
 	const browserStorage = defaultStorage();
 	try {
-		if (browserStorage && storage === browserStorage) {
-			// Only call durableAppStatsStorage.getItem when the dedicated key exists;
-			// otherwise leave localAncestorKnown=false so migrateLegacyAppStatsIfNeeded's
-			// transact sets confirmedValue as the merge baseline across all upgrading windows.
-			if (browserStorage.getItem(APP_STATS_STORE_NAME) !== null) {
-				const stored = durableAppStatsStorage.getItem(APP_STATS_STORE_NAME);
-				if (stored && typeof stored === "object" && "state" in stored) {
-					const state = (stored as { state?: { stats?: unknown } }).state;
-					if (state?.stats) return normalizeAppStats(state.stats);
-				}
-			}
-		} else if (storage) {
-			const raw = storage.getItem(APP_STATS_STORE_NAME);
-			if (raw) {
-				const parsed = JSON.parse(raw) as { state?: { stats?: unknown } };
-				if (parsed?.state?.stats) return normalizeAppStats(parsed.state.stats);
-			}
+		const raw = storage?.getItem(APP_STATS_STORE_NAME);
+		if (raw) {
+			const parsed = JSON.parse(raw) as { state?: { stats?: unknown } };
+			if (parsed?.state?.stats) return normalizeAppStats(parsed.state.stats);
 		}
 	} catch {
 		// Fall through to legacy migration or fresh defaults.
@@ -185,36 +227,24 @@ export function readInitialAppStats(
 	const legacy = readLegacyStats(storage);
 	if (legacy) {
 		if (browserStorage && storage === browserStorage) {
-			void migrateLegacyAppStatsIfNeeded(browserStorage).catch(() => {});
+			void migrateLegacyAppStatsIfNeeded(browserStorage, apply).catch(() => {});
 		}
 		return legacy;
 	}
 	return normalizeAppStats(undefined);
 }
 
-/** Persists a stats update into the tiny dedicated `agent-ide-stats` key. */
-export function persistAppStats(stats: AppStats): void {
-	durableAppStatsStorage.setItem(APP_STATS_STORE_NAME, {
-		version: APP_STATS_STORE_VERSION,
-		state: { stats },
-	});
-}
-
-/** Reconciles any pending local stats write and rehydrates via `getItem` in the
- * same step so `localAncestorValue` stays aligned with remote storage (avoiding
- * double-counted deltas on subsequent cross-window bumps). */
+/** Reads the authoritative stats committed by another window and applies them
+ * alongside any locally queued uncommitted delta. */
 export async function rehydrateAppStatsFromDurableStorage(
 	apply: (stats: AppStats) => void,
 ): Promise<void> {
-	await rehydrateFromDurableStorage(
-		durableAppStatsStorage,
+	const stored = await durableAppStatsStorage.read(
 		APP_STATS_STORE_NAME,
-		() => {
-			const stored = durableAppStatsStorage.getItem(APP_STATS_STORE_NAME);
-			if (stored && typeof stored === "object" && "state" in stored) {
-				const state = (stored as { state?: { stats?: unknown } }).state;
-				if (state?.stats) apply(normalizeAppStats(state.stats));
-			}
-		},
+		(current) =>
+			current?.state?.stats
+				? normalizeAppStats(current.state.stats)
+				: undefined,
 	);
+	if (stored) apply(withPendingDelta(stored));
 }

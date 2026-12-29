@@ -273,6 +273,51 @@ describe("desktop visibility leases", () => {
 			"desk-new",
 		);
 
+		// When an older sync resolves BEFORE a newer overlapping sync finishes,
+		// awaiting the older sync waits for the newer snapshot instead of returning
+		// early with stale cache.
+		let resolveFirst!: (v: readonly unknown[]) => void;
+		let resolveSecond!: (v: readonly unknown[]) => void;
+		ipc.listNative
+			.mockImplementationOnce(
+				() => new Promise((r) => { resolveFirst = r; }),
+			)
+			.mockImplementationOnce(
+				() => new Promise((r) => { resolveSecond = r; }),
+			);
+		let firstSettled = false;
+		const first = syncDesktopVisibilityLeasesFromNative().then((ok) => {
+			firstSettled = true;
+			return ok;
+		});
+		const second = syncDesktopVisibilityLeasesFromNative();
+		resolveFirst([
+			{
+				schemaVersion: 1,
+				windowLabel: "win-popout-1",
+				desktopId: "desk-old-overlap",
+				visible: true,
+				updatedAtMs: 2_500,
+			},
+		]);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(firstSettled).toBe(false);
+		resolveSecond([
+			{
+				schemaVersion: 1,
+				windowLabel: "win-popout-1",
+				desktopId: "desk-latest-overlap",
+				visible: true,
+				updatedAtMs: 2_800,
+			},
+		]);
+		expect(await first).toBe(true);
+		expect(await second).toBe(true);
+		expect(readDesktopVisibilityLease("win-popout-1")?.desktopId).toBe(
+			"desk-latest-overlap",
+		);
+
 		// While our own remove IPC is still in flight, a native snapshot still
 		// carrying "main" must not resurrect it.
 		let finishRemove!: () => void;
@@ -403,6 +448,18 @@ describe("desktop visibility leases", () => {
 		await act(async () => {
 			notifyNativeChanged?.();
 			await Promise.resolve();
+		});
+		expect(result.current).toEqual(["desk-extra", "desk-popout"]);
+
+		// A transient native IPC error fails closed, then retries automatically
+		// without needing a presentation change event.
+		ipc.listNative.mockRejectedValueOnce(new Error("transient ipc error"));
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(DESKTOP_VISIBILITY_LEASE_TTL_MS);
+		});
+		expect(result.current).toEqual([]);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(2_100);
 		});
 		expect(result.current).toEqual(["desk-extra", "desk-popout"]);
 	});

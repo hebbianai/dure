@@ -75,7 +75,16 @@ type SliceSet = (
 	) => AppPrefsStoreSlice | Partial<AppPrefsStoreSlice>,
 ) => void;
 
-export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
+export function createAppPrefsStoreSlice(
+	set: SliceSet,
+	options?: {
+		onBumpStats?: (
+			delta: Partial<
+				Pick<AppStats, "agentsStarted" | "prsCreated" | "activeMs">
+			>,
+		) => void;
+	},
+): AppPrefsStoreSlice {
 	return {
 		shortcutOverrides: {},
 		quickMessageShortcut: null,
@@ -137,15 +146,36 @@ export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 				notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, ...s.notifyPrefs, ...p },
 			})),
 
-		bumpStats: (p) =>
+		bumpStats: (p) => {
+			const agentsStarted =
+				typeof p.agentsStarted === "number" &&
+				Number.isFinite(p.agentsStarted) &&
+				p.agentsStarted > 0
+					? p.agentsStarted
+					: 0;
+			const prsCreated =
+				typeof p.prsCreated === "number" &&
+				Number.isFinite(p.prsCreated) &&
+				p.prsCreated > 0
+					? p.prsCreated
+					: 0;
+			const activeMs =
+				typeof p.activeMs === "number" &&
+				Number.isFinite(p.activeMs) &&
+				p.activeMs > 0
+					? p.activeMs
+					: 0;
+			if (agentsStarted === 0 && prsCreated === 0 && activeMs === 0) return;
 			set((s) => ({
 				stats: {
 					...s.stats,
-					agentsStarted: s.stats.agentsStarted + (p.agentsStarted ?? 0),
-					prsCreated: s.stats.prsCreated + (p.prsCreated ?? 0),
-					activeMs: s.stats.activeMs + (p.activeMs ?? 0),
+					agentsStarted: s.stats.agentsStarted + agentsStarted,
+					prsCreated: s.stats.prsCreated + prsCreated,
+					activeMs: s.stats.activeMs + activeMs,
 				},
-			})),
+			}));
+			options?.onBumpStats?.({ agentsStarted, prsCreated, activeMs });
+		},
 
 		addCustomTheme: (theme) =>
 			set((s) => ({

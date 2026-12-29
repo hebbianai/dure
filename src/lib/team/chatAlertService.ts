@@ -58,6 +58,7 @@ export function installChatAlerts(
 	offMeanwhile = false;
 	const stopViews = followWindowChatViews();
 	let stopped = false;
+	const initializedOrgs = new Set<string>();
 	const pendingMarks = new Map<
 		string,
 		{ marks?: ReadonlyMap<string, number>; timer: ReturnType<typeof setTimeout> }
@@ -114,8 +115,14 @@ export function installChatAlerts(
 			if (stopped) return;
 			const state = store.getState().workspaces.get(organization);
 			if (!state) return;
-			// Delivered alerts persist immediately so a crash cannot repeat them.
-			if (alerted && alerted.length > 0) {
+			let firstRun = false;
+			if (!initializedOrgs.has(organization)) {
+				if (readAlertMarks(organization) === undefined) firstRun = true;
+				else initializedOrgs.add(organization);
+			}
+			// Persist immediately when an alert was delivered (crash cannot repeat it)
+			// or on a workspace's first run (so a watch refresh within 2s sees marks).
+			if ((alerted && alerted.length > 0) || (firstRun && marks)) {
 				const pending = pendingMarks.get(organization);
 				if (pending) {
 					clearTimeout(pending.timer);
@@ -125,9 +132,15 @@ export function installChatAlerts(
 				// Marks only against a list that is there: none would let them go.
 				writeAlertMarks(
 					organization,
-					{ ...(state.listed.size > 0 ? { marks: combinedMarks } : {}), alerted },
+					{
+						...(state.listed.size > 0 ? { marks: combinedMarks } : {}),
+						...(alerted && alerted.length > 0 ? { alerted } : {}),
+					},
 					state.listed.keys(),
 				);
+				if (state.listed.size > 0 && combinedMarks) {
+					initializedOrgs.add(organization);
+				}
 				return;
 			}
 			// Fixed-window throttling: keep the existing timer so sustained message

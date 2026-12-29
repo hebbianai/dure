@@ -54,6 +54,13 @@ export async function migrateLegacyChatSubmissionsIfNeeded(): Promise<boolean> {
 		legacyChatSubmissionsChecked = true;
 		return false;
 	}
+	if (
+		typeof localStorage !== "undefined" &&
+		localStorage.getItem(DURABLE_CHAT_SUBMISSIONS_STORE_NAME) !== null
+	) {
+		legacyChatSubmissionsChecked = true;
+		return false;
+	}
 	const legacy = readLegacyChatSubmissions();
 	if (Object.keys(legacy).length === 0) {
 		legacyChatSubmissionsChecked = true;

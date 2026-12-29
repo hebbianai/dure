@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview};
@@ -90,11 +91,16 @@ fn validate_lease(
     Ok(())
 }
 
+struct StoredLease {
+    lease: WindowVisibilityLease,
+    received_at: Instant,
+}
+
 #[derive(Default)]
-pub(crate) struct WindowVisibilityLeases(Mutex<HashMap<String, WindowVisibilityLease>>);
+pub(crate) struct WindowVisibilityLeases(Mutex<HashMap<String, StoredLease>>);
 
 impl WindowVisibilityLeases {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, WindowVisibilityLease>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, StoredLease>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -102,24 +108,44 @@ impl WindowVisibilityLeases {
 
     /// Stores `lease` for `caller_label`. Returns `Ok(true)` when presentation
     /// fields changed (new window, Space switch, visibility change, or mounted
-    /// Space set changed) and `Ok(false)` for an unchanged heartbeat refresh.
+    /// Space set changed) or after a stale heartbeat gap, and `Ok(false)` for
+    /// a routine unchanged heartbeat refresh.
     fn set(
         &self,
         caller_label: &str,
         lease: WindowVisibilityLease,
+    ) -> Result<bool, &'static str> {
+        self.set_at(caller_label, lease, Instant::now())
+    }
+
+    fn set_at(
+        &self,
+        caller_label: &str,
+        lease: WindowVisibilityLease,
+        now: Instant,
     ) -> Result<bool, &'static str> {
         validate_lease(&lease, caller_label)?;
         let mut leases = self.lock();
         if !leases.contains_key(&lease.window_label) && leases.len() >= MAX_WINDOWS {
             return Err("window_visibility_leases_full");
         }
+        let stale_gap = Duration::from_millis(STALE_HEARTBEAT_NOTIFY_MS);
         let changed = leases.get(&lease.window_label).is_none_or(|previous| {
-            !previous.same_presentation(&lease)
-                || lease.updated_at_ms < previous.updated_at_ms
-                || lease.updated_at_ms.saturating_sub(previous.updated_at_ms)
+            !previous.lease.same_presentation(&lease)
+                || lease.updated_at_ms < previous.lease.updated_at_ms
+                || lease
+                    .updated_at_ms
+                    .saturating_sub(previous.lease.updated_at_ms)
                     >= STALE_HEARTBEAT_NOTIFY_MS
+                || now.saturating_duration_since(previous.received_at) >= stale_gap
         });
-        leases.insert(lease.window_label.clone(), lease);
+        leases.insert(
+            lease.window_label.clone(),
+            StoredLease {
+                lease,
+                received_at: now,
+            },
+        );
         Ok(changed)
     }
 
@@ -128,7 +154,10 @@ impl WindowVisibilityLeases {
     }
 
     fn list(&self) -> Vec<WindowVisibilityLease> {
-        self.lock().values().cloned().collect()
+        self.lock()
+            .values()
+            .map(|stored| stored.lease.clone())
+            .collect()
     }
 }
 
@@ -228,6 +257,22 @@ mod tests {
         // After a sleep/stall gap >= STALE_HEARTBEAT_NOTIFY_MS, notify peers even
         // when presentation fields are unchanged so expired views recover immediately.
         assert_eq!(leases.set("main", lease("main", "desk-1", 11_000)), Ok(true));
+        // Also notify when monotonic arrival time exceeds the stale gap even if
+        // client-supplied updated_at_ms delta was smaller (e.g. delayed IPC).
+        let t0 = Instant::now();
+        let delayed = WindowVisibilityLeases::default();
+        assert_eq!(
+            delayed.set_at("main", lease("main", "desk-1", 1_000), t0),
+            Ok(true)
+        );
+        assert_eq!(
+            delayed.set_at(
+                "main",
+                lease("main", "desk-1", 4_000),
+                t0 + Duration::from_millis(STALE_HEARTBEAT_NOTIFY_MS),
+            ),
+            Ok(true)
+        );
         assert_eq!(leases.set("main", lease("main", "desk-2", 13_000)), Ok(true));
         assert_eq!(leases.list().len(), 1);
         assert_eq!(leases.list()[0].updated_at_ms, 13_000);

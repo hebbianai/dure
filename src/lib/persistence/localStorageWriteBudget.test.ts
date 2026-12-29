@@ -22,11 +22,13 @@ import {
 	type ExclusiveLockAuthority,
 } from "@/lib/persistence/durableWriteCoordinator";
 import { DurableWriteNumbers } from "@/lib/persistence/durableWriteNumbers";
+import {
+	normalizePersistedState,
+} from "@/lib/persistence/persistedAppState";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import {
 	APP_STATS_STORE_NAME,
-	convergeAppStats,
-	durableAppStatsStorage,
+	flushAppStatsStorage,
 	migrateLegacyAppStatsIfNeeded,
 	readInitialAppStats,
 	rehydrateAppStatsFromDurableStorage,
@@ -103,10 +105,11 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 	const stops: Array<() => void> = [];
 
 	beforeEach(async () => {
+		await durableAppStorage.flush();
+		await flushAppStatsStorage();
+		await durableChatSubmissionsStorage.flush();
 		localStorage.clear();
 		resetDesktopVisibilityLeasesForTest();
-		await durableAppStatsStorage.flush();
-		await durableChatSubmissionsStorage.flush();
 	});
 
 	afterEach(() => {
@@ -135,7 +138,7 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		});
 		useAgentAttention.setState({ displayStates: {} });
 		await vi.advanceTimersByTimeAsync(0);
-		await durableAppStatsStorage.flush();
+		await flushAppStatsStorage();
 
 		stops.push(installAgentAttentionWatch());
 		stops.push(installAgentWorkTimeStats());
@@ -174,7 +177,7 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 				}
 				vi.advanceTimersByTime(2_000);
 			}
-			await durableAppStatsStorage.flush();
+			await flushAppStatsStorage();
 
 			const listed = Array.from({ length: 100 }, (_, i) => `conv-${i}`);
 			const marks = new Map(listed.map((id, i) => [id, i + 1]));
@@ -218,14 +221,15 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		).toBe(true);
 	});
 
-	it("migrates legacy stats from agent-ide and converges concurrent increments additively", () => {
+	it("migrates legacy stats from agent-ide and never loses or regresses concurrent increments", async () => {
 		localStorage.setItem(
 			DURABLE_APP_STORE_NAME,
 			JSON.stringify({
 				version: 11,
 				state: {
+					...normalizePersistedState({}),
 					stats: {
-						agentsStarted: 42,
+						agentsStarted: 100,
 						prsCreated: 7,
 						activeMs: 90_000,
 						since: 1_700_000_000_000,
@@ -234,23 +238,43 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 			}),
 		);
 		expect(readInitialAppStats()).toEqual({
-			agentsStarted: 42,
+			agentsStarted: 100,
 			prsCreated: 7,
 			activeMs: 90_000,
 			since: 1_700_000_000_000,
 		});
-		expect(
-			convergeAppStats(
-				{ agentsStarted: 10, prsCreated: 2, activeMs: 1_000, since: 100 },
-				{ agentsStarted: 12, prsCreated: 2, activeMs: 1_500, since: 100 },
-				{ agentsStarted: 11, prsCreated: 3, activeMs: 1_000, since: 90 },
-			),
-		).toEqual({
-			agentsStarted: 13,
-			prsCreated: 3,
-			activeMs: 1_500,
-			since: 90,
+		await flushAppStatsStorage();
+
+		// Simulate Window 1 advancing migrated stats from 100 -> 105 while Window 2's
+		// local store still showed 100, then Window 2 bumping +1.
+		localStorage.setItem(
+			APP_STATS_STORE_NAME,
+			JSON.stringify({
+				version: 1,
+				state: {
+					stats: {
+						agentsStarted: 105,
+						prsCreated: 7,
+						activeMs: 90_000,
+						since: 1_700_000_000_000,
+					},
+				},
+			}),
+		);
+		applyRehydratedAppStats({
+			agentsStarted: 100,
+			prsCreated: 7,
+			activeMs: 90_000,
+			since: 1_700_000_000_000,
 		});
+		useStore.getState().bumpStats({ agentsStarted: 1 });
+		await flushAppStatsStorage();
+		const stored = JSON.parse(
+			localStorage.getItem(APP_STATS_STORE_NAME) ?? "{}",
+		) as { state: { stats: { agentsStarted: number } } };
+		// Must add +1 onto authoritative 105 (= 106), never regress to 101.
+		expect(stored.state.stats.agentsStarted).toBe(106);
+		expect(useStore.getState().stats.agentsStarted).toBe(106);
 	});
 
 	it("skips superseded queued projections and avoids write-number churn on read-only reconcile", async () => {
@@ -321,6 +345,7 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 			JSON.stringify({
 				version: 11,
 				state: {
+					...normalizePersistedState({}),
 					stats: {
 						agentsStarted: 17,
 						prsCreated: 3,
@@ -398,10 +423,9 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		await rehydrateAppStatsFromDurableStorage(applyRehydratedAppStats);
 		expect(useStore.getState().stats.agentsStarted).toBe(15);
 
-		// Window 1 now bumps +1 (16). If localAncestorValue were stale at 10,
-		// convergeAppStats would compute 10 + (16 - 10) + (15 - 10) = 21.
+		// Window 1 now bumps +1 (16). Transactional delta adds +1 onto authoritative 15.
 		useStore.getState().bumpStats({ agentsStarted: 1 });
-		await durableAppStatsStorage.flush();
+		await flushAppStatsStorage();
 		const stored = JSON.parse(
 			localStorage.getItem(APP_STATS_STORE_NAME) ?? "{}",
 		) as { state: { stats: { agentsStarted: number } } };
@@ -424,6 +448,7 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		const persisted = createReferenceAwareLocalStorage<{ count: number }>({
 			coordinator,
 			storage,
+			convergeState: (_base, local) => local,
 		});
 
 		// Queue A (holds lock), B (before barrier), transact T (barrier), C (after barrier).

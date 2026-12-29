@@ -130,6 +130,7 @@ const localRemovedAtSync = new Map<string, number>();
 const listeners = new Set<() => void>();
 let localMutationToken = 0;
 let syncGeneration = 0;
+let latestSyncPromise: Promise<boolean> = Promise.resolve(true);
 let nativeWriteChain: Promise<void> = Promise.resolve();
 let nativeListenerUsers = 0;
 let nativeListenerGeneration = 0;
@@ -169,6 +170,7 @@ export function resetDesktopVisibilityLeasesForTest(): void {
 	localRemovedAtSync.clear();
 	localMutationToken = 0;
 	syncGeneration = 0;
+	latestSyncPromise = Promise.resolve(true);
 	nativeWriteChain = Promise.resolve();
 	nativeListenerUsers = 0;
 	nativeListenerGeneration += 1;
@@ -227,70 +229,82 @@ export function removeDesktopVisibilityLease(windowLabel: string): void {
 }
 
 /** Refreshes the in-memory lease snapshot from the native Tauri registry.
- * Out-of-order responses are discarded. When the native call fails, remote
- * leases are dropped so callers fail closed rather than trusting stale cache. */
-export async function syncDesktopVisibilityLeasesFromNative(): Promise<void> {
-	if (!inTauri()) return;
+ * Out-of-order responses are discarded while awaiting the newest in-flight
+ * sync so callers never observe a stale pre-sync cache. When the native call
+ * fails, remote leases are dropped so callers fail closed and returns `false`. */
+export function syncDesktopVisibilityLeasesFromNative(): Promise<boolean> {
+	if (!inTauri()) return Promise.resolve(true);
 	const generation = ++syncGeneration;
-	let remote: readonly unknown[] | null;
-	try {
-		remote = await listNativeDesktopVisibilityLeases();
-	} catch {
-		if (generation !== syncGeneration) return;
-		let dropped = false;
-		for (const label of [...leasesByWindow.keys()]) {
-			if (!localOwnedLabels.has(label)) {
-				leasesByWindow.delete(label);
-				dropped = true;
+	const run = (async (): Promise<boolean> => {
+		let remote: readonly unknown[] | null;
+		try {
+			remote = await listNativeDesktopVisibilityLeases();
+		} catch {
+			if (generation !== syncGeneration) {
+				return latestSyncPromise;
+			}
+			let dropped = false;
+			for (const label of [...leasesByWindow.keys()]) {
+				if (!localOwnedLabels.has(label)) {
+					leasesByWindow.delete(label);
+					dropped = true;
+				}
+			}
+			if (dropped) notifyListeners();
+			return false;
+		}
+		if (generation !== syncGeneration) {
+			return latestSyncPromise;
+		}
+		// Mocked Tauri harness returns `null`; leave local in-memory state intact.
+		if (!Array.isArray(remote)) return true;
+		const next = new Map<string, DesktopVisibilityLease>();
+		for (const entry of remote) {
+			const parsed = parseLeaseValue(entry);
+			if (!parsed || !isDesktopWorkspaceWindowLabel(parsed.windowLabel)) {
+				continue;
+			}
+			if (localPendingRemoveToken.has(parsed.windowLabel)) continue;
+			const removedAt = localRemovedAtSync.get(parsed.windowLabel);
+			if (removedAt !== undefined && removedAt >= generation) continue;
+			next.set(parsed.windowLabel, parsed);
+		}
+		for (const [label, removedAt] of [...localRemovedAtSync]) {
+			if (removedAt < generation && !next.has(label)) {
+				localRemovedAtSync.delete(label);
 			}
 		}
-		if (dropped) notifyListeners();
-		return;
-	}
-	if (generation !== syncGeneration) return;
-	// Mocked Tauri harness returns `null`; leave local in-memory state intact.
-	if (!Array.isArray(remote)) return;
-	const next = new Map<string, DesktopVisibilityLease>();
-	for (const entry of remote) {
-		const parsed = parseLeaseValue(entry);
-		if (!parsed || !isDesktopWorkspaceWindowLabel(parsed.windowLabel)) continue;
-		if (localPendingRemoveToken.has(parsed.windowLabel)) continue;
-		const removedAt = localRemovedAtSync.get(parsed.windowLabel);
-		if (removedAt !== undefined && removedAt >= generation) continue;
-		next.set(parsed.windowLabel, parsed);
-	}
-	for (const [label, removedAt] of [...localRemovedAtSync]) {
-		if (removedAt < generation && !next.has(label)) {
-			localRemovedAtSync.delete(label);
-		}
-	}
-	// Preserve a newer synchronous lease written in this window while its IPC
-	// update is still in flight.
-	for (const label of localOwnedLabels) {
-		const local = leasesByWindow.get(label);
-		const native = next.get(label);
-		if (local && (!native || local.updatedAtMs >= native.updatedAtMs)) {
-			next.set(label, local);
-		}
-	}
-	const nowMs = Date.now();
-	let changed = next.size !== leasesByWindow.size;
-	if (!changed) {
-		for (const [label, lease] of next) {
-			const previous = leasesByWindow.get(label);
-			if (
-				!samePresentation(previous, lease) ||
-				(previous !== undefined &&
-					isCurrentLease(previous, nowMs) !== isCurrentLease(lease, nowMs))
-			) {
-				changed = true;
-				break;
+		// Preserve a newer synchronous lease written in this window while its IPC
+		// update is still in flight.
+		for (const label of localOwnedLabels) {
+			const local = leasesByWindow.get(label);
+			const native = next.get(label);
+			if (local && (!native || local.updatedAtMs >= native.updatedAtMs)) {
+				next.set(label, local);
 			}
 		}
-	}
-	leasesByWindow.clear();
-	for (const [label, lease] of next) leasesByWindow.set(label, lease);
-	if (changed) notifyListeners();
+		const nowMs = Date.now();
+		let changed = next.size !== leasesByWindow.size;
+		if (!changed) {
+			for (const [label, lease] of next) {
+				const previous = leasesByWindow.get(label);
+				if (
+					!samePresentation(previous, lease) ||
+					(previous !== undefined &&
+						isCurrentLease(previous, nowMs) !== isCurrentLease(lease, nowMs))
+				) {
+					changed = true;
+					break;
+				}
+			}
+		}
+		leasesByWindow.clear();
+		for (const [label, lease] of next) leasesByWindow.set(label, lease);
+		if (changed) notifyListeners();
+		return true;
+	})();
+	latestSyncPromise = run;
+	return run;
 }
 
 /** Subscribes to live workspace window lease changes across windows.
@@ -315,6 +329,8 @@ export function subscribeDesktopVisibilityLeases(
 						stop();
 					} else {
 						stopSharedNativeListener = stop;
+						// Re-sync after the listener attaches to close the startup gap.
+						void syncDesktopVisibilityLeasesFromNative();
 					}
 				})
 				.catch(() => {});

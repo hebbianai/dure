@@ -70,6 +70,7 @@ export function parseFocusCtxSnapshot(raw: unknown): FocusCtxSnapshot | null {
 export function startFocusCtxBroadcast(
 	transport: FocusCtxBroadcastTransport = tauriTransport,
 ): () => void {
+	let stopped = false;
 	const publish = (ctx: FocusCtxSnapshot | null) => {
 		void transport.emitFocus(ctx).catch(() => {});
 	};
@@ -80,13 +81,21 @@ export function startFocusCtxBroadcast(
 		}
 	});
 	const stopAnswering = disposableListener(
-		transport.listenRequests(() => publish(useStore.getState().focusCtx)),
+		transport
+			.listenRequests(() => publish(useStore.getState().focusCtx))
+			.then((unlisten) => {
+				// Re-publish once the request listener is attached so a follower that
+				// opened in the startup gap never misses the current focus context.
+				if (!stopped) publish(useStore.getState().focusCtx);
+				return unlisten;
+			}),
 	);
 	const onPageHide = () => publish(null);
 	if (typeof window !== "undefined") {
 		window.addEventListener("pagehide", onPageHide);
 	}
 	return () => {
+		stopped = true;
 		unsubscribe();
 		stopAnswering();
 		if (typeof window !== "undefined") {
