@@ -515,7 +515,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                             if state_change {
                                 state.agent_unfinished.runtime_changed(&binding.agent_id);
                             } else if timeline_change {
-                                let working = crate::agent_conversation::read_tail(
+                                let working = crate::agent_conversation_outcome::read_tail(
                                     &state.store,
                                     &binding,
                                     1,
