@@ -72,16 +72,18 @@ export function bindAgentComposer(view: Composer) {
   send.addEventListener("click", () => {
     const text = input.value;
     if (!view.canSend(text)) return;
-    // Move a stored draft into the same queue as returned presses before
-    // sending. Closing the view can lose the receipt but must keep the ID.
     const draft = box?.read();
-    let reply = returned;
-    if ((returned || draft?.text) && (!returned?.clientId || returned.text !== text)) {
-      const interactionSessionId = returned?.text === text ? returned.interactionSessionId : undefined;
-      reply = { text, clientId: view.actionId(), interactionSessionId };
+    let reply: Unsent | undefined;
+    if (returned || draft?.text) {
+      // Only the original words reuse the press and its conversation. An
+      // earlier edit must not replace the words actually sent after undo.
+      const original = returned?.text === text ? returned : undefined;
+      reply = { text, clientId: original?.clientId || view.actionId(), interactionSessionId: original?.interactionSessionId };
       if (draft) {
+        // Closing Chat can lose the receipt. Mark the stored copy until
+        // the outcome replaces it, even when retrying the same press.
         const rest = draft.replies?.slice(returned ? 1 : 0) ?? [];
-        box?.write({ text: returned ? draft.text : "", replies: [reply, ...rest] });
+        box?.write({ text: returned ? draft.text : "", replies: [{ ...reply, uncertain: true }, ...rest] });
       }
     }
     input.value = "";
