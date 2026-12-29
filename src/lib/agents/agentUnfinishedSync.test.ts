@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
 import {
-	unfinishedKey,
 	useAgentUnfinished,
 } from "@/lib/agents/agentUnfinishedStore";
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	type AgentUnfinishedBackends,
 	installAgentUnfinishedSync,
@@ -92,20 +92,22 @@ describe("agentUnfinishedSync & store", () => {
 			],
 		).toBeUndefined();
 
-		// Removing an agent prunes its store entry immediately.
-		useAgentUnfinished
-			.getState()
-			.applyBatch(
-				LOCAL_BACKEND_PROFILE,
-				["agent-2"],
-				new Map([["agent-2", unfinishedEntry("agent-2")]]),
-			);
+		// Removing an agent prunes its store entry, dismissing marker, and dismissError immediately.
+		const removedKey = unfinishedKey(LOCAL_BACKEND_PROFILE, "agent-2");
+		useAgentUnfinished.setState({
+			items: {
+				...useAgentUnfinished.getState().items,
+				[removedKey]: unfinishedEntry("agent-2"),
+			},
+			dismissing: { [removedKey]: "rest:term:agent-2:1" },
+			dismissError: {
+				[removedKey]: { episode: "rest:term:agent-2:1", message: "failed" },
+			},
+		});
 		useStore.setState({ agents: [a1] });
-		expect(
-			useAgentUnfinished.getState().items[
-				unfinishedKey(LOCAL_BACKEND_PROFILE, "agent-2")
-			],
-		).toBeUndefined();
+		expect(useAgentUnfinished.getState().items[removedKey]).toBeUndefined();
+		expect(useAgentUnfinished.getState().dismissing[removedKey]).toBeUndefined();
+		expect(useAgentUnfinished.getState().dismissError[removedKey]).toBeUndefined();
 	});
 
 	it("degrades quietly on older backends lacking agent_unfinished.v1 and backs off on transport error", async () => {

@@ -40,6 +40,7 @@ describe("dureAgentUnfinished", () => {
 						episode: "rest:chat:turn-3",
 						trigger: "ended",
 						cause: "no_completed_turn",
+						worktree: { uncommittedFiles: 0, unpushedCommits: 0 },
 						observedAtMs: 5678,
 					},
 				],

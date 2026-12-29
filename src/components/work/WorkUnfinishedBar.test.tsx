@@ -12,19 +12,33 @@ import { WorkConversationRow } from "@/components/work/WorkConversationRow";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import {
-	unfinishedKey,
-	useAgentUnfinished,
-} from "@/lib/agents/agentUnfinishedStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
 const writeFirstMock = vi.fn();
 vi.mock("@/lib/work/writeFirst", () => ({
 	writeFirst: (...args: unknown[]) => writeFirstMock(...args),
+}));
+
+const resumeFromWorkMock = vi.fn();
+vi.mock("@/components/work/useWorkResume", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/components/work/useWorkResume")>();
+	return {
+		...actual,
+		resumeFromWork: (...args: unknown[]) => resumeFromWorkMock(...args),
+	};
+});
+
+const inspectAgentWorktreeMock = vi.fn();
+vi.mock("@/lib/sessions/managed/agentWorktreeInspection", () => ({
+	inspectAgentWorktree: (...args: unknown[]) =>
+		inspectAgentWorktreeMock(...args),
 }));
 
 const dismissIpcMock = vi.fn();
@@ -84,6 +98,9 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 	beforeEach(() => {
 		writeFirstMock.mockReset();
 		dismissIpcMock.mockReset();
+		resumeFromWorkMock.mockReset();
+		inspectAgentWorktreeMock.mockReset();
+		inspectAgentWorktreeMock.mockResolvedValue("present");
 		useStore.setState({ agents: [], projects: [] });
 		useAgentAttention.setState({
 			displayStates: {},
@@ -141,7 +158,55 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 		});
 	});
 
-	it("keeps the bar visible and announces error if dismissal fails", async () => {
+	it("resumes a stopped managed agent before sending Go on, and re-enables with alert if resume fails", async () => {
+		const app = managedAgentFixture({ id: "agent-stopped", name: "auth-fix" });
+		useStore.setState({ agents: [app] });
+		useAgentAttention.setState({ displayStates: { "agent-stopped": "exited" } });
+		useAgentUnfinished.getState().applyBatch(
+			LOCAL_BACKEND_PROFILE,
+			["agent-stopped"],
+			new Map([
+				[
+					"agent-stopped",
+					sampleUnfinished({
+						agentId: "agent-stopped",
+						episode: "rest:term:stopped-1:0",
+						trigger: "stopped",
+					}),
+				],
+			]),
+		);
+
+		resumeFromWorkMock.mockRejectedValueOnce(new Error("host offline"));
+		render(
+			<WorkUnfinishedBar
+				profile={LOCAL_BACKEND_PROFILE}
+				agentId="agent-stopped"
+			/>,
+		);
+
+		const goOnBtn = screen.getByRole<HTMLButtonElement>("button", {
+			name: "Go on",
+		});
+		fireEvent.click(goOnBtn);
+		await waitFor(() => {
+			expect(resumeFromWorkMock).toHaveBeenCalledWith(app);
+			expect(screen.getByRole("alert")).toBeTruthy();
+		});
+		expect(writeFirstMock).not.toHaveBeenCalled();
+		expect(goOnBtn.disabled).toBe(false);
+
+		resumeFromWorkMock.mockResolvedValueOnce(undefined);
+		writeFirstMock.mockResolvedValueOnce({ taken: true });
+		fireEvent.click(goOnBtn);
+		await waitFor(() => {
+			expect(resumeFromWorkMock).toHaveBeenCalledTimes(2);
+			expect(writeFirstMock).toHaveBeenCalledTimes(1);
+			expect(goOnBtn.disabled).toBe(true);
+		});
+	});
+
+	it("keeps the bar visible and announces localized error if dismissal fails", async () => {
 		useAgentUnfinished
 			.getState()
 			.applyBatch(
@@ -176,7 +241,9 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "It's fine" }));
 		await waitFor(() => {
-			expect(screen.getByRole("alert").textContent).toContain("backend busy");
+			expect(screen.getByRole("alert").textContent).toContain(
+				"Couldn't dismiss this notice. Try again.",
+			);
 		});
 		expect(
 			useAgentUnfinished.getState().items[

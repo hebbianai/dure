@@ -90,31 +90,39 @@ function isNonNegativeInt(value: unknown): value is number {
 }
 
 /** Tolerant forward-compatible parser for `AgentUnfinishedWorktreeV1`:
- * ignores unknown future fields while checking required numeric counts. */
-function parseWorktree(value: unknown): AgentUnfinishedWorktreeV1 | undefined {
-	if (value === undefined || value === null) return undefined;
+ * ignores unknown future fields while distinguishing clean zero-count objects
+ * (`{ ok: true, value: undefined }`) from malformed payloads (`{ ok: false }`). */
+function parseWorktree(
+	value: unknown,
+): { ok: true; value?: AgentUnfinishedWorktreeV1 } | { ok: false } {
+	if (value === undefined || value === null) return { ok: true };
 	const doc = asRecord(value);
 	if (
 		!doc ||
 		!isNonNegativeInt(doc.uncommittedFiles) ||
 		!isNonNegativeInt(doc.unpushedCommits)
 	) {
-		return undefined;
+		return { ok: false };
 	}
 	if (
 		doc.branch !== undefined &&
 		doc.branch !== null &&
 		typeof doc.branch !== "string"
 	) {
-		return undefined;
+		return { ok: false };
 	}
-	if (doc.uncommittedFiles === 0 && doc.unpushedCommits === 0) return undefined;
+	if (doc.uncommittedFiles === 0 && doc.unpushedCommits === 0) {
+		return { ok: true };
+	}
 	return {
-		uncommittedFiles: doc.uncommittedFiles,
-		unpushedCommits: doc.unpushedCommits,
-		...(typeof doc.branch === "string" && doc.branch.length > 0
-			? { branch: doc.branch }
-			: {}),
+		ok: true,
+		value: {
+			uncommittedFiles: doc.uncommittedFiles,
+			unpushedCommits: doc.unpushedCommits,
+			...(typeof doc.branch === "string" && doc.branch.length > 0
+				? { branch: doc.branch }
+				: {}),
+		},
 	};
 }
 
@@ -145,8 +153,8 @@ function parseEntry(
 	let worktree: AgentUnfinishedWorktreeV1 | undefined;
 	if (doc.worktree !== undefined && doc.worktree !== null) {
 		const parsed = parseWorktree(doc.worktree);
-		if (!parsed) return undefined;
-		worktree = parsed;
+		if (!parsed.ok) return undefined;
+		worktree = parsed.value;
 	}
 	let lastSentence: string | undefined;
 	if (doc.lastSentence !== undefined && doc.lastSentence !== null) {

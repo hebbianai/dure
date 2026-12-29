@@ -1,19 +1,31 @@
 // Quiet bar shown over a conversation's composer when an agent ended, stopped,
 // or rested without finishing its work (#4859). Uses the shared neutral WaitBar
-// surface and offers "Go on" (reusing useGoOnTarget) and "It's fine" (durable
-// backend dismissal synced across windows and devices).
-import { useCallback } from "react";
+// surface and offers "Go on" (resuming stopped/exited agents through
+// `resumeFromWork` before sending the continuation via `useGoOnTarget`) and
+// "It's fine" (durable backend dismissal synced across windows and devices).
+import { useCallback, useEffect, useState } from "react";
 import { useGoOnTarget } from "@/components/agents/chat/useGoOn";
+import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
 import {
-	unfinishedKey,
+	resumeFailureText,
+	resumeFromWork,
+} from "@/components/work/useWorkResume";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
 	useAgentUnfinished,
 	useAgentUnfinishedItem,
 } from "@/lib/agents/agentUnfinishedStore";
 import { t } from "@/lib/i18n";
+import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
+import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import { unfinishedBarParts } from "@/lib/work/unfinishedNotice";
+import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
+import { useStore } from "@/store";
 
 export function WorkUnfinishedBar({
 	profile,
@@ -24,6 +36,17 @@ export function WorkUnfinishedBar({
 }) {
 	const entry = useAgentUnfinishedItem(profile, agentId);
 	const key = unfinishedKey(profile, agentId);
+	const app = useStore((state) =>
+		state.agents.find(
+			(candidate) =>
+				candidate.id === agentId &&
+				agentManagerBackendProfileId(candidate) === profile,
+		),
+	);
+	const displayState = useAgentAttention(
+		(state) => state.displayStates[agentId],
+	);
+	const continuation = useConversationContinuation(app);
 	const dismissing = useAgentUnfinished(
 		(state) => entry !== undefined && state.dismissing[key] === entry.episode,
 	);
@@ -33,6 +56,60 @@ export function WorkUnfinishedBar({
 			: undefined,
 	);
 	const goOn = useGoOnTarget(profile, agentId, entry?.episode);
+	const [resuming, setResuming] = useState(false);
+	const [resumeError, setResumeError] = useState<{
+		readonly episode: string;
+		readonly message: string;
+	}>();
+	const needsResume =
+		app !== undefined &&
+		entry !== undefined &&
+		(entry.trigger === "stopped" ||
+			displayState === "exited" ||
+			app.runtimeBinding?.stopFence !== undefined);
+	useEffect(() => {
+		if (app && needsResume) void checkConversationWriter(app);
+	}, [app, needsResume]);
+	const handleGoOn = useCallback(() => {
+		if (!entry || !goOn || resuming) return;
+		if (!needsResume || !app) {
+			setResumeError(undefined);
+			void goOn.run();
+			return;
+		}
+		setResuming(true);
+		setResumeError(undefined);
+		const episode = entry.episode;
+		void (async () => {
+			try {
+				if (
+					!writesToWorkTerminal(app) &&
+					(await inspectAgentWorktree(app.id)) === "missing"
+				) {
+					setResumeError({
+						episode,
+						message: t("agents.resume.worktreeMissing", {
+							action: t("terminal.recovery.recreateWorktree"),
+						}),
+					});
+					return;
+				}
+				await resumeFromWork(app);
+			} catch (cause) {
+				setResumeError({
+					episode,
+					message: resumeFailureText(
+						cause,
+						app.runtimeBinding?.source === "ssh",
+					),
+				});
+				return;
+			} finally {
+				setResuming(false);
+			}
+			await goOn.run();
+		})();
+	}, [app, entry, goOn, needsResume, resuming]);
 	const dismiss = useCallback(() => {
 		if (!entry) return;
 		void useAgentUnfinished
@@ -42,6 +119,10 @@ export function WorkUnfinishedBar({
 
 	if (!entry) return null;
 	const { headline, detail, lastSentence } = unfinishedBarParts(entry);
+	const activeResumeError =
+		resumeError?.episode === entry.episode ? resumeError.message : undefined;
+	const goOnBlockedByContinuation =
+		needsResume && continuation.state !== "none";
 	return (
 		<WaitBar slot="work-unfinished-bar" tone="neutral" stacked>
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -61,6 +142,14 @@ export function WorkUnfinishedBar({
 					{lastSentence && (
 						<p className="line-clamp-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
 							{t("agents.row.programQuote", { message: lastSentence })}
+						</p>
+					)}
+					{activeResumeError && (
+						<p
+							role="alert"
+							className="text-meta text-status-error [overflow-wrap:anywhere]"
+						>
+							{activeResumeError}
 						</p>
 					)}
 					{goOn?.note && (
@@ -87,8 +176,14 @@ export function WorkUnfinishedBar({
 							size="xs"
 							variant="outline"
 							className={CHAT_QUIET_ACTION}
-							disabled={goOn.told || dismissing}
-							onClick={() => void goOn.run()}
+							disabled={
+								resuming ||
+								goOn.told ||
+								dismissing ||
+								goOnBlockedByContinuation
+							}
+							aria-busy={resuming || undefined}
+							onClick={handleGoOn}
 						>
 							{t("work.unfinished.goOn")}
 						</Button>
@@ -98,7 +193,7 @@ export function WorkUnfinishedBar({
 						size="xs"
 						variant="ghost"
 						className={CHAT_QUIET_LABEL}
-						disabled={dismissing}
+						disabled={dismissing || resuming}
 						aria-busy={dismissing || undefined}
 						onClick={dismiss}
 					>

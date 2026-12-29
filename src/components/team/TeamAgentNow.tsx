@@ -27,7 +27,8 @@ import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentUnfinishedItem } from "@/lib/agents/agentUnfinishedStore";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
@@ -43,6 +44,7 @@ import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { type AgentStop, unansweredSinceMs } from "@/lib/work/agentNow";
+import { agentNowAllowsUnfinished } from "@/lib/work/unfinishedNotice";
 import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
@@ -282,10 +284,25 @@ export function TeamAgentNow({
 	const app = ended !== undefined || signedOut !== undefined ? partnerApp : undefined;
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
-	const unfinishedProfile = profile ?? (partnerApp ? agentBackendProfileId(partnerApp) : undefined);
+	const partnerNeedsSignIn = useWorkNeedsSignIn(partnerApp);
+	const partnerDisplayState = useAgentAttention((state) =>
+		partnerApp ? state.displayStates[partnerApp.id] : undefined,
+	);
+	const partnerRestingAfterFailure = useAgentAttention((state) =>
+		partnerApp ? Boolean(state.restingAfterFailure[partnerApp.id]) : false,
+	);
+	const unfinishedProfile = partnerApp
+		? agentManagerBackendProfileId(partnerApp)
+		: profile;
 	const unfinishedEntry = useAgentUnfinishedItem(unfinishedProfile, partnerAgentId);
+	const canShowUnfinished = agentNowAllowsUnfinished(now, {
+		departed,
+		displayState: partnerApp ? partnerDisplayState : undefined,
+		needsSignIn: partnerNeedsSignIn.signIn,
+		restingAfterFailure: partnerRestingAfterFailure,
+	});
 	const unfinishedBar =
-		unfinishedEntry && unfinishedProfile && partnerAgentId ? (
+		canShowUnfinished && unfinishedEntry && unfinishedProfile && partnerAgentId ? (
 			<WorkUnfinishedBar profile={unfinishedProfile} agentId={partnerAgentId} />
 		) : undefined;
 	if (now === undefined) return unfinishedBar ?? null;
@@ -330,18 +347,17 @@ export function TeamAgentNow({
 		);
 	};
 	if (now.kind === "away") {
-		const quietUnfinished = !now.restsAfterFailure ? unfinishedBar : undefined;
 		if (app) {
 			return (
 				<EndedLine
 					agent={app}
 					state={state}
 					resume={resumeButton}
-					unfinished={quietUnfinished}
+					unfinished={unfinishedBar}
 				/>
 			);
 		}
-		return quietUnfinished ?? <NowLine>{state}</NowLine>;
+		return unfinishedBar ?? <NowLine>{state}</NowLine>;
 	}
 	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
 		return (

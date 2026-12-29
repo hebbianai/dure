@@ -140,9 +140,10 @@ impl DeliveryEnv {
              if [ \"${{5:-}}\" = probe-batch ] && [ -f '{0}/probe-batch.json' ]; then\n\
                if [ -f '{0}/probe-wait-for' ]; then\n\
                  target=$(cat '{0}/probe-wait-for')\n\
-                 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n\
-                   [ -f \"{0}/seen-$target\" ] && break\n\
+                 i=0\n\
+                 while [ ! -f \"{0}/seen-$target\" ] && [ \"$i\" -lt 200 ]; do\n\
                    sleep 0.05\n\
+                   i=$((i + 1))\n\
                  done\n\
                  sleep 0.25\n\
                fi\n\

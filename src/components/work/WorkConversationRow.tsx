@@ -24,6 +24,7 @@ import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { structuredActivityDisplayState } from "@/lib/agents/structuredAgentRuntime";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
@@ -49,9 +50,10 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
+import { unfinishedKey, workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
+	rowNowAllowsUnfinished,
 	unfinishedRowLine,
-	workRowUnfinishedKey,
 } from "@/lib/work/unfinishedNotice";
 import type { WorkListChoices } from "@/lib/work/workSections";
 import { subscribeSettledWork, turnWasStopped } from "@/lib/work/workTurnReads";
@@ -139,6 +141,16 @@ function useAgentWords(
 		},
 	);
 	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
+	const displayState = useAgentAttention((state) =>
+		row.agent ? state.displayStates[row.agent.id] : undefined,
+	);
+	const quietForUnfinished = rowNowAllowsUnfinished(now, {
+		displayState: row.agent ? displayState : undefined,
+		session: row.agent?.session,
+		awaitingFirstStart: Boolean(row.agent && workFirstStart(row.agent.app)),
+	})
+		? (true as const)
+		: undefined;
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
@@ -150,14 +162,16 @@ function useAgentWords(
 	);
 	if (!now) {
 		if (row.agent?.session === "unreached" && workFirstStart(row.agent.app))
-			return { resumable: true, quietForUnfinished: true };
+			return { resumable: true };
 		return turnStopped
 			? {
 					words: t("work.conversations.stopped"),
 					stopped: true,
-					quietForUnfinished: true,
+					...(quietForUnfinished ? { quietForUnfinished } : {}),
 				}
-			: { quietForUnfinished: true };
+			: quietForUnfinished
+				? { quietForUnfinished }
+				: {};
 	}
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
@@ -173,7 +187,7 @@ function useAgentWords(
 		if (turnStopped && !now.restsAfterFailure) return {
 			words: t("work.conversations.stopped"),
 			stopped: true,
-			quietForUnfinished: now.kind !== "unreached" ? true : undefined,
+			...(quietForUnfinished ? { quietForUnfinished } : {}),
 			...(resting ? { state: resting, mark: "waiting" as const } : {}),
 			...(now.kind === "unreached" ? {} : { resumable: true as const }),
 		};
@@ -185,10 +199,6 @@ function useAgentWords(
 				: now.messageWaits
 					? t("work.conversations.restingMessageWaits")
 					: resting;
-		const quietForUnfinished =
-			now.kind !== "unreached" && !now.restsAfterFailure && !now.messageWaits
-				? (true as const)
-				: undefined;
 		return {
 			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
 			...(now.kind === "unreached" ? { unreachable: said } : { resumable: true as const }),
@@ -297,7 +307,14 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
 	const said = useAgentWords(row, markedUnread, need, unlisted);
-	const unfinishedStoreKey = workRowUnfinishedKey(row);
+	const unfinishedStoreKey = row.agent
+		? (() => {
+				const managedProfile = agentManagerBackendProfileId(row.agent.app);
+				return managedProfile
+					? unfinishedKey(managedProfile, row.agent.id)
+					: undefined;
+			})()
+		: workRowUnfinishedKey(row);
 	const unfinished = useAgentUnfinished((state) =>
 		unfinishedStoreKey ? state.items[unfinishedStoreKey] : undefined,
 	);

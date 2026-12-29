@@ -3,11 +3,9 @@
 // across local and SSH profiles (#4859).
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
-import {
-	unfinishedKey,
-	useAgentUnfinished,
-} from "@/lib/agents/agentUnfinishedStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	AGENT_UNFINISHED_BATCH,
 	agentUnfinishedRefused,

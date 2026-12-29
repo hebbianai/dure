@@ -1,10 +1,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
+import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
+	agentNowAllowsUnfinished,
+	displayStateAllowsUnfinished,
+	rowNowAllowsUnfinished,
 	unfinishedBarParts,
 	unfinishedRowLine,
-	workRowUnfinishedKey,
 } from "@/lib/work/unfinishedNotice";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 
@@ -122,5 +125,77 @@ describe("unfinishedNotice", () => {
 		expect(workRowUnfinishedKey(unlistedDirectRow)).toBe(
 			"ssh-box:agent-unlisted",
 		);
+	});
+
+	it("centralizes quiet-state precedence across displayState, rowAgentNow, and agentNow", () => {
+		expect(displayStateAllowsUnfinished("exited")).toBe(true);
+		expect(displayStateAllowsUnfinished("waiting")).toBe(true);
+		expect(displayStateAllowsUnfinished("working")).toBe(false);
+		expect(displayStateAllowsUnfinished("unknown")).toBe(false);
+		expect(displayStateAllowsUnfinished("error")).toBe(false);
+		expect(displayStateAllowsUnfinished("limit")).toBe(false);
+		expect(displayStateAllowsUnfinished("signedOut")).toBe(false);
+		expect(displayStateAllowsUnfinished("blocked")).toBe(false);
+		expect(displayStateAllowsUnfinished("input")).toBe(false);
+
+		// Unreached, awaiting first start, unobserved unknown, or failure-rest never show unfinished on rows.
+		expect(
+			rowNowAllowsUnfinished(undefined, {
+				session: "unreached",
+				awaitingFirstStart: true,
+			}),
+		).toBe(false);
+		expect(
+			rowNowAllowsUnfinished(undefined, {
+				session: "live",
+				displayState: "unknown",
+			}),
+		).toBe(false);
+		expect(
+			rowNowAllowsUnfinished(
+				{ kind: "unreached", messageWaits: false, inPlace: true },
+				{ session: "unreached" },
+			),
+		).toBe(false);
+		expect(
+			rowNowAllowsUnfinished(
+				{
+					kind: "notRunning",
+					messageWaits: false,
+					inPlace: true,
+					restsAfterFailure: "error",
+				},
+				{ session: "ended", displayState: "exited" },
+			),
+		).toBe(false);
+		expect(
+			rowNowAllowsUnfinished(
+				{ kind: "notRunning", messageWaits: false, inPlace: true },
+				{ session: "ended", displayState: "exited" },
+			),
+		).toBe(true);
+
+		// Unreachable ("unknown"), departed, sign-in, or failure-rest never hide behind WorkUnfinishedBar.
+		expect(
+			agentNowAllowsUnfinished(
+				{ kind: "away", display: "unknown" },
+				{ departed: false },
+			),
+		).toBe(false);
+		expect(
+			agentNowAllowsUnfinished(undefined, { departed: true }),
+		).toBe(false);
+		expect(
+			agentNowAllowsUnfinished(
+				{ kind: "away", display: "exited" },
+				{ needsSignIn: true },
+			),
+		).toBe(false);
+		expect(
+			agentNowAllowsUnfinished(
+				{ kind: "away", display: "exited" },
+				{ departed: false, needsSignIn: false, restingAfterFailure: false },
+			),
+		).toBe(true);
 	});
 });

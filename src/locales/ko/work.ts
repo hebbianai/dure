@@ -411,6 +411,6 @@ export const work: Record<string, string> = {
 	"work.unfinished.noCompletedTurn": "완료된 턴 없음",
 	"work.unfinished.cutOff": "중간에 끊김",
 	"work.unfinished.goOn": "계속하기",
-	"work.unfinished.itsFine": "괜찮아요",
+	"work.unfinished.itsFine": "이대로 두기",
 	"work.unfinished.dismissFailed": "이 알림을 닫지 못했습니다. 다시 시도하세요.",
 };

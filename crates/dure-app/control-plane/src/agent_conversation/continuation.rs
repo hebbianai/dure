@@ -497,18 +497,36 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 Ok(notification) => {
                     if notification.kinds.iter().all(|kind| *kind == AgentConversationNotificationKindV1::LiveText) { continue; }
                     let only_meta = notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery));
-                    let unfinished_relevant = notification.kinds.iter().any(|kind| {
-                        !matches!(
+                    let state_change = notification.kinds.iter().any(|kind| {
+                        matches!(
                             kind,
-                            AgentConversationNotificationKindV1::LiveText
+                            AgentConversationNotificationKindV1::Runtime
+                                | AgentConversationNotificationKindV1::PendingRequests
+                                | AgentConversationNotificationKindV1::Recovery
                                 | AgentConversationNotificationKindV1::Goal
-                                | AgentConversationNotificationKindV1::HistoryGap
                         )
                     });
+                    let timeline_change = notification
+                        .kinds
+                        .iter()
+                        .any(|kind| *kind == AgentConversationNotificationKindV1::Timeline);
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
                         Ok(Some(binding)) => {
-                            if unfinished_relevant {
+                            if state_change {
                                 state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            } else if timeline_change {
+                                let working = crate::agent_conversation::read_tail(
+                                    &state.store,
+                                    &binding,
+                                    1,
+                                )
+                                .await
+                                .ok()
+                                .flatten()
+                                .is_some_and(|page| page.active_turn.is_some());
+                                state
+                                    .agent_unfinished
+                                    .chat_timeline_changed(&binding.agent_id, working);
                             }
                             if !only_meta {
                                 pending.insert(binding.agent_id);

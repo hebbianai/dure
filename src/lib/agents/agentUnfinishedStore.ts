@@ -7,10 +7,7 @@ import {
 	type AgentUnfinishedV1,
 	dismissAgentUnfinished,
 } from "@/lib/ipc/dureAgentUnfinished";
-
-export function unfinishedKey(profileId: string, agentId: string): string {
-	return `${profileId}:${agentId}`;
-}
+import { unfinishedKey } from "@/lib/work/unfinishedKey";
 
 function sameWorktree(
 	a: AgentUnfinishedV1["worktree"],
@@ -104,13 +101,41 @@ export const useAgentUnfinished = create<AgentUnfinishedState>((set, get) => ({
 
 	pruneKeys(validKeys) {
 		const prev = get().items;
-		const keys = Object.keys(prev);
-		if (keys.every((key) => validKeys.has(key))) return;
+		const prevDismissing = get().dismissing;
+		const prevErrors = get().dismissError;
+		const itemKeys = Object.keys(prev);
+		const dismissingKeys = Object.keys(prevDismissing);
+		const errorKeys = Object.keys(prevErrors);
+		const itemsChanged = itemKeys.some((key) => !validKeys.has(key));
+		const dismissingChanged = dismissingKeys.some((key) => !validKeys.has(key));
+		const errorsChanged = errorKeys.some((key) => !validKeys.has(key));
+		if (!itemsChanged && !dismissingChanged && !errorsChanged) return;
 		const next: Record<string, AgentUnfinishedV1> = {};
-		for (const key of keys) {
-			if (validKeys.has(key)) next[key] = prev[key];
+		if (itemsChanged) {
+			for (const key of itemKeys) {
+				if (validKeys.has(key)) next[key] = prev[key];
+			}
 		}
-		set({ items: next });
+		const nextDismissing: Record<string, string> = {};
+		if (dismissingChanged) {
+			for (const key of dismissingKeys) {
+				if (validKeys.has(key)) nextDismissing[key] = prevDismissing[key];
+			}
+		}
+		const nextErrors: Record<
+			string,
+			{ readonly episode: string; readonly message: string }
+		> = {};
+		if (errorsChanged) {
+			for (const key of errorKeys) {
+				if (validKeys.has(key)) nextErrors[key] = prevErrors[key];
+			}
+		}
+		set({
+			...(itemsChanged ? { items: next } : {}),
+			...(dismissingChanged ? { dismissing: nextDismissing } : {}),
+			...(errorsChanged ? { dismissError: nextErrors } : {}),
+		});
 	},
 
 	async dismiss(
@@ -139,11 +164,8 @@ export const useAgentUnfinished = create<AgentUnfinishedState>((set, get) => ({
 				return { items: nextItems, dismissing: nextDismissing };
 			});
 			return true;
-		} catch (error) {
-			const message =
-				error instanceof Error && error.message.trim().length > 0
-					? error.message
-					: t("work.unfinished.dismissFailed");
+		} catch {
+			const message = t("work.unfinished.dismissFailed");
 			set((state) => {
 				const nextDismissing = { ...state.dismissing };
 				if (nextDismissing[key] === episode) delete nextDismissing[key];

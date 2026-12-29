@@ -1,5 +1,5 @@
-// Pure presentation helpers for unfinished-agent notices in Work (#4859).
-import { unfinishedKey } from "@/lib/agents/agentUnfinishedStore";
+// Pure presentation and precedence helpers for unfinished-agent notices in Work (#4859).
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type {
 	AgentUnfinishedCauseV1,
@@ -7,22 +7,65 @@ import type {
 	AgentUnfinishedV1,
 	AgentUnfinishedWorktreeV1,
 } from "@/lib/ipc/dureAgentUnfinished";
-import { liveDirectAgentId } from "@/lib/team/recentConversations";
-import type { WorkConversationRow } from "@/lib/work/conversationList";
+import type { AgentNow } from "@/lib/work/agentNow";
+import type { RowAgentNow } from "@/lib/work/rowAgentNow";
 
-/** Resolves the backend-qualified unfinished store key for a Work row,
- * supporting both listed app agents and unlisted direct-conversation agents. */
-export function workRowUnfinishedKey(
-	row: WorkConversationRow,
-): string | undefined {
-	if (row.agent) {
-		return unfinishedKey(row.agent.profile, row.agent.id);
+/** Single owner for whether a display state is quiet enough for an unfinished
+ * notice. Unobserved `"unknown"`, active `"working"`/`"connecting"`, errors,
+ * limits, sign-in prompts, and pending approval/input always take precedence. */
+export function displayStateAllowsUnfinished(
+	state: AgentDisplayState | undefined,
+): boolean {
+	return state === "exited" || state === "waiting";
+}
+
+/** Single owner for whether a Work row's current status (`rowAgentNow`) allows
+ * showing the quiet unfinished summary line instead of a higher-priority state. */
+export function rowNowAllowsUnfinished(
+	now: RowAgentNow | undefined,
+	{
+		displayState,
+		session,
+		awaitingFirstStart = false,
+	}: {
+		readonly displayState?: AgentDisplayState;
+		readonly session?: "live" | "unreached" | "ended";
+		readonly awaitingFirstStart?: boolean;
+	},
+): boolean {
+	if (session === "unreached" || awaitingFirstStart) return false;
+	if (!now) {
+		return displayState === undefined || displayStateAllowsUnfinished(displayState);
 	}
-	if (row.direct) {
-		const agentId = liveDirectAgentId(row.direct);
-		if (agentId) return unfinishedKey(row.direct.source.profile, agentId);
+	if (now.kind !== "notRunning" && now.kind !== "exitedUnexpectedly") {
+		return false;
 	}
-	return undefined;
+	return !now.restsAfterFailure && !now.messageWaits;
+}
+
+/** Single owner for whether a conversation status bar (`agentNow`) allows
+ * rendering `WorkUnfinishedBar` without hiding unreachable, departed, sign-in,
+ * active, waiting, or failure states. */
+export function agentNowAllowsUnfinished(
+	now: AgentNow | undefined,
+	{
+		departed = false,
+		displayState,
+		needsSignIn = false,
+		restingAfterFailure = false,
+	}: {
+		readonly departed?: boolean;
+		readonly displayState?: AgentDisplayState;
+		readonly needsSignIn?: boolean;
+		readonly restingAfterFailure?: boolean;
+	},
+): boolean {
+	if (departed || needsSignIn || restingAfterFailure) return false;
+	if (!now) {
+		return displayState === undefined || displayStateAllowsUnfinished(displayState);
+	}
+	if (now.kind !== "away") return false;
+	return now.display === "exited" && !now.restsAfterFailure;
 }
 
 /** Primary short phrase for why the agent did not finish. Explicit stops say

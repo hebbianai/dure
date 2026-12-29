@@ -1,7 +1,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { readerMessageWaits } from "@/lib/team/recentConversations";
 import type { ListAgent, WorkConversationRow } from "@/lib/work/conversationList";
-import { workRowUnfinishedKey } from "@/lib/work/unfinishedNotice";
+import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The app lists no agent for the row, and its backend says the agent was
