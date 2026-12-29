@@ -48,7 +48,11 @@ export function goesOnElsewhereRowText(to: Provider, atMs: number): string {
 
 /** The moment, which no line end splits. */
 function unbrokenTime(atMs: number): string {
-	return momentLabelIn(currentLang(), atMs, Date.now()).replace(/ /g, "\u00a0");
+	return momentLabelIn(currentLang(), atMs, Date.now())
+		.replace(/ /g, "\u00a0")
+		// Chinese, Japanese and Korean break between any two characters.
+		.replace(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/g, "\u2060$&\u2060")
+		.replace(/^\u2060|\u2060$/g, "");
 }
 
 export function AgentContinuesLine({ atMs, fault, agent }: { atMs: number; fault?: RecoveryFault; agent?: Agent }) {

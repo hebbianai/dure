@@ -1,4 +1,4 @@
-import { isOccupiedFolderFailure, switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAtLimit, isOccupiedFolderFailure, switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 
 type HandoffResult =
@@ -139,7 +139,8 @@ export const usageLimitHandoffState = {
 	 * asks its person first answered nothing yet, so the attempt is given up
 	 * and what stood before it with refused logins stands again, unless they
 	 * `confirmed` it already; without an attempt the move runs
-	 * alone. */
+	 * alone. One that finds the other provider still at its limit answered
+	 * nothing either: the agent waits as it did. */
 	async settleBy(
 		attempt: HandoffAttempt | undefined,
 		perform: () => Promise<AgentCredentialTransitionResult>,
@@ -159,7 +160,7 @@ export const usageLimitHandoffState = {
 			);
 			return result;
 		} catch (error) {
-			if (!confirmed && switchAsksFirst(error)) {
+			if (isMoveAtLimit(error) || (!confirmed && switchAsksFirst(error))) {
 				const episode = episodes.get(attempt.agentId);
 				if (episode?.attempt === attempt) {
 					if (episode.before) episodes.set(attempt.agentId, episode.before);

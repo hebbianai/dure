@@ -794,7 +794,9 @@ pub(crate) async fn observe_pool(
 struct GoOnLookV1 {
     set_aside: AgentRecoverySetAsideV1,
     rooms: Vec<dure_app::ProviderAccountRoomV1>,
-    /// When the accounts that are only used up reset.
+    /// The accounts that are only used up.
+    waits_on: Vec<dure_app::ProviderCredentialProfileV1>,
+    /// When they reset.
     opens: Vec<other_reset::OtherResetV1>,
 }
 
@@ -814,6 +816,7 @@ async fn observe_go_on_accounts(
     let GoOnLookV1 {
         mut set_aside,
         mut rooms,
+        mut waits_on,
         mut opens,
     } = GoOnLookV1::default();
     let source = record.source_login();
@@ -847,7 +850,7 @@ async fn observe_go_on_accounts(
             if !selection.is_some_and(|source| {
                 agent_runtime_transition_apply::takes_agent(state, source, &provider_id, &login)
             }) {
-                set_aside.unusable.push(account.profile.clone());
+                set_aside.used_up.push(account.profile.clone());
             }
         }
         // An account in a group of its own provider takes no Agent from another
@@ -887,8 +890,10 @@ async fn observe_go_on_accounts(
             .provider_recovery_exhausted(&others.provider_id, None)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
-        set_aside.unusable.extend(pool.set_aside.unusable);
-        set_aside.unusable.extend(pool.set_aside.other_organization);
+        // None of this is the login's own fault, so it is left out of this look
+        // alone: its person may take it out of a group again, or sign it in.
+        set_aside.used_up.extend(pool.set_aside.unusable);
+        set_aside.used_up.extend(pool.set_aside.other_organization);
         rooms.extend(pool.rooms);
         for account in others.accounts {
             // One that was signed in again under its name is a new login.
@@ -898,14 +903,17 @@ async fn observe_go_on_accounts(
             {
                 continue;
             }
+            if has_set_aside(record, &account.profile)
+                || set_aside.used_up.contains(&account.profile)
+            {
+                continue;
+            }
             let login = account.execution_profile();
-            if !has_set_aside(record, &account.profile)
-                && !set_aside.unusable.contains(&account.profile)
-                && let Some(reset_ms) = state
-                    .credential_profiles
-                    .observe_profile_login(&others.provider_id, &login, observed_at_ms)
-                    .await
-                    .and_then(|reading| reading.opens_at_ms(observed_at_ms))
+            if let Some(reset_ms) = state
+                .credential_profiles
+                .observe_profile_login(&others.provider_id, &login, observed_at_ms)
+                .await
+                .and_then(|reading| reading.opens_at_ms(observed_at_ms))
                 && let Some(resume_at_ms) = dure_app_sqlite::resume_after_reset(
                     record.attempt_id(),
                     reset_ms,
@@ -917,12 +925,14 @@ async fn observe_go_on_accounts(
                     resume_at_ms,
                 });
             }
+            waits_on.push(account.profile.clone());
             set_aside.used_up.push(account.profile);
         }
     }
     Ok(GoOnLookV1 {
         set_aside,
         rooms,
+        waits_on,
         opens,
     })
 }
@@ -1234,7 +1244,7 @@ async fn check_target(
                 )
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
-            look = Some((found.set_aside.used_up, found.opens));
+            look = Some((found.set_aside.used_up, found.waits_on, found.opens));
             continue;
         }
         let Some(target) = record.target() else {
@@ -1251,7 +1261,7 @@ async fn check_target(
         {
             break;
         }
-        let used_up = look.as_ref().map(|(used_up, _)| used_up.as_slice());
+        let used_up = look.as_ref().map(|(used_up, ..)| used_up.as_slice());
         record = set_aside_target(
             state,
             &record,
@@ -1267,7 +1277,7 @@ async fn check_target(
     );
     let used_up = look
         .filter(|_| !stays)
-        .map(|(logins, opens)| other_reset::UsedUpV1 {
+        .map(|(_, logins, opens)| other_reset::UsedUpV1 {
             logins: logins
                 .into_iter()
                 .filter(|login| !has_set_aside(&record, login))

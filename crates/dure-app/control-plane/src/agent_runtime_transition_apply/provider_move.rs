@@ -2,6 +2,7 @@
 //! conversation on one of that provider's logins, in the kind of view it has
 //! (Chat or terminal), and stays the same Agent.
 
+use super::admission::TargetActivation;
 use super::*;
 use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 
@@ -20,7 +21,7 @@ use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 pub(super) async fn admit(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
-    immediate: bool,
+    activation: TargetActivation,
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
 ) -> Result<AgentRuntimeLaunchSelectionV1, crate::BackendDispatchError> {
@@ -30,7 +31,7 @@ pub(super) async fn admit(
             "agent_runtime_transition_request_invalid",
         ));
     };
-    if !immediate || source.interaction_profile != body.target_interaction_profile {
+    if activation.defers_target() || source.interaction_profile != body.target_interaction_profile {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_transition_request_invalid",
         )
@@ -214,7 +215,10 @@ pub(super) async fn admit(
             ));
         }
     }
-    if let Some(reading) = target_obs
+    // Recovery has read the login itself, and takes a refusal for the login's
+    // own fault.
+    if activation != TargetActivation::Recovery
+        && let Some(reading) = target_obs
         && reading.used_up_until(observed_at_ms).is_some()
     {
         still_at_limit(state, target_provider, target_execution_profile).await?;
@@ -239,7 +243,8 @@ pub(super) async fn admit(
 }
 
 /// Refuses a move onto a login that is still at its limit. It was so when last
-/// read, which may be a while ago, so it is read again first.
+/// read, which may be a while ago, so it is read again first. One that can't be
+/// read says nothing of today: a plan changes, or a provider resets early.
 async fn still_at_limit(
     state: &ServiceState,
     target_provider: &ProviderIdV1,
@@ -251,13 +256,19 @@ async fn still_at_limit(
         .credential_profiles
         .observe_profile_login(target_provider, login, now_ms)
         .await;
-    if reading.is_none_or(|reading| reading.used_up_until(now_ms).is_none()) {
+    let still = reading.is_some_and(|reading| {
+        reading.used_up_until(now_ms).is_some()
+            && reading.usage.captured_at_ms.is_some_and(|read_at_ms| {
+                now_ms - read_at_ms < crate::account_usage::READ_WITHIN_MS
+            })
+    });
+    if !still {
         return Ok(());
     }
     let target = dure_app::provider_display_name(target_provider.as_str());
     Err(
         crate::BackendDispatchError::terminal(super::deferred::AT_LIMIT).with_message(&format!(
-            "{target} is still at its limit. Nothing was stopped or changed."
+            "{target} is still at its limit, so the agent did not go there."
         )),
     )
 }

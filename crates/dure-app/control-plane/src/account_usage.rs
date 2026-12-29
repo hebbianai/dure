@@ -61,6 +61,9 @@ const REFRESH_WITHIN: Duration = Duration::from_secs(30);
 pub(crate) const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
 /// Past it the Agent's next look finds what the round read.
 const READ_AGAIN_DEADLINE: Duration = Duration::from_secs(15);
+/// Within this every account that can be read has been: they are read every 15
+/// minutes, whoever reads them.
+pub(crate) const READ_WITHIN_MS: i64 = 17 * 60_000;
 // Refusal harm (data): a backend that does not check the provider here, or stopped during the round, would answer as if it had checked, and the app would show the last round as a new check.
 const NOT_CHECKED_HERE: &str = "account_usage_not_checked_here";
 
