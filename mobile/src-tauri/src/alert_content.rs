@@ -641,15 +641,9 @@ fn compose(
     alert_saying(probe, row, alerted, subtitle, body)
 }
 
-/// The alert under the agent's name and project, saying `body` under
-/// `subtitle`.
-fn alert_saying(
-    probe: &HubProbe,
-    row: &HubProbeSession,
-    alerted: Option<&PushApproval>,
-    subtitle: Option<String>,
-    body: String,
-) -> Option<AlertText> {
+/// The title of an alert about this agent: its name and project. None for an
+/// agent with neither.
+pub(crate) fn alert_title(probe: &HubProbe, row: &HubProbeSession) -> Option<String> {
     let name = row.session.session_name.as_deref().and_then(first_line);
     let project = row
         .presentation
@@ -664,12 +658,22 @@ fn alert_saying(
             Some(seat.project.as_str())
         })
         .and_then(first_line);
-    let title = match (name, project) {
-        (Some(name), Some(project)) if name != project => format!("{name} · {project}"),
-        (Some(name), _) => name,
-        (None, Some(project)) => project,
-        (None, None) => return None,
-    };
+    match (name, project) {
+        (Some(name), Some(project)) if name != project => Some(format!("{name} · {project}")),
+        (name, project) => name.or(project),
+    }
+}
+
+/// The alert under the agent's name and project, saying `body` under
+/// `subtitle`.
+fn alert_saying(
+    probe: &HubProbe,
+    row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
+    subtitle: Option<String>,
+    body: String,
+) -> Option<AlertText> {
+    let title = alert_title(probe, row)?;
     let category = alerted.map(|approval| category(row, approval, &body));
     Some(AlertText {
         title,
