@@ -522,6 +522,18 @@ pub(crate) async fn ensure_direct_input_order_on(
     Ok(())
 }
 
+pub(crate) async fn original_effect_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+        .and_then(|id| AgentClientMessageIdV1::new(id).ok())
+    else {
+        return Ok(None);
+    };
+    turn_effect_on(connection, &intent.interaction_session_id, &original).await
+}
+
 pub(crate) async fn ensure_not_queued_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -1015,6 +1027,30 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 return Err(conflict(
                     &intent.client_message_id,
                     "this input already has a turn effect",
+                ));
+            }
+            // A provider event may have accepted the original between the
+            // caller's receipt read and this write under its second ID. Only
+            // an accepted original stops the second copy; unconfirmed or
+            // unanswered deliveries from agents and Dure must still retry
+            // rather than vanish silently (#5208). A backend returning a
+            // previously queued message after an unread cut has a queue
+            // receipt of its own (#3633). Direct steers never do.
+            if let Some(original) = original_effect_on(&mut tx, intent).await?
+                && original.intent.input == intent.input
+                && original.state == AgentTurnEffectStateV1::Accepted
+                && (matches!(route, AgentQueuedInputRouteV1::Sent)
+                    || receipt_on(
+                        &mut tx,
+                        &intent.interaction_session_id,
+                        &original.intent.client_message_id,
+                    )
+                    .await?
+                    .is_none())
+            {
+                return Err(conflict(
+                    &intent.client_message_id,
+                    "the provider already accepted the original input",
                 ));
             }
             let place = if matches!(route, AgentQueuedInputRouteV1::First(_)) {

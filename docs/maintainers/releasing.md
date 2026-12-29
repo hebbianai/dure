@@ -188,7 +188,7 @@ microphone. It serves only a running app that the system says is
 built for a checkout's unsigned app, or claims anything but the microphone, and
 when any other program in the bundle claims the microphone, the main executable
 included. Changing the app's identifier or team means changing the rule in
-[`caller.rs`](../../crates/dure-app/dictation/src/helper/caller.rs) too. The
+[`code-signature`](../../crates/dure-app/code-signature/src/lib.rs) too. The
 person's permission belongs to the helper's identifier and team, so an update
 keeps it.
 

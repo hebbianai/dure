@@ -88,8 +88,9 @@ const paneHealthHover = {
 
 const projectReaders = {
   page: "scripts/qa/project-readers.fixture.html",
-  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
-  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+  scenes: ["settings", "team", "files", "long", "reason", "moved", "refused", "read-only", "list"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => scene + "-" + lang)),
+  about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
 const settingsStorage = {
@@ -206,6 +207,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
     about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+  },
+  "work-new-server-permissions": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
+    about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -520,6 +527,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
     about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
+  },
+  "work-start-queue": {
+    page: "scripts/qa/work-start-queue.fixture.html",
+    viewport: { width: 920, height: 560 },
+    scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

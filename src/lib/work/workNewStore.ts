@@ -1,3 +1,4 @@
+import { useWorkStartQueueStore } from "./workStartQueueStore";
 import { signInDraft } from "./workNewSignIn";
 import type { NewAgentChoices } from "./newAgentDraft";
 export type { NewAgentChoices } from "./newAgentDraft";
@@ -68,6 +69,7 @@ export const useWorkNewStore = create<WorkNewState>((set, get) => ({
 		}
 		if (prefill && !kept)
 			drafts.change(NEW_AGENT_DRAFT, () => ({ body: prefill.promptText }));
+		useWorkStartQueueStore.getState().clearSelection();
 		set((state) => ({
 			open: true,
 			focusRequest: state.focusRequest + 1,

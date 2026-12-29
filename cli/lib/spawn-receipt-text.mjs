@@ -4,13 +4,22 @@ import { normalizedLaunch } from "./agent-spawn-query.mjs";
 import { previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { shortIds } from "./short-id.mjs";
 import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { reportReceiptPermission } from "./spawn-permission.mjs";
 import { startWaitLines } from "./start-wait.mjs";
 
-/** What a Run asked for: its account, the Session or Agent that started it
- * and how it takes dure send, each ID as `show` gives it. */
-function receiptRequestLines(request, show) {
+/** What a Run asked for: its account, effective approval mode and origin,
+ * the Session or Agent that started it, and how it takes dure send, each ID
+ * as `show` gives it. */
+function receiptRequestLines(request, permission, show) {
   return [
     `account\t${request.executionProfile?.kind === "credential_reference" ? request.executionProfile.reference_id : "provider_default"}`,
+    ...(permission
+      ? [
+          permission.origin
+            ? `permission\t${permission.mode} (${permission.origin})`
+            : `permission\t${permission.mode}`,
+        ]
+      : []),
     ...(request.parent ? [`parent\t${show(request.parent.sessionId)}`] : []),
     ...(request.parentAgent ? [`parent_agent\t${show(request.parentAgent.agentId)}`] : []),
     ...(request.sendDelivery ? [`send_delivery\t${request.sendDelivery}`] : []),
@@ -46,7 +55,7 @@ export function formatAgentSpawnQuery(report, show = (id) => id) {
     `plan\t${receipt.plan.planToken}`,
     `state\t${receipt.state}`,
     `agent\t${receipt.plan.request.agentName}`,
-    ...receiptRequestLines(receipt.plan.request, show),
+    ...receiptRequestLines(receipt.plan.request, reportReceiptPermission(report), show),
     launch?.interactionProfile === "native_cli" ? `session\t${show(launch.sessionId)}` : "interaction\tstructured_protocol",
     ...receiptOutcomeLines(receipt),
     ...startWaitLines(report.startWait, report.source?.profileId),

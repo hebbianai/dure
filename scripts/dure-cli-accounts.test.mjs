@@ -462,6 +462,8 @@ test("forget takes one provider and one account ID", () => {
 });
 
 const usageCapability = "account_usage.by_agent.v1";
+const compareCapability = "account_usage.by_agent.compare.v1";
+const modelCapabilities = [usageCapability, compareCapability, "account_usage.by_agent.models.v1"];
 const sample = { providerId: "claude", accountId: "work", agentId: "worker", agentName: "Worker",
   calls: 2, input: 12345, cached: 1000000, cacheWrite: 88, output: 12, firstAtMs: NOW - 1000,
   lastAtMs: NOW, uncertain: false };
@@ -904,10 +906,10 @@ test("unreadable answers and a backend that never finishes the optional reads st
 
 test("the local backend advertises the capability usage requests", async () => {
   const { CONTROL_PLANE_CAPABILITIES } = await import("../cli/lib/control-plane-contract.mjs");
-  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], complete: true } }),
+  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], agents: [], complete: true } }),
     "local", CONTROL_PLANE_CAPABILITIES);
   assert.equal(await runAccountsCommand(["usage", "codex"], f.options), true);
-  assert.deepEqual(f.requests[0].request.requiredCapabilities, [usageCapability]);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities);
 });
 
 test("usage rejects figures for a different login without repeating the offending data", async () => {
@@ -1056,4 +1058,230 @@ test("an incomplete account count stays partial and never recommends an impossib
   assert.match(f.output[0], /Some logs could not be read completely\./u);
   assert.doesNotMatch(f.output[0], /No usage|shorter span|Try again/u);
   assert.match(ACCOUNTS_HELP, /shorter span/u);
+});
+
+const part = (calls) => ({ calls, input: 10 * calls, cached: 2 * calls, cacheWrite: calls, output: 3 * calls });
+const splitRow = { ...sample, ...part(4), breakdown: { itself: part(1), forks: part(2), unknown: part(1) } };
+const day = 24 * 60 * MINUTE;
+const span = { schemaVersion: 1, fromMs: NOW - day, toMs: NOW, rows: [splitRow], complete: true };
+const prior = { fromMs: NOW - 2 * day, toMs: NOW - day - 1, complete: false, resumable: false,
+  rows: [{ ...splitRow, ...part(3), firstAtMs: NOW - 2 * day, lastAtMs: NOW - day - 1,
+    breakdown: { itself: part(3), forks: part(0), unknown: part(0) } }] };
+
+test("usage compares the same agents and sources in adjacent windows with one bounded read", async () => {
+  const f = fixture(() => ({ result: { ...span, previous: prior } }), "vm", [usageCapability, compareCapability]);
+  const args = ["usage", "claude", "--hours", "24", "--compare", "--account", "work"];
+  assert.equal(await runAccountsCommand(args, f.options), true);
+  assert.deepEqual(f.requests.map(({ request }) => request), [{ operation: "account_usage.by_agent",
+    requiredCapabilities: [usageCapability, compareCapability],
+    body: { schemaVersion: 1, providerId: "claude", hours: 24, accountId: "work", compare: true } }]);
+  assert.match(f.output[0], /Worker\s+4\s+40\s+8\s+12/u);
+  assert.match(f.output[0], /^  itself\s+1\s+10\s+2\s+3/mu);
+  assert.match(f.output[0], /^  its forks\s+2\s+20\s+4\s+6/mu);
+  assert.match(f.output[0], /^  unknown\s+1\s+10\s+2\s+3/mu);
+  assert.match(f.output[0], /previous 24h[\s\S]*Worker\s+3\s+30\s+6\s+9/iu);
+  assert.match(f.output[0], /previous 24h could not be read completely/iu);
+  assert.doesNotMatch(f.output[0], /Some logs|%/u);
+  assert.equal(await runAccountsCommand([...args, "--json"], f.options), true);
+  const result = JSON.parse(f.output[1]);
+  assert.deepEqual(result.rows, [splitRow]);
+  assert.deepEqual(result.previous, prior);
+  assert.equal(result.complete, true);
+  assert.throws(() => parseAccountsCommand(["usage", "--compare", "--compare"]));
+  assert.throws(() => parseAccountsCommand(["list", "--compare"]));
+});
+
+test("usage clips wide names, suppresses an own-only split and projects only counts", async () => {
+  const row = { ...splitRow, agentName: "한".repeat(60), breakdown: { ...splitRow.breakdown,
+    conversation: "secret", forks: { ...part(2), path: "/secret", text: "secret" } } };
+  const f = fixture(() => ({ result: { ...span, rows: [row, { ...prior.rows[0], agentId: "solo" }] } }),
+    "vm", [usageCapability, compareCapability]);
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  assert.equal(f.output[0].match(/itself/gu).length, 1);
+  const { cellWidth } = await import("../cli/lib/session-tui-model.mjs");
+  assert.ok(f.output[0].split("\n").every((line) => cellWidth(line) <= 80));
+  assert.equal(await runAccountsCommand(["usage", "--json"], f.options), true);
+  assert.doesNotMatch(f.output.join(""), /secret/u);
+  assert.deepEqual(JSON.parse(f.output[1]).rows[0].breakdown, splitRow.breakdown);
+});
+
+test("usage falls back to the original table and request on a pre-split backend", async () => {
+  for (const args of [[], ["--compare"]]) {
+    const f = usageFixture([sample]);
+    assert.equal(await runAccountsCommand(["usage", ...args], f.options), true);
+    assert.deepEqual(f.requests[0].request.requiredCapabilities, [usageCapability]);
+    assert.deepEqual(f.requests[0].request.body, { schemaVersion: 1, hours: 24 });
+    assert.match(f.output[0], /Worker\s+2[\s\S]*split.*newer backend/iu);
+    assert.deepEqual(f.errors, []);
+  }
+});
+
+test("usage rejects an inconsistent breakdown or previous window without disclosing records", async () => {
+  for (const result of [{ ...span, rows: [{ ...sample, breakdown: splitRow.breakdown }] },
+    { ...span, previous: { ...prior, toMs: NOW } },
+    { ...span, previous: { ...prior, rows: [{ ...splitRow, breakdown: { forks: "secret" } }] } }]) {
+    const f = fixture(() => ({ result }), "vm", [usageCapability, compareCapability]);
+    assert.equal(await runAccountsCommand(["usage", "--json", ...(result.previous ? ["--compare"] : [])], f.options), false);
+    assert.equal(JSON.parse(f.output[0]).error.code, "backend_transport_malformed_response");
+    assert.doesNotMatch(f.output[0], /secret/u);
+  }
+});
+
+test("usage retries a stale capability once and keeps remote diagnostics private", async () => {
+  const f = fixture(({ requiredCapabilities }) => {
+    if (requiredCapabilities.includes(compareCapability)) throw new BackendTransportError("backend_transport_capability_missing");
+    return { result: { ...span, rows: [sample] } };
+  }, "vm", [usageCapability, compareCapability]);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.equal(f.requests.length, 2);
+  assert.match(f.output[0], /split.*newer backend/iu);
+  const failed = fixture(() => {
+    throw new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "account_usage_read_failed", remoteMessage: "/private/example", reasonLogin: "private" },
+    });
+  }, "vm", [usageCapability]);
+  assert.equal(await runAccountsCommand(["usage", "--json"], failed.options), false);
+  assert.doesNotMatch(failed.output[0], /private/u);
+});
+
+test("usage continues a partial previous window even when the current window is complete", async () => {
+  let n = 0;
+  const f = fixture(() => ({ result: { ...span, previous: { ...prior, complete: ++n > 1, resumable: n === 1 } } }),
+    "vm", [usageCapability, compareCapability]);
+  f.options.sleep = async () => {};
+  assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+  assert.equal(n, 2);
+  assert.equal(JSON.parse(f.output[0]).previous.complete, true);
+});
+
+test("usage matches rows across windows without treating a missing partial row as zero", async () => {
+  const accountId = "a".repeat(100);
+  const past = { ...prior, rows: [{ ...prior.rows[0], accountId, agentId: "other", agentName: "Other" }] };
+  const f = fixture(() => ({ result: { ...span, rows: [{ ...splitRow, accountId }], previous: past } }),
+    "vm", [usageCapability, compareCapability]);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.match(f.output[0], /Worker\s+4[\s\S]*Other\s+0[\s\S]*previous 24h[\s\S]*Worker\s+—[\s\S]*Other\s+3/u);
+  assert.ok(f.output[0].split("\n").every((line) => line.length <= 80));
+});
+
+test("usage keeps the uncertainty mark after clipping a wide name", async () => {
+  const f = usageFixture([{ ...sample, agentName: "검토".repeat(30), uncertain: true }]);
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  const line = f.output[0].split("\n").find((line) => line.startsWith("검토"));
+  const { cellWidth } = await import("../cli/lib/session-tui-model.mjs");
+  assert.match(line, /… +\?\s+2\s+12\.3K/u);
+  assert.ok(cellWidth(line) <= 80);
+});
+
+for (const older of [false, true]) {
+  test("usage retains omitted calls through a busy reply in the " + (older ? "previous" : "current") + " window", async () => {
+    let clock = NOW;
+    const counts = [1, 5, 2, 0];
+    const f = fixture(() => {
+      clock += 7000;
+      const omitted = counts.shift();
+      const partial = { complete: false, resumable: true, rows: [] };
+      return { result: { ...span, ...partial, unknownAccountCalls: older ? 0 : omitted,
+        previous: { ...prior, ...partial, unknownAccountCalls: older ? omitted : 0 } } };
+    }, "vm", [usageCapability, compareCapability]);
+    f.options.now = () => clock;
+    f.options.sleep = async (ms) => { clock += ms; };
+    assert.equal(await runAccountsCommand(["usage", "--account", "work", "--compare", "--json"], f.options), true);
+    assert.equal(f.requests.length, 4);
+    const result = JSON.parse(f.output[0]);
+    assert.equal((older ? result.previous : result).unknownAccountCalls, 5);
+  });
+}
+
+
+function modelWindow() {
+  const bucket = (model, modelTokens, own, helper) => ({
+    providerId: "claude", model, modelTokens, ...part(own + helper),
+    breakdown: { itself: part(own), forks: part(helper), unknown: part(0) },
+  });
+  const group = (agentId, loginCount, model) => ({
+    agentId, agentName: "Same", loginCount, uncertain: false, models: [model],
+  });
+  const agents = [group("lead", 4, bucket("first", 160, 2, 4)), group("other", 1, bucket("first", 160, 4, 0)),
+    group("worker", 1, bucket("second", 96, 6, 0))];
+  const rows = agents.flatMap((a) => {
+    const make = (accountId, counts) => ({
+      ...sample, accountId, agentId: a.agentId, agentName: a.agentName, ...part(counts.calls), breakdown: counts.breakdown,
+    });
+    return a.agentId === "lead" ? [0, 1, 2, 3].map((i) =>
+      make("login-" + i, i < 2 ? bucket("first", 160, 0, 2) : bucket("first", 160, 1, 0))) : [make("work", a.models[0])];
+  });
+  rows.sort((a, b) => a.accountId.localeCompare(b.accountId) || b.calls - a.calls);
+  return { ...span, rows, agents };
+}
+
+test("usage shows one combined list, with different denominators for model and fork shares", async () => {
+  const current = modelWindow();
+  current.agents[0].models[0].file = "/private";
+  const yesterday = { ...prior, agents: [], rows: [] };
+  const f = fixture(() => ({ result: { ...current, previous: yesterday } }), "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities);
+  const text = f.output[0];
+  assert.match(text, /Same · lead · 4 known logins[\s\S]*first\s+6\s+60\s+12\s+6\s+18\s+60%\s+66\.7%/u);
+  assert.match(text, /Same · worker[\s\S]*second\s+6\s+60\s+12\s+6\s+18\s+100%\s+0%/u);
+  assert.match(text, /previous\s+—\s+—/u);
+  assert.match(text, /previous 24h could not be read completely/u);
+  assert.equal(text.match(/Same · lead/gu).length, 1);
+  assert.ok(text.split("\n").every((line) => line.length <= 80));
+  assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+  const result = JSON.parse(f.output[1]);
+  assert.deepEqual(result.rows, current.rows);
+  assert.deepEqual(result.previous.agents, []);
+  assert.equal(result.agents.length, 3);
+  assert.doesNotMatch(f.output.join(""), /private/u);
+});
+
+test("no model share for missing metadata or partial periods, no fork share for unknown origins", async () => {
+  const data = modelWindow();
+  const worker = data.agents[2].models[0];
+  worker.model = null;
+  worker.modelTokens = null;
+  worker.breakdown.itself = part(0);
+  worker.breakdown.unknown = part(6);
+  const f = fixture(() => ({ result: data }), "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  assert.match(f.output[0], /Unknown model\s+6\s+60\s+12\s+6\s+18\s+—\s+—/u);
+  data.complete = false;
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  assert.doesNotMatch(f.output[1], /%/u);
+});
+
+test("rejects conflicting token denominators, duplicate identities and unsafe model names", async () => {
+  for (const change of [(a) => { a.models[0].modelTokens++; }, (a) => { a.agentId = "worker"; },
+    (a) => { a.models[0].model = "/private/path"; }]) {
+    const data = modelWindow();
+    change(data.agents[0]);
+    const f = fixture(() => ({ result: data }), "vm", modelCapabilities);
+    assert.equal(await runAccountsCommand(["usage", "--json"], f.options), false);
+    assert.doesNotMatch(f.output.join(""), /private/u);
+  }
+});
+
+test("a single login and a host without model attribution keep the per-login table", async () => {
+  for (const account of [true, false]) {
+    const f = fixture(() => ({ result: span }), "vm", account ? modelCapabilities : modelCapabilities.slice(0, 2));
+    assert.equal(await runAccountsCommand(["usage", ...(account ? ["claude", "--account", "work"] : [])], f.options), true);
+    assert.deepEqual(f.requests[0].request.requiredCapabilities, modelCapabilities.slice(0, 2));
+    assert.match(f.output[0], /claude · work/u);
+    assert.equal(f.output[0].includes("Grouping by agent and model needs a newer backend."), !account);
+  }
+});
+
+test("a stale model capability keeps the preceding period and usage split on an older host", async () => {
+  const f = fixture(({ requiredCapabilities }) => {
+    if (requiredCapabilities.length === 3) throw new BackendTransportError("backend_transport_capability_missing");
+    return { result: { ...span, previous: prior } };
+  }, "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.deepEqual(f.requests.map(({ request }) => request.requiredCapabilities), [
+    modelCapabilities, modelCapabilities.slice(0, 2),
+  ]);
+  assert.match(f.output[0], /its forks[\s\S]*previous 24h[\s\S]*Grouping by agent and model needs a newer backend/u);
 });

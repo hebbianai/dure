@@ -249,6 +249,19 @@ describe("ui:capture fixtures", () => {
   });
 });
 
+it("shows the waiting conversation and every review card at both widths in English and Korean", () => {
+  for (const [name, width] of [["project-readers", 720], ["project-readers-narrow", 380]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture.viewport.width).toBe(width);
+    const views = uiCaptureViews(fixture);
+    for (const scene of ["files", "long", "reason", "moved", "refused", "read-only", "list"]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: scene + "-" + lang, theme });
+      }
+    }
+  }
+});
+
 it("shows project readers and Team reviews at both widths", () => {
   for (const [name, width] of [["project-readers", 720], ["project-readers-narrow", 380]]) {
     const fixture = UI_CAPTURE_FIXTURES[name];

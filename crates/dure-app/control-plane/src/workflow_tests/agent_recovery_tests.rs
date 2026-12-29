@@ -4637,6 +4637,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
             None,
             now,
             false,
+            &dure_app::EffectiveAccountSetV1::Unrestricted,
         )
         .await
         .unwrap_err(),
@@ -6284,7 +6285,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
             .status,
         AgentGoalStatusV1::Active
     );
-    let replay = || state.agent_conversations.start_recovery_turn(&record);
+    let replay = || state.agent_conversations.start_recovery_turn(&record, None);
     assert_eq!(
         replay().await.unwrap().unwrap().state,
         dure_app::AgentTurnEffectStateV1::Uncertain
@@ -6516,6 +6517,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
         None,
         now_ms().unwrap(),
         true,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();
@@ -6571,6 +6573,7 @@ async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();

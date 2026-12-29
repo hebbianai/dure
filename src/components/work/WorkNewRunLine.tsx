@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
 	launchPermissionLabel,
+	permissionModeLabel,
 	providerLaunchPermissionOverrides,
 	type LaunchPermissionSelection,
 } from "@/lib/agents/providerPermissions";
@@ -46,7 +47,10 @@ import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
-import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
+import {
+	buildWorkNewRunSummary,
+	remotePermissionSummary,
+} from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -156,6 +160,43 @@ export function WorkNewRunLine({
 	)?.label;
 	const effort =
 		effortOption ?? choices.effort ?? t("agents.quickDispatch.autoEffort");
+	const hasRemoteBackend = Boolean(
+		choices.hostId && !choices.cloud && state.profile && state.profile !== "local",
+	);
+	const remotePermission = hasRemoteBackend
+		? state.backendPermission?.state
+		: undefined;
+	const inheritOption: RunChoiceOption = (() => {
+		if (!remotePermission) {
+			return {
+				value: "inherit",
+				label: launchPermissionLabel("inherit"),
+				description: launchPermissionDescription("inherit", choices.provider),
+			};
+		}
+		const inherited = remotePermissionSummary("inherit", remotePermission, host);
+		const description =
+			remotePermission.status === "ready"
+				? remotePermission.resolved.origin === "backend_default"
+					? t("agents.permission.serverDefaultHint", {
+							host,
+							mode: permissionModeLabel(remotePermission.resolved.mode),
+						})
+					: t("agents.permission.serverFallbackHint", {
+							host,
+							mode: permissionModeLabel(remotePermission.resolved.mode),
+						})
+				: remotePermission.status === "unreadable"
+					? t("agents.permission.serverUnavailableHint", { host })
+					: t("agents.permission.serverCheckingHint", { host });
+		return {
+			value: "inherit",
+			label: launchPermissionLabel("inherit"),
+			...(inherited ? { triggerLabel: inherited.text } : {}),
+			description,
+			...(inherited?.tone ? { tone: inherited.tone } : {}),
+		};
+	})();
 	const parts = buildWorkNewRunSummary({
 		provider: choices.provider,
 		hostId: choices.hostId,
@@ -174,10 +215,18 @@ export function WorkNewRunLine({
 		effort: choices.effort,
 		effortLabel: effortOption,
 		permission: choices.permission,
+		remotePermission,
 	});
 	return (
 		<>
-			<DropdownMenu onOpenChange={state.catalog.onOpenChange}>
+			<DropdownMenu
+				onOpenChange={(open) => {
+					state.catalog.onOpenChange(open);
+					if (open && hasRemoteBackend) {
+						state.backendPermission?.retry();
+					}
+				}}
+			>
 				<DropdownMenuTrigger asChild>
 					<button
 						type="button"
@@ -220,7 +269,7 @@ export function WorkNewRunLine({
 				</DropdownMenuTrigger>
 				<DropdownMenuContent
 					align="end"
-					className="w-80 max-w-[calc(100vw-2rem)]"
+					className="w-max min-w-80 max-w-[min(28rem,calc(100vw-2rem))]"
 				>
 					{state.offline && (
 						<DropdownMenuItem onSelect={() => state.backend.retry()}>
@@ -425,21 +474,21 @@ export function WorkNewRunLine({
 								label={t("agents.chat.permissionLabel")}
 								value={choices.permission}
 								options={[
-									"inherit",
-									...providerLaunchPermissionOverrides(choices.provider),
-								].map((value) => ({
-									value,
-									label: launchPermissionLabel(
-										value as LaunchPermissionSelection,
+									inheritOption,
+									...providerLaunchPermissionOverrides(choices.provider).map(
+										(value) => ({
+											value,
+											label: launchPermissionLabel(value),
+											description: launchPermissionDescription(
+												value,
+												choices.provider,
+											),
+											...(value === "bypass_approvals"
+												? { tone: "danger" as const }
+												: {}),
+										}),
 									),
-									description: launchPermissionDescription(
-										value as LaunchPermissionSelection,
-										choices.provider,
-									),
-									...(value === "bypass_approvals"
-										? { tone: "danger" as const }
-										: {}),
-								}))}
+								]}
 								onChange={(permission) =>
 									change({
 										permission: permission as LaunchPermissionSelection,
@@ -510,6 +559,7 @@ export function WorkNewRunLine({
 interface RunChoiceOption {
 	value: string;
 	label: string;
+	triggerLabel?: string;
 	description?: string;
 	tone?: "danger";
 }
@@ -533,20 +583,24 @@ function RunChoice({
 	return (
 		<DropdownMenuSub>
 			<DropdownMenuSubTrigger>
-				<span className="flex-1">{label}</span>
+				<span className="shrink-0">{label}</span>
 				<span
 					className={cn(
-						"ml-3 max-w-40 truncate",
+						"ml-3 min-w-0 flex-1 truncate text-right",
 						selected?.tone === "danger"
 							? "text-destructive"
 							: "text-muted-foreground",
 					)}
 				>
-					{selected?.label}
+					{selected?.triggerLabel ?? selected?.label}
 				</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent
-				className={hasDescriptions ? "w-max min-w-44 max-w-80" : undefined}
+				className={
+					hasDescriptions
+						? "w-max min-w-44 max-w-[min(22rem,calc(100vw-2rem))]"
+						: undefined
+				}
 			>
 				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
 					{options.map((option) => (
@@ -554,7 +608,7 @@ function RunChoice({
 							key={option.value}
 							value={option.value}
 							className={cn(
-								option.description && "items-start",
+								option.description && "items-start whitespace-normal",
 								option.tone === "danger" &&
 									"text-destructive focus:text-destructive",
 							)}
