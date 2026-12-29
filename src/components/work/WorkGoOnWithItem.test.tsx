@@ -95,6 +95,7 @@ const busyAt = (revision: number) =>
 
 beforeEach(() => {
 	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: "default" }));
+	calls.registry.mockReturnValue(undefined);
 	calls.moves.mockResolvedValue(true);
 	calls.move.mockResolvedValue({ kind: "completed", conversationId: null });
 	useStore.setState({ accounts });
