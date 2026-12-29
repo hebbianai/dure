@@ -13,6 +13,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
+use dure_session_runtime::workflow_launch::started_hosts::{Generation, StartedHosts};
 use hmux_client::{
     ManagedStopOutcome, PresentationCheckpointPredecessor, ProviderStateEnvironment,
     SessionDescriptor,
@@ -43,7 +44,6 @@ use crate::structured_provider_runtime::{
     replacement_provider_conversation_ref, runs_session_generation,
     transition_owns_structured_source,
 };
-use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,

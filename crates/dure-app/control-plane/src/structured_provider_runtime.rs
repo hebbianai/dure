@@ -9,6 +9,7 @@ use dure_app::{
     AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, AgentTimelineStore, ProviderIdV1,
     ProviderPermissionModeV1, WorkflowSessionGenerationV1,
 };
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 
 use crate::claude_structured_runtime::{
     ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeErrorV1, ClaudeStructuredRuntimeManager,
@@ -484,10 +485,7 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     fn live_generation<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<
-        'a,
-        Option<crate::workflow_launch::started_hosts::Generation>,
-    > {
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Generation>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -1055,10 +1053,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     fn live_generation<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<
-        'a,
-        Option<crate::workflow_launch::started_hosts::Generation>,
-    > {
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Generation>> {
         Box::pin(
             async move { Ok(ClaudeStructuredRuntimeManager::live_generation(self, binding).await) },
         )

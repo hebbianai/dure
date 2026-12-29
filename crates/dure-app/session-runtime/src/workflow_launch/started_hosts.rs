@@ -5,7 +5,7 @@
 //! and point it at a Host it started itself. A backend that restarts knows
 //! none of the Hosts it did not start; one that replaces another takes the
 //! Hosts that one gave its agents, in its answer to `backend.shutdown`
-//! (`crate::replacement`).
+//! (the replacement handshake).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -20,13 +20,13 @@ const MOST_UNGIVEN: usize = 64;
 
 /// The most Hosts one backend hands to the one that replaces it, and the
 /// most that one takes. Within the answer a replacing backend reads.
-pub(crate) const MOST_CARRIED: usize = 128;
+const MOST_CARRIED: usize = 128;
 
 /// A Host given to an agent, as it goes to the backend that replaces this
 /// one. Only in that answer and in memory: never written anywhere.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Carried {
+pub struct Carried {
     agent_id: String,
     workspace_id: String,
     session_id: String,
@@ -37,7 +37,7 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
-    pub(crate) fn process(&self) -> ProcessDescriptor {
+    pub fn process(&self) -> ProcessDescriptor {
         ProcessDescriptor {
             process_id: self.process_id,
             start_marker: self.start_marker.clone(),
@@ -47,7 +47,7 @@ impl Carried {
 
 /// One generation of an Hmux session, as its Host started it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Generation {
+pub struct Generation {
     workspace_id: String,
     session_id: String,
     host_instance_id: String,
@@ -55,7 +55,7 @@ pub(crate) struct Generation {
 }
 
 impl Generation {
-    pub(crate) fn new(
+    pub fn new(
         workspace_id: &str,
         session_id: &str,
         host_instance_id: &str,
@@ -69,7 +69,7 @@ impl Generation {
         }
     }
 
-    pub(crate) fn from_descriptor(session: &SessionDescriptor) -> Self {
+    pub fn from_descriptor(session: &SessionDescriptor) -> Self {
         Self::new(
             &session.workspace_id,
             &session.session_id,
@@ -79,11 +79,11 @@ impl Generation {
     }
 
     /// Finds the session, whichever generation of it runs.
-    pub(crate) fn selector(&self) -> SessionSelector {
+    pub fn selector(&self) -> SessionSelector {
         SessionSelector::new(&self.session_id, Some(self.workspace_id.clone()))
     }
 
-    pub(crate) fn of(session: &WorkflowSessionGenerationV1) -> Self {
+    pub fn of(session: &WorkflowSessionGenerationV1) -> Self {
         Self::new(
             &session.workspace_id,
             &session.session_id,
@@ -94,7 +94,7 @@ impl Generation {
 }
 
 #[derive(Default)]
-pub(crate) struct StartedHosts(Mutex<Kept>);
+pub struct StartedHosts(Mutex<Kept>);
 
 #[derive(Default)]
 struct Kept {
@@ -108,7 +108,7 @@ impl StartedHosts {
     }
 
     /// The runtime this backend ran started `host` for `generation`.
-    pub(crate) fn started(&self, generation: Generation, host: ProcessDescriptor) {
+    pub fn started(&self, generation: Generation, host: ProcessDescriptor) {
         let mut kept = self.kept();
         kept.ungiven.retain(|(it, _)| *it != generation);
         if kept.ungiven.len() >= MOST_UNGIVEN {
@@ -119,7 +119,7 @@ impl StartedHosts {
 
     /// `agent` runs in `generation` now: it has that session's Host, when
     /// this backend started it, and no other.
-    pub(crate) fn give(&self, agent: &str, generation: &Generation) {
+    pub fn give(&self, agent: &str, generation: &Generation) {
         let mut kept = self.kept();
         let started = kept.ungiven.iter().position(|(it, _)| it == generation);
         match started.map(|at| kept.ungiven.remove(at)) {
@@ -130,7 +130,7 @@ impl StartedHosts {
 
     /// Chat knows its agent at launch. Only a fresh create can supply the
     /// Host. Reattaching leaves any verified handover intact.
-    pub(crate) fn chat_started(
+    pub fn chat_started(
         &self,
         binding: &AgentInteractionBindingV1,
         session: &SessionDescriptor,
@@ -146,14 +146,14 @@ impl StartedHosts {
 
     /// The Host of `agent`'s session `generation`, when this backend started
     /// that generation for it, or took it from the backend it replaced.
-    pub(crate) fn of(&self, agent: &str, generation: &Generation) -> Option<ProcessDescriptor> {
+    pub fn of(&self, agent: &str, generation: &Generation) -> Option<ProcessDescriptor> {
         let kept = self.kept();
         let (given, host) = kept.agents.get(agent)?;
         (given == generation).then(|| host.clone())
     }
 
     /// A candidate only. The runtime must still confirm this generation.
-    pub(crate) fn agent_of(&self, host: &ProcessDescriptor) -> Option<AgentIdV1> {
+    pub fn agent_of(&self, host: &ProcessDescriptor) -> Option<AgentIdV1> {
         let kept = self.kept();
         let mut matches = kept
             .agents
@@ -167,8 +167,8 @@ impl StartedHosts {
     }
 
     /// The Hosts given to agents, for the backend that replaces this one: at
-    /// most [`MOST_CARRIED`]. A Host given to no agent stays behind.
-    pub(crate) fn to_carry(&self) -> Vec<Carried> {
+    /// most `MOST_CARRIED`. A Host given to no agent stays behind.
+    pub fn to_carry(&self) -> Vec<Carried> {
         let kept = self.kept();
         kept.agents
             .iter()
@@ -186,10 +186,10 @@ impl StartedHosts {
     }
 
     /// Takes the Hosts that the backend this one replaced gave its agents, at
-    /// most [`MOST_CARRIED`]. Each one counts only while the OS names that
+    /// most `MOST_CARRIED`. Each one counts only while the OS names that
     /// exact process, its pid with the start it had, and any other is left
     /// out alone. An agent that has a Host here keeps it. How many it took.
-    pub(crate) fn take_carried(&self, carried: Vec<Carried>) -> usize {
+    pub fn take_carried(&self, carried: Vec<Carried>) -> usize {
         let mut taken = 0;
         for one in carried.into_iter().take(MOST_CARRIED) {
             let host = ProcessDescriptor {
