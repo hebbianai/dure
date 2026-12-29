@@ -74,8 +74,8 @@ test("an interrupted turn goes idle without completing, a failed one asks for at
     "an error outside a running turn is not this agent's state");
 });
 
-// OpenCode names no limit error of its own: a provider's out-of-credits (402)
-// or rate-limit (429) refusal is an APIError with that status, and the Host
+// A provider's out-of-credits (402) or rate-limit (429) refusal is an APIError
+// with that status, and the Host
 // keeps it as the turn's limit, so a move to another account goes at once
 // (#3246). Any other error is a provider error.
 test("a turn a provider refused at the account's limit names the limit", () => {
@@ -160,6 +160,23 @@ test("OpenCode reports a free tier limit only when the retries have ended", () =
   const failed = send("session.error", { sessionID: root, error: freeTier.error });
   assert.equal(failed.turn_failure, "usage_limit");
   assert.equal(send(...status("idle")), undefined);
+});
+
+// The class names in OpenCode 1.19.6's own server and in Codex's client; only
+// the free one was recorded.
+test("each class that says a plan or credit is used up counts alone, a passing one doesn't", () => {
+  const send = reporter();
+  const reasonOf = (error) => {
+    send(...status("busy"));
+    const data = { statusCode: 429, responseBody: JSON.stringify({ error }) };
+    return send("session.error", { sessionID: root, error: { name: "APIError", data } }).turn_failure;
+  };
+  for (const type of ["insufficient_quota", "usage_limit_reached", "billing_error",
+    "FreeUsageLimitError", "GoUsageLimitError", "BlackUsageLimitError"]) {
+    assert.equal(reasonOf({ type }), "usage_limit", type);
+  }
+  assert.equal(reasonOf({ code: "insufficient_quota" }), "usage_limit");
+  assert.equal(reasonOf({ type: "RateLimitError" }), "rate_limit");
 });
 
 // Kilo's custom router also uses quota_exceeded for an ordinary HTTP 429.

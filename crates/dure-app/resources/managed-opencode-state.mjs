@@ -24,6 +24,11 @@ export function createOpenCodeActivity() {
   };
 }
 
+// Classes that say the plan or credit is used up: OpenAI's, ChatGPT's,
+// Anthropic's and those of OpenCode's own plans (its RateLimitError passes).
+const USED_UP = new Set(["insufficient_quota", "usage_limit_reached", "billing_error",
+  "FreeUsageLimitError", "GoUsageLimitError", "BlackUsageLimitError"]);
+
 // A retry status can quote the same refusal. Only a terminal APIError
 // carries the provider response, and only its structured class refines a 429.
 function apiErrorReason(data) {
@@ -31,8 +36,7 @@ function apiErrorReason(data) {
   if (reason !== "rate_limit" || typeof data.responseBody !== "string") return reason;
   try {
     const error = JSON.parse(data.responseBody)?.error;
-    if (error?.code === "insufficient_quota" || error?.type === "insufficient_quota"
-      || error?.type === "billing_error" || error?.type === "FreeUsageLimitError") return "usage_limit";
+    if (USED_UP.has(error?.code) || USED_UP.has(error?.type)) return "usage_limit";
   } catch {
     // A gateway may return plain text or HTML. Keep the HTTP reason.
   }
