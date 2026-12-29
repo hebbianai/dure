@@ -212,6 +212,26 @@ cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --pr
 
 The second starts real backends, so it [builds them optimized](#checks-and-review).
 
+### Add a control plane test
+
+Start in a standalone test program so editing one case only rebuilds its
+program. From the repository root, give the area and the test a name.
+
+```sh
+node scripts/new-control-plane-test.mjs boot_clock counts_sleep
+node scripts/new-control-plane-test.mjs workflow_recovery resumes_after_restart
+```
+
+The script appends a case to `control-plane/tests/<area>.rs` or creates the
+program. It prints the command to run it. Replace the failing `todo!` with
+your check. Cargo and `pnpm app:verify:programs` discover the program.
+
+A new program can load the matching self-contained source file by path.
+For code with other dependencies, use the public API or wire just the
+modules you need. Start a new workflow area with `workflow_` to get a
+disposable backend. Keep cases under `src/` or `src/workflow_tests/` only
+when they need private live service state.
+
 `rust-version` in a package's `Cargo.toml` is the oldest Rust that builds the
 package with its locked dependencies, and clippy leaves out lints for newer
 versions. Some lines are still lower than their code needs, because raising them
