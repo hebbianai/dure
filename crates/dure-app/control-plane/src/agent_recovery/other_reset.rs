@@ -35,6 +35,18 @@ struct Look {
     at_ms: i64,
     /// None once nothing earlier than the Agent's own reset is left.
     waits_for: Option<OtherResetV1>,
+    /// The settings it went by. Under newer ones it says nothing, and recovery
+    /// looks again.
+    settings: u64,
+}
+
+/// What a look found of the other providers' used-up logins.
+#[derive(Debug, Default)]
+pub(super) struct UsedUpV1 {
+    /// Those the Agent may go on with once they have room.
+    pub(super) logins: Vec<ProviderCredentialProfileV1>,
+    /// When those whose reset is ahead can be used again.
+    pub(super) opens: Vec<OtherResetV1>,
 }
 
 /// The last look for each Agent that waits for its own reset.
@@ -44,36 +56,38 @@ pub(crate) struct OtherResets(Mutex<Looks>);
 #[derive(Debug, Default)]
 struct Looks {
     by_agent: HashMap<AgentIdV1, Look>,
-    /// Counts the changes of what a person allows, which a look goes by.
+    /// Counts the changes of what a person allows.
     settings: u64,
 }
 
 impl OtherResets {
+    /// Reads the attempt's last look, and whether it went by today's settings.
     fn read<T>(
         &self,
         agent_id: &AgentIdV1,
         attempt_id: &str,
-        read: impl FnOnce(&Look) -> T,
+        read: impl FnOnce(&Look, bool) -> T,
     ) -> Option<T> {
         let looks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         looks
             .by_agent
             .get(agent_id)
             .filter(|look| look.attempt_id == attempt_id)
-            .map(read)
+            .map(|look| read(look, look.settings == looks.settings))
     }
 
     /// Whether an attempt that waits for its own reset looks elsewhere now:
-    /// first when it begins to wait, or this backend first sees it wait, and
-    /// then from the other provider's reset on.
+    /// first when it begins to wait, or this backend first sees it wait, once
+    /// the settings changed, and from the other provider's reset on.
     pub(super) fn due(&self, record: &AgentRecoveryAttemptV1, now_ms: i64) -> bool {
         if record.repairs_passing_fault() || record.resume_at_ms().is_none_or(|own| own <= now_ms) {
             return false;
         }
-        self.read(record.agent_id(), record.attempt_id(), |look| {
-            look.waits_for.as_ref().is_some_and(|other| {
-                other.resume_at_ms <= now_ms && look.at_ms + LOOK_AGAIN_MS <= now_ms
-            })
+        self.read(record.agent_id(), record.attempt_id(), |look, current| {
+            !current
+                || look.waits_for.as_ref().is_some_and(|other| {
+                    other.resume_at_ms <= now_ms && look.at_ms + LOOK_AGAIN_MS <= now_ms
+                })
         })
         .unwrap_or(true)
     }
@@ -85,7 +99,7 @@ impl OtherResets {
         record: &AgentRecoveryAttemptV1,
         now_ms: i64,
     ) -> Option<ProviderIdV1> {
-        self.read(record.agent_id(), record.attempt_id(), |look| {
+        self.read(record.agent_id(), record.attempt_id(), |look, _| {
             look.waits_for
                 .as_ref()
                 .filter(|other| look.at_ms < other.resume_at_ms && other.resume_at_ms <= now_ms)
@@ -100,11 +114,11 @@ impl OtherResets {
         looks.settings
     }
 
-    /// Drops every look: what a person allows has changed.
-    fn forget(&self) {
+    /// What a person allows has changed. Each look is kept for the next one,
+    /// which goes on with its wait where that is still allowed.
+    fn settings_changed(&self) {
         let mut looks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         looks.settings += 1;
-        looks.by_agent.clear();
     }
 
     /// Takes down the resets a look by `settings` found for an attempt that
@@ -112,11 +126,12 @@ impl OtherResets {
     pub(super) fn looked(
         &self,
         record: &AgentRecoveryAttemptV1,
-        found: Vec<OtherResetV1>,
+        found: UsedUpV1,
         now_ms: i64,
         settings: u64,
     ) {
         let mut looks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // One that changed meanwhile has it look again.
         if looks.settings != settings {
             return;
         }
@@ -128,18 +143,31 @@ impl OtherResets {
         let before = looks
             .remove(record.agent_id())
             .filter(|look| look.attempt_id == record.attempt_id());
-        let waits_for = match before {
-            None => found
+        let first = |opens: Vec<OtherResetV1>| {
+            opens
                 .into_iter()
                 .filter(|other| other.resume_at_ms < own_ms)
-                .min_by_key(|other| other.resume_at_ms),
-            // One wait for the other provider: a reading of that login made
-            // since that shows no room ends it, as does none in time.
-            Some(look) => look.waits_for.filter(|other| {
-                now_ms < other.resume_at_ms
-                    || (found.iter().all(|again| again.login != other.login)
-                        && now_ms < other.resume_at_ms + READING_WITHIN_MS)
-            }),
+                .min_by_key(|other| other.resume_at_ms)
+        };
+        let waits_for = match before {
+            None => first(found.opens),
+            Some(look) => {
+                let changed = look.settings != settings;
+                let kept = look
+                    .waits_for
+                    .filter(|other| found.logins.contains(&other.login));
+                match kept {
+                    // One wait for the other provider: a reading of that login
+                    // made since that shows no room ends it, as does none in
+                    // time.
+                    Some(other) => (now_ms < other.resume_at_ms
+                        || (found.opens.iter().all(|again| again.login != other.login)
+                            && now_ms < other.resume_at_ms + READING_WITHIN_MS))
+                        .then_some(other),
+                    None if changed => first(found.opens),
+                    None => None,
+                }
+            }
         };
         looks.insert(
             record.agent_id().clone(),
@@ -147,6 +175,7 @@ impl OtherResets {
                 attempt_id: record.attempt_id().to_owned(),
                 at_ms: now_ms,
                 waits_for,
+                settings,
             },
         );
     }
@@ -159,7 +188,7 @@ impl OtherResets {
         own_ms: i64,
         now_ms: i64,
     ) -> i64 {
-        self.read(record.agent_id(), record.attempt_id(), |look| {
+        self.read(record.agent_id(), record.attempt_id(), |look, _| {
             look.waits_for.as_ref().map(|other| {
                 if now_ms < other.resume_at_ms {
                     other.resume_at_ms
@@ -188,9 +217,11 @@ impl OtherResets {
         attempt_id: &str,
         now_ms: i64,
     ) -> Option<OtherResetV1> {
-        self.read(agent_id, attempt_id, |look| look.waits_for.clone())
-            .flatten()
-            .filter(|other| now_ms < other.resume_at_ms)
+        self.read(agent_id, attempt_id, |look, current| {
+            look.waits_for.clone().filter(|_| current)
+        })
+        .flatten()
+        .filter(|other| now_ms < other.resume_at_ms)
     }
 }
 
@@ -198,7 +229,7 @@ impl OtherResets {
 /// on its account, or a project's accounts. No Agent is said to go on where it
 /// may not any more, and recovery looks again at once.
 pub(crate) fn settings_changed(state: &ServiceState) {
-    state.other_resets.forget();
+    state.other_resets.settings_changed();
     state.goal_wakeup.notify_one();
 }
 

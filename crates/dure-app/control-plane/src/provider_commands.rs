@@ -88,6 +88,7 @@ pub(super) async fn dispatch(
                 .forget(body)
                 .await
                 .map_err(provider_credential_profile_error)?;
+            crate::agent_recovery::other_reset::settings_changed(state);
             Ok(json!({ "schemaVersion": 1, "forgotten": forgotten }))
         }
         // Served with the sign-in, which a backend advertises as
@@ -102,6 +103,7 @@ pub(super) async fn dispatch(
                 .remove(body)
                 .await
                 .map_err(provider_credential_launch_error)?;
+            crate::agent_recovery::other_reset::settings_changed(state);
             Ok(json!({ "schemaVersion": 1, "removed": removed }))
         }
         provider_sign_in::START_OPERATION

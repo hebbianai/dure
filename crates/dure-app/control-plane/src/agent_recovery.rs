@@ -794,7 +794,7 @@ pub(crate) async fn observe_pool(
 struct GoOnLookV1 {
     set_aside: AgentRecoverySetAsideV1,
     rooms: Vec<dure_app::ProviderAccountRoomV1>,
-    /// The first reset of an account that is only used up.
+    /// When the accounts that are only used up reset.
     opens: Vec<other_reset::OtherResetV1>,
 }
 
@@ -899,13 +899,7 @@ async fn observe_go_on_accounts(
                 continue;
             }
             let login = account.execution_profile();
-            // Nor one this attempt has set aside, which it never takes again.
-            let left = record
-                .unusable_targets()
-                .iter()
-                .chain(record.other_organization_targets())
-                .any(|left| left.provider_id == others.provider_id && left.is_login(&login));
-            if !left
+            if !has_set_aside(record, &account.profile)
                 && !set_aside.unusable.contains(&account.profile)
                 && let Some(reset_ms) = state
                     .credential_profiles
@@ -1271,11 +1265,36 @@ async fn check_target(
         record.held(),
         Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
     );
-    let opens = look.filter(|_| !stays).map(|(_, opens)| opens);
-    state
-        .other_resets
-        .looked(&record, opens.unwrap_or_default(), observed_at_ms, settings);
+    let used_up = look
+        .filter(|_| !stays)
+        .map(|(logins, opens)| other_reset::UsedUpV1 {
+            logins: logins
+                .into_iter()
+                .filter(|login| !has_set_aside(&record, login))
+                .collect(),
+            opens,
+        });
+    state.other_resets.looked(
+        &record,
+        used_up.unwrap_or_default(),
+        observed_at_ms,
+        settings,
+    );
     Ok(record)
+}
+
+/// Whether the attempt has set this login aside, which it never takes again.
+fn has_set_aside(
+    record: &AgentRecoveryAttemptV1,
+    login: &dure_app::ProviderCredentialProfileV1,
+) -> bool {
+    let aside = [
+        record.unusable_targets(),
+        record.other_organization_targets(),
+    ];
+    aside.concat().iter().any(|aside| {
+        aside.provider_id == login.provider_id && aside.is_login(&login.execution_profile())
+    })
 }
 
 /// Sets the current target aside for this attempt and selects the next one.

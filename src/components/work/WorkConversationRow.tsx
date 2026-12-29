@@ -4,6 +4,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { goesOnElsewhereRowText } from "@/components/team/AgentContinuesLine";
 import {
 	stopWords,
 	useAgentMarkedState,
@@ -130,6 +131,7 @@ function useAgentWords(
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
+	const goesOnWith = useAgentAttention((state) => (row.agent ? state.recoveryResumesOn[row.agent.id] : undefined));
 	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
@@ -153,7 +155,14 @@ function useAgentWords(
 		const { row: short, text, atLimit } = stopWords(now, undefined, now.atLimit);
 		return { words: short ?? text, stopped: true, mark: atLimit && "limit" };
 	}
-	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
+	if (now.kind === "continues")
+		return {
+			words:
+				goesOnWith && !now.fault
+					? goesOnElsewhereRowText(goesOnWith, now.atMs)
+					: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }),
+			stopped: true,
+		};
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.
 		if (turnStopped && !now.restsAfterFailure) return {

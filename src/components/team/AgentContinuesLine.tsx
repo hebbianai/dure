@@ -37,8 +37,18 @@ export function goesOnElsewhereText({ from, to }: { readonly from: Provider; rea
 	return t("agents.chat.recovery.continuesOn", {
 		from: PROVIDERS[from].label,
 		to: PROVIDERS[to].label,
-		time: momentLabelIn(currentLang(), atMs, Date.now()),
+		time: unbrokenTime(atMs),
 	});
+}
+
+/** The same in a row's few words. */
+export function goesOnElsewhereRowText(to: Provider, atMs: number): string {
+	return t("agents.row.continuesOn", { to: PROVIDERS[to].label, time: unbrokenTime(atMs) });
+}
+
+/** The moment, which no line end splits. */
+function unbrokenTime(atMs: number): string {
+	return momentLabelIn(currentLang(), atMs, Date.now()).replace(/ /g, "\u00a0");
 }
 
 export function AgentContinuesLine({ atMs, fault, agent }: { atMs: number; fault?: RecoveryFault; agent?: Agent }) {
