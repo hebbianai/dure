@@ -108,6 +108,9 @@ pub(crate) async fn exchange_over_test_connection(
             response.clear();
         }
     } else {
+        // A named pipe has no half to close, and a backend that has answered may
+        // have closed all of it by now.
+        #[cfg(unix)]
         client.shutdown().await.unwrap();
     }
     client.read_to_end(&mut response).await.unwrap();

@@ -49,7 +49,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 ///    resuming an agent that ended, a failed start with its reason,
 ///    cancelling a waiting account switch, a reply to one message in Work,
 ///    and when a Claude sign-in ends.
-pub const NEWEST_PHONE_FEATURE: u16 = 5;
+/// 6. Phone 0.2.4: a fresh start with a handover from an agent's chat, how
+///    full its context is, following its pull request and opening it, why a
+///    turn failed with what to do about it, a deleted message in its place,
+///    earlier messages found from the Work list, and a task that goes to the
+///    cloud with the question about the changes it made.
+pub const NEWEST_PHONE_FEATURE: u16 = 6;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.

@@ -234,7 +234,7 @@ async fn a_project_move_hands_its_conversation_to_its_target_in_another_workspac
     use agent_runtime_transition_apply::project_move;
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let destination = crate::workspace_git::tests::repository().await;
-    let destination_root = destination.path().canonicalize().unwrap();
+    let destination_root = dunce::canonicalize(destination.path()).unwrap();
     write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",

@@ -23,6 +23,11 @@ struct Sent {
 impl Removal {
     async fn new() -> Self {
         let fx = ConversationStorageFixture::new(true, None).await;
+        // Windows doesn't name the process, so there the app has to be signed.
+        #[cfg(windows)]
+        fx.state
+            .storage_inspection
+            .set_test_signed_desktop_caller(true);
         fx.seed_alpha_claude("ag-1", "conv-1").await;
         let old = fx.write_alpha_claude("conv-1", 8_192, 20);
         let (_, measured_at) = fx.measure().await;

@@ -35,6 +35,7 @@ fn sidebar_before() -> SidebarLayout {
 /// A chat agent the screen never placed is on the phone, in the group the
 /// desktop gives an agent it has not opened, beside the sidebar's own seats.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_chat_agent_nobody_placed_is_seated_beside_the_kept_sidebar() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (_conversation, _provider) = chat_coordinator(&state).await;
@@ -69,6 +70,7 @@ async fn a_chat_agent_nobody_placed_is_seated_beside_the_kept_sidebar() {
 /// is attached its title stands, since it may have a name this backend is
 /// still to hear.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_name_given_while_the_app_is_closed_reaches_the_phone() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (_conversation, _provider) = chat_coordinator(&state).await;

@@ -53,8 +53,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     state.structured_runtimes = Arc::new(runtimes);
     let home = state.descriptor.database_path.parent().unwrap();
     let dir = home.join("accounts/claude-west");
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&dir).unwrap();
     let profile = state
         .credential_profiles
         .register(
