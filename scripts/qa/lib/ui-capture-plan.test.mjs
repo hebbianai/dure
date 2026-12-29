@@ -83,6 +83,17 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
+    for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport).toEqual({ width, height });
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("captures both faster model offers and a CPU default in both themes", () => {
     for (const [name, scenes] of [
       ["chat-dictation", ["download", "installed"]],

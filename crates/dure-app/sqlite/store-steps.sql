@@ -2645,3 +2645,9 @@ CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
     max_working INTEGER CHECK (max_working IS NULL OR (max_working >= 1 AND max_working <= 32)),
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
 );
+
+-- step 122 -> 123 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_wake_policies (
+    agent_id TEXT PRIMARY KEY,
+    batch_ms INTEGER NOT NULL CHECK(batch_ms BETWEEN 30000 AND 7200000)
+);

@@ -952,7 +952,39 @@ async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history
 }
 
 #[tokio::test]
+async fn phone_pull_requests_include_claims_and_clear_an_old_heads_failure() {
+    let mut f = Fixture::new().await;
+    f.second_agent("other").await;
+    f.run("second", Some("other")).await;
+    f.put(f.claim("topic"), T0).await;
+    let agents = ["coordinator-1", "second"];
+    for (minute, answer, failed) in [
+        (61, checked("FAILURE", &"a".repeat(40)), true),
+        // No check event replaces the old failure on this push.
+        (62, pull_request(12, None), false),
+        (63, checked("PENDING", &"b".repeat(40)), false),
+    ] {
+        f.forge.show("topic", answer);
+        assert!(
+            f.wake(T0 + minute * MINUTE)
+                .await
+                .contains(&"topic".to_owned())
+        );
+        let rows = follow::statuses(&f.state, &agents).await.unwrap();
+        let pr = rows["coordinator-1"].pull_request.as_ref().unwrap();
+        assert_eq!((pr.number, pr.checks_failed), (12, failed));
+        assert_eq!(rows["second"].following, Some(false));
+        assert_eq!(rows["second"].pull_request, None);
+        assert!(f.forge.requests().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
+    let switch = |following| dure_phone_hub::agent_follow_pr::PullRequestStatus {
+        following: Some(following),
+        pull_request: None,
+    };
     let f = Fixture::new().await;
     f.second_agent("second-session").await;
     let first = AgentIdV1::new("coordinator-1").unwrap();
@@ -970,14 +1002,14 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("coordinator-1".into(), false)])
+        std::collections::HashMap::from([("coordinator-1".into(), switch(false))])
     );
     follow::set_follow(&f.state, &first, true).await.unwrap();
     assert_eq!(
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("coordinator-1".into(), true)])
+        std::collections::HashMap::from([("coordinator-1".into(), switch(true))])
     );
 
     let mut second_claim = f.claim("topic");
@@ -988,9 +1020,10 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from(
-            [("coordinator-1".into(), true), ("second".into(), false),]
-        )
+        std::collections::HashMap::from([
+            ("coordinator-1".into(), switch(true)),
+            ("second".into(), switch(false)),
+        ])
     );
 
     follow::set_follow(&f.state, &first, false).await.unwrap();
@@ -998,7 +1031,7 @@ async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
         follow::statuses(&f.state, &["coordinator-1", "second"])
             .await
             .unwrap(),
-        std::collections::HashMap::from([("second".into(), false)])
+        std::collections::HashMap::from([("second".into(), switch(false))])
     );
 }
 

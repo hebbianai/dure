@@ -235,9 +235,10 @@ pub(crate) fn reconcile_backend_from_current_channel(
     run_backend_reconcile(&command, profile_id)
 }
 
-/// Activates this app's backend once more, now that the app is open. That
-/// replaces one whose app process is gone, which a Mac needs before new
-/// sessions reach the local network (#4060). Any other backend stays.
+/// Activates this app's backend once more, now that the app is open. On macOS
+/// that replaces one whose app process is gone (#4060) or whose process runs at
+/// a lowered priority (#4860); on Linux it replaces only one running at a
+/// lowered priority. Any other backend stays.
 pub(crate) fn replace_backend_of_a_gone_app(
     channel: &str,
 ) -> Result<ReconciledBackendAuthority, BackendReconcileError> {

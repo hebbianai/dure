@@ -179,14 +179,14 @@ describe("providerRunCmd — 원격(SSH)", () => {
 });
 
 describe("exact resume", () => {
-	const auggieId = "2559c882-de3f-499c-af76-5caac7aa1f07";
+	const sessionUuid = "2559c882-de3f-499c-af76-5caac7aa1f07";
 
 	function resume(provider: Provider, conversationId: string): string {
 		return providerRunCmd(provider, { convId: conversationId, resume: true });
 	}
 
 	it.each(PROVIDER_IDS)("preserves the exact request or refuses %s", (provider) => {
-		const conversationId = provider === "auggie" ? auggieId : "conversation-selected";
+		const conversationId = PROVIDERS[provider].resumeIdPattern ? sessionUuid : "conversation-selected";
 		if (PROVIDERS[provider].resumeId) {
 			expect(resume(provider, conversationId)).toContain(conversationId);
 		} else {
@@ -196,7 +196,7 @@ describe("exact resume", () => {
 		}
 	});
 
-	it.each([auggieId, "01ARZ3NDEKTSV4RRFFQ69G5FAV"])(
+	it.each([sessionUuid, "01ARZ3NDEKTSV4RRFFQ69G5FAV"])(
 		"selects Auggie session %s instead of continuing the latest",
 		(id) => {
 			expect(providerRunCmd("auggie", { resume: true })).toBe("auggie --continue");
@@ -615,4 +615,23 @@ describe("실행 파일 이름으로 프로바이더 찾기", () => {
     ).toBeNull();
     expect(providerFromLegacyLaunchCommand("codex | tee output")).toBeNull();
   });
+});
+
+it("resumes Oh My Pi by full session ID", () => {
+  const convId = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
+  expect(providerRunCmd("oh-my-pi", { convId })).toBe(
+    `omp --resume ${convId}`,
+  );
+  expect(() => providerRunCmd("oh-my-pi", { convId: convId.slice(0, 8) })).toThrow(
+    "conversation_resume_identity_invalid",
+  );
+});
+
+it("resumes a complete legacy Oh My Pi snowflake and refuses prefixes and paths", () => {
+  const resume = (convId: string) => providerRunCmd("oh-my-pi", { convId });
+  const id = "15c6e93bd08a03fc";
+  expect(resume(id)).toMatch(/ --resume 15c6e93bd08a03fc$/);
+  for (const invalid of [id.slice(0, 15), id + "0", id.toUpperCase(), `sessions/${id}.jsonl`]) {
+    expect(() => resume(invalid)).toThrow("conversation_resume_identity_invalid");
+  }
 });

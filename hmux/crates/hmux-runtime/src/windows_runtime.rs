@@ -115,7 +115,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
-use windows_conpty::{ConPtyProcess, console_replies};
+use windows_conpty::{ConPtyProcess, ProviderPriority, console_replies};
 use windows_provider_environment::provider_environment;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
@@ -1451,6 +1451,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             .map(|&(key, value)| (key.into(), Some(value.into()))),
     );
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::BeforeProviderSpawn)?;
+    let priority = match packet.session_class {
+        SessionClass::Managed => ProviderPriority::Lowered,
+        SessionClass::Standalone => ProviderPriority::Normal,
+    };
     let suspended = ConPtyProcess::spawn_suspended(
         &packet.provider_program,
         &packet.provider_args,
@@ -1458,6 +1462,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         &environment,
         packet.initial_rows,
         packet.initial_columns,
+        priority,
     )?;
     let provider_process = process_proof(suspended.process().process_id())?;
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::ProviderSpawnedBeforeCheckpoint)?;

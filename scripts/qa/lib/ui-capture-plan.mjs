@@ -30,6 +30,12 @@ const chatContext = {
   about: "Chat composer with conversation context usage and its tooltip",
 };
 
+const chatQueue = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"],
+  about: "A conversation and its composer with three messages, a closed or open queue, a long queue and a notice",
+};
+
 const agentKeptMessages = {
   page: "scripts/qa/agent-kept-messages.fixture.html",
   about: "The line above a terminal agent's message box about messages behind a handover: how many wait, during it and after, one that may not have arrived, and those for another conversation",
@@ -143,9 +149,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "conversation-storage": {
     page: "scripts/qa/conversation-storage.fixture.html",
-    viewport: { width: 760, height: 560 },
-    scenes: ["empty", "few", "many", "stopped", "many-ko"],
-    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+    viewport: { width: 760, height: 640 },
+    scenes: ["empty", "few", "many", "stopped", "confirm", "removed", "many-ko", "confirm-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, inline removal confirmation, post-removal summary, and Korean",
   },
   "markdown-svg": {
     ...markdownSvg,
@@ -259,8 +265,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; and a start that nobody confirmed, beside one its host refused",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -276,6 +282,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
+  "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
   "work-digest": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },

@@ -8,8 +8,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
 	CONVERSATION_MEASURE_TIME_LIMIT_MS,
+	CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS,
+	CONVERSATION_REMOVE_TIME_LIMIT_MS,
 	inspectConversationStorage,
+	parseConversationRemovalResult,
 	parseConversationStorageReport,
+	removeProjectOldConversations,
 } from "@/lib/ipc/dureStorage";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
@@ -128,5 +132,78 @@ describe("dureStorage IPC", () => {
 				snapshot: { ...VALID_REPORT.snapshot, totalBytes: -1 },
 			}),
 		).toBeNull();
+		expect(parseConversationRemovalResult({ schemaVersion: 1 })).toBeNull();
+		expect(
+			parseConversationRemovalResult({
+				...VALID_REPORT,
+				projectId: "dure",
+				removedConversations: 0,
+				removedFiles: 0,
+				freedBytes: 0,
+				keptConversations: 0,
+				remainingConversations: -1,
+				unverifiedTerminals: false,
+				failedConversations: 0,
+				errors: [],
+			}),
+		).toBeNull();
+		expect(
+			parseConversationRemovalResult({
+				...VALID_REPORT,
+				projectId: "dure",
+				removedConversations: 0,
+				removedFiles: 0,
+				freedBytes: 0,
+				keptConversations: 0,
+				remainingConversations: 0,
+				unverifiedTerminals: "yes",
+				failedConversations: 0,
+				errors: [],
+			}),
+		).toBeNull();
+	});
+
+	it("sends per-project removal to the local backend only and parses the result", async () => {
+		invoke.mockResolvedValueOnce(
+			envelope({
+				...VALID_REPORT,
+				projectId: "dure",
+				removedConversations: 12,
+				removedFiles: 96,
+				freedBytes: 30 * 1024 ** 3,
+				keptConversations: 1,
+				remainingConversations: 3,
+				unverifiedTerminals: true,
+				failedConversations: 0,
+				errors: [],
+			}),
+		);
+		const removed = await removeProjectOldConversations({
+			projectId: "dure",
+			measuredAtMs: VALID_REPORT.snapshot.measuredAtMs,
+			expectedConversations: 12,
+			providers: ["claude", "codex"],
+			removeTimeLimitMs: CONVERSATION_REMOVE_TIME_LIMIT_MS,
+			timeLimitMs: CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS,
+		});
+		expect(removed.removedConversations).toBe(12);
+		expect(removed.freedBytes).toBe(30 * 1024 ** 3);
+		expect(removed.keptConversations).toBe(1);
+		expect(removed.remainingConversations).toBe(3);
+		expect(removed.unverifiedTerminals).toBe(true);
+		expect(removed.report.snapshot?.fileCount).toBe(120);
+		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
+			route: { kind: "selected", profileId: "local" },
+			operation: "storage.conversations.remove",
+			body: {
+				schemaVersion: 1,
+				projectId: "dure",
+				measuredAtMs: VALID_REPORT.snapshot.measuredAtMs,
+				expectedConversations: 12,
+				providers: ["claude", "codex"],
+				removeTimeLimitMs: CONVERSATION_REMOVE_TIME_LIMIT_MS,
+				timeLimitMs: CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS,
+			},
+		});
 	});
 });

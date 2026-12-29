@@ -409,14 +409,16 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent, a profile's or a relay's (#1799). Settings opens in a
+/// person for consent, a profile's or a relay's (#1799), or removing old
+/// provider conversations after confirmation (#4898). Settings opens in a
 /// full window, the main one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 5] = [
+const FULL_WINDOWS_ONLY: [&str; 6] = [
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
     "client_link.relay.ask",
     "client_link.relay.put",
+    "storage.conversations.remove",
 ];
 
 /// Why a window's page may not send an operation.
@@ -918,6 +920,7 @@ mod tests {
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
                 "storage.conversations.inspect",
+                "storage.conversations.remove",
             ]
         );
         for operation in &local {
@@ -963,6 +966,7 @@ mod tests {
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
             "storage.conversations.v1",
+            "storage.conversations.remove.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { getPriority, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,8 +11,8 @@ import {
 } from "../cli/lib/local-backend-app-start.mjs";
 import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environment.mjs";
 
-// The feature is Mac-only. Supply ps's process-start observation on
-// Windows, still using real child processes for liveness and cleanup.
+// The gone-app note is Mac-only. Supply ps's process-start observation on
+// Windows, still using real child processes for liveness, priority and cleanup.
 vi.mock("../cli/lib/program-launch.mjs", async (load) => {
   const original = await load();
   if (process.platform !== "win32") return original;
@@ -28,7 +28,8 @@ vi.mock("../cli/lib/program-launch.mjs", async (load) => {
 });
 
 const environmentOf = (pid) => ({ [APP_PROCESS_ENVIRONMENT]: String(pid) });
-const thisApp = { ...environmentOf(process.pid), [APP_IS_OPEN_ENVIRONMENT]: "1" };
+const openApp = (pid) => ({ ...environmentOf(pid), [APP_IS_OPEN_ENVIRONMENT]: "1" });
+const thisApp = openApp(process.pid);
 
 let root;
 let processes;
@@ -44,6 +45,14 @@ afterEach(() => {
 function start() {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   processes.push(child);
+  return child;
+}
+function startLowered() {
+  const child = start();
+  // Step below the current process so the test stays valid even when run
+  // inside a managed agent session (nice 10).
+  const lowered = Math.min(19, Math.max(0, getPriority(process.pid)) + 10);
+  setPriority(child.pid, lowered);
   return child;
 }
 const quit = (child) =>
@@ -94,14 +103,29 @@ describe("the app process that started the local backend", () => {
     expect(isGone(backend)).toBe(false);
   });
 
-  it("matters only to an open app on a Mac", async () => {
+  it("matters only to an open app on a Mac for the gone-app note", async () => {
     const [backend, app] = [start(), start()];
     note(backend, app);
     await quit(app);
     expect(isGone(backend, {})).toBe(false);
     // An app that still opens does not wait for a new backend.
     expect(isGone(backend, environmentOf(process.pid))).toBe(false);
+    // On Linux a normal-priority backend stays even when its earlier app quit.
     expect(isGone(backend, thisApp, "linux")).toBe(false);
+  });
+
+  it("replaces a lowered-priority backend once the app is open on macOS and Linux, while a normal one stays", () => {
+    const [lowered, normal, loweredApp] = [startLowered(), start(), startLowered()];
+    for (const platform of ["darwin", "linux"]) {
+      expect(isGone(lowered, thisApp, platform)).toBe(true);
+      expect(isGone(normal, thisApp, platform)).toBe(false);
+      // Neither a terminal nor an opening app replaces a lowered backend.
+      expect(isGone(lowered, {}, platform)).toBe(false);
+      expect(isGone(lowered, environmentOf(process.pid), platform)).toBe(false);
+      // An app that itself runs at the same lowered priority does not churn it.
+      expect(isGone(lowered, openApp(loweredApp.pid), platform)).toBe(false);
+    }
+    expect(isGone(lowered, thisApp, "win32")).toBe(false);
   });
 
   it("is noted for the backends that run, and no longer for those that ended", async () => {

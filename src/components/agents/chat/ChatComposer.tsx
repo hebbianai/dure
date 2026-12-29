@@ -1,7 +1,7 @@
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { AgentLoadLine } from "@/components/agents/chat/AgentLoadLine";
 import type { IDockviewPanelProps } from "dockview-react";
-import { CornerUpLeft, Square, X, Zap } from "lucide-react";
+import { Square, X } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -18,16 +18,13 @@ import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
-import { useChatCompaction } from "@/components/team/useAgentNow";
-import { Titled } from "@/components/ui/tooltip";
+import { ChatComposerQueue } from "@/components/agents/chat/ChatComposerQueue";
 import { useId, useMemo, useRef } from "react";
-import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import {
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
 import { ChatContextUsage } from "@/components/agents/chat/ChatContextUsage";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
-import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
@@ -36,18 +33,12 @@ import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmen
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { presentActionError, shownInTranscript } from "@/lib/agents/chat/actionErrorPresentation";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
-import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { restartDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
-import {
-	QUEUED_WITHOUT_TURN_MS,
-	queuedUntilRunning,
-} from "@/lib/agents/chat/queuedUntilRunning";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
@@ -188,32 +179,6 @@ export function ChatComposer({
 	);
 	const pictureOf = useDraftAttachmentPictures(composerAttachments);
 	const beginInputLatencySample = useChatInputLatency(draft);
-	const queuedWithoutTurn = useHeldFor(
-		!session.activeTurn && session.queuedMessages.length > 0,
-		QUEUED_WITHOUT_TURN_MS,
-	);
-	const compaction = useChatCompaction(session.draftIdentity);
-	const queuedHint = queuedUntilRunning({
-		runtimeRepair: !!runtimeRepair,
-		providerExit: !!providerExit,
-		queuedWithoutTurn: queuedWithoutTurn && !compaction,
-	})
-		? t("agents.chat.queuedUntilRunning")
-		: compaction?.caption ?? t("agents.chat.queuedHint");
-	const pendingQueueEdits = session.pendingQueueEdits ?? [];
-	const queueRows: readonly Pick<
-		AgentQueuedInputV1,
-		"clientMessageId" | "preview" | "notice"
-	>[] = [
-		...pendingQueueEdits,
-		...session.queuedMessages.filter(
-			(queued) =>
-				!pendingQueueEdits.some(
-					(edit) => edit.clientMessageId === queued.clientMessageId,
-				),
-		),
-	];
-
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const inputDisabled = gate.input.kind === "closed" && !draftReadOnly;
 	usePaneInputFocus({ paneApi, inputRef, inputReady: !inputDisabled });
@@ -355,94 +320,14 @@ export function ChatComposer({
 							/>
 						)
 					)}
-					{queueRows.length > 0 && (
-						<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
-							{queueRows.map((input) =>
-								input.notice ? (
-									<QueuedNotice
-										key={input.clientMessageId}
-										notice={input.notice}
-										preview={input.preview}
-										onDismiss={() =>
-											void session
-												.dequeueMessage(input.clientMessageId)
-												.catch(() => {})
-										}
-									/>
-								) : (
-									<div
-										key={input.clientMessageId}
-										className="group/queued flex items-baseline gap-1.5 text-[0.92em]"
-									>
-										<span
-											data-selectable
-											className="min-w-0 flex-1 truncate text-muted-foreground"
-										>
-											{input.preview}
-										</span>
-										{pendingQueueEdits.includes(input) && (
-											<span className="shrink-0 text-muted-foreground">
-												{t("agents.chat.queuedEditPending")}
-											</span>
-										)}
-										<IconButton
-											title={t("agents.chat.queuedEdit")}
-											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-											onClick={() => editQueuedMessage(input.clientMessageId)}
-										>
-											<CornerUpLeft aria-hidden="true" />
-										</IconButton>
-										<IconButton
-											title={t("agents.chat.queuedRemove")}
-											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-											onClick={() =>
-												void session
-													.dequeueMessage(input.clientMessageId)
-													.catch(() => {})
-											}
-										>
-											<X aria-hidden="true" />
-										</IconButton>
-									</div>
-								),
-							)}
-							{session.queuedMoreAfter != null && (
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
-									disabled={session.loadingQueued}
-									onClick={() => void session.loadMoreQueued().catch(() => {})}
-								>
-									{t("agents.chat.queuedMore")}
-								</Button>
-							)}
-							{/* The action is an icon control (owner call 2026-08-31 —
-							    a sentence-long button dominated the row); its fast
-							    tooltip carries the full "interrupt and send now"
-							    label, and the hint keeps truncating first. */}
-							{session.queuedMessages.length > 0 && (
-								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
-									<Titled title={queuedHint}>
-										<span className={compaction ? "min-w-0 flex-1 break-words" : "min-w-0 flex-1 truncate"}>
-											{queuedHint}
-										</span>
-									</Titled>
-									{canInterrupt && session.activeTurn && (
-										<ToolbarControl
-											label={t("agents.chat.queuedInterruptSend")}
-											icon={
-												<Zap aria-hidden="true" className="size-3.5 shrink-0" />
-											}
-											className="shrink-0"
-											disabled={session.interrupting}
-											onClick={() => void session.interrupt().catch(() => {})}
-										/>
-									)}
-								</span>
-							)}
-						</div>
-					)}
+					<ChatComposerQueue
+						session={session}
+						editQueuedMessage={editQueuedMessage}
+						inputRef={inputRef}
+						canInterrupt={canInterrupt}
+						runtimeRepair={!!runtimeRepair}
+						providerExit={!!providerExit}
+					/>
 					{editsWorkMessage && (
 						<div className="flex items-center gap-1 px-1 pt-0.5 text-[0.85em] text-muted-foreground">
 							<span className="min-w-0 flex-1">

@@ -78,6 +78,7 @@ enum ExactIdentity {
     Any,
     Uuid,
     UuidOrUlid,
+    UuidOrSnowflake,
 }
 
 impl ExactIdentity {
@@ -86,6 +87,13 @@ impl ExactIdentity {
             && match self {
                 Self::Any => true,
                 Self::Uuid => exact_uuid_identity(value),
+                Self::UuidOrSnowflake => {
+                    exact_uuid_identity(value)
+                        || (value.len() == 16
+                            && value
+                                .bytes()
+                                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                }
                 Self::UuidOrUlid => exact_uuid_identity(value) || exact_ulid_identity(value),
             }
     }
@@ -137,6 +145,7 @@ enum PromptDelivery {
     ProviderEvent,
     Stdin,
     Positional,
+    PositionalWithHelpSwitches,
     FramedPositional,
     StdinOrFramedPositional,
     InstructionsOrText,
@@ -167,6 +176,7 @@ impl PromptDelivery {
             }
             Self::Stdin
             | Self::Positional
+            | Self::PositionalWithHelpSwitches
             | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
@@ -189,11 +199,16 @@ impl PromptDelivery {
             Self::ProviderEvent | Self::Stdin | Self::InstructionsOrText => {
                 Err(failure("initial_prompt_launch_unsupported"))
             }
+            // Oh My Pi checks these two words before its parser sees `--`.
+            Self::PositionalWithHelpSwitches if !matches!(prompt, "-h" | "--help") => {
+                Ok(vec!["--".to_owned(), prompt.to_owned()])
+            }
             Self::Positional => Ok(vec!["--".to_owned(), prompt.to_owned()]),
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
             // unambiguous interactive prompt option.
-            Self::FramedPositional
+            Self::PositionalWithHelpSwitches
+            | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
             Self::FramedWithoutHook => Ok(vec![format!("\n{prompt}")]),
@@ -489,7 +504,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
-        model_argument: Some(LaunchFlag::Always("--model")),
+        // cn --model adds a Hub package. It does not select the active model.
+        model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
         exact_identity: ExactIdentity::Any,
@@ -583,7 +599,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "oh-my-pi",
         executable: "omp",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Positional,
+        prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -591,7 +607,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity: ExactIdentity::Any,
+        // --resume also accepts a prefix or a transcript path.
+        // Older versions wrote Snowflake.next() as 16 lowercase hex digits.
+        exact_identity: ExactIdentity::UuidOrSnowflake,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -614,7 +632,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "goose",
         executable: "goose",
-        startup_arguments: &["run", "--interactive", "--text="],
+        startup_arguments: &["session"],
         prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
         auto_edit_arguments: None,
@@ -681,6 +699,13 @@ pub fn native_provider_preflight_plan(
     adapter(provider_id).map(|adapter| AgentProviderPreflightPlanV1 {
         executable: adapter.executable.to_string(),
     })
+}
+
+pub const MODEL_SELECTION_UNSUPPORTED: &str = "model_selection_unsupported";
+
+/// Whether a fresh launch can select a model. Resume may keep a stored model instead.
+pub fn native_provider_accepts_model(provider_id: &ProviderIdV1) -> bool {
+    adapter(provider_id).is_some_and(|adapter| adapter.model_argument.is_some())
 }
 
 /// Whether the provider's own prompt takes typed input while a turn runs,
@@ -763,7 +788,9 @@ fn command_with_initial_prompt(
         return Ok(wrapped);
     }
     if matches!(delivery, PromptDelivery::InstructionsOrText) {
-        managed_input::empty_text_slot(&mut command[1..])?.push_str(prompt);
+        let mut arguments = command.split_off(1);
+        managed_input::prepare_run(&mut arguments, [format!("--text={prompt}")])?;
+        command.extend(arguments);
     } else {
         command.extend(delivery.arguments(conversation, prompt)?);
     }
@@ -963,7 +990,7 @@ fn selection_options(
         let flag = adapter
             .model_argument
             .and_then(|flag| flag.resolve(conversation))
-            .ok_or_else(|| failure("model_selection_unsupported"))?;
+            .ok_or_else(|| failure(MODEL_SELECTION_UNSUPPORTED))?;
         options.push([flag.to_string(), model.as_str().to_string()]);
         if adapter.provider_id == "codex"
             && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())
@@ -1002,7 +1029,9 @@ fn fork_arguments(
     // against prefix matching on resume and does not apply to forks.
     let identity = match adapter.exact_identity {
         ExactIdentity::Uuid => ExactIdentity::Uuid,
-        ExactIdentity::Any | ExactIdentity::UuidOrUlid => ExactIdentity::Any,
+        ExactIdentity::Any | ExactIdentity::UuidOrUlid | ExactIdentity::UuidOrSnowflake => {
+            ExactIdentity::Any
+        }
     };
     if !identity.accepts(source) || conversation.is_some_and(|id| !identity.accepts(id)) {
         return Err(failure("conversation_resume_identity_invalid"));
