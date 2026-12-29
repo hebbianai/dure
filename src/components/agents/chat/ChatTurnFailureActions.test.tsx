@@ -19,7 +19,7 @@ import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/tu
 import { noteLoginSignedIn } from "@/lib/agents/loginIdentity";
 import { currentLang, t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { dayAndClockIn, momentLabelIn } from "@/lib/ui/clockMoment";
+import { dayAndClockIn, unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -372,8 +372,9 @@ describe("a failed turn's actions", () => {
 				t("agents.chat.recovery.continuesOn", {
 					from: "Claude Code",
 					to: "Codex",
-					time: momentLabelIn(currentLang(), continuesAtMs, Date.now()),
+					time: unbrokenMomentIn(currentLang(), continuesAtMs, Date.now()),
 				}),
+				{ normalizer: String },
 			),
 		).toBeTruthy();
 		const own = t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) });

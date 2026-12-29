@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { currentLang, t } from "@/lib/i18n";
-import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -53,7 +53,7 @@ it("says where the agent goes on when both providers are at their limits", () =>
 	const agent = agentFixture({ id: "agent-1", provider: "claude" });
 	useAgentAttention.setState({ recoveryResumesOn: { "agent-1": "codex" } });
 	render(<AgentContinuesLine atMs={at} agent={agent} />);
-	const time = momentLabelIn(currentLang(), at, Date.now());
+	const time = unbrokenMomentIn(currentLang(), at, Date.now());
 	expect(line()).toBe(t("agents.chat.recovery.continuesOn", { from: "Claude Code", to: "Codex", time }));
 	useAgentAttention.setState({ recoveryResumesOn: {} });
 });
