@@ -72,6 +72,10 @@ pub(crate) async fn put(
             revision,
             name: request.name.clone(),
             enabled: request.enabled,
+            paused_by_removal: request.paused_by_removal
+                && !request.enabled
+                && pause.is_none()
+                && current.as_ref().is_some_and(|old| old.enabled),
             expression: request.expression.clone(),
             timezone: request.timezone.clone(),
             target: request.target.clone(),
@@ -94,8 +98,9 @@ pub(crate) async fn put(
             r#"
             INSERT INTO schedules (
                 schedule_id, schema_version, revision, name, enabled, expression,
-                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms, auto_pause_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
+                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms, auto_pause_json,
+                removal_pause_revision
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, CASE WHEN ?12 THEN ?3 END)
             ON CONFLICT(schedule_id) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 revision = excluded.revision,
@@ -106,7 +111,8 @@ pub(crate) async fn put(
                 run_template_json = excluded.run_template_json,
                 updated_at_ms = excluded.updated_at_ms,
                 auto_pause_json = excluded.auto_pause_json,
-                progress_since_revision = CASE WHEN (excluded.enabled AND NOT schedules.enabled) OR ?12
+                removal_pause_revision = excluded.removal_pause_revision,
+                progress_since_revision = CASE WHEN (excluded.enabled AND NOT schedules.enabled) OR ?13
                     THEN excluded.revision
                     WHEN schedules.enabled AND schedules.auto_pause_json IS NOT NULL
                     THEN schedules.revision ELSE schedules.progress_since_revision END,
@@ -124,6 +130,7 @@ pub(crate) async fn put(
         .bind(record.created_at_ms)
         .bind(record.updated_at_ms)
         .bind(pause_json)
+        .bind(record.paused_by_removal)
         .bind(current.as_ref().is_some_and(|old| old.target != record.target))
         .execute(&mut *connection)
         .await
@@ -310,6 +317,7 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
     let updated_at_ms: i64 = row
         .try_get("updated_at_ms")
         .map_err(|error| corrupt_row("schedules", error))?;
+    let revision = to_u64(&row, "revision", "schedules")?;
     let record = ScheduleRecordV1 {
         schema_version: to_u16(&row, "schema_version", "schedules")?,
         schedule_id: ScheduleIdV1::new(
@@ -317,11 +325,16 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
                 .map_err(|error| corrupt_row("schedules", error))?,
         )
         .map_err(|error| corrupt_identifier("schedule_id", error))?,
-        revision: to_u64(&row, "revision", "schedules")?,
+        revision,
         name: row
             .try_get("name")
             .map_err(|error| corrupt_row("schedules", error))?,
         enabled,
+        paused_by_removal: !enabled
+            && row
+                .try_get::<Option<i64>, _>("removal_pause_revision")
+                .map_err(|error| corrupt_row("schedules", error))?
+                == Some(revision as i64),
         expression: row
             .try_get("expression")
             .map_err(|error| corrupt_row("schedules", error))?,

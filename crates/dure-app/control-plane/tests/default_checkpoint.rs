@@ -3894,6 +3894,13 @@ fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_
     let restarted = read_descriptor(root);
     assert_eq!(restarted.generation, source.generation);
     assert_ne!(restarted.process_id, source.process_id);
+    // A pipe has a new name at every start, a socket keeps its path.
+    assert_eq!(
+        restarted.socket_path != source.socket_path,
+        cfg!(windows),
+        "{}",
+        restarted.socket_path.display()
+    );
     assert_eq!(recorded_executable(), source_executable);
     let profiles: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();

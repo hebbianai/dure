@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use SteerPolicy::{Background, Direct, Drain, Work};
 use TurnCommand::{Start, Steer};
+use dure_agent_transcripts::handover;
 use dure_app::{
     AgentCompletePendingAnswerV1, AgentCompleteTurnEffectV1, AgentHistoryHydrationAuthorityV1,
     AgentHistorySnapshotReceiptV1, AgentHistorySnapshotV1, AgentInputOriginV1,
@@ -941,6 +942,14 @@ where
         if !provider.queue_ready(binding).await? {
             return Ok(None);
         }
+        while self
+            .store
+            .take_resting_handover(&binding.interaction_session_id, &binding.runtime, now_ms()?)
+            .await?
+        {
+            self.announce_queue_change(&binding.interaction_session_id)
+                .await;
+        }
         let quiet = admission.and_then(Admission::quiet);
         let Some(prepared) = self
             .store
@@ -1135,12 +1144,33 @@ where
         detached: Option<DetachedWait>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         let probing = admission.and_then(Admission::quiet).is_some();
+        // The first turn after a move that left the Agent at rest carries the
+        // move's handover (#2857). The record keeps the message as it was sent.
+        let given = match command {
+            Start(_) => self
+                .store
+                .unread_handovers(&intent.interaction_session_id, &intent.input)
+                .await
+                .map(|unread| AgentStartTurnIntentV1 {
+                    input: handover::with_message(&unread, &intent.input),
+                    ..intent.clone()
+                })
+                .map_err(|_| {
+                    AgentProviderCommandErrorV1::new(
+                        "agent_handover_unreadable",
+                        "What the agent did before it moved couldn't be read, so nothing was sent.",
+                    )
+                    .never_sent()
+                }),
+            Steer(_) => Ok(intent.clone()),
+        };
         let (deadline, turn_end) = match detached {
             Some(DetachedWait { deadline, turn_end }) => (Some(deadline), turn_end),
             None => (None, None),
         };
-        let (outcome, committed) = match command {
-            Steer(Background)
+        let (outcome, committed) = match (command, &given) {
+            (_, Err(error)) => (Err(error.clone()), None),
+            (Steer(Background), Ok(intent))
                 if let Some(mut end) = turn_end
                     && let Some(wait) = deadline.clone() =>
             {
@@ -1153,22 +1183,26 @@ where
                 };
                 (result, None)
             }
-            Steer(policy) => (
+            (Steer(policy), Ok(intent)) => (
                 provider
                     .steer_turn(binding, intent)
                     .await
                     .map_err(|e| policy.records(e)),
                 None,
             ),
-            Start(source) if admission.is_some() => {
+            (Start(source), Ok(intent)) if admission.is_some() => {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 (
                     provider.start_reserved(binding, intent, source, rx).await,
                     Some(tx),
                 )
             }
-            Start(ReservedInput::Queued) => (provider.start_queued(binding, intent).await, None),
-            Start(ReservedInput::Direct) => (provider.start_turn(binding, intent).await, None),
+            (Start(ReservedInput::Queued), Ok(intent)) => {
+                (provider.start_queued(binding, intent).await, None)
+            }
+            (Start(ReservedInput::Direct), Ok(intent)) => {
+                (provider.start_turn(binding, intent).await, None)
+            }
         };
         if matches!(command, Start(_))
             && let Some((replies, _)) = provider.turn_replies()

@@ -260,6 +260,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-setup-paused": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+  },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
@@ -545,6 +552,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
   },
+  "work-go-on-menu": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 760 },
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work or leaves the project's accounts",
+  },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
     viewport: { width: 900, height: 520 },
@@ -584,7 +597,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-pull-requests": {

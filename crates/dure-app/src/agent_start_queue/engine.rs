@@ -1360,44 +1360,36 @@ async fn check_item_eligibility<H: QueuedStartHost>(
     }
 }
 
+/// The capabilities shared by queue dispatch and callers restoring a saved start.
+pub fn agent_start_queue_capabilities(
+    operation: &str,
+    body: &Value,
+) -> impl Iterator<Item = &'static str> {
+    let enqueue = operation == AGENT_START_QUEUE_ENQUEUE_OPERATION;
+    let memory_guard = enqueue
+        && (body.get("onlyWhenMemoryShort").is_some()
+            || body.get("callerClaim").is_some()
+            || body.get("handOffReporters").is_some());
+    [
+        Some(AGENT_START_QUEUE_CAPABILITY),
+        (enqueue && !body["issue"].is_null()).then_some(crate::WORK_CLAIM_PROGRESS_CAPABILITY),
+        // Provider Auto stays gated as it is on a direct start (#4605).
+        (enqueue && body["start"]["providerId"] == "auto")
+            .then_some(AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY),
+        memory_guard.then_some(AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 pub async fn invoke_agent_start_queue<H: QueuedStartHost>(
     host: &H,
     operation: &str,
     required_capabilities: &[String],
     body: &Value,
 ) -> Result<Value, H::Error> {
-    if !required_capabilities
-        .iter()
-        .any(|cap| cap == AGENT_START_QUEUE_CAPABILITY)
-    {
-        return Err(host.map_error(QueueError::CapabilityRequired));
-    }
-    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
-        && !body["issue"].is_null()
-        && !required_capabilities
-            .iter()
-            .any(|cap| cap == crate::WORK_CLAIM_PROGRESS_CAPABILITY)
-    {
-        return Err(host.map_error(QueueError::CapabilityRequired));
-    }
-    // Mirror `agent_start::supported`: provider Auto stays gated on
-    // `agent_spawn.provider_choice.v1` (#4605) so CLI/Work callers cannot open
-    // it through the queue ahead of general run.
-    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
-        && body["start"]["providerId"] == "auto"
-        && !required_capabilities
-            .iter()
-            .any(|cap| cap == AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY)
-    {
-        return Err(host.map_error(QueueError::CapabilityRequired));
-    }
-    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
-        && (body.get("onlyWhenMemoryShort").is_some()
-            || body.get("callerClaim").is_some()
-            || body.get("handOffReporters").is_some())
-        && !required_capabilities
-            .iter()
-            .any(|cap| cap == AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY)
+    if agent_start_queue_capabilities(operation, body)
+        .any(|needed| !required_capabilities.iter().any(|cap| cap == needed))
     {
         return Err(host.map_error(QueueError::CapabilityRequired));
     }
@@ -1649,12 +1641,7 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         if !same_provider || !same_prompt {
             return Err(host.map_error(QueueError::IdempotencyConflict));
         }
-        if matches!(
-            existing.state,
-            AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        ) || (existing.state == AgentSpawnJournalStateV1::RetryRequired
-            && queued_receipt_failure_code(&existing) == host.config().folder_waiting_code)
-        {
+        if leaves_queue(&existing, host.config().folder_waiting_code) {
             return Ok(json!({
                 "schemaVersion": 1,
                 "alreadyStarted": true,
@@ -1866,7 +1853,6 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         }
         Ok(QueuedStartOutcome::ParkedFolderTrust { payload }) => {
             host.tracker().clear_probe_caches();
-            let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
         }
         Ok(QueuedStartOutcome::StageFailed { code }) => {
@@ -2013,6 +1999,31 @@ async fn record_wait<H: QueuedStartHost>(
     }
 }
 
+fn leaves_queue(receipt: &AgentSpawnJournalReceiptV1, folder_waiting_code: &str) -> bool {
+    matches!(
+        receipt.state,
+        AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    ) || (receipt.state == AgentSpawnJournalStateV1::RetryRequired
+        && receipt.failure_code() == Some(folder_waiting_code))
+}
+
+// A failed write leaves the item for receipt reconciliation on the next pass.
+async fn finish_start<H: QueuedStartHost>(
+    host: &H,
+    item: &QueuedStartRecordV1,
+    receipt: &AgentSpawnJournalReceiptV1,
+) {
+    if host
+        .store()
+        .finish_queued_agent_start(item, receipt)
+        .await
+        .is_ok()
+        && item.request.issue.is_some()
+    {
+        host.issue_changed();
+    }
+}
+
 /// Returns `true` when the item's journal receipt already settled it (removed
 /// or marked terminal failed) and the caller should skip further work on it.
 async fn reconcile_queued_receipt<H: QueuedStartHost>(
@@ -2029,57 +2040,42 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     else {
         return false;
     };
-    match existing.state {
-        AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
-            if let Some(hand_off) = &listed.request.hand_off {
-                host.complete_queued_hand_off(
-                    hand_off,
-                    &listed.idempotency_key,
-                    &existing.plan.agent_id,
-                )
-                .await;
-            }
-            if host
-                .store()
-                .finish_queued_agent_start(listed, &existing)
-                .await
-                .is_ok()
-                && listed.request.issue.is_some()
-            {
-                host.issue_changed();
-            }
-            true
-        }
-        AgentSpawnJournalStateV1::RetryRequired
-            if queued_receipt_failure_code(&existing) == host.config().folder_waiting_code =>
+    if leaves_queue(&existing, host.config().folder_waiting_code) {
+        if matches!(
+            existing.state,
+            AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        ) && let Some(hand_off) = &listed.request.hand_off
         {
-            let _ = host
-                .store()
-                .remove_queued_agent_start(&listed.queue_id)
-                .await;
-            true
+            host.complete_queued_hand_off(
+                hand_off,
+                &listed.idempotency_key,
+                &existing.plan.agent_id,
+            )
+            .await;
         }
-        AgentSpawnJournalStateV1::Failed => {
-            let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
-            let code = queued_receipt_failure_code(&existing);
-            let reason = if is_folder_trust_code(&code, host.config().folder_declined_code) {
-                QueuedStartWaitReasonV1::FolderUnavailable {
-                    trust_required: true,
-                    from_launch: retry_available,
-                }
-            } else {
-                QueuedStartWaitReasonV1::StartBlocked {
-                    code,
-                    from_launch: retry_available,
-                }
-            };
-            if listed.wait_reason.as_ref() != Some(&reason) {
-                record_wait(host, listed, &reason, observed_at_ms).await;
-            }
-            true
-        }
-        _ => false,
+        finish_start(host, listed, &existing).await;
+        return true;
     }
+    if existing.state != AgentSpawnJournalStateV1::Failed {
+        return false;
+    }
+    let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
+    let code = queued_receipt_failure_code(&existing);
+    let reason = if is_folder_trust_code(&code, host.config().folder_declined_code) {
+        QueuedStartWaitReasonV1::FolderUnavailable {
+            trust_required: true,
+            from_launch: retry_available,
+        }
+    } else {
+        QueuedStartWaitReasonV1::StartBlocked {
+            code,
+            from_launch: retry_available,
+        }
+    };
+    if listed.wait_reason.as_ref() != Some(&reason) {
+        record_wait(host, listed, &reason, observed_at_ms).await;
+    }
+    true
 }
 
 async fn update_probe_cache_after_failure<H: QueuedStartHost>(
@@ -2262,7 +2258,6 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 }
             }
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
-                let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
                 host.tracker().clear_probe_caches();
                 current_room = computer_room(host).await;
                 if current_room.memory_critical() {
@@ -2334,12 +2329,7 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
         let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
             break;
         };
-        if matches!(
-            receipt.state,
-            AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        ) || (receipt.state == AgentSpawnJournalStateV1::RetryRequired
-            && queued_receipt_failure_code(&receipt) == folder_waiting_code)
-        {
+        if leaves_queue(&receipt, folder_waiting_code) {
             return Ok(Some((receipt, attempt)));
         }
         latest = Some((receipt, attempt));
@@ -2370,24 +2360,14 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore + AgentStartQueueStore>(
         let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
             return Ok(AttemptKeyResolution::UseKey(key));
         };
+        if leaves_queue(&receipt, folder_waiting_code) {
+            store.finish_queued_agent_start(item, &receipt).await?;
+            return Ok(AttemptKeyResolution::AlreadyLaunched(
+                receipt.plan.agent_id,
+                receipt.operation_id,
+            ));
+        }
         match receipt.state {
-            AgentSpawnJournalStateV1::Succeeded
-            | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
-                store.finish_queued_agent_start(item, &receipt).await?;
-                return Ok(AttemptKeyResolution::AlreadyLaunched(
-                    receipt.plan.agent_id,
-                    receipt.operation_id,
-                ));
-            }
-            AgentSpawnJournalStateV1::RetryRequired
-                if queued_receipt_failure_code(&receipt) == folder_waiting_code =>
-            {
-                store.finish_queued_agent_start(item, &receipt).await?;
-                return Ok(AttemptKeyResolution::AlreadyLaunched(
-                    receipt.plan.agent_id,
-                    receipt.operation_id,
-                ));
-            }
             AgentSpawnJournalStateV1::Failed => {
                 let code = queued_receipt_failure_code(&receipt);
                 if manual_start_now && attempt < max {
@@ -2416,7 +2396,9 @@ async fn execute_queued_start<H: QueuedStartHost>(
             .await?;
         if matches!(
             outcome,
-            QueuedStartOutcome::Launched { .. } | QueuedStartOutcome::AlreadyLaunched { .. }
+            QueuedStartOutcome::Launched { .. }
+                | QueuedStartOutcome::AlreadyLaunched { .. }
+                | QueuedStartOutcome::ParkedFolderTrust { .. }
         ) {
             let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
         }
@@ -2468,35 +2450,21 @@ async fn execute_queued_start<H: QueuedStartHost>(
     let applied_receipt: AgentSpawnJournalReceiptV1 =
         serde_json::from_value(applied["receipt"].clone())
             .map_err(|_| ("agent_spawn_plan_invalid".into(), None))?;
-    let is_terminal =
-        applied_receipt.plan.launch.interaction_profile() == AgentInteractionProfileV1::NativeCli;
-    match applied_receipt.state {
-        AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
-            // If the write fails the receipt will be reconciled on the next pass.
-            if host
-                .store()
-                .finish_queued_agent_start(item, &applied_receipt)
-                .await
-                .is_ok()
-                && item.request.issue.is_some()
-            {
-                host.issue_changed();
-            }
-            Ok(QueuedStartOutcome::Launched {
-                payload: applied,
-                agent_id: applied_receipt.plan.agent_id,
-                is_terminal,
-            })
-        }
-        _ => {
-            let code = queued_receipt_failure_code(&applied_receipt);
-            if code == host.config().folder_waiting_code {
-                Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied })
-            } else {
-                Ok(QueuedStartOutcome::StageFailed { code })
-            }
-        }
+    if !leaves_queue(&applied_receipt, host.config().folder_waiting_code) {
+        return Ok(QueuedStartOutcome::StageFailed {
+            code: queued_receipt_failure_code(&applied_receipt),
+        });
     }
+    finish_start(host, item, &applied_receipt).await;
+    if applied_receipt.state == AgentSpawnJournalStateV1::RetryRequired {
+        return Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied });
+    }
+    Ok(QueuedStartOutcome::Launched {
+        payload: applied,
+        agent_id: applied_receipt.plan.agent_id,
+        is_terminal: applied_receipt.plan.launch.interaction_profile()
+            == AgentInteractionProfileV1::NativeCli,
+    })
 }
 
 async fn record_start_failure_code<H: QueuedStartHost>(
@@ -2781,6 +2749,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_issue_enqueues_add_work_claim_progress_to_the_queue_requirements() {
+        let enqueue = AGENT_START_QUEUE_ENQUEUE_OPERATION;
+        let caps = |operation, body: &Value| {
+            agent_start_queue_capabilities(operation, body).collect::<Vec<_>>()
+        };
+        let mut body = json!({"start":{"providerId":"codex"}});
+        assert_eq!(caps(enqueue, &body), ["agent_spawn.queue.v1"]);
+        body["issue"] = json!("8");
+        assert_eq!(
+            caps(enqueue, &body),
+            ["agent_spawn.queue.v1", "work_claim.progress.v1"]
+        );
+        assert_eq!(
+            caps(AGENT_START_QUEUE_GET_OPERATION, &body),
+            ["agent_spawn.queue.v1"]
+        );
+        body["start"]["providerId"] = json!("auto");
+        assert_eq!(
+            caps(enqueue, &body),
+            [
+                "agent_spawn.queue.v1",
+                "work_claim.progress.v1",
+                "agent_spawn.provider_choice.v1"
+            ]
+        );
+    }
 
     #[test]
     fn tracker_wait_epoch_survives_concurrent_enqueue_during_clear() {

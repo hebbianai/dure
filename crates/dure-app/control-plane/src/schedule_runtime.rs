@@ -48,6 +48,8 @@ pub(crate) struct SchedulePutBody {
     idempotency_key: String,
     name: String,
     enabled: bool,
+    #[serde(default)]
+    paused_by_removal: bool,
     expression: String,
     timezone: String,
     #[serde(flatten)]
@@ -150,6 +152,7 @@ pub(crate) async fn put(
         idempotency_key: body.idempotency_key,
         name: body.name,
         enabled: body.enabled,
+        paused_by_removal: body.paused_by_removal,
         expression: body.expression,
         timezone: body.timezone,
         target,
@@ -598,6 +601,7 @@ async fn turn_off(
         idempotency_key: format!("{why}:{}", schedule.revision),
         name: schedule.name,
         enabled: false,
+        paused_by_removal: false,
         expression: schedule.expression,
         timezone: schedule.timezone,
         target: schedule.target,

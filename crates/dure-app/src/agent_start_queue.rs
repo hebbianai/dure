@@ -674,14 +674,18 @@ pub fn project_queued_start_restore(
             )),
         );
     }
-    json!({
+    let mut restore = json!({
         "start": start,
         "permissionInherited": record.request.permission_inherited,
         "source": record.request.source,
         "notify": record.request.notify,
         "noRecovery": record.request.no_recovery,
         "ephemeral": record.request.ephemeral,
-    })
+    });
+    if let Some(issue) = &record.request.issue {
+        restore["issue"] = json!(issue.issue);
+    }
+    restore
 }
 
 #[must_use]

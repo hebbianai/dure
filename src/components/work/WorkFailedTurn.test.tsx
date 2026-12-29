@@ -1875,7 +1875,7 @@ it("goes on with Claude Code in one press from a Codex terminal, where the backe
 	claudeHasRoom();
 	calls.movesAgent.mockResolvedValueOnce(false);
 	failedInTerminal("usage_limit", true, 90_001, onCodex);
-	await waitFor(() => expect(calls.movesAgent).toHaveBeenLastCalledWith(expect.anything(), "claude", true));
+	await waitFor(() => expect(calls.movesAgent).toHaveBeenLastCalledWith(expect.anything(), "claude", true, false));
 	await act(async () => {});
 	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
 	cleanup();

@@ -387,6 +387,7 @@ fn a_secret_is_never_answered_in_words() {
     let answer = ws
         .post(&person, "", None, Some(declined))
         .expect("she declines");
+    // Desktop and phone clients cut this exact ending to localize secret replies (#5305).
     assert_eq!(ws.message(answer).body, "Deploy key: not given");
     assert_eq!(stands(&ws, asked), (AskState::Answered, Some(answer)));
 }
@@ -418,6 +419,7 @@ fn only_the_backend_that_holds_it_says_a_secret_was_given() {
     assert_eq!(as_agent, Err(Refusal::PersonOnly));
 
     let answer = ws.held(&person, "", None, Some(given)).expect("given");
+    // Desktop and phone clients cut this exact ending to localize secret replies (#5305).
     assert_eq!(ws.message(answer).body, "Deploy key: given, once");
     assert_eq!(stands(&ws, asked), (AskState::Answered, Some(answer)));
 }

@@ -1,7 +1,7 @@
 use dure_app::{
-    AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1, DomainStoreFuture,
-    MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, ProviderAccountNameV1, ProviderIdV1,
-    QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
+    AgentSpawnJournalStateV1, AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1,
+    DomainStoreFuture, MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, ProviderAccountNameV1,
+    ProviderIdV1, QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
     QueuedStartRequestV1, QueuedStartWaitReasonV1, UnreadableQueuedStartV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -10,6 +10,9 @@ use crate::SqliteDomainStore;
 use crate::error::{corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 
+// Positions in line start at one. Zero keeps an issue for a held folder
+// question outside the runnable, reorderable and removable line. Progress
+// reads both until the answer consumes the assignment.
 pub(crate) const CREATE_QUEUE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_start_queue (
     queue_id TEXT PRIMARY KEY NOT NULL,
@@ -94,10 +97,11 @@ impl SqliteDomainStore {
                 let ordinal = ordinal_of_on(&mut connection, &existing).await?;
                 return Ok((*existing, ordinal));
             }
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue")
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue WHERE position > 0")
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
             if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_QUEUED_AGENT_STARTS {
                 return Err(storage(
                     "agent_start_queue_full",
@@ -207,7 +211,7 @@ impl SqliteDomainStore {
                CASE WHEN json_valid(wait_reason_json) AND json_type(wait_reason_json,'$.assignment')='object'
                     THEN json_set(coalesce(?2,'{"kind":"starting"}'),'$.assignment',json_extract(wait_reason_json,'$.assignment'))
                     ELSE ?2 END,
-               updated_at_ms=MAX(updated_at_ms,?3) WHERE queue_id=?1"#,
+               updated_at_ms=MAX(updated_at_ms,?3) WHERE queue_id=?1 AND position > 0"#,
         )
         .bind(queue_id.as_str())
         .bind(wait_reason_json)
@@ -446,8 +450,38 @@ impl AgentStartQueueStore for SqliteDomainStore {
             let mut tx = self
                 .begin_immediate_with_retry("finish_queued_agent_start")
                 .await?;
+            // Only a folder question takes a retryable start off the queue.
+            // Associate it by operation, including when a retry used a new key.
+            let parked = receipt.state == AgentSpawnJournalStateV1::RetryRequired;
+            if parked {
+                let wait = serde_json::json!({
+                    "kind":"folder_unavailable", "trustRequired":true,
+                    "heldOperationId":receipt.operation_id, "assignment":issue
+                });
+                let changed = sqlx::query(
+                    "UPDATE agent_start_queue SET position=0, wait_reason_json=?4
+                     WHERE queue_id=?1 AND position > 0
+                       AND json_extract(wait_reason_json,'$.assignment.issue')=?2
+                       AND json_extract(wait_reason_json,'$.assignment.repository')=?3
+                       AND EXISTS (SELECT 1 FROM held_agent_starts WHERE operation_id=?5)",
+                )
+                .bind(item.queue_id.as_str())
+                .bind(&issue.issue)
+                .bind(&issue.repository)
+                .bind(wait.to_string())
+                .bind(receipt.operation_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
+                if changed.rows_affected() == 1 {
+                    return tx
+                        .commit()
+                        .await
+                        .map_err(|e| map_sqlx("finish_queued_agent_start", e));
+                }
+            }
             let removed = sqlx::query(
-                "DELETE FROM agent_start_queue WHERE queue_id=?1
+                "DELETE FROM agent_start_queue WHERE queue_id=?1 AND position > 0
                     AND json_extract(wait_reason_json,'$.assignment.issue')=?2
                     AND json_extract(wait_reason_json,'$.assignment.repository')=?3",
             )
@@ -457,10 +491,13 @@ impl AgentStartQueueStore for SqliteDomainStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
-            if removed.rows_affected() == 1
-                && receipt.state == dure_app::AgentSpawnJournalStateV1::Succeeded
-            {
-                crate::work_claims::claim_started_issue(&mut tx, issue, receipt).await?;
+            if removed.rows_affected() == 1 {
+                if parked {
+                    // A fast answer may have released the hold before we got the write lock.
+                    claim_answered_start(&mut tx, issue, &receipt.operation_id).await?;
+                } else {
+                    crate::work_claims::claim_started_issue(&mut tx, issue, receipt).await?;
+                }
             }
             tx.commit()
                 .await
@@ -506,11 +543,45 @@ impl AgentStartQueueStore for SqliteDomainStore {
     }
 }
 
+pub(crate) async fn finish_held_issue(
+    connection: &mut SqliteConnection,
+    operation_id: &dure_app::OperationIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let assignment: Option<String> = sqlx::query_scalar(
+        "DELETE FROM agent_start_queue WHERE position=0
+         AND json_extract(wait_reason_json,'$.heldOperationId')=?1
+         RETURNING json_extract(wait_reason_json,'$.assignment')",
+    )
+    .bind(operation_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
+    if let Some(assignment) = assignment {
+        let issue =
+            serde_json::from_str(&assignment).map_err(|e| serialization("queued issue", e))?;
+        claim_answered_start(connection, &issue, operation_id).await?;
+    }
+    Ok(())
+}
+
+async fn claim_answered_start(
+    connection: &mut SqliteConnection,
+    issue: &dure_app::QueuedIssueV1,
+    operation_id: &dure_app::OperationIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(receipt) =
+        crate::agent_spawn::validated_receipt_by_operation(connection, operation_id).await?
+    {
+        crate::work_claims::claim_started_issue(connection, issue, &receipt).await?;
+    }
+    Ok(())
+}
+
 async fn list_on(
     connection: &mut SqliteConnection,
 ) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(
-        "SELECT * FROM agent_start_queue ORDER BY position ASC, created_at_ms ASC, queue_id ASC",
+        "SELECT * FROM agent_start_queue WHERE position > 0 ORDER BY position ASC, created_at_ms ASC, queue_id ASC",
     )
     .fetch_all(&mut *connection)
     .await
@@ -525,7 +596,7 @@ async fn by_id_on(
     connection: &mut SqliteConnection,
     queue_id: &QueueItemIdV1,
 ) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
-    sqlx::query("SELECT * FROM agent_start_queue WHERE queue_id = ?1")
+    sqlx::query("SELECT * FROM agent_start_queue WHERE queue_id = ?1 AND position > 0")
         .bind(queue_id.as_str())
         .fetch_optional(&mut *connection)
         .await
@@ -553,9 +624,9 @@ async fn ordinal_of_on(
 ) -> Result<usize, DomainStoreErrorV1> {
     let ahead: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM agent_start_queue
-        WHERE position < ?1
+        WHERE position > 0 AND (position < ?1
            OR (position = ?1 AND created_at_ms < ?2)
-           OR (position = ?1 AND created_at_ms = ?2 AND queue_id < ?3)"#,
+           OR (position = ?1 AND created_at_ms = ?2 AND queue_id < ?3))"#,
     )
     .bind(record.position)
     .bind(record.created_at_ms)

@@ -64,7 +64,12 @@ impl ChatRuntime {
         &self,
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
-        self.opens.lock().unwrap().push(request.clone());
+        // Each start is a runtime of its own.
+        let start = {
+            let mut opens = self.opens.lock().unwrap();
+            opens.push(request.clone());
+            opens.len()
+        };
         let provider = ProviderIdV1::new(self.provider).unwrap();
         let existing = self
             .store
@@ -88,8 +93,8 @@ impl ChatRuntime {
                     source: existing.runtime.clone(),
                     source_execution_profile: existing.execution_profile.clone(),
                     target: AgentProviderRuntimeFenceV1 {
-                        runtime_generation: format!("{}-runtime-1", self.provider),
-                        provider_epoch: format!("{}-server-1", self.provider),
+                        runtime_generation: format!("{}-runtime-{start}", self.provider),
+                        provider_epoch: format!("{}-server-{start}", self.provider),
                     },
                     target_execution_profile: request.execution_profile,
                     provider_conversation_ref: request.provider_conversation_ref,

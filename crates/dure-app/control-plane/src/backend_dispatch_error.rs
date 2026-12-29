@@ -1,3 +1,4 @@
+use crate::backend_log::event::{SystemCode, SystemRefusal};
 use dure_provider_profile::shared_project::SHARED_ROOT;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -72,6 +73,13 @@ impl From<String> for BackendDispatchError {
 impl From<&str> for BackendDispatchError {
     fn from(message: &str) -> Self {
         message.to_string().into()
+    }
+}
+
+/// Its code is a text from run time, so the log has none for it.
+impl SystemRefusal for BackendDispatchError {
+    fn system_code(&self) -> Option<SystemCode> {
+        None
     }
 }
 

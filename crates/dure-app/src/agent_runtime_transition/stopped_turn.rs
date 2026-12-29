@@ -22,6 +22,8 @@ impl AgentRuntimeTransitionIntentV1 {
     /// when a requested restart in place continues a sign-out stop on another
     /// account or a renewed login of the same account (`!keeps_source_login`).
     /// Nothing for any other (including rollbacks back to the expired login).
+    /// A move to another provider continues it also where its person let it
+    /// stop the work that was left: they chose who goes on with it (#2857).
     /// The policy is applied here, where the intent is made, never when a
     /// stored one is read.
     #[must_use]
@@ -33,7 +35,11 @@ impl AgentRuntimeTransitionIntentV1 {
                 None => false,
             };
             can_continue
-                && self.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
+                && match self.source_stop_policy {
+                    AgentRuntimeSourceStopPolicyV1::Preserve => true,
+                    AgentRuntimeSourceStopPolicyV1::Discard => self.moves_provider(),
+                    AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. } => false,
+                }
                 && self.workspace_move.is_none()
         });
         self

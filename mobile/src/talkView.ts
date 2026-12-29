@@ -23,7 +23,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import "./talkView.css";
 import { isCompacting, type LiveTurn, sameTurn } from "./workingTurn";
 import { canCopyMessage } from "@/lib/team/grantedControls";
-import { secretGiven } from "@/lib/team/askCard";
+import { messageDisplayBody, secretGiven } from "@/lib/team/askCard";
 import { readHostReply } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import { questionApart } from "@/lib/team/messageContent";
@@ -338,17 +338,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const matched = message.seq === timeline.match;
 				const canCopy = canCopyMessage(message);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
+				const body = sent && message.editedAtMs === undefined
+					? (secret ? "" : t("talk.secret.value"))
+					: messageDisplayBody(message, t);
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
+					key: JSON.stringify([message, body === message.body ? undefined : body, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
 					draw: () => {
 						const pictures = files.pictures(message);
-						const body = sent && message.editedAtMs === undefined
-							? (secret ? "" : t("talk.secret.value"))
-							: (unpushed && withoutUnpushed(message.body)) || message.body;
+						const shown = (unpushed && withoutUnpushed(body)) || body;
 						// Text, files, question, choices.
 						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
-							? questionApart(body)
-							: { words: body, question: "" };
+							? questionApart(shown)
+							: { words: shown, question: "" };
 						const drawnQuote = quote
 							? talkQuoteLine(quote, authorName, quote.is === "words" ? () => frame.goTo(answered!) : undefined)
 							: undefined;
@@ -372,7 +373,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							captionEl.append(...meta.lines.map((line) => delivery.draw(line, message)));
 							if (meta.waiting) captionEl.dataset.terminalWait = "";
 						}
-						const copyEl = canCopy ? copy.button(message.id, message.body) : undefined;
+						const copyEl = canCopy ? copy.button(message.id, body) : undefined;
 						const replyEl = canReply ? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined) : undefined;
 						const metaNodes = talkMetaNodes(role, captionEl, copyEl, replyEl);
 						if (metaNodes.length > 0) withMeta(drawn, ...metaNodes);

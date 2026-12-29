@@ -515,3 +515,7 @@ WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
 -- step 125 -> 126
 INSERT INTO agent_wake_policies (agent_id, batch_ms)
 VALUES ('agent-1', 600000);
+
+-- step 126 -> 127
+INSERT INTO schedules (schedule_id, schema_version, revision, name, enabled, expression, timezone, run_template_json, created_at_ms, updated_at_ms, removal_pause_revision)
+VALUES ('paused-by-removal', 1, 2, 'Review', 0, '0 9 * * *', 'UTC', '{"projectId":"dure","providerId":"codex","prompt":"Review"}', 1699999980000, 1700000040000, 2);
