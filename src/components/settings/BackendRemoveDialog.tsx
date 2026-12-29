@@ -51,7 +51,7 @@ const SKILL_COMMANDS = ["dure skills install", "dure skills remove"];
 /** Asks before removing the Dure backend `profileId` from the server called
  * `name`: what the person loses and keeps, and what stays there for them to
  * delete, or why it can't be removed now, such as agents that run there. It
- * reads the plan first and changes nothing until the person confirms it. */
+ * stops agents only on request and removes nothing until confirmation. */
 export function BackendRemoveDialog({
 	name,
 	profileId,
@@ -79,16 +79,43 @@ export function BackendRemoveDialog({
 }) {
 	const [read, setRead] = useState<BackendRemovalPlanRead | null>(null);
 	const { readPlan } = removal;
+	const [stage, setStage] = useState<"schedules" | "agents" | null>(null);
+	// A second attempt only reports newly paused schedules.
+	const [paused, setPaused] = useState<readonly string[]>([]);
 	// Only the latest reading speaks, and none once the dialog has closed.
 	const latest = useRef(0);
-	const look = useCallback(() => {
-		const mine = ++latest.current;
-		setRead(null);
-		void readPlan(profileId).then((answer) => {
-			if (latest.current === mine) setRead(answer);
-		});
-	}, [readPlan, profileId]);
+	const look = useCallback(
+		(agents?: readonly RemovalAgent[]) => {
+			const mine = ++latest.current;
+			setStage(agents ? "schedules" : null);
+			if (!agents) setRead(null);
+			const next = agents
+				? readPlan(profileId, {
+						sessionIds: agents.map((agent) => agent.sessionId),
+						onStage: (step) => {
+							if (latest.current === mine) setStage(step);
+						},
+					})
+				: readPlan(profileId);
+			void next.then((answer) => {
+				if (latest.current !== mine) return;
+				latest.current += 1;
+				setStage(null);
+				if (answer.kind === "plan") {
+					const { pausedSchedules, stops } = answer.plan;
+					setPaused((before) =>
+						[...new Set([...before, ...(pausedSchedules ?? [])])].filter(
+							(id) => !stops.schedules?.includes(id),
+						),
+					);
+				}
+				setRead(answer);
+			});
+		},
+		[readPlan, profileId],
+	);
 	useEffect(() => {
+		setPaused([]);
 		look();
 		return () => {
 			latest.current += 1;
@@ -127,7 +154,7 @@ export function BackendRemoveDialog({
 						<ConfirmationButton variant="glass" onClick={onClose}>
 							{t("common.cancel")}
 						</ConfirmationButton>
-						<ConfirmationButton onClick={look}>
+						<ConfirmationButton onClick={() => look()}>
 							{t("settings.backends.remove.tryAgain")}
 						</ConfirmationButton>
 					</span>
@@ -166,6 +193,18 @@ export function BackendRemoveDialog({
 		const why = refusal ?? "unknown";
 		const updates = updateGetsPast(why);
 		const plan = read.kind === "plan" ? read.plan : undefined;
+		const agents = why === "agents" ? plan?.stops.agents : null;
+		const canStop = agents && plan?.canStopAgents;
+		const stopped = plan?.stoppedAgents?.length ?? 0;
+		const total = plan?.stopTotal ?? 0;
+		const blocked = agents?.filter((agent) => agent.cannotStop) ?? [];
+		const names =
+			blocked.length === agents?.length
+				? []
+				: blocked.map(
+						(agent) =>
+							agentName(agent.sessionId) ?? agent.name ?? agent.sessionId,
+					);
 		const folders =
 			why === "linked"
 				? (plan?.linked ?? [])
@@ -180,25 +219,80 @@ export function BackendRemoveDialog({
 				onClose={onClose}
 			>
 				<DialogDescription>
-					<KeepWhole
-						text={t(
-							`settings.backends.remove.refused.${why === "update" && !version ? "updateUnknown" : why}`,
-							{
-								version: version ?? "",
-								team: listOf(plan?.stops.teams ?? []),
-								folder: listOf(folders),
-							},
-						)}
-						name={folders}
-						className={FOLDER}
-					/>
+					{canStop ? (
+						t("settings.backends.remove.agents.running")
+					) : (
+						<KeepWhole
+							text={t(
+								`settings.backends.remove.refused.${why === "update" && !version ? "updateUnknown" : why}`,
+								{
+									version: version ?? "",
+									team: listOf(plan?.stops.teams ?? []),
+									folder: listOf(folders),
+								},
+							)}
+							name={folders}
+							className={FOLDER}
+						/>
+					)}
 				</DialogDescription>
-				{why === "agents" && (
-					<RunningAgents
-						agents={plan?.stops.agents ?? []}
-						kept={plan?.keeps.data?.path}
-						agentName={agentName}
-					/>
+				{agents && (
+					<>
+						{canStop && agents.some((agent) => agent.overSsh) && (
+							<p className="text-sm text-muted-foreground">
+								{t("settings.backends.remove.agents.ssh")}
+							</p>
+						)}
+						{!stage && stopped > 0 && stopped < total && (
+							<p className="text-sm">
+								{t("settings.backends.remove.agents.partial", {
+									stopped,
+									total,
+								})}
+							</p>
+						)}
+						<RunningAgents
+							agents={agents}
+							kept={plan?.keeps.data?.path}
+							agentName={agentName}
+						/>
+						{!canStop && (
+							<CopyableCommand
+								command={`dure stop AGENT --keep --backend ${profileId}`}
+								wrap
+							/>
+						)}
+						{!stage && blocked.length > 0 && (
+							<p className="text-sm wrap-anywhere">
+								{t("settings.backends.remove.agents.left")}
+								{names.length > 0 && (
+									<>
+										{" "}
+										<KeepWhole
+											text={listOf(names)}
+											name={names}
+											className={SERVER}
+										/>
+									</>
+								)}
+							</p>
+						)}
+						{stage && (
+							<p className="flex items-center gap-2 text-sm" role="status">
+								<DureLoader decorative />
+								{t(
+									stage === "schedules"
+										? "settings.backends.remove.agents.pausing"
+										: "settings.backends.remove.agents.stopping",
+								)}
+							</p>
+						)}
+					</>
+				)}
+				{!stage && plan?.stopError && (
+					<p className="text-sm wrap-anywhere" role="alert">
+						{plan.stopError}
+					</p>
 				)}
 				{why === "hung" && <CopyableCommand command={PREVIOUS_COMMAND} wrap />}
 				<Details
@@ -208,16 +302,29 @@ export function BackendRemoveDialog({
 							: read.message
 					}
 				/>
-				{updates ||
-				why === "unknown" ||
-				why === "agents" ||
-				why === "linked" ? (
+				{canStop ? (
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t(
+							agents.length === 1
+								? "settings.backends.remove.agents.stopOne"
+								: "settings.backends.remove.agents.stopMany",
+							{ count: agents.length },
+						)}
+						disabled={stage !== null}
+						wholeLabel
+						onConfirm={() => look(agents)}
+					/>
+				) : updates ||
+					why === "unknown" ||
+					why === "agents" ||
+					why === "linked" ? (
 					<DialogActionFooter
 						onCancel={onClose}
 						confirmLabel={t(
 							updates ? "common.update" : "settings.backends.remove.tryAgain",
 						)}
-						onConfirm={updates ? onUpdate : look}
+						onConfirm={updates ? onUpdate : () => look()}
 					/>
 				) : (
 					<DialogFooter>
@@ -241,6 +348,7 @@ export function BackendRemoveDialog({
 					name={name}
 					isHost={hostId !== undefined}
 					plan={read.plan}
+					paused={paused.length}
 					onClose={onClose}
 					onConfirm={() => {
 						removal.remove({ profileId, hostId }, read.plan);
@@ -358,6 +466,7 @@ function PlanAndConfirm({
 	name,
 	isHost,
 	plan,
+	paused,
 	onClose,
 	onConfirm,
 }: {
@@ -365,6 +474,7 @@ function PlanAndConfirm({
 	/** Whether `name` is a Host registered here, which stays. */
 	isHost: boolean;
 	plan: BackendRemovalPlan;
+	paused: number;
 	onClose: () => void;
 	onConfirm: () => void;
 }) {
@@ -387,6 +497,16 @@ function PlanAndConfirm({
 						{!plan.continues && (
 							<Part label={t("settings.backends.remove.lose.label")}>
 								<p>{t("settings.backends.remove.lose.text")}</p>
+								{paused > 0 && (
+									<p className="text-foreground">
+										{t(
+											paused === 1
+												? "settings.backends.remove.paused.one"
+												: "settings.backends.remove.paused.many",
+											{ count: paused },
+										)}
+									</p>
+								)}
 								{(schedules > 0 || phones.length > 0) && (
 									<p className="text-foreground">
 										{[
@@ -529,6 +649,11 @@ function RunningAgents({
 					agent.provider in PROVIDERS
 						? (agent.provider as Provider)
 						: undefined;
+				const label = provider ? PROVIDERS[provider].label : agent.provider;
+				const name =
+					agentName(agent.sessionId) ??
+					agent.name ??
+					(agent.cannotStop ? `${label} (${agent.sessionId})` : label);
 				return (
 					<li
 						key={agent.sessionId}
@@ -539,10 +664,7 @@ function RunningAgents({
 						</span>
 						<span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
 							<span className="min-w-0 wrap-anywhere">
-								{/* This app's name for it, then the one it got there. */}
-								{agentName(agent.sessionId) ??
-									agent.name ??
-									(provider ? PROVIDERS[provider].label : agent.provider)}
+								<KeepWhole text={name} name={name} className={SERVER} />
 							</span>
 							<span className="min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere">
 								{agent.cwd && folderInHome(agent.cwd, kept)}

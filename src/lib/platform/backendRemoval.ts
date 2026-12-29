@@ -9,7 +9,6 @@ import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
 	type BackendRemovalOutcome,
 	type BackendRemovalPlan,
-	type BackendRemovalPlanRead,
 	type BackendRemovalStage,
 	type BackendRemovalStays,
 	type RemovalLoss,
@@ -379,7 +378,7 @@ export function dismissKeptBackendNote(profileId: string): void {
 
 /** What Settings → Backends needs to remove a backend. */
 export interface BackendRemoval {
-	readonly readPlan: (profileId: string) => Promise<BackendRemovalPlanRead>;
+	readonly readPlan: typeof readDureBackendRemovalPlan;
 	/** Carries `plan` out on the backend of profile `profileId`, which serves
 	 * the registered Host `hostId`, if any. */
 	readonly remove: (

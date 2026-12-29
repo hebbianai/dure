@@ -183,6 +183,10 @@ impl BackendAction {
     /// The stage lines it prints.
     fn progress(self) -> Progress {
         match self {
+            Self::RemovalPlan => Progress {
+                kind: REMOVAL_PROGRESS.kind,
+                stages: &["schedules", "agents"],
+            },
             Self::RemoveBackend => REMOVAL_PROGRESS,
             _ => INSTALL_PROGRESS,
         }
@@ -376,13 +380,29 @@ pub(crate) async fn dure_backend_profile_remove(
 
 /// What removing the backend that profile `profile_id` reaches would stop,
 /// delete and leave on its server, whether it can be removed now, and the token
-/// that carries exactly that out. Nothing changes.
+/// that carries exactly that out. Only an explicit list asks the CLI to
+/// pause schedules and stop those sessions before returning the new plan.
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_removal_plan(
+    webview: tauri::Webview,
     profile_id: String,
+    stop_agents: Option<Vec<String>>,
+    on_stage: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, BackendUpdateError> {
-    run_action(BackendAction::RemovalPlan, profile_id, None, |command| {
-        whole_report(BackendAction::RemovalPlan, command, |_| {})
+    let progress = on_stage.map(|id| id.channel_on(webview));
+    run_action(BackendAction::RemovalPlan, profile_id, None, move |command| {
+        let mut command = command.clone();
+        if let Some(sessions) = stop_agents.filter(|ids| !ids.is_empty()) {
+            command.arg("--stop-agents");
+            for id in sessions {
+                command.arg(format!("--session={id}"));
+            }
+        }
+        whole_report(BackendAction::RemovalPlan, &command, |stage| {
+            if let Some(channel) = &progress {
+                let _ = channel.send(stage);
+            }
+        })
     })
     .await
 }
