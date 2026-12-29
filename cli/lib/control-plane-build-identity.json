@@ -240,7 +240,6 @@
         "apps.relay.v1"
       ],
       "linux": [
-        "agent_runtime.pr_review.person_answer.v1",
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
         "account_usage.collect.antigravity.v1",

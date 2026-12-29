@@ -522,7 +522,7 @@ async fn forty_openings_send_one_question_at_a_time_in_opening_order_even_after_
 }
 
 #[tokio::test]
-async fn a_new_reader_only_gets_new_heads_and_a_busy_reader_holds_the_author_notice() {
+async fn a_new_reader_gets_what_waits_at_once_and_a_busy_reader_holds_the_author_notice() {
     let mut p = Project::enabled().await;
     let binding = p
         .state
@@ -547,12 +547,13 @@ async fn a_new_reader_only_gets_new_heads_and_a_busy_reader_holds_the_author_not
         p.setting(json!({"readerId":next})).await["readerId"],
         json!(next)
     );
+    assert_eq!(p.question().await.unwrap().reader, next);
     p.see().await;
-    assert_eq!(p.question().await.unwrap().reader, p.reader);
+    assert_eq!(p.question().await.unwrap().reader, next);
     super::super::terminal_inbox_tests::report(&p.state, &binding, "waiting", ("none", None));
     make_due(&p.state).await;
     p.deliver().await;
-    assert_eq!(p.prompts.requests().len(), 2);
+    assert_eq!(p.told("waits for Finch's yes"), 0);
     p.push("next");
     p.see().await;
     assert_eq!(p.question().await.unwrap().reader, next);
@@ -847,6 +848,40 @@ async fn a_new_reader_gets_what_an_ended_reader_left_unanswered_one_after_the_ot
     assert_eq!(p.told("review PR #12"), 2);
     assert_eq!(p.told("review PR #13"), 1);
     assert_eq!(p.told("PR #13 waits for Wren's yes"), 1);
+}
+
+#[tokio::test]
+async fn choosing_another_reader_hands_over_what_a_silent_one_left_without_asking_github() {
+    let mut p = Project::enabled().await;
+    two(&mut p).await;
+    p.deliver().await;
+    let silent = p.question().await.unwrap();
+    assert_eq!(p.told("review PR #12"), 1);
+
+    // No observation follows: the choice alone hands both over, in order.
+    p.setting(json!({"readerId":p.next})).await;
+    let q = p.question().await.unwrap();
+    assert_eq!(
+        (&q.reader, &q.head, &q.details.files),
+        (&p.next, &silent.head, &silent.details.files)
+    );
+    p.deliver().await;
+    assert_eq!(p.told("review PR #12"), 2);
+    assert_eq!(p.told("PR #12 waits for Wren's yes"), 1);
+    assert_eq!(p.told("review PR #13"), 0);
+    // The silent reader's question is gone, so its late answer counts nowhere.
+    assert!(p.state.store.review(silent.id).await.unwrap().is_none());
+    p.answer(&p.next, &q, "yes", None).await;
+    p.deliver().await;
+    assert_eq!(p.told("review PR #13"), 1);
+
+    // An answered question stays with who answered it.
+    p.setting(json!({"readerId":p.reader})).await;
+    let answered = p.question().await.unwrap();
+    assert_eq!(
+        (&answered.reader, answered.state.as_str()),
+        (&p.next, "yes")
+    );
 }
 
 #[tokio::test]

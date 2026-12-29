@@ -5512,6 +5512,10 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     let required = &request.expected.required_capabilities;
                                     if !dispatch_state.is_mutation_authority()
                                         || !required.iter().any(|c| c == capability)
+                                        // Only a signature proves that Dure's own
+                                        // app speaks for the person (#4940).
+                                        || (capability == pull_requests::review::PERSON_ANSWER
+                                            && !already_verified)
                                         || required
                                             .iter()
                                             .any(|c| c == "backend.transport.ssh_gateway")

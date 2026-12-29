@@ -44,14 +44,12 @@ pub(crate) fn check_local_desktop_peer(
     #[cfg(test)]
     if state.storage_inspection.test_allows_desktop_caller() {
         let _ = (stream, peer);
-        return Ok(false);
+        return Ok(can_prove_desktop(state));
     }
-    #[cfg(not(test))]
-    let _ = state;
 
     #[cfg(target_os = "macos")]
     {
-        if dure_backend_client::peer::self_is_release_backend() {
+        if can_prove_desktop(state) {
             return dure_backend_client::peer::desktop(stream)
                 .map(|_| true)
                 .ok_or("backend_operation_unavailable");
@@ -77,6 +75,7 @@ pub(crate) fn check_local_desktop_peer(
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = state;
         let peer = peer.ok_or("backend_operation_unavailable")?;
         if !dure_backend_client::peer::is_installed_linux_desktop(&peer.0)
             || peer_of(stream).as_ref() != Some(peer)
@@ -87,8 +86,24 @@ pub(crate) fn check_local_desktop_peer(
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (stream, peer);
+        let _ = (state, stream, peer);
         Err("backend_operation_unavailable")
+    }
+}
+
+/// Whether this backend can prove by a signature that Dure's own app calls: a
+/// signed release on macOS. Only that lets the app speak for the person, and
+/// the app offers it only where this says so (#4940).
+pub(crate) fn can_prove_desktop(state: &ServiceState) -> bool {
+    #[cfg(test)]
+    return state.storage_inspection.test_signs_desktop_caller();
+    #[cfg(not(test))]
+    {
+        let _ = state;
+        #[cfg(target_os = "macos")]
+        return dure_backend_client::peer::self_is_release_backend();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 }
 

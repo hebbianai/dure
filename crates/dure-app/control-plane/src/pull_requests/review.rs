@@ -93,7 +93,8 @@ async fn waiting(state: &ServiceState) -> Result<Value, String> {
         }
         questions.push(item);
     }
-    Ok(json!({"schemaVersion":1,"questions":questions}))
+    Ok(json!({"schemaVersion":1,"questions":questions,
+        "canAnswer":agent_process::can_prove_desktop(state)}))
 }
 
 async fn run(

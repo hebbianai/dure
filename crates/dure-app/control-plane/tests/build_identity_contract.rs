@@ -75,7 +75,8 @@ fn pr_review_waiting_is_shared_but_answering_requires_desktop_peer_verification(
         let offered = identity["platformCapabilities"][os]
             .as_array()
             .is_some_and(|caps| caps.contains(&answer));
-        assert_eq!(offered, os != "windows");
+        // Only macOS can prove the calling app by its signature.
+        assert_eq!(offered, os == "macos");
     }
 }
 

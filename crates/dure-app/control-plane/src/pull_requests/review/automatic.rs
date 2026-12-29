@@ -65,6 +65,8 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
             )
             .await
             .map_err(failed)?;
+        // The choice stands even if this fails; the observer catches up.
+        let _ = hand_over(state, project).await;
     } else if req.off {
         store
             .set_project_reader(project, None)
@@ -98,6 +100,61 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
         "schemaVersion": 1, "projectId": project, "readerId": id, "reader": name,
         "ended": ended, "paths": paths, "unavailable": unavailable, "question": question,
     }))
+}
+
+/// What waits for an earlier reader goes to the one just chosen, without
+/// asking GitHub. One that can't take it now gets it from the observer.
+async fn hand_over(state: &ServiceState, project: &str) -> Result<(), String> {
+    let store = &state.store;
+    let Some(reader) = store.project_reader(project).await.map_err(failed)? else {
+        return Ok(());
+    };
+    for old in store.waiting_reviews(i64::MAX).await.map_err(failed)? {
+        if old.details.project.as_deref() != Some(project) || old.reader == reader.id {
+            continue;
+        }
+        let version = store.review_version(&old.opening).await.map_err(failed)?;
+        let Some(event) = store.review_opening(&old.opening).await.map_err(failed)? else {
+            continue;
+        };
+        let author = &event.subject.agent_id;
+        let number = event.pull_request.number;
+        let mut q = Review::ask(
+            &event,
+            reader.id.clone(),
+            old.head.clone(),
+            old.details.base.clone(),
+            crate::now_ms().map_err(failed)?,
+        );
+        q.details.project = Some(project.into());
+        match related(state, author, &reader.id, number).await {
+            Ok(Some(reason)) => explain(state, &q, &reason, Some(old.revision)).await?,
+            Ok(None) if available(state, author, &reader.id).await.is_ok() => {
+                q.details.files = old.details.files;
+                q.details.backend = reader.backend.clone();
+                // An answer or a push in between wins.
+                store.save_review(&q, version, None).await.map_err(failed)?;
+            }
+            _ => {}
+        }
+    }
+    state.pull_requests.review_changed.notify_one();
+    Ok(())
+}
+
+async fn explain(
+    state: &ServiceState,
+    q: &Review,
+    reason: &str,
+    replaces: Option<i64>,
+) -> Result<(), String> {
+    state
+        .store
+        .explain_review(q, reason, replaces)
+        .await
+        .map_err(failed)?;
+    state.pull_requests.review_changed.notify_one();
+    Ok(())
 }
 
 /// Only the latest head of each watched opening is useful across polls.
@@ -200,14 +257,25 @@ async fn consider(
     }
     let version = store.review_version(opening).await.map_err(failed)?;
     // One question per commit, unless its reader can't answer it any more:
-    // it was cancelled on the way, or the reader ended before the answer.
+    // it was cancelled on the way, the reader ended before the answer, or
+    // the person chose another one.
     let lost = store.review_at(opening, head).await.map_err(failed)?;
-    if let Some(q) = &lost
-        && (q.state != "waiting"
-            || q.details.project.is_none()
-            || (q.delivery != "cancelled" && !ended(state, &q.reader).await?))
-    {
-        return Ok(());
+    if let Some(q) = &lost {
+        let Some(project) = q
+            .details
+            .project
+            .as_deref()
+            .filter(|_| q.state == "waiting")
+        else {
+            return Ok(());
+        };
+        let chosen = store.project_reader(project).await.map_err(failed)?;
+        if chosen.is_none_or(|chosen| chosen.id == q.reader)
+            && q.delivery != "cancelled"
+            && !ended(state, &q.reader).await?
+        {
+            return Ok(());
+        }
     }
     let event = store
         .review_opening(opening)
@@ -245,12 +313,7 @@ async fn consider(
             crate::now_ms().map_err(failed)?,
         );
         q.details.project = Some(project.into());
-        store
-            .explain_review(&q, &reason, lost.map(|q| q.revision))
-            .await
-            .map_err(failed)?;
-        state.pull_requests.review_changed.notify_one();
-        return Ok(());
+        return explain(state, &q, &reason, lost.map(|q| q.revision)).await;
     }
     available(state, author, &reader.id).await?;
     decide(

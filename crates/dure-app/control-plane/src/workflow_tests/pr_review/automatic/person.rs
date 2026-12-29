@@ -38,6 +38,9 @@ impl Project {
         self.state
             .storage_inspection
             .set_test_allow_desktop_caller(true);
+        self.state
+            .storage_inspection
+            .set_test_signed_desktop_caller(true);
         self.state.phone_hub.secrets.test().parents = Some([(21, 20)].into());
         json!({"schemaVersion":1,"id":q.id.to_string(),"head":q.head,"answer":"yes"})
     }
@@ -225,10 +228,44 @@ async fn a_clean_merge_keeps_the_persons_yes() {
 }
 
 #[tokio::test]
-async fn only_the_local_desktop_outside_every_agent_can_speak_for_the_person() {
+async fn only_the_signed_local_app_can_speak_for_the_person() {
     let p = asked().await;
     let body = p.card().await;
-    crate::workflow_tests::storage_tests::desktop_refusals(&p.state, PERSON, PERSON, body, || {})
-        .await;
+    let can_answer = async || {
+        request_over_test_connection(p.state.clone(), LIST, LIST, json!({"schemaVersion":1})).await
+            ["result"]["canAnswer"]
+            .clone()
+    };
+    assert_eq!(can_answer().await, true);
+    // Without a signature even the desktop app outside every agent is refused.
+    p.state
+        .storage_inspection
+        .set_test_signed_desktop_caller(false);
+    assert_eq!(can_answer().await, false);
+    let request = test_request(&p.state, PERSON, &[PERSON], body.clone());
+    let refused = async |request: &Value| {
+        let reply: Value =
+            serde_json::from_slice(&exchange_over_test_connection(p.state.clone(), request).await)
+                .unwrap();
+        assert_eq!(
+            reply["error"]["code"], "backend_operation_unavailable",
+            "{reply}"
+        );
+    };
+    refused(&request).await;
+    crate::workflow_tests::storage_tests::desktop_refusals(
+        &p.state,
+        PERSON,
+        PERSON,
+        body.clone(),
+        || {},
+    )
+    .await;
+    // Nor does the signed app speak for a person on another computer.
+    p.state
+        .storage_inspection
+        .set_test_signed_desktop_caller(true);
+    let remote = [PERSON, "backend.transport.ssh_gateway"];
+    refused(&test_request(&p.state, PERSON, &remote, body)).await;
     assert_eq!(p.question().await.unwrap().state, "waiting");
 }
