@@ -148,6 +148,48 @@ describe("dureAgentStartQueue IPC", () => {
 		);
 	});
 
+	it.each([{}, { issue: "8" }])(
+		"round-trips the optional issue on remove and enqueue with %j",
+		async (fields) => {
+			const restore = { ...sampleRestore, ...fields };
+			const invoke = vi
+				.fn()
+				.mockResolvedValueOnce(
+					envelope({
+						queueId: sampleSummary.queueId,
+						removed: sampleSummary,
+						restore,
+					}),
+				)
+				.mockResolvedValueOnce(
+					envelope({ item: sampleSummary, room: sampleRoom }),
+				);
+			const removed = await removeQueuedAgentStart(
+				"local",
+				sampleSummary.queueId,
+				authority,
+				invoke,
+			);
+			expect(removed.restore).toStrictEqual(restore);
+			if (!removed.restore) throw new Error("Expected a restore payload");
+			const start = { ...removed.restore.start, idempotencyKey: "undo" };
+			await enqueueAgentStart(
+				"local",
+				{ ...removed.restore, idempotencyKey: "undo", start },
+				authority,
+				invoke,
+			);
+			expect(invoke.mock.calls[1][1].body).toStrictEqual({
+				schemaVersion: 1,
+				idempotencyKey: "undo",
+				start,
+				permissionInherited: true,
+				source: "desktop_or_cli",
+				...fields,
+			});
+		},
+	);
+
 	it("enqueues, starts now, reorders, removes with restore, and configures working limit", async () => {
 		const invoke = vi
 			.fn()
