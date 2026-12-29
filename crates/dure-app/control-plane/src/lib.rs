@@ -2788,7 +2788,13 @@ async fn apply_agent_spawn_once(
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
                 .await
-                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+                .map_err(|failure| {
+                    agent_spawn_preview::occupied_spawn_refusal_with_alternative(
+                        &request.execution_profile,
+                        failure,
+                        None,
+                    )
+                })?;
         }
     }
     let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;

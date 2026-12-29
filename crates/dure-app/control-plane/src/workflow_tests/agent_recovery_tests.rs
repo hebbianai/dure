@@ -4,7 +4,7 @@ mod passing_fault;
 mod provider_choice;
 mod provider_lookup;
 mod quota_group;
-mod recovery_group_identity;
+pub(crate) mod recovery_group_identity;
 
 use super::*;
 use crate::agent_conversation::{
@@ -59,7 +59,7 @@ impl AgentProviderCommands for RecoveryCommands {
     }
 }
 
-struct RecoveryRuntime {
+pub(crate) struct RecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     registry: Arc<AgentConversationRuntimeRegistry>,
     commands: Arc<RecoveryCommands>,
@@ -261,7 +261,7 @@ async fn recovery_fixture(
 /// with `accounts` allowed for recovery in that order. `prepare_host` runs
 /// after registration and before the failure, with the backend home, and
 /// says whether every target start fails with a retryable runtime error.
-async fn recovery_pool_fixture(
+pub(crate) async fn recovery_pool_fixture(
     accounts: &[&str],
     credential_unavailable: &[&str],
     prepare_host: impl FnOnce(&mut ServiceState, &Path) -> bool,
@@ -2358,6 +2358,22 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
             .workspace_trusted(provider_id, directory, workspace)
     }
 
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), provider_credential_profile::ProviderCredentialLaunchFailureV1> {
+        self.delegate.check_links(provider_id, directory)
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        self.delegate.blocked_links(provider_id, directory)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -3856,7 +3872,7 @@ async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
 }
 
 /// Every login answers signed in without running its provider.
-fn logins_signed_in(state: &mut ServiceState, home: &Path) {
+pub(crate) fn logins_signed_in(state: &mut ServiceState, home: &Path) {
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             home.to_path_buf(),

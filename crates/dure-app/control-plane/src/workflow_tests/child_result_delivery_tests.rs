@@ -50,7 +50,7 @@ pub(super) async fn spawn_child_linked_to(
 }
 
 /// The repository children run in, registered as their project.
-pub(super) async fn register_child_project(state: &ServiceState) -> TempDir {
+pub(crate) async fn register_child_project(state: &ServiceState) -> TempDir {
     let repository = crate::workspace_git::tests::repository().await;
     register_project(
         &state.projects_catalog_path,
