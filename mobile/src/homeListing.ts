@@ -123,6 +123,7 @@ export function leadingTalk(
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
+	readonly censusBusy?: boolean;
 	readonly reports?: Parameters<typeof mergeSessions>[0];
 	readonly serverListings: Parameters<typeof mergeSessions>[1];
 	readonly hubs: readonly HubRow[];
@@ -335,6 +336,9 @@ export function createHomeListing(
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
+		// The home list can be pulled to ask again. Bind after each render,
+		// outside the view, because the view no longer owns the node it returned.
+		// The gesture lives only as long as its element.
 		bind(view: HTMLElement, refresh: () => void) {
 			const body = view.querySelector<HTMLElement>(".home__body");
 			const strip = body?.querySelector<HTMLElement>(".home__pull");
@@ -343,11 +347,13 @@ export function createHomeListing(
 			ends?.mount(strip);
 			if (!body || !strip || body === pulled) return;
 			pulled = body;
-			attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+			attachPullToRefresh(body, strip, () => {
+				if (!state().censusBusy) refresh();
+			}, () => body.scrollTop);
 		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
-		landed(): void {
+		landed({ readQueue = true } = {}): void {
 			const now = current();
 			ends?.listed(now.hubs);
 			arrangements.keep(arrangementsOf(now), state().hubs);
@@ -355,7 +361,7 @@ export function createHomeListing(
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			const places = personalPlaces(paired, hubSessions, now.held.boxes);
 			inbox.observe(places, hubSessions, hubErrors);
-			workQueue?.observe(Object.values(hubSessions), hubErrors);
+			if (readQueue) workQueue?.observe(Object.values(hubSessions), hubErrors);
 			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);
 			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
