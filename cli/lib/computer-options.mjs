@@ -72,7 +72,7 @@ characters, go as Unicode text, which apps that read physical keys (web VNC
 and remote-desktop canvases) cannot receive. A remote session behind such a
 page can still lose fast input; inspect the result.
 
-Input needs Accessibility permission. Window and display captures need Screen Recording.`;
+Input needs Accessibility permission (Device Control and Data Access on macOS 27.0–27.2; System & App Protection Override on macOS 27.3+). Window and display captures need Screen Recording.`;
 
 // `app`: a command with a "required" or "optional" app also takes it as its
 // first argument. One with a "named" app takes it from --app alone, as its
