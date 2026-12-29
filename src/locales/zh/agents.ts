@@ -829,6 +829,10 @@ export const agents: Record<string, string> = {
 	"agents.move.conversationUnread": "Dure 无法读取此智能体的 {from} 对话，{to} 将在没有该对话的情况下开始。",
 	"agents.move.asksFolder": "{to} 尚未信任此智能体的文件夹。在 Dure 的询问中选择信任后，{name} 会自动移过去。",
 	"agents.move.stopAndGoOn": "停止并用 {provider} 继续？",
+	"agents.move.stopAndGoOnAction": "停止并用 {provider} 继续",
+	"agents.move.leavePlanFirst": "要用 {provider} 继续，请先退出计划模式。",
+	"agents.move.updateServerFirst": "要用 {provider} 继续，请更新 {host} 上的 Dure。",
+	"agents.move.updateHereFirst": "要用 {provider} 继续，请更新此电脑上的 Dure。",
 	"agents.move.stays": "{name} 仍留在 {from}。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.accountFolder":

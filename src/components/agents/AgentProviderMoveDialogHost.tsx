@@ -29,7 +29,7 @@ export function AgentProviderMoveDialogHost() {
 				</DialogHeader>
 				<DialogActionFooter
 					onCancel={closeAgentProviderMoveQuestion}
-					confirmLabel={t("agents.runtime.discardSourceAction")}
+					confirmLabel={t("agents.move.stopAndGoOnAction", { provider })}
 					variant="destructive"
 					onConfirm={() => {
 						closeAgentProviderMoveQuestion();

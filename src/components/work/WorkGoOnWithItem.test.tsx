@@ -25,8 +25,9 @@ import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture"
 import type { AccountProfile, Agent } from "@/types";
 
 const calls = vi.hoisted(() => ({
+	registry: vi.fn<() => unknown>(),
 	move: vi.fn(),
-	moves: vi.fn(async (_profile: string, _target: string, _terminal: boolean, _atRest?: boolean) => true),
+	moves: vi.fn(async (_profile: string, _target: string, _terminal: boolean, _atRest?: boolean): Promise<boolean | undefined> => true),
 	launch: vi.fn<() => unknown>(),
 	toast: vi.fn(),
 	error: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock("@/components/work/useWorkLaunchSelection", () => ({
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
-	useBackendLogins: () => ({ registry: undefined, loading: false, failed: false, observing: false, retry: () => {} }),
+	useBackendLogins: () => ({ registry: calls.registry(), loading: false, failed: false, observing: false, retry: () => {} }),
 }));
 vi.mock("@/components/usage/useAccountUsageReport", () => ({ useAccountUsageReport: () => null }));
 
@@ -132,8 +133,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 	});
 
 	it.each([
-		["a backend that would start a turn", chat, "default", false],
-		["an agent in Plan", chat, "plan", true],
+		["a backend that can't be read", chat, "default", undefined],
 		["a terminal agent", managedAgentFixture({ id: "term", provider: "claude" }), "default", true],
 		["a provider none can take over from", { ...chat, provider: "gemini" as const }, "default", true],
 	])("isn't offered for %s", async (_name, agent, permissionMode, moves) => {
@@ -142,6 +142,31 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		titleMenu(agent);
 		await new Promise((done) => setTimeout(done, 0));
 		expect(screen.queryByRole("menuitem")).toBeNull();
+	});
+
+	it.each([
+		["leave Plan", "plan", true, "agents.move.leavePlanFirst"],
+		["update Dure where it would start a turn", "default", false, "agents.move.updateHereFirst"],
+	] as const)("stays shown and says to %s first", async (_name, permissionMode, moves, reason) => {
+		calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode }));
+		calls.moves.mockResolvedValue(moves);
+		titleMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
+		expect(await screen.findByText(t(reason, { provider: "Codex" }))).toBeTruthy();
+		const login = screen.getByRole("menuitem", { name: /Codex work/ });
+		expect(login.getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(login);
+		await new Promise((done) => setTimeout(done, 0));
+		expect(calls.move).not.toHaveBeenCalled();
+	});
+
+	it("names the recovery group that keeps the agent off a login", async () => {
+		calls.registry.mockReturnValue({ profiles: [], policy: { groups: [{ name: "Team", accounts: ["codex-work"] }] } });
+		titleMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
+		const kept = await screen.findByRole("menuitem", { name: /Codex work/ });
+		expect(kept.getAttribute("aria-disabled")).toBe("true");
+		expect(kept.textContent).toContain(t("agents.recovery.notInGroupWith", { target: "Codex work", source: "Team" }));
 	});
 
 	it("asks before it stops work, and cancelling leaves the agent as it is", async () => {
@@ -160,7 +185,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		calls.move.mockRejectedValueOnce(busyAt(7));
 		titleMenu();
 		await choose("Codex work");
-		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.runtime.discardSourceAction") }));
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) }));
 		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
 		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 7 });
 		expect(screen.queryByRole("dialog")).toBeNull();

@@ -829,6 +829,10 @@ export const agents: Record<string, string> = {
 	"agents.move.conversationUnread": "Dure はこのエージェントの {from} の会話を読み取れないため、{to} はその会話なしで始まることになります。",
 	"agents.move.asksFolder": "{to} はこのエージェントのフォルダーをまだ信頼していません。Dure の質問で「信頼する」を選ぶと、{name} は自動的に移動します。",
 	"agents.move.stopAndGoOn": "停止して{provider}で続けますか？",
+	"agents.move.stopAndGoOnAction": "停止して{provider}で続ける",
+	"agents.move.leavePlanFirst": "{provider}で続けるには、先にプランモードを終了してください。",
+	"agents.move.updateServerFirst": "{provider}で続けるには、{host}のDureをアップデートしてください。",
+	"agents.move.updateHereFirst": "{provider}で続けるには、このコンピューターのDureをアップデートしてください。",
 	"agents.move.stays": "{name} は {from} に残ります。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
 	"agents.accountSwitch.accountFolder":

@@ -41,6 +41,15 @@ export function useProviderMoveLogins(
 	readonly provider: Provider | undefined;
 	readonly choiceOf: AgentAccountChoices["choiceOf"];
 	readonly pool: readonly AccountChoice[];
+	/** For an entry that stays shown while the move can't be made (`atRest`):
+	 * where it would go, every login there, and what keeps it. */
+	readonly shown?: {
+		readonly provider: Provider;
+		readonly logins: readonly AccountChoice[];
+		readonly held?: "plan" | "outdated";
+		/** Whether a recovery group keeps the agent off that login. */
+		outsideGroup(id: string): boolean;
+	};
 } {
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
@@ -48,7 +57,7 @@ export function useProviderMoveLogins(
 	// An older backend moves fewer agents, such as Chats to Codex alone, and
 	// says which.
 	const asks = target !== undefined && asksBackendForMove(target, terminal, atRest);
-	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean | undefined }>();
 	useEffect(() => {
 		if (!asks || profileId === undefined) return;
 		let shown = true;
@@ -59,26 +68,33 @@ export function useProviderMoveLogins(
 			shown = false;
 		};
 	}, [asks, profileId, target, terminal, atRest]);
-	const moves =
-		!asks ||
-		(answered?.moves === true &&
-			answered.profileId === profileId &&
-			answered.target === target &&
-			answered.terminal === terminal);
-	const provider =
-		moves &&
-		!own.backend?.loading &&
-		!own.backend?.failed
-			? target
+	const answer =
+		answered?.profileId === profileId && answered?.target === target && answered?.terminal === terminal
+			? answered?.moves
 			: undefined;
-	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
+	const moves = !asks || answer === true;
+	const ownRead = !own.backend?.loading && !own.backend?.failed;
+	const provider = moves && ownRead ? target : undefined;
+	const held = !atRest ? undefined : permissionMode === "plan" ? "plan" : asks && answer === false ? "outdated" : undefined;
+	const heldFrom = held && ownRead ? providerMoveTarget(agent.provider, "default", terminal) : undefined;
+	const listed = provider ?? heldFrom;
+	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider: listed }, false);
+	const ownGrouped = own.inRecoveryGroup(currentCredentialId);
 	return {
 		provider,
 		choiceOf,
 		pool:
-			provider && !own.inRecoveryGroup(currentCredentialId)
+			provider && !ownGrouped
 				? choices.filter((account) => !inRecoveryGroup(account.id))
 				: [],
+		...(atRest && listed && {
+			shown: {
+				provider: listed,
+				logins: choices,
+				...(held && { held }),
+				outsideGroup: (id: string) => ownGrouped || inRecoveryGroup(id),
+			},
+		}),
 	};
 }
 

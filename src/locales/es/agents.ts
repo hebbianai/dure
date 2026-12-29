@@ -828,6 +828,10 @@ export const agents: Record<string, string> = {
 	"agents.move.conversationUnread": "Dure no puede leer la conversación de {from} de este agente, así que {to} empezaría sin ella.",
 	"agents.move.asksFolder": "{to} aún no confía en la carpeta de este agente. Elige Confiar en la pregunta de Dure y {name} pasará por sí solo.",
 	"agents.move.stopAndGoOn": "¿Detener y continuar con {provider}?",
+	"agents.move.stopAndGoOnAction": "Detener y continuar con {provider}",
+	"agents.move.leavePlanFirst": "Sal primero del modo plan para continuar con {provider}.",
+	"agents.move.updateServerFirst": "Actualiza Dure en {host} para continuar con {provider}.",
+	"agents.move.updateHereFirst": "Actualiza Dure en este equipo para continuar con {provider}.",
 	"agents.move.stays": "{name} sigue en {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
 	"agents.accountSwitch.accountFolder":

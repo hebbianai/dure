@@ -835,6 +835,10 @@ export const agents: Record<string, string> = {
 	"agents.move.conversationUnread": "Dure가 이 에이전트의 {from} 대화를 읽을 수 없어, {to}는 그 대화 없이 시작하게 됩니다.",
 	"agents.move.asksFolder": "{to}가 이 에이전트의 폴더를 아직 신뢰하지 않습니다. Dure의 질문에서 신뢰를 누르면 {name} 에이전트가 바로 옮겨 갑니다.",
 	"agents.move.stopAndGoOn": "작업을 중지하고 {provider}로 이어갈까요?",
+	"agents.move.stopAndGoOnAction": "중지하고 {provider}로 이어가기",
+	"agents.move.leavePlanFirst": "{provider}로 이어가려면 먼저 계획 모드를 끝내세요.",
+	"agents.move.updateServerFirst": "{provider}로 이어가려면 {host}의 Dure를 업데이트하세요.",
+	"agents.move.updateHereFirst": "{provider}로 이어가려면 이 컴퓨터의 Dure를 업데이트하세요.",
 	"agents.move.stays": "{name} 에이전트는 {from}에 남아 있습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":

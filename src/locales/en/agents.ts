@@ -833,6 +833,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.move.conversationUnread": "Dure can't read this agent's {from} conversation, so {to} would start without it.",
 	"agents.move.asksFolder": "{to} doesn't trust this agent's folder yet. Choose Trust in Dure's question, and {name} moves by itself.",
 	"agents.move.stopAndGoOn": "Stop and go on with {provider}?",
+	"agents.move.stopAndGoOnAction": "Stop and go on with {provider}",
+	"agents.move.leavePlanFirst": "Leave Plan first to go on with {provider}.",
+	"agents.move.updateServerFirst": "Update Dure on {host} to go on with {provider}.",
+	"agents.move.updateHereFirst": "Update Dure on this computer to go on with {provider}.",
 	"agents.move.stays": "{name} stays on {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":

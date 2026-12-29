@@ -19,7 +19,7 @@
 // press is on its way and `arrived` once it was.
 //
 // And a Chat at rest that Codex can go on with, from Work's menus: `menu-title`
-// and `menu-row` with the logins open, and `menu-stop` with the question before
+// and `menu-row` with the logins open, `menu-plan` where Plan keeps it from going, and `menu-stop` with the question before
 // a move stops its work. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
@@ -244,14 +244,14 @@ if (menu) {
 				ownerKey: agentRuntimePresentationOwnerKey(agent),
 				routeAuthority: authority,
 				selectionRevision: 1,
-				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
+				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: menu === "plan" ? "plan" : "auto_edit" },
 			},
 		},
 	});
 	if (menu === "stop") {
 		const move = { agentId: agent.id, backendProfileId: "local", provider: target, credentialId: "codex-work" };
 		useAgentProviderMoveQuestion.setState({ question: { move, revision: 1 } });
-	} else if (menu === "title")
+	} else if (menu !== "row")
 		openLogins(
 			() => document.querySelector("h1 button"),
 			(element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),

@@ -79,12 +79,15 @@ export function AccountRowLabel({
 	limit,
 	checking = false,
 	localUsage,
+	note,
 }: {
 	account: AccountRow;
 	provider: Provider;
 	limit: AccountMenuLimit | null;
 	checking?: boolean;
 	localUsage: boolean;
+	/** Why it can't be chosen here, in place of what it has left. */
+	note?: string;
 }) {
 	const named =
 		account.id === null
@@ -95,7 +98,7 @@ export function AccountRowLabel({
 			label={named.name}
 			secondary={named.id}
 			limit={limit}
-			detail={loginStatus(account, provider, limit, checking, localUsage)}
+			detail={note ?? loginStatus(account, provider, limit, checking, localUsage)}
 			detailTone={
 				account.blocked || account.reading?.signedIn === false
 					? "warn"

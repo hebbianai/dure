@@ -65,19 +65,20 @@ export function asksBackendForMove(target: Provider, terminal: boolean, atRest =
 }
 
 /** Whether `profileId`'s backend moves an agent to `target` in the view it
- * has, `atRest` without starting a turn there; not when that can't be read. */
+ * has, `atRest` without starting a turn there; undefined when that can't be read. */
 export async function backendMovesAgent(
 	profileId: string,
 	target: Provider,
 	terminal: boolean,
 	atRest = false,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
 	const capabilities = moveCapabilities(target, terminal, atRest);
 	if (capabilities.length === 0) return true;
 	try {
 		const profiles = await listDureBackendProfilesIfAny();
+		if (!profiles.some(({ id }) => id === profileId)) return undefined;
 		return capabilities.every((capability) => backendProfileDeclares(profileId, profiles, capability));
 	} catch {
-		return false;
+		return undefined;
 	}
 }
