@@ -105,10 +105,13 @@ fn changed_by_nobody_else(
     let directory = require_owned_real_directory(path, label)?;
     match Entry::at(&directory) {
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
-        _ => Err(typed_error(
-            "credential_directory_untrusted",
-            format!("{label}: {CHANGED_BY_OTHERS}"),
-        )),
+        entry => {
+            let way_out = entry.ok().and_then(|entry| entry.way_out());
+            Err(typed_error(
+                "credential_directory_untrusted",
+                format!("{label}: {}", way_out.unwrap_or(CHANGED_BY_OTHERS)),
+            ))
+        }
     }
 }
 
