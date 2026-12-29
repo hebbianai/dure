@@ -39,17 +39,16 @@ use dure_app::{
     WorkflowSessionLaunchRequestV1, WorkflowStore, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use hmux_client::{
-    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_BROKER_SUBCOMMAND,
-    MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedCreateGenerationFence, ManagedCreateOutcome,
-    ManagedCreateReceipt, ManagedCreateRequest, ManagedRehostRecipe, ManagedStopBrokerResponse,
-    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
-    ManagedStopReceipt, ManagedStopRequest, PermissionMode as HmuxPermissionMode,
-    ProcessDescriptor, ProviderStateEnvironment,
+    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
+    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
+    ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopOutcome,
+    ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopRequest,
+    PermissionMode as HmuxPermissionMode, ProcessDescriptor, ProviderStateEnvironment,
     recovery_journal::managed_create_ledger::{ManagedCreateLedgerState, reserve},
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore};
 
 use super::*;
 use crate::backend_runtime_root::generation_socket_path;
