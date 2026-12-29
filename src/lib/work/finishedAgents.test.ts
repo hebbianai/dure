@@ -273,7 +273,7 @@ describe("finishedAgents", () => {
 	});
 
 	it("keeps unfinished agents and their leads out of Finished until dismissed", () => {
-		const choices = noChoices();
+		const choices = noChoices;
 		const lead = makeRow("lead", { session: "ended" });
 		const child = makeRow("child", { session: "ended", lead: "lead" });
 		const rows = [lead, child];
