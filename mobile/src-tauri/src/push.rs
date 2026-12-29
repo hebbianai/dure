@@ -1,5 +1,5 @@
 use crate::{
-    alert_line::{allows_once, chat_line, chat_permission, whole_request},
+    alert_line::{alert_title, allows_once, chat_line, chat_permission, whole_request},
     hub_conversation::{
         self, AgentChatActionInput, AgentChatTarget, AgentChatTimelineInput, ApprovalAnswerInput,
         PromptInput,
@@ -862,12 +862,10 @@ fn reply_target(
     probe: &HubProbe,
     session: &PushId,
     reply: &PushReply,
+    title: &str,
     text: &str,
 ) -> Option<PromptInput> {
-    let row = probe
-        .sessions
-        .iter()
-        .find(|row| row.session.session_id == session.as_str() && row.conversation)?;
+    let row = agent_titled(probe, session, title).filter(|row| row.conversation)?;
     Some(PromptInput {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),
@@ -928,10 +926,9 @@ impl AnswerPress {
         })
     }
 
-    fn request(&self, probe: &HubProbe, text: &str) -> Option<HubRequest> {
-        let row = probe.sessions.iter().find(|row| {
-            row.session.session_id == self.session.as_str() && takes_answer_reply(row, &self.target)
-        })?;
+    fn request(&self, probe: &HubProbe, title: &str, text: &str) -> Option<HubRequest> {
+        let row = agent_titled(probe, &self.session, title)
+            .filter(|row| takes_answer_reply(row, &self.target))?;
         match &self.target {
             NoticeReply::InteractionSessionId(id) => {
                 hub_conversation::agent_chat_action_request(AgentChatActionInput::Send {
@@ -965,39 +962,69 @@ impl AnswerPress {
         why: ChatNotice,
         text: String,
     ) -> Option<FailureNotice> {
-        let body = match why {
-            ChatNotice::Unconfirmed if !words.unconfirmed.is_empty() => words.unconfirmed,
-            ChatNotice::Unconfirmed if !words.delivery_unconfirmed.is_empty() => {
-                words.delivery_unconfirmed
-            }
-            _ => words.reply_failed,
-        };
-        let mut notice = FailureNotice::about(context, body)?;
         let interaction_session_id = match &self.target {
             NoticeReply::InteractionSessionId(_) if why == ChatNotice::Changed => None,
             NoticeReply::InteractionSessionId(id) => Some(id.as_str().to_owned()),
             NoticeReply::TerminalEpoch(_) => None,
         };
-        notice.unsent = Some(UnsentAnswer {
+        let unsent = UnsentAnswer {
             text,
             uncertain: why == ChatNotice::Unconfirmed,
             conversation_changed: why == ChatNotice::Changed,
             client_id: (!matches!(why, ChatNotice::Changed | ChatNotice::Rejected))
                 .then(|| self.action_id.clone()),
             interaction_session_id,
-        });
-        Some(notice)
+        };
+        reply_failure(context, words, &why, unsent)
     }
 }
 
+/// The notice for a reply to an agent that did not get there, with its text
+/// for the agent's box.
+fn reply_failure(
+    context: &PushAlertContext,
+    words: AlertActions,
+    why: &ChatNotice,
+    unsent: UnsentAnswer,
+) -> Option<FailureNotice> {
+    let body = match why {
+        ChatNotice::Unconfirmed if !words.unconfirmed.is_empty() => words.unconfirmed,
+        ChatNotice::Unconfirmed if !words.delivery_unconfirmed.is_empty() => {
+            words.delivery_unconfirmed
+        }
+        _ => words.reply_failed,
+    };
+    Some(FailureNotice {
+        unsent: Some(unsent),
+        ..FailureNotice::about(context, body)?
+    })
+}
+
+/// The agent `session`, while the computer's catalog gives it the name and
+/// project that stand on the alert as `title`. What the person types goes to
+/// the agent they read there, and to no other.
+fn agent_titled<'a>(
+    probe: &'a HubProbe,
+    session: &PushId,
+    title: &str,
+) -> Option<&'a HubProbeSession> {
+    probe
+        .sessions
+        .iter()
+        .find(|row| row.session.session_id == session.as_str())
+        .filter(|row| alert_title(probe, row).as_deref() == Some(title))
+}
+
 /// Text typed on an alert: the next prompt to an agent whose turn finished, or
-/// the answer to a message, in its conversation. `done` is called once, when
+/// the answer to a message, in its conversation. `title` is what stands on the
+/// alert. `done` is called once, when
 /// nothing more will happen, with what to tell the person if it failed. An
 /// empty reply sends nothing and says nothing.
 pub fn reply_from_alert(
     app: &tauri::AppHandle,
     payload: &[u8],
     request_id: &str,
+    title: String,
     text: String,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
@@ -1013,9 +1040,15 @@ pub fn reply_from_alert(
         let (app, hub) = (app.clone(), hub.to_string());
         let (conversation, text) = (conversation.to_string(), text.trim().to_string());
         let client_id = typed_answer_id(seq);
+        let session = context.session.clone();
         tauri::async_runtime::spawn(async move {
             let place = (conversation.as_str(), seq);
-            let answered = hub_personal::answer_message(&app, &hub, place, &text, &client_id).await;
+            let agent = async {
+                let probe = catalog_of(&app, &hub).await?;
+                message_agent(&probe, session.as_ref()?, &title)
+            };
+            let answered =
+                hub_personal::answer_message(&app, &hub, place, agent, &text, &client_id).await;
             done(failed.and_then(|notice| unsent_notice(notice, answered, text, client_id)));
         });
         return;
@@ -1027,7 +1060,9 @@ pub fn reply_from_alert(
                 let probe = catalog_of(&app, &press.hub)
                     .await
                     .ok_or(ChatNotice::Failed)?;
-                press.request(&probe, &text).ok_or(ChatNotice::Failed)
+                press
+                    .request(&probe, &title, &text)
+                    .ok_or(ChatNotice::Failed)
             };
             let result =
                 background_reply(deadline, check, || crate::hub_target(&app, &press.hub).ok())
@@ -1042,14 +1077,18 @@ pub fn reply_from_alert(
         });
         return;
     }
-    let failed = actions.and_then(|actions| FailureNotice::about(&context, actions.reply_failed));
     let Some((hub, session, reply)) = reply_to(&context, &hubs) else {
-        return done(failed);
+        return done(
+            actions.and_then(|words| typed_back(&context, words, &ChatNotice::Failed, text)),
+        );
     };
     let (app, hub, session, reply) = (app.clone(), hub.to_string(), session.clone(), reply.clone());
     tauri::async_runtime::spawn(async move {
-        let landed = reply_here(&app, hub, &session, &reply, &text).await;
-        done(if landed { None } else { failed });
+        let sent = reply_here(&app, hub, &session, &reply, &title, &text, deadline).await;
+        done(
+            sent.err()
+                .and_then(|why| typed_back(&context, actions?, &why, text)),
+        );
     });
 }
 
@@ -1062,6 +1101,34 @@ fn message_to<'a>(
     let hub = context.hub.as_deref()?;
     let (conversation, seq) = context.message()?;
     paired(hubs, hub).map(|_| (hub, conversation, seq))
+}
+
+/// The agent whose message this alert showed under `title`, by the id its
+/// computer opens a conversation with. A Chat is listed under that id itself,
+/// also while an agent that was a Chat runs in a terminal. One that runs in
+/// another session by now is found as the only agent under `title`; the
+/// caller sends only into the conversation of the alert.
+fn message_agent(probe: &HubProbe, session: &PushId, title: &str) -> Option<String> {
+    let agent_id = |row: &HubProbeSession| {
+        let named = row.presentation.as_ref().and_then(|p| p.agent_id.clone());
+        named.or_else(|| row.agent_chat.then(|| row.session.session_id.clone()))
+    };
+    let titled: Vec<_> = probe
+        .sessions
+        .iter()
+        .filter(|row| row.box_id == hub_personal::OWN_BOX)
+        .filter(|row| alert_title(probe, row).as_deref() == Some(title))
+        .collect();
+    let named = titled.iter().copied().find(|row| {
+        row.session.session_id == session.as_str()
+            || agent_id(row).as_deref() == Some(session.as_str())
+    });
+    named
+        .or(match titled[..] {
+            [only] => Some(only),
+            _ => None,
+        })
+        .and_then(agent_id)
 }
 
 /// Names an answer typed on the alert of the message `seq`, so that sent twice
@@ -1142,15 +1209,62 @@ async fn reply_here(
     hub: String,
     session: &PushId,
     reply: &PushReply,
+    title: &str,
     text: &str,
-) -> bool {
-    let Some(probe) = catalog_of(app, &hub).await else {
-        return false;
+    deadline: Instant,
+) -> Result<(), ChatNotice> {
+    let target = async {
+        let probe = catalog_of(app, &hub).await?;
+        reply_target(&probe, session, reply, title, text)
     };
-    let Some(input) = reply_target(&probe, session, reply, text) else {
-        return false;
+    let send = |input| async {
+        prompt_outcome(crate::hub_conversation::send_prompt(app, &hub, input).await)
     };
-    written(crate::hub_conversation::send_prompt(app, &hub, input).await)
+    found_then_sent(deadline, target, send).await
+}
+
+/// Find what a reply goes to and send it, both by `deadline`. Time that runs
+/// out before the sending means nothing was sent; after it, that is unknown.
+async fn found_then_sent<T, F>(
+    deadline: Instant,
+    target: impl std::future::Future<Output = Option<T>>,
+    send: impl FnOnce(T) -> F,
+) -> Result<(), ChatNotice>
+where
+    F: std::future::Future<Output = Result<(), ChatNotice>>,
+{
+    use tokio::time::timeout_at;
+    let found = timeout_at(deadline.into(), target).await;
+    let input = found.ok().flatten().ok_or(ChatNotice::Failed)?;
+    timeout_at(deadline.into(), send(input))
+        .await
+        .unwrap_or(Err(ChatNotice::Unconfirmed))
+}
+
+/// What became of a prompt. An error comes before anything was written.
+fn prompt_outcome(result: Result<HubAgentPromptResult, CommandError>) -> Result<(), ChatNotice> {
+    match result.map(|result| result.state) {
+        Ok(AgentPromptState::WrittenToPty) => Ok(()),
+        Ok(AgentPromptState::Unknown | AgentPromptState::Waiting) => Err(ChatNotice::Unconfirmed),
+        Ok(AgentPromptState::Refused) | Err(_) => Err(ChatNotice::Failed),
+    }
+}
+
+/// [`reply_failure`] for a reply that has no press of its own.
+fn typed_back(
+    context: &PushAlertContext,
+    words: AlertActions,
+    why: &ChatNotice,
+    text: String,
+) -> Option<FailureNotice> {
+    let unsent = UnsentAnswer {
+        text,
+        uncertain: *why == ChatNotice::Unconfirmed,
+        conversation_changed: false,
+        client_id: None,
+        interaction_session_id: None,
+    };
+    reply_failure(context, words, why, unsent)
 }
 
 /// The paired computer's catalog, read the way the screen's `hub_open` reads it.
@@ -1165,15 +1279,9 @@ async fn catalog_of(app: &tauri::AppHandle, hub: &str) -> Option<HubProbe> {
     Some(probe)
 }
 
-/// Whether the Host confirmed it wrote the answer or prompt.
+/// Whether the Host confirmed it wrote the answer.
 fn written(result: Result<HubAgentPromptResult, CommandError>) -> bool {
-    matches!(
-        result,
-        Ok(HubAgentPromptResult {
-            state: AgentPromptState::WrittenToPty,
-            ..
-        })
-    )
+    prompt_outcome(result).is_ok()
 }
 
 /// The screen's approval preference or copy changed, or it started: keep
@@ -2223,7 +2331,7 @@ pub(super) mod tests {
         let entry = |&(session, conversation, approval_answer): &(&str, bool, bool)| {
             dure_hub_protocol::catalog::HubCatalogEntry {
                 session_id: session.into(),
-                session_name: None,
+                session_name: Some(format!("Name of {session}")),
                 display_title: None,
                 presentation: Some(pending_approval()),
                 workspace_id: "workspace_0123456789abcdef".into(),
@@ -2333,7 +2441,8 @@ pub(super) mod tests {
         let mut probe = probe_of(&[("agent", false, false)]);
         probe.sessions[0].agent_chat = true;
         let press = AnswerPress::read(&context, &bytes, "request-1").unwrap();
-        let request = press.request(&probe, "Next").unwrap();
+        let title = title_of(&probe, "agent");
+        let request = press.request(&probe, &title, "Next").unwrap();
         let why = background_reply(
             Instant::now() + Duration::from_secs(4),
             async { Ok(request) },
@@ -2424,8 +2533,9 @@ pub(super) mod tests {
             let mut probe = probe_of(&[("agent", !chat, false)]);
             probe.sessions[0].agent_chat = chat;
             let press = AnswerPress::read(&context, &bytes, "request-1").unwrap();
+            let title = title_of(&probe, "agent");
             let local = std::mem::replace(&mut probe.sessions[0].box_id, "other-server".into());
-            assert!(press.request(&probe, "Next").is_none());
+            assert!(press.request(&probe, &title, "Next").is_none());
             probe.sessions[0].box_id = local;
             assert_eq!(
                 background_reply(
@@ -2437,7 +2547,7 @@ pub(super) mod tests {
                 Err(ChatNotice::Failed)
             );
             for _ in 0..2 {
-                let request = press.request(&probe, "Next").unwrap();
+                let request = press.request(&probe, &title, "Next").unwrap();
                 let result = background_reply(
                     Instant::now() + Duration::from_secs(4),
                     async { Ok(request) },
@@ -2459,7 +2569,7 @@ pub(super) mod tests {
                 assert_eq!(notice.user_info()["unsent"]["clientId"], press.action_id);
             }
             let another = AnswerPress::read(&context, &bytes, "request-2").unwrap();
-            let request = another.request(&probe, "Next").unwrap();
+            let request = another.request(&probe, &title, "Next").unwrap();
             assert_eq!(
                 background_reply(
                     Instant::now() + Duration::from_secs(4),
@@ -2491,7 +2601,8 @@ pub(super) mod tests {
         let (computer, session, reply) = context.repliable().unwrap();
         assert_eq!(computer, hub);
         let probe = probe_of(&[("managed_1", true, false), ("managed_2", false, false)]);
-        let input = reply_target(&probe, session, reply, "Now run the tests").unwrap();
+        let title = title_of(&probe, "managed_1");
+        let input = reply_target(&probe, session, reply, &title, "Now run the tests").unwrap();
         assert_eq!(
             (
                 input.box_id.as_str(),
@@ -2512,7 +2623,181 @@ pub(super) mod tests {
         );
         // A computer that does not serve this agent's prompts is not asked.
         let other: PushId = "managed_2".to_string().try_into().unwrap();
-        assert!(reply_target(&probe, &other, reply, "Now run the tests").is_none());
+        let title = title_of(&probe, "managed_2");
+        assert!(reply_target(&probe, &other, reply, &title, "Now run the tests").is_none());
+    }
+
+    /// What an alert about the agent `session` is titled.
+    fn title_of(probe: &HubProbe, session: &str) -> String {
+        let mut rows = probe.sessions.iter();
+        let row = rows.find(|row| row.session.session_id == session);
+        alert_title(probe, row.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_typed_reply_goes_only_to_the_agent_whose_name_the_alert_shows() {
+        let hub = hub();
+        let alert = |session: &str| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "dure":{"session":session,"hub":hub,"kind":"message","notice":"t.0123456789abcdef0123456789abcdef"},
+                "answerReply":{"terminalEpoch":"8"}
+            }))
+            .unwrap();
+            let context = PushAlertContext::from_payload(&bytes);
+            AnswerPress::read(&context, &bytes, "request-1").unwrap()
+        };
+        let mut probe = probe_of(&[("managed_1", true, false), ("managed_2", true, false)]);
+        let (first, second) = (title_of(&probe, "managed_1"), title_of(&probe, "managed_2"));
+        assert_ne!(first, second);
+        let older = PushReply {
+            terminal_epoch: "8".to_string().try_into().unwrap(),
+        };
+        let takes = |probe: &HubProbe, session: &str, title: &str| {
+            let id: PushId = session.to_string().try_into().unwrap();
+            let press = alert(session).request(probe, title, "Next").is_some();
+            assert_eq!(
+                press,
+                reply_target(probe, &id, &older, title, "Next").is_some()
+            );
+            press
+        };
+        assert!(takes(&probe, "managed_1", &first));
+        assert!(takes(&probe, "managed_2", &second));
+        for title in [&second, "Dure", ""] {
+            assert!(!takes(&probe, "managed_1", title), "{title:?}");
+        }
+        // Renamed since the alert: the person reads the old name there.
+        probe.sessions[0].session.session_name = Some("Renamed".into());
+        assert!(!takes(&probe, "managed_1", &first));
+        probe.sessions[0].session.session_name = None;
+        probe.sessions[0].presentation = None;
+        assert!(!takes(&probe, "managed_1", "Dure"));
+    }
+
+    #[test]
+    fn an_answer_to_a_message_names_the_agent_whose_name_the_alert_shows() {
+        let id = |session: &str| PushId::try_from(session.to_string()).unwrap();
+        let mut probe = probe_of(&[("managed_1", true, false), ("agent-2", false, false)]);
+        let presentation = probe.sessions[0].presentation.as_mut().unwrap();
+        presentation.agent_id = Some("agent-1".into());
+        probe.sessions[1].agent_chat = true;
+        let (first, second) = (title_of(&probe, "managed_1"), title_of(&probe, "agent-2"));
+        let agent = |probe: &HubProbe, session: &str, title: &str| {
+            message_agent(probe, &id(session), title)
+        };
+        assert_eq!(
+            agent(&probe, "managed_1", &first).as_deref(),
+            Some("agent-1")
+        );
+        // The alert came while this agent was a Chat.
+        assert_eq!(agent(&probe, "agent-1", &first).as_deref(), Some("agent-1"));
+        assert_eq!(
+            agent(&probe, "agent-2", &second).as_deref(),
+            Some("agent-2")
+        );
+        // Never the session's own agent under another name. The conversation
+        // decides whether the one with that name gets the words.
+        assert_eq!(
+            agent(&probe, "managed_1", &second).as_deref(),
+            Some("agent-2")
+        );
+        for title in ["Dure", ""] {
+            assert_eq!(agent(&probe, "managed_1", title), None);
+        }
+        // Since the alert the agent runs in another session.
+        assert_eq!(
+            agent(&probe, "managed_9", &first).as_deref(),
+            Some("agent-1")
+        );
+        // Two agents under that name: the session has to tell them apart.
+        let mut twin = probe_of(&[("managed_3", true, false)]).sessions.remove(0);
+        twin.session
+            .session_name
+            .clone_from(&probe.sessions[0].session.session_name);
+        let presentation = twin.presentation.as_mut().unwrap();
+        presentation.agent_id = Some("agent-3".into());
+        presentation.project_name.clone_from(
+            &probe.sessions[0]
+                .presentation
+                .as_ref()
+                .unwrap()
+                .project_name,
+        );
+        probe.sessions.push(twin);
+        assert_eq!(title_of(&probe, "managed_3"), first);
+        assert_eq!(agent(&probe, "managed_9", &first), None);
+        assert_eq!(
+            agent(&probe, "managed_3", &first).as_deref(),
+            Some("agent-3")
+        );
+        probe.sessions.pop();
+        // An agent of a server that this computer lists is not its own.
+        probe.sessions[0].box_id = "server".into();
+        assert_eq!(agent(&probe, "managed_1", &first), None);
+    }
+
+    #[test]
+    fn a_reply_has_one_time_limit_and_says_whether_it_may_have_arrived() {
+        let run = |target: Option<Option<&'static str>>, sent: Option<Result<(), ChatNotice>>| {
+            let target = async move {
+                match target {
+                    Some(found) => found,
+                    None => std::future::pending().await,
+                }
+            };
+            let send = |_| async move {
+                match sent {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            };
+            tauri::async_runtime::block_on(async {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                found_then_sent(deadline, target, send).await
+            })
+        };
+        assert_eq!(run(Some(Some("agent")), Some(Ok(()))), Ok(()));
+        assert_eq!(run(None, Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(None), Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(Some("agent")), None), Err(ChatNotice::Unconfirmed));
+    }
+
+    #[test]
+    fn a_reply_that_did_not_arrive_comes_back_with_its_text() {
+        let answered = |state| {
+            let mut result = HubAgentPromptResult::written("8", "7");
+            result.state = state;
+            prompt_outcome(Ok(result))
+        };
+        assert_eq!(answered(AgentPromptState::WrittenToPty), Ok(()));
+        let unreachable = CommandError {
+            code: "hub_unreachable".into(),
+            message: String::new(),
+        };
+        let bytes = format!(
+            r#"{{"dure":{{"session":"managed_1","hub":"{}","reply":{{"terminalEpoch":"7"}}}}}}"#,
+            hub()
+        );
+        let context = PushAlertContext::from_payload(bytes.as_bytes());
+        for (outcome, uncertain) in [
+            (answered(AgentPromptState::Refused), false),
+            (prompt_outcome(Err(unreachable)), false),
+            (answered(AgentPromptState::Unknown), true),
+        ] {
+            let words = approval_alert(Some(false)).1.unwrap();
+            let failed = words.reply_failed.clone();
+            let why = outcome.unwrap_err();
+            let notice = typed_back(&context, words, &why, "Next".into()).unwrap();
+            assert_eq!(notice.body == failed, !uncertain);
+            let posted = serde_json::to_vec(&notice.user_info()).unwrap();
+            let tap = PushActivation::from_own_notice(&posted, &paired_with(&hub())).unwrap();
+            let unsent = tap.unsent.unwrap();
+            assert_eq!(
+                (unsent.text.as_str(), unsent.uncertain),
+                ("Next", uncertain)
+            );
+            assert_eq!(unsent.client_id, None);
+        }
     }
 
     #[test]

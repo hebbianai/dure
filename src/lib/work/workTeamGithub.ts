@@ -4,12 +4,16 @@
 // - pull requests read through the existing `agentPullRequest` IPC reader in
 //   `diffReview.ts` rather than a second `gh pr list` path.
 // Both successes and failures wait for the next 5-minute refresh window.
+import { useSyncExternalStore } from "react";
 import {
 	agentPullRequest,
 	type ForgeReviewAnswer,
 	type ForgeReviewRow,
 } from "@/lib/ipc/diffReview";
 import { type GitHubIssueSummary, ghIssueSummaries } from "@/lib/ipc/github";
+import { pathKey } from "@/lib/files/paths";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
+import type { Project } from "@/types";
 
 export const TEAM_GITHUB_REFRESH_MS = 5 * 60_000;
 
@@ -67,6 +71,38 @@ export function parseClaimIssueNumber(
 	return undefined;
 }
 
+/** Claims identify a checkout by its common Git directory. */
+export function claimRepositoryPath(repository: string) {
+	return pathKey(repository).replace(/\/\.git$/, "");
+}
+
+type ClaimProject = Pick<Project, "path" | "repositoryKey" | "kind">;
+
+export function claimCheckout(repository: string, project?: ClaimProject) {
+	return project && pathKey(project.path) === claimRepositoryPath(repository) ? project : undefined;
+}
+
+/** Only use the lead's project origin when it names that repository, including over SSH. */
+export function claimIssueUrl(
+	claim: Pick<WorkClaimProgressV1, "issue" | "repository">,
+	project?: ClaimProject,
+	peekIssue?: WorkTeamGithubCache["peekIssue"],
+): string | undefined {
+	const number = parseClaimIssueNumber(claim.issue);
+	if (!number || !Number.isSafeInteger(number)) return;
+	const issue = claim.issue.trim();
+	const explicit = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+(?:[/?#].*)?$/i.exec(issue)
+		?? /^([^/]+\/[^/]+)#\d+$/.exec(issue);
+	const checkout = claimCheckout(claim.repository, project);
+	if (!explicit && !/^#?\d+$/.test(issue)) return;
+	const key = checkout?.repositoryKey ?? claim.repository;
+	const slug = explicit?.[1] ?? /^github\.com\/(.+)$/i.exec(key)?.[1];
+	if (slug && /^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(slug)) {
+		return `https://github.com/${slug}/issues/${number}`;
+	}
+	if (checkout?.kind === "local" && !explicit) return peekIssue?.(checkout.path, number)?.url;
+}
+
 interface CacheEntry<T> {
 	readonly value: T | null;
 	readonly expiresAtMs: number;
@@ -122,7 +158,7 @@ export function createWorkTeamGithubCache({
 	};
 
 	const issueKey = (repoPath: string, number: number) =>
-		`${repoPath}\0${number}`;
+		`${pathKey(repoPath)}\0${number}`;
 	const prKey = (repoPath: string, branch: string) => `${repoPath}\0${branch}`;
 
 	const isFresh = <T,>(
@@ -219,3 +255,12 @@ export function createWorkTeamGithubCache({
 }
 
 export const workTeamGithubCache = createWorkTeamGithubCache();
+
+const noSubscription = () => () => {};
+const noVersion = () => 0;
+
+/** Follow Team's cached titles, links and closures without starting a lookup. */
+export function useTeamGithubVersion(enabled = true) {
+	const snapshot = enabled ? workTeamGithubCache.getVersion : noVersion;
+	return useSyncExternalStore(enabled ? workTeamGithubCache.subscribe : noSubscription, snapshot, snapshot);
+}
