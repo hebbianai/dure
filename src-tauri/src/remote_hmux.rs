@@ -939,15 +939,9 @@ pub(crate) async fn remote_hmux_catalog(
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))?
 }
 
-/// 이 상자의 hmux 를 이 앱이 들고 있는 빌드로 맞춘다.
-///
-/// 앱 번들이 리눅스 트리를 들고 다니고(`resources/hmux-remote/<triple>`),
-/// 그것을 올리는 코드도 이미 있었다 — 다만 원격 에이전트를 **만들 때만**
-/// 돌았다. 그래서 오래전에 짝지은 상자는 그날의 hmux 를 그대로 들고 있었고,
-/// 폰은 그 상자에서 새 기능을 못 썼다.
-///
-/// 이미 최신인 상자는 바이트를 하나도 안 올리고 `alreadyCurrent` 로 돌아온다 —
-/// 그것이 실패처럼 보이면 안 되는 것이 이 명령이 값을 돌려주는 이유다.
+/// Brings the Host's Hmux to this app's build, for Hosts nobody starts an
+/// agent on: a phone uses the Hmux that is there. A Host that has it gets no
+/// bytes and answers `alreadyCurrent`, which is why this returns a receipt.
 #[tauri::command]
 pub(crate) async fn remote_hmux_provision(
     app: tauri::AppHandle,
@@ -1705,7 +1699,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
             .with_provider_state_environment(provider_state_environment)
             .map_err(|error| format!("remote_hmux_managed_request_invalid: {error}"))?;
     }
-    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, Some(provisioned.runtime()))?;
+    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, provisioned.runtime())?;
     Ok(ReadyRemoteManagedCreate {
         checkout_host,
         catalog_target,
@@ -2112,7 +2106,7 @@ pub(crate) async fn remote_hmux_managed_create_chain_stop_v2<R: tauri::Runtime>(
         .map_err(|error| format!("remote_hmux_managed_create_chain_stop_invalid: {error}"))?;
         // Retirement observes the installed runtime on the same SSH connection;
         // it never provisions or activates a build as a cleanup side effect.
-        RemoteCheckoutHost::prepare(&app, options, None)?
+        RemoteCheckoutHost::prepare_closing(&app, options)?
             .execute(
                 CheckoutHostCommandV1::CloseManaged { request: root },
                 CREATE_TIMEOUT,
