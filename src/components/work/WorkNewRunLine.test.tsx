@@ -356,12 +356,16 @@ describe("signing in on a server (#3940)", () => {
 		return screen.findByRole("menuitem", { name: t("agents.account.add") });
 	};
 
-	it("keeps the local default login without Add account on Windows", async () => {
+	it.each([
+		["claude", false],
+		["codex", true],
+	] as const)("on Windows, a local %s agent is offered Add account: %s", async (provider, offered) => {
 		setDesktopPlatform("windows");
-		render(box(state([], false)));
+		const shown = state([], false);
+		render(box({ ...shown, choices: { ...shown.choices, provider } }));
 		openAccountMenu();
 		expect(await screen.findByRole("menuitem", { name: t("agents.account.defaultCli") })).toBeTruthy();
-		expect(screen.queryByRole("menuitem", { name: t("agents.account.add") })).toBeNull();
+		expect(!!screen.queryByRole("menuitem", { name: t("agents.account.add") })).toBe(offered);
 	});
 
 	it.each(["linux", "windows"] as const)("signs a new account in on the remote backend from %s", async (platform) => {

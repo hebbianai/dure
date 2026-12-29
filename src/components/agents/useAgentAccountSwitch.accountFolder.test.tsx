@@ -96,13 +96,22 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 	});
 	afterEach(cleanup);
 
-	it.each(["windows", "macos"] as const)("offers local Add account only where supported on %s", async (platform) => {
+	it.each([
+		["windows", "claude", false],
+		["windows", "codex", true],
+		["macos", "claude", true],
+	] as const)("on %s, a local %s agent is offered Add account: %s", async (platform, provider, offered) => {
 		setDesktopPlatform(platform);
-		render(<Control />);
+		const target = agentFixture({ ...agent, provider });
+		useStore.setState({
+			agents: [target],
+			accounts: accounts.map((account) => ({ ...account, provider })),
+		});
+		render(<Control target={target} />);
 		openMenu();
 		expect(await screen.findByRole("menuitem", { name: /Work/ })).toBeTruthy();
 		const add = screen.queryByRole("menuitem", { name: t("agents.account.add") });
-		expect(!!add).toBe(platform === "macos");
+		expect(!!add).toBe(offered);
 	});
 
 	it("adds an account on a remote backend from Windows", async () => {
