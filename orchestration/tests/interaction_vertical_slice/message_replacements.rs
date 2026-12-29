@@ -175,6 +175,11 @@ fn a_replace_key_is_recorded_by_the_service_and_bounded_like_a_label() {
 }
 
 fn request_state() -> StoreState {
+    message_state(build_status())
+}
+
+/// One Message from `sender` in the worker's inbox, unread.
+fn message_state(sender: Option<InteractionSender>) -> StoreState {
     let mut dispatch = dispatch(&target());
     dispatch.worker_endpoint.wake_capability = Some(capability("capability.wake.worker"));
     let mut state = StoreState::seeded(vec![dispatch]).unwrap();
@@ -190,9 +195,45 @@ fn request_state() -> StoreState {
         common,
         purpose: MessagePurpose::Update,
     };
-    request.sender = build_status();
+    request.sender = sender;
     state.open(request, "a".repeat(64)).unwrap();
     state
+}
+
+/// A Message its sender deleted says only that while its recipient has not
+/// read it, and its wake stays as it is. One that was read keeps its words,
+/// and a keyed request is settled, not withdrawn.
+#[test]
+fn an_unread_message_its_sender_deleted_says_only_that() {
+    let withdraw = |state: &mut StoreState, expected: &InteractionRecord| {
+        let title = "Message taken back".to_owned();
+        let withdrawn = state.withdraw_unread_message(expected, title, "It is gone.".into());
+        withdrawn.unwrap()
+    };
+    let mut request = request_state();
+    let child_request = request.interactions[0].clone();
+    assert!(!withdraw(&mut request, &child_request));
+    assert_eq!(request.interactions[0], child_request);
+
+    let mut state = message_state(sender(Some("agent-lead"), None));
+    let original = state.interactions[0].clone();
+    let mut read = state.clone();
+    read.read_events(Inbox::new().worker_read(None), None)
+        .unwrap();
+    assert!(!withdraw(&mut read, &original));
+    assert_eq!(read.interactions[0], original);
+
+    assert!(transition(&mut state, DeliveryWakeTransition::Request));
+    let wake = state.deliveries[0].receipt.wake.clone();
+    assert!(wake.is_some());
+    assert!(withdraw(&mut state, &original));
+    let said = state.interactions[0].common();
+    assert_eq!(said.title, "Message taken back");
+    assert_eq!(said.description_markdown, "It is gone.");
+    assert_eq!(said.revision.get(), 2);
+    assert_eq!(state.deliveries[0].receipt.wake, wake);
+    // The record that was read is not the one in the inbox any more.
+    assert!(!withdraw(&mut state, &original));
 }
 
 fn transition(state: &mut StoreState, transition: DeliveryWakeTransition) -> bool {

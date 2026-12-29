@@ -500,6 +500,13 @@ fn wake_and_deliver<'a>(
 
 /// Takes back a Message its sender has given up, where it still waits in the
 /// queue of the agent's conversation, so that no later turn starts with it.
+/// What a Message says in a Session's inbox once its sender deleted it
+/// unread: its title and its words.
+const TAKEN_BACK: (&str, &str) = (
+    "Message taken back",
+    "Its sender took this message back before you read it.",
+);
+
 /// Answers `None` if we withdrew it or nothing was queued. An input
 /// already cancelled or taken returns that outcome instead. A Message
 /// already typed or in a Session's inbox is past taking back.
@@ -516,10 +523,10 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. Typed text and a Session's inbox are past
-/// taking back. The notice of a cut turn that gives several messages again
-/// is one input, which the others' words stay with: the store takes this
-/// message out of it (#5005), in the write below.
+/// input, and leaves such a copy. Typed text is past taking back, and so is
+/// what a Session read in its inbox. The notice of a cut turn that gives
+/// several messages again is one input, which the others' words stay with:
+/// the store takes this message out of it (#5005), in the write below.
 ///
 /// What a turn took is past taking back too, but a turn that ends without
 /// reading it, or whose provider refuses it, gives it back. It is left
@@ -529,7 +536,9 @@ pub(crate) async fn withdraw(
 ///
 /// `deleted`: its sender deleted the Message, where an edit replaced its
 /// words. Then the agent's conversation says so too, and a person reads
-/// what a turn took of it as a deleted message (#5097).
+/// what a turn took of it as a deleted message (#5097). In a Session's
+/// inbox it stays, and says only that it was taken back while the Session
+/// has not read it (#3633).
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -537,6 +546,13 @@ pub(crate) async fn withdraw_all(
     deleted: bool,
 ) -> Result<(), BackendDispatchError> {
     use dure_app::AgentQueuedTurnStore as _;
+    if deleted {
+        let (title, words) = TAKEN_BACK;
+        let unread = state
+            .store
+            .withdraw_unread_message(&ids.interaction_id, title, words);
+        unread.await.map_err(|_| "agent_queue_store_failed")?;
+    }
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
     let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;

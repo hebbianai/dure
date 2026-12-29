@@ -104,6 +104,10 @@ const WRITTEN_TOGETHER: &str = woken_rows!(
      ORDER BY delivery.event_cursor"
 );
 
+/// Each inbox's record of one Message.
+const MESSAGE_RECORDS: &str =
+    "SELECT record_json FROM workflow_interactions WHERE interaction_id = ?1";
+
 const REQUEST_VERSIONS: &str =
     "SELECT record_json FROM workflow_interactions WHERE interaction_id GLOB ?1";
 
@@ -177,6 +181,49 @@ impl crate::SqliteDomainStore {
             )
             .await
             .map_err(|error| map_orchestration_store("revise_child_request", error))
+    }
+
+    /// Takes the words out of the Message with this ID where it waits unread
+    /// in a Session's inbox, as its sender deleted it: there it says only
+    /// `title` and `markdown`. True once it says so. A Message that was
+    /// read keeps its words, which its reader has.
+    pub async fn withdraw_unread_message(
+        &self,
+        interaction_id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let records = sqlx::query_scalar::<_, String>(MESSAGE_RECORDS)
+            .bind(interaction_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_message_records", error))?;
+        let deliveries = self.orchestration_message_progress(interaction_id).await?;
+        let mut withdrawn = false;
+        for record in records {
+            let message: InteractionRecord = decode_domain(record, "message")?;
+            for delivery in &deliveries {
+                let receipt = &delivery.receipt;
+                if receipt.state != agent_orchestration::contract::DeliveryState::Queued {
+                    continue;
+                }
+                withdrawn |= self
+                    .interaction_store()
+                    .transact(
+                        &message.common().target.authority,
+                        Scope::Delivery(&receipt.receipt_id),
+                        |state| {
+                            let (title, markdown) = (title.to_owned(), markdown.to_owned());
+                            let changed =
+                                state.withdraw_unread_message(&message, title, markdown)?;
+                            Ok((changed, changed))
+                        },
+                    )
+                    .await
+                    .map_err(|error| map_orchestration_store("withdraw_unread_message", error))?;
+            }
+        }
+        Ok(withdrawn)
     }
 
     /// Pending channel messages a digest will cover, without observing or

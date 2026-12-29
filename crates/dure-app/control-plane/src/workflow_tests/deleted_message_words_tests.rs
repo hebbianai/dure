@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::Path;
 
-use dure_app::{AgentQueuedTurnStore as _, AgentRecoveryStore as _, ProviderRecoveryStore as _};
+use dure_app::AgentQueuedTurnStore as _;
 use futures_util::FutureExt as _;
 
 use super::*;
@@ -35,32 +35,25 @@ const WORD: &str = "saffronkite";
 /// The ways an agent is given a message again, or for the first time.
 const NEXT_TURN: &str = "the next turn";
 const RETRY: &str = "Retry on the failed turn";
-const RECOVERY: &str = "the recovery of the failed turn";
 const INBOX: &str = "the inbox's read";
 
 /// The cases, each with the ways that give its message to the agent while
 /// the message stands.
 const CASES: &[(&str, &[&str])] = &[
     ("it waits in the queue", &[NEXT_TURN]),
-    (
-        "a turn holds it when its provider ends",
-        &[NEXT_TURN, RETRY],
-    ),
+    ("a turn holds it when its provider ends", &[NEXT_TURN]),
     (
         "a turn holds it with another when its provider ends",
-        &[NEXT_TURN, RETRY],
+        &[NEXT_TURN],
     ),
-    (
-        "the notice of a cut turn waits with it",
-        &[NEXT_TURN, RETRY],
-    ),
+    ("the notice of a cut turn waits with it", &[NEXT_TURN]),
     (
         "the notice of a cut turn waits with it and another",
-        &[NEXT_TURN, RETRY],
+        &[NEXT_TURN],
     ),
     ("a turn gave it back under a second ID", &[NEXT_TURN]),
     ("a turn holds it and gives it back", &[NEXT_TURN]),
-    ("the turn that took it failed", &[RETRY, RECOVERY]),
+    ("the turn that took it failed", &[RETRY]),
     ("it is in a terminal agent's inbox", &[INBOX]),
 ];
 
@@ -71,7 +64,7 @@ const PLACES: &[&str] = &[
     // notice of a cut turn.
     "domain.sqlite: agent_queued_turns.record_json",
     // The conversation: what a failed turn offers for sending again and
-    // what its recovery gives, and what a cut turn's notice is made of.
+    // what its recovery gives.
     "domain.sqlite: agent_timeline_rows.body_json",
     // What a turn took: the recovery's second read.
     "domain.sqlite: agent_turn_effects.intent_json",
@@ -311,7 +304,7 @@ async fn cut_turn(deleted: bool, other: bool, told: bool) -> Seen {
         current.runtime != binding.runtime && runs && (queued || !told)
     })
     .await;
-    eprintln!("the provider was relaunched: {}", relaunched.is_ok());
+    relaunched.expect("the conversation never came back");
     if told {
         kept.extend(places(root.path()).await);
         if deleted {
@@ -390,9 +383,10 @@ async fn given_back(deleted: bool, held: bool) -> Seen {
     Seen { kept, given }
 }
 
-/// The turn that took the message fails at a usage limit, and Dure waits
-/// for the reset to continue it. What Retry sends is read from the failure,
-/// and what the recovery gives at the reset from the turn it prepares then.
+/// The turn that took the message fails at a usage limit. What Retry sends
+/// is read from the failure. The recovery that continues such a turn at the
+/// reset reads the same message from the same rows: the store's own test
+/// has that way (`a_recovery_gives_no_message_its_sender_deleted_while_it_waited`).
 async fn failed_turn(deleted: bool) -> Seen {
     let (mut listed, seq) = written().await;
     let queue = listed.chat.queue().await;
@@ -407,33 +401,15 @@ async fn failed_turn(deleted: bool) -> Seen {
     let taken = conversations.start_queued_turn(&running);
     taken.await.unwrap().unwrap();
     let root = listed.chat._root.path().to_owned();
-    let binding = listed.chat.page().await.binding;
     let store = Arc::clone(&listed.chat.state.store);
     let id = AgentClientMessageIdV1::new(&queue[0]).unwrap();
-    let taken = store.agent_input_effect(&binding.interaction_session_id, &id);
+    let taken = store.agent_input_effect(&running.interaction_session_id, &id);
     let taken = taken.await.unwrap().unwrap().intent;
     let at = listed.chat.conversation.at_ms();
-    // Continuing after a reset is on since before the turn failed.
-    let policy = dure_app::ProviderRecoveryPolicyPutV1 {
-        schema_version: 1,
-        provider_id: binding.provider_id.clone(),
-        expected_revision: 0,
-        idempotency_key: "continue-after-reset".into(),
-        enabled: false,
-        accounts: Vec::new(),
-        continue_after_reset: true,
-        groups: Vec::new(),
-        go_on_with: None,
-        terminals_go_on_with: None,
-    };
-    store
-        .put_provider_recovery_policy(&policy, at)
-        .await
-        .unwrap();
-    let row = |item: &str, of_turn: bool, body| dure_app::AgentTimelineMutationV1::Append {
+    let row = |item: &str, body| dure_app::AgentTimelineMutationV1::Append {
         item: dure_app::AgentTimelineItemDraftV1 {
             item_id: dure_app::AgentTimelineItemIdV1::new(item).unwrap(),
-            turn_id: of_turn.then(|| taken.turn_id.clone()),
+            turn_id: Some(taken.turn_id.clone()),
             client_message_id: Some(id.clone()),
             provider_message_id: None,
             body,
@@ -443,24 +419,13 @@ async fn failed_turn(deleted: bool) -> Seen {
     let rows = vec![
         row(
             "word-taken",
-            true,
             dure_app::AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 markdown: taken.input.clone(),
             },
         ),
         row(
-            "word-reset",
-            false,
-            dure_app::AgentTimelineItemBodyV1::ProviderEvidence {
-                namespace: "provider.claude".into(),
-                kind: dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1.into(),
-                value: json!({ "resetsAtMs": at + 10_000 }),
-            },
-        ),
-        row(
             "word-failed",
-            true,
             dure_app::AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::TurnFailed,
                 detail: Some("usage_limit".into()),
@@ -472,11 +437,6 @@ async fn failed_turn(deleted: bool) -> Seen {
         .conversation
         .commit(&listed.chat.state, rows)
         .await;
-    let waits = store.prepare_agent_recovery(&binding.agent_id, at + 2, None);
-    let waits = waits
-        .await
-        .unwrap()
-        .and_then(dure_app::AgentRecoveryAttemptV1::into_conversation);
 
     let mut kept = places(&root).await;
     let heard = listed.chat.provider.heard().len();
@@ -488,17 +448,6 @@ async fn failed_turn(deleted: bool) -> Seen {
         given.push((NEXT_TURN, input.clone()));
     }
     given.extend(retry(listed.chat.page().await));
-    eprintln!("the recovery waits: {waits:?}");
-    if let Some(waits) = waits
-        && let Some(reset) = waits.resume_at_ms
-    {
-        let sent = store.prepare_agent_recovery_turn(&waits.attempt_id, reset);
-        let sent = sent.await.unwrap();
-        eprintln!("the recovery's turn is prepared: {}", sent.is_some());
-        if let Some(sent) = sent {
-            given.push((RECOVERY, sent.intent.input));
-        }
-    }
     kept.extend(places(&root).await);
     Seen { kept, given }
 }
