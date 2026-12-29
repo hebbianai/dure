@@ -147,7 +147,7 @@ it.each([
 	expect(ssh.create).not.toHaveBeenCalled();
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false });
-	expect(noticeText(draft().notice!, undefined)).toBe(t(key));
+	expect(noticeText(draft().notice!)).toBe(t(key));
 });
 
 it("retries an unanswered resume with the same create key and conversation, then sends once", async () => {
@@ -185,7 +185,7 @@ it.each([
 	ssh.preflight.mockRejectedValue(cause);
 	await expect(resume()).rejects.toBe(cause);
 	expect(draft()).toMatchObject({ ...note, sending: false });
-	const reason = noticeText(draft().notice!, undefined);
+	const reason = noticeText(draft().notice!);
 	if (kind === "writer") expect(reason).toBe(t("terminal.recovery.heldElsewhere"));
 	if (kind === "busy") expect(reason).toBe(t("terminal.recovery.resumeBusy"));
 	if (kind === "CLI") expect(reason).toContain(cause.message);
@@ -245,7 +245,7 @@ it("does not launch at the repository root when the server lost the saved checko
 	expect(ssh.create).not.toHaveBeenCalled();
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false });
-	expect(noticeText(draft().notice!, undefined)).toBe(t("agents.chat.restoreFolder"));
+	expect(noticeText(draft().notice!)).toBe(t("agents.chat.restoreFolder"));
 });
 
 it("keeps the text written while the previous draft was on its way", async () => {

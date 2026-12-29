@@ -10,6 +10,9 @@ use std::time::Duration;
 
 pub trait AgentSpawnBackend: Send + Sync {
     fn offered(&self) -> bool;
+    fn queue_offered(&self) -> bool {
+        false
+    }
     fn request(
         &self,
         ask: Ask,
@@ -30,15 +33,21 @@ pub fn answer(
 ) -> Answer {
     let result = (|| {
         // Recheck after reading the frame, not only when the hello was admitted.
-        if ask == Ask::Start && permission.to_write().is_err() {
+        if ask.is_write() && permission.to_write().is_err() {
             return Err(Failure::terminal("phone_not_paired", permission::ENDED));
         }
-        let backend = backend.filter(|backend| backend.offered()).ok_or_else(|| {
-            Failure::terminal(
-                "backend_expectation_mismatch",
-                "Update the backend to start a new agent from this note.",
-            )
-        })?;
+        let backend = backend
+            .filter(|backend| backend.offered() && (!ask.is_queue() || backend.queue_offered()))
+            .ok_or_else(|| {
+                Failure::terminal(
+                    "backend_expectation_mismatch",
+                    if ask.is_queue() {
+                        "Update the backend to view or manage waiting starts."
+                    } else {
+                        "Update the backend to start a new agent from this note."
+                    },
+                )
+            })?;
         let mut body = body.map_err(|_| {
             Failure::terminal("agent_spawn_request_invalid", "Invalid agent start request")
         })?;
@@ -55,7 +64,7 @@ pub fn answer(
             body,
             catalog,
             ROUND_TRIP_DEADLINE,
-            if ask == Ask::Start {
+            if ask.is_write() {
                 Asks::Writes(permission)
             } else {
                 Asks::Reads
@@ -83,11 +92,15 @@ mod tests {
 
     struct Backend {
         offered: AtomicBool,
+        queue_offered: AtomicBool,
         starts: AtomicUsize,
     }
     impl AgentSpawnBackend for Backend {
         fn offered(&self) -> bool {
             self.offered.load(Ordering::SeqCst)
+        }
+        fn queue_offered(&self) -> bool {
+            self.queue_offered.load(Ordering::SeqCst)
         }
         fn request(
             &self,
@@ -97,7 +110,7 @@ mod tests {
             _: Duration,
             asks: Asks<'_>,
         ) -> Result<Value, Failure> {
-            if ask == Ask::Start {
+            if ask.is_write() {
                 assert!(asks.may_go_on());
                 self.starts.fetch_add(1, Ordering::SeqCst);
             }
@@ -109,6 +122,7 @@ mod tests {
     fn catalog_omits_new_when_its_backend_does_not_offer_the_capability() {
         let backend = Arc::new(Backend {
             offered: AtomicBool::new(false),
+            queue_offered: AtomicBool::new(false),
             starts: AtomicUsize::new(0),
         });
         let hub = TestHub::start(|services| services.serving_agent_spawn(backend.clone()));
@@ -120,12 +134,61 @@ mod tests {
             after.agent_spawn.unwrap().capabilities,
             vec![wire::CAPABILITY]
         );
+        backend.queue_offered.store(true, Ordering::SeqCst);
+        let with_queue =
+            dure_hub_protocol::catalog::read(&mut hub.ask(HubRequest::Catalog)).unwrap();
+        assert_eq!(
+            with_queue.agent_spawn.unwrap().capabilities,
+            vec![wire::CAPABILITY, wire::QUEUE_CAPABILITY]
+        );
+    }
+
+    #[test]
+    fn queue_requests_refuse_when_backend_omits_queue_capability_and_recheck_permission() {
+        let backend = Arc::new(Backend {
+            offered: AtomicBool::new(true),
+            queue_offered: AtomicBool::new(false),
+            starts: AtomicUsize::new(0),
+        });
+        let hub = TestHub::start(|services| services.serving_agent_spawn(backend.clone()));
+        let mut phone = hub.ask(HubRequest::AgentSpawnQueueListV1);
+        phone
+            .write_all(&wire::encode_request(&json!({"schemaVersion":1}), Ask::QueueList).unwrap())
+            .unwrap();
+        phone.flush().unwrap();
+        let refused = wire::read_answer(&mut phone).unwrap();
+        assert!(
+            matches!(&refused.outcome, Outcome::Error(Failure { code, .. }) if code == "backend_expectation_mismatch"),
+            "{refused:?}"
+        );
+
+        backend.queue_offered.store(true, Ordering::SeqCst);
+        let mut write_phone = hub.ask(HubRequest::AgentSpawnQueueStartNowV1);
+        hub.remove_phone();
+        hub.connections().let_go_of_all();
+        write_phone
+            .write_all(
+                &wire::encode_request(
+                    &json!({"schemaVersion":1,"queueId":"queue-1"}),
+                    Ask::QueueStartNow,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        write_phone.flush().unwrap();
+        let answer = wire::read_answer(&mut write_phone).unwrap();
+        assert!(
+            matches!(&answer.outcome, Outcome::Error(Failure { code, .. }) if code == "phone_not_paired"),
+            "{answer:?}"
+        );
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn start_rechecks_permission_after_its_acknowledgement_and_before_its_body() {
         let backend = Arc::new(Backend {
             offered: AtomicBool::new(true),
+            queue_offered: AtomicBool::new(false),
             starts: AtomicUsize::new(0),
         });
         let hub = TestHub::start(|services| services.serving_agent_spawn(backend.clone()));

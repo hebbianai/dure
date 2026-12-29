@@ -11,9 +11,9 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::agent_goal::is_continuation_input;
 use crate::provider_timeline_journal::HydratedTimeline;
 use crate::provider_turn_boundary::TurnBoundary;
+use crate::structured_provider_runtime::goal::is_continuation_input;
 
 const TURN_PREFIX: &str = "acp-turn-";
 

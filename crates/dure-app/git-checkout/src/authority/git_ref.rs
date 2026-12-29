@@ -20,9 +20,22 @@ impl ObjectFormat {
     }
 }
 
-pub(super) fn detect_object_format(repository: &Path) -> Result<ObjectFormat, GitCheckoutUseError> {
+#[cfg(test)]
+fn detect_object_format(repository: &Path) -> Result<ObjectFormat, GitCheckoutUseError> {
+    detect_object_format_in(repository, crate::GitCheckoutScan::UNLIMITED)
+}
+
+pub(super) fn detect_object_format_in(
+    repository: &Path,
+    scan: crate::GitCheckoutScan<'_>,
+) -> Result<ObjectFormat, GitCheckoutUseError> {
     let format = one_git_line(
-        successful_output(repository, &["rev-parse", "--show-object-format"], None)?,
+        successful_output_in(
+            repository,
+            &["rev-parse", "--show-object-format"],
+            None,
+            scan,
+        )?,
         "git rev-parse --show-object-format returned an invalid format",
     )?;
     match format.as_str() {
@@ -101,14 +114,10 @@ fn authority_git(
     repository: &Path,
     args: &[&str],
     input: Option<&[u8]>,
+    scan: crate::GitCheckoutScan<'_>,
 ) -> Result<Output, GitCheckoutUseError> {
-    super::super::git_process::capture_git_output(
-        repository,
-        args,
-        input,
-        super::super::git_process::GIT_TIMEOUT,
-    )
-    .map_err(|cause| GitCheckoutUseError::new("checkout_use_git_failed", cause.message))
+    scan.capture(repository, args, input)
+        .map_err(|cause| GitCheckoutUseError::new("checkout_use_git_failed", cause.message))
 }
 
 fn successful_output(
@@ -116,7 +125,16 @@ fn successful_output(
     args: &[&str],
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>, GitCheckoutUseError> {
-    let output = authority_git(repository, args, input)?;
+    successful_output_in(repository, args, input, crate::GitCheckoutScan::UNLIMITED)
+}
+
+fn successful_output_in(
+    repository: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    scan: crate::GitCheckoutScan<'_>,
+) -> Result<Vec<u8>, GitCheckoutUseError> {
+    let output = authority_git(repository, args, input, scan)?;
     if !output.status.success() {
         return Err(GitCheckoutUseError::new(
             "checkout_use_git_failed",
@@ -341,10 +359,11 @@ fn valid_hex_oid(value: &str, width: usize) -> bool {
 pub(super) fn load_all_state_blobs(
     repository: &Path,
     format: ObjectFormat,
+    scan: crate::GitCheckoutScan<'_>,
 ) -> Result<HashMap<String, Result<Vec<u8>, GitCheckoutUseError>>, GitCheckoutUseError> {
     let oid_width = format.oid_width();
     let ref_format = "%(refname)%00%(objectname)%00%(objecttype)%00%(symref)%00%(objectsize)%00";
-    let output = successful_output(
+    let output = successful_output_in(
         repository,
         &[
             "for-each-ref",
@@ -352,6 +371,7 @@ pub(super) fn load_all_state_blobs(
             REF_PREFIX,
         ],
         None,
+        scan,
     )?;
     if output.is_empty() {
         return Ok(HashMap::new());
@@ -429,7 +449,8 @@ pub(super) fn load_all_state_blobs(
             .iter()
             .flat_map(|(_, oid, _)| oid.bytes().chain(std::iter::once(b'\n')))
             .collect();
-        let stdout = successful_output(repository, &["cat-file", "--batch"], Some(&stdin))?;
+        let stdout =
+            successful_output_in(repository, &["cat-file", "--batch"], Some(&stdin), scan)?;
         let mut cursor = 0usize;
         for (key, expected_oid, expected_size) in chunk {
             let nl = stdout[cursor..]
@@ -532,7 +553,12 @@ pub(super) fn compare_and_swap(
     state: &State,
 ) -> Result<bool, GitCheckoutUseError> {
     compare_and_swap_using(authority, expected_oid, state, |args| {
-        authority_git(&authority.repository, args, None)
+        authority_git(
+            &authority.repository,
+            args,
+            None,
+            crate::GitCheckoutScan::UNLIMITED,
+        )
     })
 }
 

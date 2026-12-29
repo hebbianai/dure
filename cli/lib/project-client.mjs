@@ -94,7 +94,7 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
 export { errorReport as projectErrorReport };
 
 function withRootRefusal(detail) {
-  return { ...detail, ...projectRootRefusal(detail.remoteCode) };
+  return { ...detail, ...projectRootRefusal(detail.remoteCode, detail.otherAccount) };
 }
 
 export function validProjectArguments(action, opts) {

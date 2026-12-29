@@ -1,7 +1,15 @@
 import { t } from "@/lib/i18n";
 import { followDurableStore } from "@/lib/persistence/followDurableStore";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
-import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
+import {
+  applyRehydratedAppStats,
+  DURABLE_APP_STORE_NAME,
+  useStore,
+} from "@/store";
+import {
+  APP_STATS_STORE_NAME,
+  rehydrateAppStatsFromDurableStorage,
+} from "@/lib/settings/appStatsStorage";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { emitTo } from "@tauri-apps/api/event";
@@ -633,6 +641,9 @@ export function startWindowSync() {
   const appStore = followDurableStore(DURABLE_APP_STORE_NAME, async () => {
     await recoverCurrentDurableStoreProjection();
   });
+  const statsStore = followDurableStore(APP_STATS_STORE_NAME, async () => {
+    await rehydrateAppStatsFromDurableStorage(applyRehydratedAppStats);
+  });
   // Every window hides panes, brings them back, and renames pane titles.
   const stopHiddenPanes = [
     followHiddenPanesOfOtherWindows(),
@@ -650,6 +661,7 @@ export function startWindowSync() {
   });
   return () => {
     appStore.stop();
+    statsStore.stop();
     for (const stopHidden of stopHiddenPanes) stopHidden();
     stopAgentSessionCommands();
     stopRuntimeState();

@@ -8,23 +8,18 @@
 
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter as _, Manager as _, Webview};
+use tauri::{AppHandle, Manager as _, Webview};
 
 use super::backend_hub::BackendHub;
 use super::commands::HubState;
 use super::server_workspace::Backend;
 use crate::team::commands::{caller, TeamError};
 
-/// What every window hears after a window turned the workspace on or off:
-/// the backend's word on it, as `team.status` gives it.
-const EVENT: &str = "hub://personal-switch";
-
 /// One of the backend's operations on the personal workspace.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonalOperation {
     Status,
-    Switch,
     Query,
     Command,
     Watch,
@@ -43,7 +38,6 @@ impl PersonalOperation {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Status => "team.status",
-            Self::Switch => "team.personal_switch",
             Self::Query => "team.personal_query",
             Self::Command => "team.personal_command",
             Self::Watch => "team.personal_watch",
@@ -84,7 +78,7 @@ pub async fn hub_personal(
     hub.watches.join(place, guarded.take(), asked).await
 }
 
-/// What `backend` answers `operation`. A switch turned tells every window.
+/// What `backend` answers `operation`.
 async fn ask(
     app: &AppHandle,
     backend: &Backend,
@@ -100,16 +94,9 @@ async fn ask(
     }
     let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
     let failure = Failure::for_request(operation, body);
-    let answer = hub
-        .team(operation.name(), body.take())
+    hub.team(operation.name(), body.take())
         .await
-        .map_err(|error| failure.of(error.wire_code()))?;
-    if operation == PersonalOperation::Switch {
-        if let Err(error) = app.emit(EVENT, &answer["personal"]) {
-            eprintln!("[hub] Could not tell the windows about the personal workspace: {error}");
-        }
-    }
-    Ok(answer)
+        .map_err(|error| failure.of(error.wire_code()))
 }
 
 /// Where windows' watches of a server meet: the backend, the person, and
@@ -131,7 +118,6 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
 pub(super) struct Failure {
     secret: bool,
     giving: bool,
-    turning_off: bool,
 }
 
 impl Failure {
@@ -140,7 +126,6 @@ impl Failure {
         Self {
             secret,
             giving: secret && (body.get("give").is_some() || body.get("sendFirst").is_some()),
-            turning_off: operation == PersonalOperation::Switch && body["on"] == false,
         }
     }
 
@@ -150,7 +135,7 @@ impl Failure {
                 TeamError::hosting("secret_not_sent")
             }
             "team_refused" | "team_request_invalid" if self.secret => TeamError::host_error(),
-            code => failed(code, self.turning_off),
+            code => failed(code),
         }
     }
 }
@@ -158,14 +143,11 @@ impl Failure {
 /// Why the backend did not answer, as a window says it. Off and storage are
 /// the person's to see; a backend from before an operation needs an update;
 /// anything else, such as a backend that is just starting to host, is tried
-/// again. Turned off and not saved, it is off all the same until the backend
-/// reads what was kept before.
-pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
+/// again.
+pub(super) fn failed(code: &str) -> TeamError {
     match code {
         "team_personal_off" => TeamError::hosting("personal_off"),
         "team_storage_failed" | "team_personal_unavailable" => TeamError::hosting("storage"),
-        "team_switch_not_kept" if turning_off => TeamError::hosting("personal_switch_off"),
-        "team_switch_not_kept" => TeamError::hosting("switch"),
         "team_agent_unknown" => TeamError::hosting("agent_unknown"),
         "team_upload_busy" => TeamError::hosting("upload_busy"),
         "team_upload_lost" => TeamError::hosting("upload_lost"),
@@ -194,7 +176,6 @@ mod tests {
     fn each_operation_is_one_a_window_may_send() {
         let operations = [
             PersonalOperation::Status,
-            PersonalOperation::Switch,
             PersonalOperation::Query,
             PersonalOperation::Command,
             PersonalOperation::Watch,
@@ -227,7 +208,7 @@ mod tests {
         let update = TeamError::hosting("update");
         for code in ["team_refused", "team_request_invalid"] {
             assert_eq!(said(PersonalOperation::Secret, code), (not_done.code, None));
-            let other = failed(code, false);
+            let other = failed(code);
             assert_eq!(
                 said(PersonalOperation::Query, code),
                 (other.code, other.because)
@@ -243,6 +224,7 @@ mod tests {
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
         assert!(serde_json::from_value::<PersonalOperation>(json!("agents")).is_err());
+        assert!(serde_json::from_value::<PersonalOperation>(json!("switch")).is_err());
     }
 
     #[test]
@@ -281,7 +263,7 @@ mod tests {
     /// backend by their own reasons, anything else as unreachable.
     #[test]
     fn a_failure_is_told_by_its_reason() {
-        let because = |code: &str| failed(code, false).because;
+        let because = |code: &str| failed(code).because;
         assert_eq!(because("team_personal_off"), Some("personal_off"));
         assert_eq!(because("team_personal_unavailable"), Some("storage"));
         assert_eq!(because("team_operation_unknown"), Some("update"));
@@ -289,15 +271,11 @@ mod tests {
             because("backend_transport_capability_missing"),
             Some("update")
         );
-        assert_eq!(
-            failed("team_switch_not_kept", true).because,
-            Some("personal_switch_off")
-        );
-        assert_eq!(because("team_switch_not_kept"), Some("switch"));
         assert_eq!(because("team_agent_unknown"), Some("agent_unknown"));
         assert_eq!(because("team_upload_busy"), Some("upload_busy"));
         assert_eq!(because("team_upload_lost"), Some("upload_lost"));
-        assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
+        assert_eq!(failed("team_switch_not_kept"), TeamError::unreachable());
+        assert_eq!(failed("team_not_hosted"), TeamError::unreachable());
     }
 
     /// Only a server's watch is shared, and windows meet at it whatever their

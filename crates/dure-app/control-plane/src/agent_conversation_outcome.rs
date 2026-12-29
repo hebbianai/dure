@@ -221,7 +221,7 @@ impl ConversationOutcome {
     /// route reads the timeline alone: the turn it holds is that input's.
     pub(crate) fn read(
         page: &AgentTimelinePageV1,
-        runtimes: &crate::agent_conversation_api::AgentConversationRuntimeRegistry,
+        runtimes: &crate::agent_conversation::registry::AgentConversationRuntimeRegistry,
     ) -> Self {
         let mut outcome = Self::from_page(page);
         outcome.activity = outcome

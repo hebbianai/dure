@@ -6,9 +6,11 @@ use serde_json::Value;
 use std::io::Read;
 
 pub const CAPABILITY: &str = "agent_spawn.start.v1";
+pub const QUEUE_CAPABILITY: &str = "agent_spawn.queue.v1";
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_ANSWER_BYTES: usize = 512 * 1024;
 pub const MAX_CHOICES: usize = 128;
+const MAX_QUEUE_TOKEN_BYTES: usize = 160;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSpawnCapability {
@@ -17,9 +19,16 @@ pub struct AgentSpawnCapability {
 }
 impl AgentSpawnCapability {
     pub fn served() -> Self {
+        Self::served_with_queue(false)
+    }
+    pub fn served_with_queue(queue: bool) -> Self {
+        let mut capabilities = vec![CAPABILITY.into()];
+        if queue {
+            capabilities.push(QUEUE_CAPABILITY.into());
+        }
         Self {
             version: 1,
-            capabilities: vec![CAPABILITY.into()],
+            capabilities,
         }
     }
 }
@@ -29,6 +38,37 @@ pub enum Ask {
     Offer,
     Start,
     Status,
+    QueueList,
+    QueueGet,
+    QueueStartNow,
+    QueueReorder,
+    QueueRemove,
+    QueueUndo,
+}
+
+impl Ask {
+    pub const fn is_write(self) -> bool {
+        matches!(
+            self,
+            Self::Start
+                | Self::QueueStartNow
+                | Self::QueueReorder
+                | Self::QueueRemove
+                | Self::QueueUndo
+        )
+    }
+
+    pub const fn is_queue(self) -> bool {
+        matches!(
+            self,
+            Self::QueueList
+                | Self::QueueGet
+                | Self::QueueStartNow
+                | Self::QueueReorder
+                | Self::QueueRemove
+                | Self::QueueUndo
+        )
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,6 +160,49 @@ pub struct Offer {
     pub execution_profile: Option<ExecutionProfile>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueList {
+    pub schema_version: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueItemId {
+    pub schema_version: u16,
+    pub queue_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueReorderDirection {
+    Up,
+    First,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueReorder {
+    pub schema_version: u16,
+    pub queue_id: String,
+    #[serde(rename = "move")]
+    pub direction: QueueReorderDirection,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueUndo {
+    pub schema_version: u16,
+    pub idempotency_key: String,
+    pub undo_token: String,
+}
+
+fn valid_queue_token(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= MAX_QUEUE_TOKEN_BYTES
+        && !value.chars().any(char::is_control)
+}
+
 /// Run's refusal is carried intact, including its retry disposition.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Failure {
@@ -183,6 +266,30 @@ pub fn validate_request(value: Value, ask: Ask) -> Result<Value, FrameError> {
         }),
         Ask::Offer => serde_json::from_value::<Offer>(value)
             .map(|v| (v.schema_version == 1, serde_json::to_value(v))),
+        Ask::QueueList => serde_json::from_value::<QueueList>(value)
+            .map(|v| (v.schema_version == 1, serde_json::to_value(v))),
+        Ask::QueueGet | Ask::QueueStartNow | Ask::QueueRemove => {
+            serde_json::from_value::<QueueItemId>(value).map(|v| {
+                (
+                    v.schema_version == 1 && valid_queue_token(&v.queue_id),
+                    serde_json::to_value(v),
+                )
+            })
+        }
+        Ask::QueueReorder => serde_json::from_value::<QueueReorder>(value).map(|v| {
+            (
+                v.schema_version == 1 && valid_queue_token(&v.queue_id),
+                serde_json::to_value(v),
+            )
+        }),
+        Ask::QueueUndo => serde_json::from_value::<QueueUndo>(value).map(|v| {
+            (
+                v.schema_version == 1
+                    && valid_queue_token(&v.idempotency_key)
+                    && valid_queue_token(&v.undo_token),
+                serde_json::to_value(v),
+            )
+        }),
     }
     .map_err(|_| invalid())?;
     if !checked.0 {
@@ -260,5 +367,91 @@ mod tests {
         );
         let too_large = Answer::result(json!("x".repeat(MAX_ANSWER_BYTES)));
         assert!(encode_answer(&too_large).is_err());
+    }
+    #[test]
+    fn queue_requests_are_closed_and_bounded_and_capability_is_additive() {
+        assert_eq!(
+            AgentSpawnCapability::served().capabilities,
+            vec![CAPABILITY]
+        );
+        assert_eq!(
+            AgentSpawnCapability::served_with_queue(true).capabilities,
+            vec![CAPABILITY, QUEUE_CAPABILITY]
+        );
+        assert!(Ask::QueueStartNow.is_write());
+        assert!(Ask::QueueReorder.is_write());
+        assert!(Ask::QueueRemove.is_write());
+        assert!(Ask::QueueUndo.is_write());
+        assert!(!Ask::QueueList.is_write());
+        assert!(!Ask::QueueGet.is_write());
+
+        let list = json!({"schemaVersion":1});
+        assert_eq!(
+            read_request(
+                &mut encode_request(&list, Ask::QueueList).unwrap().as_slice(),
+                Ask::QueueList
+            )
+            .unwrap(),
+            list
+        );
+        assert!(encode_request(&json!({"schemaVersion":1,"extra":true}), Ask::QueueList).is_err());
+
+        let item = json!({"schemaVersion":1,"queueId":"queue-abc123"});
+        for ask in [Ask::QueueGet, Ask::QueueStartNow, Ask::QueueRemove] {
+            let framed = encode_request(&item, ask).unwrap();
+            assert_eq!(read_request(&mut framed.as_slice(), ask).unwrap(), item);
+            assert!(encode_request(&json!({"schemaVersion":1,"queueId":""}), ask).is_err());
+            assert!(
+                encode_request(
+                    &json!({"schemaVersion":1,"queueId":"queue-1","extra":1}),
+                    ask
+                )
+                .is_err()
+            );
+        }
+
+        let reorder = json!({"schemaVersion":1,"queueId":"queue-abc123","move":"first"});
+        assert_eq!(
+            read_request(
+                &mut encode_request(&reorder, Ask::QueueReorder)
+                    .unwrap()
+                    .as_slice(),
+                Ask::QueueReorder
+            )
+            .unwrap(),
+            reorder
+        );
+        assert!(
+            encode_request(
+                &json!({"schemaVersion":1,"queueId":"queue-abc123","move":"down"}),
+                Ask::QueueReorder
+            )
+            .is_err()
+        );
+
+        let undo =
+            json!({"schemaVersion":1,"idempotencyKey":"undo-press-1","undoToken":"undo-tok"});
+        assert_eq!(
+            read_request(
+                &mut encode_request(&undo, Ask::QueueUndo).unwrap().as_slice(),
+                Ask::QueueUndo
+            )
+            .unwrap(),
+            undo
+        );
+        assert!(
+            encode_request(
+                &json!({"schemaVersion":1,"idempotencyKey":"k","undoToken":"t","start":{}}),
+                Ask::QueueUndo
+            )
+            .is_err()
+        );
+        assert!(
+            encode_request(
+                &json!({"schemaVersion":1,"idempotencyKey":"k","undoToken":"   "}),
+                Ask::QueueUndo
+            )
+            .is_err()
+        );
     }
 }

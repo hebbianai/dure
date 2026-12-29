@@ -9,7 +9,7 @@ use hmux_client::{
 };
 use sha2::{Digest, Sha256};
 
-pub(super) struct RecordedCompletion {
+pub(crate) struct RecordedCompletion {
     path: PathBuf,
     original: Vec<u8>,
 }
@@ -30,7 +30,7 @@ fn checkpoint(
     }
 }
 
-pub(super) fn record_completion(
+pub(crate) fn record_completion(
     discovery: &std::path::Path,
     request: &ManagedRehostRequest,
     receipt: &ManagedRehostReceipt,
@@ -84,7 +84,7 @@ pub(super) fn record_completion(
 impl RecordedCompletion {
     // Fault injection changes only this fixture's exact receipt record. Native
     // production readers continue to own parsing and correlation checks.
-    pub(super) fn replace(&self, request: &ManagedRehostRequest, receipt: &ManagedRehostReceipt) {
+    pub(crate) fn replace(&self, request: &ManagedRehostRequest, receipt: &ManagedRehostReceipt) {
         let checkpoint = checkpoint(request, receipt);
         let mut record: Value = serde_json::from_slice(&self.original).unwrap();
         record["requestFingerprint"] = json!(request_fingerprint(&[&checkpoint.canonical_payload]));
@@ -92,24 +92,24 @@ impl RecordedCompletion {
         fs::write(&self.path, serde_json::to_vec(&record).unwrap()).unwrap();
     }
 
-    pub(super) fn restore(&self) {
+    pub(crate) fn restore(&self) {
         fs::write(&self.path, &self.original).unwrap();
     }
 }
 
-pub(super) struct ManagedReplacementEdge<'a> {
-    pub(super) source_create_key: &'a str,
-    pub(super) source: &'a WorkflowSessionGenerationV1,
-    pub(super) target_create_key: &'a str,
-    pub(super) target: &'a WorkflowSessionGenerationV1,
-    pub(super) conversation_id: &'a str,
-    pub(super) provider_cwd: &'a std::path::Path,
-    pub(super) permission_mode: hmux_client::PermissionMode,
-    pub(super) provider_state_environment: hmux_client::ProviderStateEnvironment,
+pub(crate) struct ManagedReplacementEdge<'a> {
+    pub(crate) source_create_key: &'a str,
+    pub(crate) source: &'a WorkflowSessionGenerationV1,
+    pub(crate) target_create_key: &'a str,
+    pub(crate) target: &'a WorkflowSessionGenerationV1,
+    pub(crate) conversation_id: &'a str,
+    pub(crate) provider_cwd: &'a std::path::Path,
+    pub(crate) permission_mode: hmux_client::PermissionMode,
+    pub(crate) provider_state_environment: hmux_client::ProviderStateEnvironment,
 }
 
 /// A completed replacement of a source Hmux found already ended.
-pub(super) fn record_managed_replacement_completion(
+pub(crate) fn record_managed_replacement_completion(
     discovery: &std::path::Path,
     edge: ManagedReplacementEdge<'_>,
 ) -> String {
@@ -121,7 +121,7 @@ pub(super) fn record_managed_replacement_completion(
 }
 
 /// A completed replacement whose stop of the source ended as `source_stop`.
-pub(super) fn record_managed_replacement(
+pub(crate) fn record_managed_replacement(
     discovery: &std::path::Path,
     edge: ManagedReplacementEdge<'_>,
     source_stop: hmux_client::ManagedStopOutcome,

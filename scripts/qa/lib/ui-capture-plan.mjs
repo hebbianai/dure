@@ -19,6 +19,12 @@ const workCorner = {
   about: "A folder question in the corner above a Work conversation's last message and account switch",
 };
 
+const customApps = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -143,6 +149,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },
+  "apps-custom-narrow": { ...customApps, viewport: { width: 390, height: 880 } },
   "apps-narrow": {
     page: "scripts/qa/mail.fixture.html",
     viewport: { width: 390, height: 780 },
@@ -527,6 +535,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 920, height: 560 },
     scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
     about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
+  },
+  "work-unfinished": {
+    page: "scripts/qa/work-unfinished.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko"],
+    about: "Work list and conversation bar for agents that ended, stopped, or rested without finishing: empty, few, stopped, many, narrow column, and Korean",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

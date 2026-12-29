@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::{Captured, DictationError, DictationFault, Ended, Meter};
@@ -46,6 +46,7 @@ struct Buffer {
 pub(crate) struct Heard {
     format: Format,
     buffer: Mutex<Buffer>,
+    first_input: Condvar,
     level: AtomicU32,
     ended: OnceLock<Ended>,
     failure: Mutex<Option<String>>,
@@ -66,6 +67,7 @@ impl Heard {
         Self {
             format,
             buffer: Mutex::default(),
+            first_input: Condvar::new(),
             level: AtomicU32::new(0),
             ended: OnceLock::new(),
             failure: Mutex::new(None),
@@ -73,6 +75,34 @@ impl Heard {
             on_fault,
             followed: Mutex::new(Instant::now()),
         }
+    }
+
+    /// The device can announce its format before it starts delivering audio.
+    /// Keep the first buffer for the reader. Silence is a working input too.
+    pub(crate) fn wait_for_input(&self, timeout: Duration) -> Result<(), DictationError> {
+        let buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let (buffer, _) = self
+            .first_input
+            .wait_timeout_while(buffer, timeout, |b| b.total == 0 && self.ended().is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        if buffer.total > 0 {
+            return Ok(());
+        }
+        drop(buffer);
+        self.check_failure()?;
+        if self.ended().is_some() {
+            return Err(DictationError::NotRecording);
+        }
+        Err(DictationError::MicrophoneUnavailable(format!(
+            "{}: no input from the microphone",
+            DictationFault::SoundTimeout.code()
+        )))
+    }
+
+    pub(crate) fn disconnected(&self) {
+        let _buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.ended.set(Ended::Gone);
+        self.first_input.notify_one();
     }
 
     fn record_fault(&self, fault: DictationFault) {
@@ -112,15 +142,18 @@ impl Heard {
     pub(crate) fn take(&self) -> Result<Captured, DictationError> {
         self.flush_faults();
         let (captured, total) = self.drain();
-        let failure = self
-            .failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
         // A device that failed after it heard something still heard it.
-        match failure {
-            Some(detail) if total == 0 => Err(DictationError::RecordingFailed(detail)),
-            _ => Ok(captured),
+        if total == 0 {
+            self.check_failure()?;
+        }
+        Ok(captured)
+    }
+
+    fn check_failure(&self) -> Result<(), DictationError> {
+        let mut slot = self.failure.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.take() {
+            Some(detail) => Err(DictationError::RecordingFailed(detail)),
+            None => Ok(()),
         }
     }
 }
@@ -154,7 +187,11 @@ impl Listener for Heard {
         let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
         let room = most.saturating_sub(buffer.total).min(data.len());
         buffer.samples.extend_from_slice(&data[..room]);
+        let first = buffer.total == 0;
         buffer.total += room;
+        if first && room > 0 {
+            self.first_input.notify_one();
+        }
         if buffer.total == most {
             let _ = self.ended.set(Ended::Full);
         }
@@ -179,13 +216,38 @@ impl Listener for Heard {
             *slot = Some(detail);
         }
         drop(slot);
-        let _ = self.ended.set(Ended::Gone);
+        self.disconnected();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_distinguishes_a_timeout_a_cancel_and_a_silent_buffer() {
+        let format = Format {
+            channels: 1,
+            sample_rate: 16_000,
+        };
+        let stalled = Heard::new(format);
+        stalled.hear(&[]);
+        let timeout = stalled.wait_for_input(Duration::ZERO).unwrap_err();
+        assert_eq!(
+            DictationFault::from_error(&timeout),
+            Some(DictationFault::SoundTimeout)
+        );
+        let cancelled = Heard::new(format);
+        cancelled.disconnected();
+        assert_eq!(
+            cancelled.wait_for_input(Duration::ZERO),
+            Err(DictationError::NotRecording)
+        );
+        let listening = Heard::new(format);
+        listening.hear(&[0.0; 160]);
+        listening.wait_for_input(Duration::ZERO).unwrap();
+        assert_eq!(listening.pending().unwrap().samples, [0.0; 160]);
+    }
 
     #[test]
     fn handing_off_audio_preserves_the_limit_and_prior_sound_on_failure() {

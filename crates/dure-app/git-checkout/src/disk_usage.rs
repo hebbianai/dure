@@ -103,7 +103,8 @@ pub(super) fn is_build_output_path(path: &Path) -> bool {
 }
 
 /// Measures `root`, or as much of it as was read once `stopped` says so, asked
-/// before each folder. Symbolic links are counted, never followed. A file with several hard links counts once, and
+/// before each folder and periodically inside large folders.
+/// Symbolic links are counted, never followed. A file with several hard links counts once, and
 /// only when every link lies in the measured part (Cargo links each built
 /// binary into `deps/`); one also linked from outside, such as a package
 /// store's shared copy, stays on disk and is left out. An entry that cannot
@@ -130,7 +131,12 @@ pub(super) fn measure(
             incomplete = true;
             continue;
         };
-        for entry in entries {
+        for (index, entry) in entries.enumerate() {
+            if index != 0 && index % 256 == 0 && stopped() {
+                return Err(StoppedWalk {
+                    build_output_bytes: build_output.total(),
+                });
+            }
             let Ok(entry) = entry else {
                 incomplete = true;
                 continue;

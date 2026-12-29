@@ -21,6 +21,9 @@ pub mod app_instance_marker;
 pub mod application_home;
 mod error;
 pub mod storage_pressure;
+pub mod workflow_launch {
+    pub mod started_hosts;
+}
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
 #[path = "../../control-plane/src/fixture_executable.rs"]
