@@ -7,6 +7,7 @@
 // "무엇을 할지(action)"와 "충돌 신호"를 계산한다. 실제 git은 store/백엔드가 이
 // 계획을 받아 실행한다.
 
+import { withoutTrailingSlash } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import {
   sanitizeWorktreeSegment,
@@ -105,7 +106,7 @@ export function defaultBranchName(agentName: string): string {
 const DEFAULT_WORKTREE_ROOT = ".worktrees/";
 
 function joinPath(repoPath: string, dir: string, root?: string): string {
-  const base = repoPath.replace(/\/+$/, "");
+  const base = withoutTrailingSlash(repoPath);
   // 앞뒤 슬래시를 정규화해 `..` 같은 상대 루트도 한 겹으로 붙는다.
   const normalized = (root ?? DEFAULT_WORKTREE_ROOT).replace(/^\/+|\/+$/g, "");
   const joined = normalized ? `${base}/${normalized}/${dir}` : `${base}/${dir}`;
@@ -124,15 +125,25 @@ export function defaultWorktreePath(
 
 /** 절대 경로의 `.`/`..`를 접는다 — 심링크는 따지지 않는다(표기 정규화만). */
 function normalizePath(path: string): string {
+  const uncPrefix = /^(?:\\\\\?\\UNC\\|\\\\)/i.exec(path);
+  const stripped = uncPrefix
+    ? path.slice(uncPrefix[0].length)
+    : path.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/i, "");
+  const drive = !uncPrefix ? /^[A-Za-z]:(?=[\\/]|$)/.exec(stripped)?.[0] : undefined;
+  const separator = drive || uncPrefix ? /[\\/]/ : "/";
+  const body = drive ? stripped.slice(drive.length) : stripped;
   const out: string[] = [];
-  for (const segment of path.split("/")) {
+  for (const segment of body.split(separator)) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
+      if (uncPrefix && out.length <= 2) continue;
       out.pop();
       continue;
     }
     out.push(segment);
   }
+  if (uncPrefix) return `\\\\${out.join("\\")}`;
+  if (drive) return `${drive}/${out.join("/")}`;
   return `/${out.join("/")}`;
 }
 

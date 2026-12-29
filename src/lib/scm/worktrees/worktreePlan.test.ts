@@ -3,6 +3,7 @@ import {
   agentNamedWorktree,
   defaultBaseRef,
   defaultBranchName,
+  defaultWorktreePath,
   planFromDialog,
   planNamedAgentWorktree,
   planWorktree,
@@ -436,5 +437,17 @@ describe("planFromDialog", () => {
     expect(view.banner?.kind).toBe("path-taken");
     expect(view.banner?.severity).toBe("error");
     expect(view.canStart).toBe(false);
+  });
+
+  it("preserves Windows drive and UNC roots in defaultWorktreePath (#5195)", () => {
+    expect(defaultWorktreePath("C:\\Users\\Dev\\Repo", "win-fix")).toBe(
+      "C:/Users/Dev/Repo/.worktrees/win-fix",
+    );
+    expect(defaultWorktreePath("\\\\?\\C:\\Users\\Dev\\Repo\\", "win-fix")).toBe(
+      "C:/Users/Dev/Repo/.worktrees/win-fix",
+    );
+    expect(defaultWorktreePath("\\\\server\\share\\repo", "win-fix")).toBe(
+      "\\\\server\\share\\repo\\.worktrees\\win-fix",
+    );
   });
 });

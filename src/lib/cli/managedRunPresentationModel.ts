@@ -26,6 +26,7 @@ import {
 	parseBackendPresentationTarget,
 } from "@/lib/cli/backendPresentationTarget";
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
+import { isAbsolutePath, pathKey } from "@/lib/files/paths";
 import { parseRunPresentationWorktree } from "@/lib/cli/runPresentationWorktree";
 import {
 	exactGenerationConversationIdentity,
@@ -442,7 +443,7 @@ export function parseAgentRuntimeProjectionInput(
 		);
 	}
 	const workspaceRootPath = optionalPath(raw.workspaceRootPath);
-	if (!workspaceRootPath?.startsWith("/")) {
+	if (!workspaceRootPath || !isAbsolutePath(workspaceRootPath)) {
 		failCliManagedRunPresentation(
 			"invalid_request",
 			"workspaceRootPath is invalid",
@@ -460,7 +461,7 @@ export function parseAgentRuntimeProjectionInput(
 					),
 				}),
 		worktree:
-			normalizedRoot(workspaceRootPath) === normalizedRoot(common.projectPath)
+			pathKey(workspaceRootPath) === pathKey(common.projectPath)
 				? { kind: "project_root" }
 				: {
 						kind: "existing_checkout",
@@ -468,10 +469,6 @@ export function parseAgentRuntimeProjectionInput(
 						rootPath: workspaceRootPath,
 					},
 	};
-}
-
-function normalizedRoot(path: string): string {
-	return path.replace(/\/+$/u, "") || path;
 }
 
 export function parseCliManagedRunPresentationRequest(

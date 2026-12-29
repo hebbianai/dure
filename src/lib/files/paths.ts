@@ -11,6 +11,11 @@ function isWindowsPath(path: string): boolean {
 	return /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\)/.test(path);
 }
 
+/** An absolute POSIX, Windows drive, or UNC path. */
+export function isAbsolutePath(path: string): boolean {
+	return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
 /** The names a path is made of. */
 export function pathNames(path: string): string[] {
 	return path.split(isWindowsPath(path) ? /[\\/]/ : "/").filter(Boolean);

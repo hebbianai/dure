@@ -17,9 +17,14 @@ import {
 	workingProgramMessage,
 } from "@/lib/agents/programStatus";
 import type { TurnFailureCause, TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
-import { structuredAgentActivity, type StructuredAgentRuntimeTiers } from "@/lib/agents/structuredAgentRuntime";
+import {
+	structuredActivityDisplayState,
+	structuredAgentActivity,
+	type StructuredAgentRuntimeTiers,
+} from "@/lib/agents/structuredAgentRuntime";
 import { workedForIn } from "@/lib/ui/compactDuration";
 import type { Agent } from "@/types";
 
@@ -97,6 +102,17 @@ export interface AgentNowFacts {
 	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "fault" | "limitResetsAtMs" | "switchingAccount">;
 }
 
+/** The error reported by one backend chat activity reading. */
+function chatReportedError(
+	chat: DureAgentActivityV1 | undefined,
+): AgentReportedError | undefined {
+	if (chat?.attention !== "error") return undefined;
+	return {
+		...(chat.attentionSinceUnixMs !== undefined ? { sinceMs: chat.attentionSinceUnixMs } : {}),
+		...(chat.wait ? { promptWaits: true } : chat.turnFailure),
+	};
+}
+
 /** The error reported of `agent` now. A Chat's session id may still name the
  * terminal it was before, so only its backend speaks for it. */
 export function reportedError(
@@ -106,18 +122,32 @@ export function reportedError(
 		readonly structuredAgentRuntimeTiers: StructuredAgentRuntimeTiers;
 	},
 ): AgentReportedError | undefined {
-	const chat = structuredAgentActivity(agent, state.structuredAgentRuntimeTiers);
-	const source =
-		agent.interactionProfile?.kind === "structured_protocol"
-			? chat
-			: state.sessionAgentRuntimeState[agent.sessionId];
+	if (agent.interactionProfile?.kind === "structured_protocol") {
+		return chatReportedError(
+			structuredAgentActivity(agent, state.structuredAgentRuntimeTiers),
+		);
+	}
+	const source = state.sessionAgentRuntimeState[agent.sessionId];
 	if (source?.attention !== "error") return undefined;
 	const why =
 		typeof source.turnFailure === "string" ? { reason: source.turnFailure } : source.turnFailure;
 	return {
 		...(source.attentionSinceUnixMs !== undefined ? { sinceMs: source.attentionSinceUnixMs } : {}),
-		...(chat?.wait ? { promptWaits: true } : why),
+		...why,
 	};
+}
+
+/** What an unlisted Chat agent is doing now from its backend's chat activity
+ * tier, when the app has no Agent record of its own for it. */
+export function unlistedChatAgentNow(
+	activity: DureAgentActivityV1,
+	askedAtMs?: number,
+): AgentNow | undefined {
+	return agentNow(structuredActivityDisplayState(activity), {
+		chatCompactingSinceMs: activity.compactingSinceUnixMs,
+		askedAtMs,
+		error: chatReportedError(activity),
+	});
 }
 
 /** Since when a working agent works: the person's message it has yet to

@@ -843,8 +843,9 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks
 				agent={asking}
+				unlisted={!row.agent?.app && recipient ? { profile, agentId: recipient } : undefined}
 				title={name}
-				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && (

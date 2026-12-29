@@ -690,4 +690,30 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 			expect(waitingCount()).toBe(3);
 		}
 	});
+
+	it("marks an unlisted headless Chat row as waiting in Work when backend chat activity requires approval (#5195)", () => {
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					headless: {
+						agentId: "headless",
+						interactionSessionId: "interaction-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		const rows = readWorkConversationList([talk("headless", "agent")]).rows;
+		expect(rows).toMatchObject([{ key: "local\nheadless", waits: true }]);
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
+		expect(readWorkConversationList([talk("headless", "agent")]).rows).toMatchObject([
+			{ key: "local\nheadless", waits: false },
+		]);
+	});
 });

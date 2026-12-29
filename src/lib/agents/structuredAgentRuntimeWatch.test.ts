@@ -299,4 +299,53 @@ describe("installStructuredAgentRuntimeWatch", () => {
 		expect(backends.subscriptions.every((entry) => entry.closed)).toBe(true);
 		expect(useStore.getState().structuredAgentRuntimeTiers).toEqual({});
 	});
+
+	it("subscribes to a backend with an unlisted Work conversation even when no Chat agent is in the app store (#5195)", async () => {
+		const backends = fakeBackends();
+		backends.snapshots.set("local", [
+			reading("headless", {
+				activity: "waiting",
+				attention: "approval_required",
+				attentionId: "req-1",
+			}),
+		]);
+		let workRows: Array<{
+			kind: "dm";
+			source: { profile: string };
+			with: Array<{ kind: "agent"; agentId: string; here?: boolean }>;
+		}> = [];
+		const listeners = new Set<() => void>();
+		const work = {
+			getState: () => ({ rows: workRows }) as never,
+			subscribe: (listener: () => void) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+		};
+		const emitWork = (rows: typeof workRows) => {
+			workRows = rows;
+			for (const listener of listeners) listener();
+		};
+		install(installStructuredAgentRuntimeWatch(backends.subscribe, work));
+		await flush();
+		expect(backends.subscriptions).toHaveLength(0);
+
+		emitWork([
+			{
+				kind: "dm",
+				source: { profile: "local" },
+				with: [{ kind: "agent", agentId: "headless" }],
+			},
+		]);
+		await flush();
+		expect(backends.subscriptions.map((entry) => entry.profileId)).toEqual(["local"]);
+		expect(useStore.getState().structuredAgentRuntimeTiers.local?.headless?.attention).toBe(
+			"approval_required",
+		);
+
+		// Ends the subscription once the unlisted conversation is gone and no Chat agent remains.
+		emitWork([]);
+		expect(backends.subscriptions[0].closed).toBe(true);
+		expect(useStore.getState().structuredAgentRuntimeTiers).toEqual({});
+	});
 });

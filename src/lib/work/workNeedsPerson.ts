@@ -3,10 +3,21 @@
 // count, the Next up chip and the app's waiting count. The agent's own pane,
 // its team line and Spaces read the needs-person authority itself
 // (`needsPersonOf`), so they keep an exit's notice with Resume.
-import type { NeedsPerson, NeedsPersonMap, StartNeedReason } from "@/lib/agents/needsPerson";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
+	type NeedsPerson,
+	type NeedsPersonMap,
+	type StartNeedReason,
+	waitsForPerson as agentWaitsForPerson,
+} from "@/lib/agents/needsPerson";
+import {
+	structuredActivityDisplayState,
+	type StructuredAgentRuntimeTiers,
+} from "@/lib/agents/structuredAgentRuntime";
 import { readerMessageUnanswered, readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
+import type { Agent } from "@/types";
 
 interface StartingAgent {
 	agentId: string;
@@ -120,4 +131,34 @@ export function workNeedsPerson(
 		kept.set(agentId, { reason, sinceMs });
 	}
 	return kept ?? needs;
+}
+
+const NO_UNLISTED_WAITS: ReadonlySet<string> = new Set();
+
+/** Unlisted Work direct conversations whose backend chat activity reports
+ * that the agent waits on a person (approval, question, sign-in, or error),
+ * by Work row key. */
+export function unlistedChatWaits(
+	tiers: StructuredAgentRuntimeTiers,
+	conversations: readonly ListDirect[],
+	agents: readonly Pick<Agent, "id" | "interactionProfile" | "runtimeBinding">[],
+): ReadonlySet<string> {
+	if (conversations.length === 0) return NO_UNLISTED_WAITS;
+	const listed = new Set(
+		agents.map((agent) => agentKey(agentBackendProfileId(agent), agent.id)),
+	);
+	let waiting: Set<string> | undefined;
+	for (const row of conversations) {
+		const party = recentAgent(row);
+		if (!party?.agentId || party.here === false) continue;
+		const key = agentKey(row.source.profile, party.agentId);
+		if (listed.has(key)) continue;
+		const activity = tiers[row.source.profile]?.[party.agentId];
+		if (!activity) continue;
+		if (agentWaitsForPerson(structuredActivityDisplayState(activity))) {
+			waiting ??= new Set();
+			waiting.add(key);
+		}
+	}
+	return waiting ?? NO_UNLISTED_WAITS;
 }

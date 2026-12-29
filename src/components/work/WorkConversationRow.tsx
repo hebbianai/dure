@@ -4,7 +4,14 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
-import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import {
+	stopWords,
+	useAgentMarkedState,
+	useAppAgentNow,
+	useRestingText,
+	useUnlistedChatActivity,
+	useWorkedFor,
+} from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -17,16 +24,19 @@ import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { structuredActivityDisplayState } from "@/lib/agents/structuredAgentRuntime";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import { unlistedChatAgentNow } from "@/lib/work/agentNow";
+import { partyAgentId, rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
@@ -75,6 +85,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
+	unlisted: DureAgentActivityV1 | undefined,
 ): { words?: string; state?: string; unreachable?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
@@ -85,7 +96,10 @@ function useAgentWords(
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
-	const current = useAppAgentNow(row.agent?.id, unanswered ? row.direct?.newest.atMs : undefined);
+	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
+	const current =
+		useAppAgentNow(row.agent?.id, askedAtMs) ??
+		(unlisted ? unlistedChatAgentNow(unlisted, askedAtMs) : null);
 	// Before the first observation the display fallback is "exited". An
 	// unreachable backend has not confirmed that its agent stopped.
 	const now = rowAgentNow(
@@ -218,13 +232,19 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		else onSelect?.();
 	}, [onSelectRow, onSelect, row]);
 	const opens = useOpenBesideRow(row, handleSelect);
-	const session = useAgentMarkedState(row.agent?.id);
+	const unlisted = useUnlistedChatActivity(
+		row.agent ? undefined : row.direct?.source.profile,
+		row.agent ? undefined : (row.direct && partyAgentId(row.direct)),
+	);
+	const session =
+		useAgentMarkedState(row.agent?.id) ??
+		(unlisted && structuredActivityDisplayState(unlisted));
 	// Its request is still its lead's to answer: the row stays where it is.
 	const waitsForLead = useAgentAttention((state) =>
 		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
 	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
-	const said = useAgentWords(row, markedUnread, need);
+	const said = useAgentWords(row, markedUnread, need, unlisted);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));

@@ -8,10 +8,12 @@ import {
 	applyStructuredAgentRuntimeUpdate,
 	createChatCompactionTimes,
 	type StructuredAgentRuntimeTiers,
+	structuredActivityDisplayState,
 	structuredAgentBackendProfiles,
 	structuredAgentHmuxState,
 	structuredAgentTierInputs,
 	structuredAgentWait,
+	unlistedChatProfile,
 } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 
@@ -277,6 +279,32 @@ describe("structuredAgentBackendProfiles", () => {
 				{},
 			]),
 		).toEqual(new Set(["local", "ssh-build"]));
+	});
+
+	it("includes backends that host live unlisted Work conversations and skips listed or departed ones (#5195)", () => {
+		const dm = (profile: string, agentId: string, here?: boolean) => ({
+			kind: "dm",
+			source: { profile },
+			with: [{ kind: "agent", agentId, ...(here === undefined ? {} : { here }) }],
+		});
+		expect(
+			structuredAgentBackendProfiles(
+				[{ id: "listed-terminal" }],
+				[
+					dm("local", "listed-terminal"),
+					dm("local", "gone-agent", false),
+					dm("ssh-box", "headless-chat"),
+				],
+			),
+		).toEqual(new Set(["ssh-box"]));
+		expect(structuredActivityDisplayState(activity({ attention: "approval_required" }))).toBe("blocked");
+		expect(structuredActivityDisplayState(activity({ lifecycle: "exited", attention: "approval_required" }))).toBe("exited");
+		expect(unlistedChatProfile("ssh-box", { interactionSessionId: "int-1" })).toEqual({
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "ssh-box",
+			interactionSessionId: "int-1",
+		});
 	});
 });
 

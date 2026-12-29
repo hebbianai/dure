@@ -506,4 +506,67 @@ describe("TeamAgentNow", () => {
 		expect(signIn.open).toHaveBeenCalledOnce();
 		expect(openWork).toHaveBeenCalledOnce();
 	});
+
+	it("shows live waiting, working, failed, and exited states for an unlisted Chat agent (#5195)", () => {
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		const view = render(<TeamAgentNow listed={listed} profile="local" />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBe(t("agents.status.approvalRequired"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
+							lifecycle: "running",
+							activity: "working",
+							attention: "none",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toContain(t("common.working"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
+							lifecycle: "exited",
+							activity: "waiting",
+							attention: "none",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toBe(t("work.conversations.notRunning"));
+		view.unmount();
+	});
 });

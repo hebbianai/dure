@@ -130,6 +130,26 @@ describe("Agent runtime presentation request", () => {
 			},
 			launchIdempotencyKey: "runtime-transition-launch",
 		});
+		expect(
+			parseCliManagedRunPresentationRequest({
+				...wire,
+				projectPath: "C:\\Users\\Dev\\Dure",
+				workspaceRootPath: "c:/users/dev/dure/",
+			}),
+		).toMatchObject({ worktree: { kind: "project_root" } });
+		expect(
+			parseCliManagedRunPresentationRequest({
+				...wire,
+				projectPath: "C:\\Users\\Dev\\Dure",
+				workspaceRootPath: "C:\\Users\\Dev\\Dure\\.worktrees\\win",
+			}),
+		).toMatchObject({
+			worktree: {
+				kind: "existing_checkout",
+				branch: "",
+				rootPath: "C:\\Users\\Dev\\Dure\\.worktrees\\win",
+			},
+		});
 	});
 
 	it("refuses spawn-receipt fields, a relative root or a missing backend route", () => {

@@ -7,6 +7,7 @@ import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -17,7 +18,7 @@ import { presentTurnFailure, type TurnFailureRecovery, turnFailureRowCopy } from
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
-import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, workedFor } from "@/lib/work/agentNow";
+import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, unlistedChatAgentNow, workedFor } from "@/lib/work/agentNow";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -159,15 +160,33 @@ export function stopWords(
 	};
 }
 
-/** An agent this app runs is read as `useAppAgentNow` reads it; one it
- * doesn't, as its workspace says. A person has no line. */
+/** Live backend chat activity for an agent listed in Work without an entry
+ * in the app's own agent store. */
+export function useUnlistedChatActivity(
+	profile: string | undefined,
+	agentId: string | undefined,
+): DureAgentActivityV1 | undefined {
+	return useStore((state) =>
+		profile === undefined || agentId === undefined
+			? undefined
+			: state.structuredAgentRuntimeTiers[profile]?.[agentId],
+	);
+}
+
+/** An agent this app runs is read as `useAppAgentNow` reads it; an unlisted
+ * Chat agent is read from its backend's chat activity feed; any other, as its
+ * workspace says. A person has no line. */
 export function useAgentNow(
 	principal: TeamPrincipal | undefined,
 	askedAtMs: number | undefined,
+	profile?: string,
 ): AgentNow | undefined {
-	const here = useAppAgentNow(principal?.kind === "agent" ? principal.agentId : undefined, askedAtMs);
+	const agentId = principal?.kind === "agent" ? principal.agentId : undefined;
+	const here = useAppAgentNow(agentId, askedAtMs);
+	const unlisted = useUnlistedChatActivity(here === null ? profile : undefined, agentId);
 	if (principal?.kind !== "agent") return undefined;
 	if (here !== null) return here;
+	if (unlisted) return unlistedChatAgentNow(unlisted, askedAtMs);
 	// A workspace that says nothing of it has not said it can't be reached.
 	return principal.state === undefined ? undefined : agentNow(agentDisplayState(principal.state), { askedAtMs });
 }

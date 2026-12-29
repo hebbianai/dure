@@ -24,7 +24,7 @@ import {
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { waitingStarts } from "@/lib/work/workNeedsPerson";
+import { unlistedChatWaits, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
@@ -56,9 +56,44 @@ let baseCache:
 			startedKey: string | undefined;
 			starts: unknown;
 			waits: unknown;
+			unlistedWaits: ReadonlySet<string>;
 			result: WorkBaseList;
 	  }
 	| undefined;
+
+let unlistedWaitsCache:
+	| {
+			tiers: unknown;
+			directRows: readonly DirectConversation[];
+			agents: readonly Agent[];
+			value: ReadonlySet<string>;
+	  }
+	| undefined;
+
+function selectUnlistedWaits(
+	tiers: ReturnType<typeof useStore.getState>["structuredAgentRuntimeTiers"],
+	directRows: readonly DirectConversation[],
+	agents: readonly Agent[],
+): ReadonlySet<string> {
+	if (
+		unlistedWaitsCache &&
+		unlistedWaitsCache.tiers === tiers &&
+		unlistedWaitsCache.directRows === directRows &&
+		unlistedWaitsCache.agents === agents
+	) {
+		return unlistedWaitsCache.value;
+	}
+	const next = unlistedChatWaits(tiers, directRows, agents);
+	const previous = unlistedWaitsCache?.value;
+	const value =
+		previous &&
+		previous.size === next.size &&
+		[...previous].every((key) => next.has(key))
+			? previous
+			: next;
+	unlistedWaitsCache = { tiers, directRows, agents, value };
+	return value;
+}
 
 let organizedCache:
 	| {
@@ -89,6 +124,9 @@ export function useWorkConversations() {
 	const opening = useWorkConversationStore((state) => state.opening);
 	const starts = useFailedStarts((state) => state.starts);
 	const waits = useFailedStarts((state) => state.waits);
+	const unlistedWaits = useStore((state) =>
+		selectUnlistedWaits(state.structuredAgentRuntimeTiers, direct.rows, state.agents),
+	);
 	const base = useMemo(() => {
 		if (
 			baseCache &&
@@ -102,7 +140,8 @@ export function useWorkConversations() {
 			baseCache.directRows === direct.rows &&
 			baseCache.startedKey === startedKey &&
 			baseCache.starts === starts &&
-			baseCache.waits === waits
+			baseCache.waits === waits &&
+			baseCache.unlistedWaits === unlistedWaits
 		) {
 			return baseCache.result;
 		}
@@ -112,6 +151,7 @@ export function useWorkConversations() {
 			startedKey,
 			waitingStarts({ starts, waits }, direct.rows, agents),
 			starts,
+			unlistedWaits,
 		);
 		baseCache = {
 			agents,
@@ -125,10 +165,11 @@ export function useWorkConversations() {
 			startedKey,
 			starts,
 			waits,
+			unlistedWaits,
 			result,
 		};
 		return result;
-	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits]);
+	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits, unlistedWaits]);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);

@@ -211,17 +211,20 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 export function TeamAgentNow({
 	listed,
 	sideOpen = false,
+	profile,
 }: {
 	listed: TeamListedConversation;
 	/** When true, the side pane already shows live work so the conversation
 	 * keeps its compact status line instead of duplicating interim findings. */
 	sideOpen?: boolean;
+	/** The backend that hosts this conversation, for unlisted Chat agents. */
+	profile?: string;
 }) {
 	const { snapshot } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
-	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
+	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer), profile);
 	// A move to another account began after the message its work counts from.
 	const worked = useWorkedFor(
 		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
