@@ -95,10 +95,8 @@ pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None)
-        .await
-        .map_err(|error| error.message)
+) -> Result<Value, BackendDispatchError> {
+    preview_agent_spawn_at(state, authority, body, None).await
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -330,19 +328,41 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
-    let account_notice = match incoming.account_choice {
-        Some(choice) => {
-            account::choose(
+    let account_notice = if cloud
+        && existing.is_none()
+        && request.provider_id.as_str() == "codex"
+        && let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable")?
+        && state
+            .store
+            .codex_cloud_task_limited(&request.execution_profile, now)
+            .await
+            .map_err(agent_spawn_support::store_error)?
+    {
+        Some(
+            account::after_task_limit(
                 state,
                 &mut request,
-                names_account,
-                choice,
-                existing.as_ref(),
+                incoming.account_choice,
+                now,
                 project.root(),
             )
-            .await
+            .await?,
+        )
+    } else {
+        match incoming.account_choice {
+            Some(choice) => {
+                account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                )
+                .await
+            }
+            None => None,
         }
-        None => None,
     };
     if !cloud
         && existing.is_none()
