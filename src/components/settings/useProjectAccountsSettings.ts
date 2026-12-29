@@ -9,7 +9,6 @@ import {
 	clearProjectAccounts,
 	listProjectAccounts,
 	PROJECT_ACCOUNTS_UNREADABLE_CODE,
-	type ProjectAccountsOutsideAgentV1,
 	type ProjectAllowedAccountV1,
 	readProjectAccounts,
 	saveProjectAccounts,
@@ -23,6 +22,8 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { backendsByAttention } from "@/lib/platform/backendStatus";
 import {
 	DEFAULT_ACCOUNT_ID,
+	type ResolvedProjectAccountsRow,
+	resolveProjectAccountsRowState,
 	type SelectableProjectAccount,
 } from "@/lib/settings/projectAccountsModel";
 import { type PhoneServer, phoneServers } from "@/lib/settings/serverPhones";
@@ -31,14 +32,7 @@ import { registeredLoginMeter } from "@/lib/usage/accountUsageMeter";
 import { useStore } from "@/store";
 import type { AccountProfile } from "@/types";
 
-export interface ProjectAccountsRowState {
-	readonly projectId: string;
-	readonly projectName: string;
-	readonly restricted: boolean;
-	readonly accounts: readonly ProjectAllowedAccountV1[];
-	readonly outsideAgents: readonly ProjectAccountsOutsideAgentV1[];
-	readonly unreadable?: boolean;
-}
+export type ProjectAccountsRowState = ResolvedProjectAccountsRow;
 
 export interface ProjectAccountsPlaceState {
 	readonly profileId: string;
@@ -204,38 +198,25 @@ async function loadPlace(
 			[...byId.entries()].map(
 				async ([projectId, projectName]): Promise<ProjectAccountsRowState> => {
 					const summary = listedMap.get(projectId);
-					if (summary || listed.unreadable.length > 0) {
+					const needsDetailRead =
+						Boolean(summary) || listed.unreadable.length > 0;
+					let detail = null;
+					let readError: unknown;
+					if (needsDetailRead) {
 						try {
-							const detail = await readProjectAccounts(profileId, projectId);
-							if (detail) {
-								return {
-									projectId,
-									projectName,
-									restricted: detail.restricted,
-									accounts: detail.accounts,
-									outsideAgents: detail.outsideAgents,
-								};
-							}
+							detail = await readProjectAccounts(profileId, projectId);
 						} catch (error) {
-							if (isUnreadableError(error)) {
-								return {
-									projectId,
-									projectName,
-									restricted: true,
-									accounts: [],
-									outsideAgents: [],
-									unreadable: true,
-								};
-							}
+							readError = error;
 						}
 					}
-					return {
+					return resolveProjectAccountsRowState({
 						projectId,
 						projectName,
-						restricted: summary?.restricted ?? false,
-						accounts: summary?.accounts ?? [],
-						outsideAgents: [],
-					};
+						needsDetailRead,
+						detail,
+						readError,
+						isUnreadable: isUnreadableError,
+					});
 				},
 			),
 		),

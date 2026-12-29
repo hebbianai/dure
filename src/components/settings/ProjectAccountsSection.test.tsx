@@ -289,4 +289,166 @@ describe("ProjectAccountsSection", () => {
 			),
 		);
 	});
+
+	it("leaves a re-signed slot unticked and keeps the saved identity when saving without choosing the new login (#4643)", async () => {
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		render(
+			<ProjectAccountsSection
+				places={[
+					{
+						profileId: "local",
+						projects: [
+							{
+								projectId: "resigned-proj",
+								projectName: "Resigned Project",
+								restricted: true,
+								accounts: [
+									{
+										providerId: "claude",
+										accountId: "work",
+										providerIdentity: "u-old:org-old",
+									},
+								],
+								outsideAgents: [],
+							},
+						],
+						availableAccounts: AVAILABLE,
+						loading: false,
+					},
+				]}
+				mainWindow
+				initialEditingProjectId="resigned-proj"
+				onSave={onSave}
+				onClear={vi.fn()}
+			/>,
+		);
+
+		const liveBox = screen.getByLabelText("Work") as HTMLInputElement;
+		expect(liveBox.checked).toBe(false);
+		const removedBox = screen.getByLabelText(
+			`Claude Code: ${t("settings.projectAccounts.removedTag", { name: "work" })}`,
+		) as HTMLInputElement;
+		expect(removedBox.checked).toBe(true);
+
+		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		await waitFor(() =>
+			expect(onSave).toHaveBeenCalledWith(
+				"local",
+				"resigned-proj",
+				[
+					{
+						providerId: "claude",
+						accountId: "work",
+						providerIdentity: "u-old:org-old",
+					},
+				],
+				false,
+			),
+		);
+	});
+
+	it("preserves a saved providerIdentity when availableAccounts lacks identity readings (#4643)", async () => {
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		render(
+			<ProjectAccountsSection
+				places={[
+					{
+						profileId: "local",
+						projects: [
+							{
+								projectId: "fallback-proj",
+								projectName: "Fallback Project",
+								restricted: true,
+								accounts: [
+									{
+										providerId: "claude",
+										accountId: "work",
+										providerIdentity: "u-work:org-1",
+									},
+								],
+								outsideAgents: [],
+							},
+						],
+						availableAccounts: [
+							{ providerId: "claude", accountId: "work", label: "Work" },
+							{
+								providerId: "claude",
+								accountId: "personal",
+								label: "Personal",
+							},
+						],
+						loading: false,
+					},
+				]}
+				mainWindow
+				initialEditingProjectId="fallback-proj"
+				onSave={onSave}
+				onClear={vi.fn()}
+			/>,
+		);
+
+		fireEvent.click(screen.getByLabelText("Personal"));
+		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		await waitFor(() =>
+			expect(onSave).toHaveBeenCalledWith(
+				"local",
+				"fallback-proj",
+				[
+					{
+						providerId: "claude",
+						accountId: "work",
+						providerIdentity: "u-work:org-1",
+					},
+					{
+						providerId: "claude",
+						accountId: "personal",
+					},
+				],
+				false,
+			),
+		);
+	});
+
+	it("shows loadFailed rows as not read and never allows saving or clearing them (#4643)", () => {
+		render(
+			<ProjectAccountsSection
+				places={[
+					{
+						profileId: "local",
+						projects: [
+							{
+								projectId: "unread-proj",
+								projectName: "Unread Project",
+								restricted: true,
+								accounts: [],
+								outsideAgents: [],
+								loadFailed: true,
+							},
+						],
+						availableAccounts: AVAILABLE,
+						loading: false,
+					},
+				]}
+				mainWindow
+				initialEditingProjectId="unread-proj"
+				onSave={vi.fn()}
+				onClear={vi.fn()}
+			/>,
+		);
+
+		expect(
+			screen.getByText(t("settings.projectAccounts.loadFailed")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("settings.projectAccounts.anyAccount")),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: t("settings.projectAccounts.change"),
+			}),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("common.save") }),
+		).toBeNull();
+	});
 });

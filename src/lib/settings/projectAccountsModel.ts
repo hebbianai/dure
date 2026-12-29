@@ -1,6 +1,7 @@
 // Pure state and display helpers for "Accounts for each project" (#4643).
 import {
 	PROVIDER_DEFAULT_ACCOUNT_ID,
+	type ProjectAccountsGetResultV1,
 	type ProjectAccountsOutsideAgentV1,
 	type ProjectAllowedAccountV1,
 } from "@/lib/ipc/dureProjectAccounts";
@@ -43,6 +44,27 @@ export function accountEntryKey(providerId: string, accountId: string): string {
 	return `${providerId}\0${accountId}`;
 }
 
+/** Distinct checkbox key for a saved entry that does not match any current
+ * login (removed slot, or same slot re-signed into another provider account).
+ * Never collides with `accountEntryKey` so a re-signed login starts unticked. */
+export function removedEntryKey(
+	entry: Pick<
+		ProjectAllowedAccountV1,
+		"providerId" | "accountId" | "providerIdentity"
+	>,
+): string {
+	return `removed\0${entry.providerId}\0${entry.accountId}\0${entry.providerIdentity ?? ""}`;
+}
+
+function savedIdentityKey(
+	entry: Pick<
+		ProjectAllowedAccountV1,
+		"providerId" | "accountId" | "providerIdentity"
+	>,
+): string {
+	return `${entry.providerId}\0${entry.accountId}\0${entry.providerIdentity ?? ""}`;
+}
+
 /** Whether a saved project-account entry matches a known selectable account
  * (by exact provider+org identity when both are known, else by account ID).
  * A slot re-signed into a different provider account/organization never
@@ -56,6 +78,28 @@ export function savedEntryMatchesAccount(
 		return saved.providerIdentity === candidate.providerIdentity;
 	}
 	return saved.accountId === candidate.accountId;
+}
+
+/** Initial checkbox selection when opening the in-place editor: saved entries
+ * matching a current login tick that login's box; removed or re-signed entries
+ * tick only their separate `removedEntryKey` box so a new login in the same
+ * slot starts unticked (#4643). */
+export function initialSelectedProjectAccountKeys(
+	saved: readonly ProjectAllowedAccountV1[],
+	available: readonly SelectableProjectAccount[],
+): ReadonlySet<string> {
+	const keys = new Set<string>();
+	for (const entry of saved) {
+		const match = available.find((candidate) =>
+			savedEntryMatchesAccount(entry, candidate),
+		);
+		if (match) {
+			keys.add(accountEntryKey(match.providerId, match.accountId));
+		} else {
+			keys.add(removedEntryKey(entry));
+		}
+	}
+	return keys;
 }
 
 /** Resolves saved entries into provider-grouped summary items, marking removed
@@ -80,7 +124,7 @@ export function summarizeProjectAccounts(
 				? "signed_out"
 				: undefined;
 		const list = groups.get(entry.providerId) ?? [];
-		const key = accountEntryKey(entry.providerId, entry.accountId);
+		const key = savedIdentityKey(entry);
 		if (!list.some((item) => item.key === key)) {
 			list.push({ key, label, warn });
 			groups.set(entry.providerId, list);
@@ -116,19 +160,46 @@ export function formatOutsideAgentsList(
 }
 
 /** Merges checked available accounts with any preserved removed saved entries
- * that the person left checked in the editor. */
+ * that the person left checked in the editor. When a current login's identity
+ * could not be read (for example on a transient fallback list), any saved
+ * `providerIdentity` from `existingSaved` for that slot is preserved rather
+ * than dropped (#4643). */
 export function buildSavedProjectAccounts(
 	selectedKeys: ReadonlySet<string>,
 	available: readonly SelectableProjectAccount[],
 	preservedRemoved: readonly ProjectAllowedAccountV1[],
+	existingSaved: readonly ProjectAllowedAccountV1[] = [],
 ): ProjectAllowedAccountV1[] {
 	const out: ProjectAllowedAccountV1[] = [];
 	const seen = new Set<string>();
+	const push = (entry: ProjectAllowedAccountV1) => {
+		const idKey = savedIdentityKey(entry);
+		if (seen.has(idKey)) return;
+		seen.add(idKey);
+		out.push({
+			providerId: entry.providerId,
+			accountId: entry.accountId,
+			...(entry.providerIdentity
+				? { providerIdentity: entry.providerIdentity }
+				: {}),
+		});
+	};
 	for (const candidate of available) {
 		const key = accountEntryKey(candidate.providerId, candidate.accountId);
-		if (!selectedKeys.has(key) || seen.has(key)) continue;
-		seen.add(key);
-		out.push({
+		if (!selectedKeys.has(key)) continue;
+		if (!candidate.providerIdentity) {
+			const preservedIdentities = existingSaved.filter(
+				(entry) =>
+					entry.providerId === candidate.providerId &&
+					entry.accountId === candidate.accountId &&
+					Boolean(entry.providerIdentity),
+			);
+			if (preservedIdentities.length > 0) {
+				for (const entry of preservedIdentities) push(entry);
+				continue;
+			}
+		}
+		push({
 			providerId: candidate.providerId,
 			accountId: candidate.accountId,
 			...(candidate.providerIdentity
@@ -137,16 +208,87 @@ export function buildSavedProjectAccounts(
 		});
 	}
 	for (const removed of preservedRemoved) {
-		const key = accountEntryKey(removed.providerId, removed.accountId);
-		if (!selectedKeys.has(key) || seen.has(key)) continue;
-		seen.add(key);
-		out.push({
-			providerId: removed.providerId,
-			accountId: removed.accountId,
-			...(removed.providerIdentity
-				? { providerIdentity: removed.providerIdentity }
-				: {}),
-		});
+		const key = removedEntryKey(removed);
+		if (!selectedKeys.has(key)) continue;
+		push(removed);
 	}
 	return out;
+}
+
+export interface ResolvedProjectAccountsRow {
+	readonly projectId: string;
+	readonly projectName: string;
+	readonly restricted: boolean;
+	readonly accounts: readonly ProjectAllowedAccountV1[];
+	readonly outsideAgents: readonly ProjectAccountsOutsideAgentV1[];
+	readonly unreadable?: boolean;
+	readonly loadFailed?: boolean;
+}
+
+/** Resolves one project row from `project_accounts.list` summary plus its
+ * per-project `project_accounts.get` read. Fail-closed: if the list reported
+ * a record for the project or any unreadable record on disk and the per-project
+ * read failed for another reason or returned null, the row is marked
+ * `loadFailed` rather than falling back to "Any account" (#4643). */
+export function resolveProjectAccountsRowState({
+	projectId,
+	projectName,
+	needsDetailRead,
+	detail,
+	readError,
+	isUnreadable,
+}: {
+	readonly projectId: string;
+	readonly projectName: string;
+	readonly needsDetailRead: boolean;
+	readonly detail: ProjectAccountsGetResultV1 | null;
+	readonly readError: unknown;
+	readonly isUnreadable: (error: unknown) => boolean;
+}): ResolvedProjectAccountsRow {
+	if (!needsDetailRead) {
+		return {
+			projectId,
+			projectName,
+			restricted: false,
+			accounts: [],
+			outsideAgents: [],
+		};
+	}
+	if (readError !== undefined) {
+		if (isUnreadable(readError)) {
+			return {
+				projectId,
+				projectName,
+				restricted: true,
+				accounts: [],
+				outsideAgents: [],
+				unreadable: true,
+			};
+		}
+		return {
+			projectId,
+			projectName,
+			restricted: true,
+			accounts: [],
+			outsideAgents: [],
+			loadFailed: true,
+		};
+	}
+	if (!detail) {
+		return {
+			projectId,
+			projectName,
+			restricted: true,
+			accounts: [],
+			outsideAgents: [],
+			loadFailed: true,
+		};
+	}
+	return {
+		projectId,
+		projectName,
+		restricted: detail.restricted,
+		accounts: detail.accounts,
+		outsideAgents: detail.outsideAgents,
+	};
 }

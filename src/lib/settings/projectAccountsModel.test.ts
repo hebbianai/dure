@@ -5,6 +5,9 @@ import {
 	buildSavedProjectAccounts,
 	DEFAULT_ACCOUNT_ID,
 	formatOutsideAgentsList,
+	initialSelectedProjectAccountKeys,
+	removedEntryKey,
+	resolveProjectAccountsRowState,
 	type SelectableProjectAccount,
 	summarizeProjectAccounts,
 } from "@/lib/settings/projectAccountsModel";
@@ -49,17 +52,17 @@ describe("projectAccountsModel", () => {
 				providerLabel: "Claude Code",
 				items: [
 					{
-						key: "claude\0work",
+						key: "claude\0work\0",
 						label: "Work",
 						warn: undefined,
 					},
 					{
-						key: "claude\0personal",
+						key: "claude\0personal\0",
 						label: "Personal",
 						warn: "signed_out",
 					},
 					{
-						key: "claude\0old-acct",
+						key: "claude\0old-acct\0",
 						label: "old-acct",
 						warn: "removed",
 					},
@@ -70,7 +73,7 @@ describe("projectAccountsModel", () => {
 				providerLabel: "Codex",
 				items: [
 					{
-						key: `codex\0${DEFAULT_ACCOUNT_ID}`,
+						key: `codex\0${DEFAULT_ACCOUNT_ID}\0`,
 						label: "System default",
 						warn: undefined,
 					},
@@ -118,17 +121,16 @@ describe("projectAccountsModel", () => {
 	});
 
 	it("preserves providerIdentity from available accounts or existing saved entries", () => {
+		const removed = {
+			providerId: "claude",
+			accountId: "removed-still-checked",
+			providerIdentity: "old-identity",
+		};
 		const selected = new Set([
 			accountEntryKey("claude", "work"),
-			accountEntryKey("claude", "removed-still-checked"),
+			removedEntryKey(removed),
 		]);
-		const saved = buildSavedProjectAccounts(selected, AVAILABLE, [
-			{
-				providerId: "claude",
-				accountId: "removed-still-checked",
-				providerIdentity: "old-identity",
-			},
-		]);
+		const saved = buildSavedProjectAccounts(selected, AVAILABLE, [removed]);
 		expect(saved).toEqual([
 			{
 				providerId: "claude",
@@ -143,29 +145,141 @@ describe("projectAccountsModel", () => {
 		]);
 	});
 
-	it("does not match a slot re-signed into a different provider identity (#4643)", () => {
-		const groups = summarizeProjectAccounts(
-			[
-				{
-					providerId: "claude",
-					accountId: "work",
-					providerIdentity: "claude-u-old:org-old",
-				},
-			],
-			AVAILABLE,
-		);
+	it("keeps a re-signed slot unticked and preserves the old saved identity until explicitly changed (#4643)", () => {
+		const oldEntry = {
+			providerId: "claude",
+			accountId: "work",
+			providerIdentity: "claude-u-old:org-old",
+		};
+		const groups = summarizeProjectAccounts([oldEntry], AVAILABLE);
 		expect(groups).toEqual([
 			{
 				providerId: "claude",
 				providerLabel: "Claude Code",
 				items: [
 					{
-						key: "claude\0work",
+						key: "claude\0work\0claude-u-old:org-old",
 						label: "work",
 						warn: "removed",
 					},
 				],
 			},
 		]);
+
+		const initial = initialSelectedProjectAccountKeys([oldEntry], AVAILABLE);
+		expect(initial.has(accountEntryKey("claude", "work"))).toBe(false);
+		expect(initial.has(removedEntryKey(oldEntry))).toBe(true);
+
+		// Saving without ticking the new login keeps ONLY the old saved identity.
+		expect(
+			buildSavedProjectAccounts(initial, AVAILABLE, [oldEntry], [oldEntry]),
+		).toEqual([oldEntry]);
+
+		// Explicitly ticking the new login allows both without colliding.
+		const withBoth = new Set(initial);
+		withBoth.add(accountEntryKey("claude", "work"));
+		expect(
+			buildSavedProjectAccounts(withBoth, AVAILABLE, [oldEntry], [oldEntry]),
+		).toEqual([
+			{
+				providerId: "claude",
+				accountId: "work",
+				providerIdentity: "claude-u1:org-1",
+			},
+			oldEntry,
+		]);
+	});
+
+	it("preserves a saved providerIdentity when the login's identity could not be read (#4643)", () => {
+		const fallbackAvailable: readonly SelectableProjectAccount[] = [
+			{ providerId: "claude", accountId: "work", label: "Work" },
+			{ providerId: "claude", accountId: "personal", label: "Personal" },
+		];
+		const existingSaved = [
+			{
+				providerId: "claude",
+				accountId: "work",
+				providerIdentity: "claude-u1:org-1",
+			},
+		];
+		const selected = new Set([
+			accountEntryKey("claude", "work"),
+			accountEntryKey("claude", "personal"),
+		]);
+		expect(
+			buildSavedProjectAccounts(selected, fallbackAvailable, [], existingSaved),
+		).toEqual([
+			{
+				providerId: "claude",
+				accountId: "work",
+				providerIdentity: "claude-u1:org-1",
+			},
+			{
+				providerId: "claude",
+				accountId: "personal",
+			},
+		]);
+	});
+
+	it("fails closed as loadFailed when a per-project read errors or returns null instead of showing Any account (#4643)", () => {
+		const isUnreadable = (err: unknown) =>
+			typeof err === "object" &&
+			err !== null &&
+			"code" in err &&
+			(err as { code?: string }).code === "project_accounts_unreadable";
+
+		expect(
+			resolveProjectAccountsRowState({
+				projectId: "proj-a",
+				projectName: "Project A",
+				needsDetailRead: true,
+				detail: null,
+				readError: new Error("transport timeout"),
+				isUnreadable,
+			}),
+		).toEqual({
+			projectId: "proj-a",
+			projectName: "Project A",
+			restricted: true,
+			accounts: [],
+			outsideAgents: [],
+			loadFailed: true,
+		});
+
+		expect(
+			resolveProjectAccountsRowState({
+				projectId: "proj-a",
+				projectName: "Project A",
+				needsDetailRead: true,
+				detail: null,
+				readError: undefined,
+				isUnreadable,
+			}),
+		).toEqual({
+			projectId: "proj-a",
+			projectName: "Project A",
+			restricted: true,
+			accounts: [],
+			outsideAgents: [],
+			loadFailed: true,
+		});
+
+		expect(
+			resolveProjectAccountsRowState({
+				projectId: "proj-b",
+				projectName: "Project B",
+				needsDetailRead: true,
+				detail: null,
+				readError: { code: "project_accounts_unreadable" },
+				isUnreadable,
+			}),
+		).toEqual({
+			projectId: "proj-b",
+			projectName: "Project B",
+			restricted: true,
+			accounts: [],
+			outsideAgents: [],
+			unreadable: true,
+		});
 	});
 });

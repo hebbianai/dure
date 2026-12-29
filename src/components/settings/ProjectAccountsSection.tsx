@@ -22,6 +22,8 @@ import {
 	buildSavedProjectAccounts,
 	DEFAULT_ACCOUNT_ID,
 	formatOutsideAgentsList,
+	initialSelectedProjectAccountKeys,
+	removedEntryKey,
 	savedEntryMatchesAccount,
 	type SelectableProjectAccount,
 	summarizeProjectAccounts,
@@ -153,12 +155,18 @@ function ProjectAccountsRow({
 }) {
 	const rowRef = useRef<HTMLDivElement>(null);
 	const changeButtonRef = useRef<HTMLButtonElement>(null);
-	const [editing, setEditing] = useState(Boolean(initialEditing));
+	const rowCanEdit = canEdit && !project.loadFailed;
+	const [editing, setEditing] = useState(
+		Boolean(initialEditing) && !project.loadFailed,
+	);
 	const [mode, setMode] = useState<"any" | "only">(
 		project.restricted ? "only" : "any",
 	);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
-		initialSelectedKeys(project, place.availableAccounts),
+		initialSelectedProjectAccountKeys(
+			project.accounts,
+			place.availableAccounts,
+		),
 	);
 	const [confirmingEmpty, setConfirmingEmpty] = useState(
 		Boolean(initialEmptyConfirm),
@@ -180,8 +188,14 @@ function ProjectAccountsRow({
 	}, [targeted]);
 
 	const openEditor = (startOnly = project.restricted) => {
+		if (!rowCanEdit) return;
 		setMode(startOnly ? "only" : "any");
-		setSelected(initialSelectedKeys(project, place.availableAccounts));
+		setSelected(
+			initialSelectedProjectAccountKeys(
+				project.accounts,
+				place.availableAccounts,
+			),
+		);
 		setConfirmingEmpty(false);
 		setOtherAppAction(null);
 		setError(undefined);
@@ -235,6 +249,7 @@ function ProjectAccountsRow({
 	};
 
 	const submitSave = async (replace = false) => {
+		if (!rowCanEdit) return;
 		if (mode === "any") {
 			await submitClear(replace);
 			return;
@@ -243,6 +258,7 @@ function ProjectAccountsRow({
 			selected,
 			place.availableAccounts,
 			removedSaved,
+			project.accounts,
 		);
 		if (entries.length === 0 && !confirmingEmpty && !replace) {
 			setConfirmingEmpty(true);
@@ -272,6 +288,7 @@ function ProjectAccountsRow({
 	};
 
 	const submitClear = async (replace = false) => {
+		if (!rowCanEdit) return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -322,7 +339,7 @@ function ProjectAccountsRow({
 				<div className="min-w-0 font-medium text-foreground">
 					{project.projectName}
 				</div>
-				{canEdit && !editing && (
+				{rowCanEdit && !editing && (
 					<div className="flex shrink-0 flex-wrap items-center gap-1.5">
 						<Button
 							ref={changeButtonRef}
@@ -337,7 +354,11 @@ function ProjectAccountsRow({
 					</div>
 				)}
 			</div>
-			{project.unreadable ? (
+			{project.loadFailed ? (
+				<p className="text-xs text-status-warn">
+					{t("settings.projectAccounts.loadFailed")}
+				</p>
+			) : project.unreadable ? (
 				<p className="text-xs text-status-warn">
 					{t("settings.projectAccounts.unreadable")}
 				</p>
@@ -386,7 +407,7 @@ function ProjectAccountsRow({
 				</p>
 			)}
 
-			{editing && canEdit && (
+			{editing && rowCanEdit && (
 				<div
 					data-slot="project-accounts-editor"
 					className="mt-1 flex flex-col gap-3 border-t border-border/60 pt-2.5"
@@ -454,10 +475,7 @@ function ProjectAccountsRow({
 							{removedSaved.length > 0 && (
 								<div className="flex flex-col gap-1">
 									{removedSaved.map((saved) => {
-										const key = accountEntryKey(
-											saved.providerId,
-											saved.accountId,
-										);
+										const key = removedEntryKey(saved);
 										const providerLabel =
 											PROVIDERS[saved.providerId as Provider]?.label ??
 											saved.providerId;
@@ -567,22 +585,4 @@ function ProjectAccountsRow({
 			{error && <ErrorText>{error}</ErrorText>}
 		</div>
 	);
-}
-
-function initialSelectedKeys(
-	project: ProjectAccountsRowState,
-	available: readonly SelectableProjectAccount[],
-): ReadonlySet<string> {
-	const keys = new Set<string>();
-	for (const saved of project.accounts) {
-		const match = available.find((candidate) =>
-			savedEntryMatchesAccount(saved, candidate),
-		);
-		if (match) {
-			keys.add(accountEntryKey(match.providerId, match.accountId));
-		} else {
-			keys.add(accountEntryKey(saved.providerId, saved.accountId));
-		}
-	}
-	return keys;
 }
