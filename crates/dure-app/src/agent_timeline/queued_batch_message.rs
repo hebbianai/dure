@@ -14,12 +14,33 @@ use super::{
 /// without risking oversized turn payloads.
 pub const MAX_QUEUED_BATCH_BYTES_V1: usize = 64 * 1024;
 
+/// Short line placed ahead of a resent non-person delivery whose earlier
+/// attempt received no confirmation from the provider (#5208).
+pub const POSSIBLE_DUPLICATE_NOTE_V1: &str =
+    "Note: Dure did not confirm the earlier delivery; you may have this already.";
+
+/// Prepends [`POSSIBLE_DUPLICATE_NOTE_V1`] when not already present, unless
+/// doing so would exceed [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`].
+#[must_use]
+pub fn with_possible_duplicate_note(text: &str) -> String {
+    if text.starts_with(POSSIBLE_DUPLICATE_NOTE_V1) {
+        return text.to_owned();
+    }
+    let combined = format!("{POSSIBLE_DUPLICATE_NOTE_V1}\n\n{text}");
+    if combined.len() <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1 {
+        combined
+    } else {
+        text.to_owned()
+    }
+}
+
 /// One waiting message considered for a queued batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueuedBatchMessage<'a> {
     pub sender: Option<&'a str>,
     pub requested_at_ms: i64,
     pub text: &'a str,
+    pub possible_duplicate: bool,
 }
 
 /// Extracts the sender name from a `[dure send · ...]` header when present,
@@ -88,6 +109,9 @@ fn append_batch_entry(out: &mut String, index: usize, message: &QueuedBatchMessa
             let _ = writeln!(out, "--- Message {number} ({time}) ---");
         }
     }
+    if message.possible_duplicate && !message.text.starts_with(POSSIBLE_DUPLICATE_NOTE_V1) {
+        let _ = writeln!(out, "{POSSIBLE_DUPLICATE_NOTE_V1}");
+    }
     out.push_str(message.text);
 }
 
@@ -139,6 +163,7 @@ pub fn queued_batch_prefix_count(messages: &[QueuedBatchMessage<'_>], max_bytes:
 pub fn queued_batch_with_messages(messages: &[QueuedBatchMessage<'_>]) -> String {
     match messages {
         [] => String::new(),
+        [only] if only.possible_duplicate => with_possible_duplicate_note(only.text),
         [only] => only.text.to_owned(),
         many => {
             let mut out = batch_intro(many.len());
@@ -198,6 +223,7 @@ mod tests {
             sender: Some("worker-1"),
             requested_at_ms: 1_798_521_000_000,
             text: "first report",
+            possible_duplicate: false,
         }];
         assert_eq!(queued_batch_with_messages(&one), "first report");
 
@@ -207,6 +233,7 @@ mod tests {
                 sender: None,
                 requested_at_ms: 1_798_521_012_000,
                 text: "second report",
+                possible_duplicate: false,
             },
         ];
         assert_eq!(
@@ -220,6 +247,39 @@ mod tests {
     }
 
     #[test]
+    fn possible_duplicate_note_marks_only_unconfirmed_entries_and_is_idempotent() {
+        let once = with_possible_duplicate_note("hello");
+        assert_eq!(once, format!("{POSSIBLE_DUPLICATE_NOTE_V1}\n\nhello"));
+        assert_eq!(with_possible_duplicate_note(&once), once);
+
+        let batch = [
+            QueuedBatchMessage {
+                sender: Some("worker-1"),
+                requested_at_ms: 1_798_521_000_000,
+                text: "refused report",
+                possible_duplicate: false,
+            },
+            QueuedBatchMessage {
+                sender: Some("worker-2"),
+                requested_at_ms: 1_798_521_012_000,
+                text: "unanswered report",
+                possible_duplicate: true,
+            },
+        ];
+        assert_eq!(
+            queued_batch_with_messages(&batch),
+            format!(
+                "2 queued messages arrived while you were busy, oldest first:\n\n\
+                 --- Message 1 (from worker-1, 2026-12-29 05:10:00 UTC) ---\n\
+                 refused report\n\n\
+                 --- Message 2 (from worker-2, 2026-12-29 05:10:12 UTC) ---\n\
+                 {POSSIBLE_DUPLICATE_NOTE_V1}\n\
+                 unanswered report"
+            )
+        );
+    }
+
+    #[test]
     fn prefix_count_respects_size_limit_and_always_admits_at_least_one() {
         let big = "x".repeat(1_000);
         let items: Vec<_> = (0..10)
@@ -227,6 +287,7 @@ mod tests {
                 sender: Some("worker"),
                 requested_at_ms: i * 1_000,
                 text: &big,
+                possible_duplicate: false,
             })
             .collect();
         let fit = queued_batch_prefix_count(&items, 3_500);
@@ -249,11 +310,13 @@ mod tests {
                 sender: Some("worker-1"),
                 requested_at_ms: 1_700_000_000_000,
                 text: &heavy,
+                possible_duplicate: false,
             },
             QueuedBatchMessage {
                 sender: Some("worker-2"),
                 requested_at_ms: 1_700_000_001_000,
                 text: &heavy,
+                possible_duplicate: false,
             },
         ];
         assert_eq!(

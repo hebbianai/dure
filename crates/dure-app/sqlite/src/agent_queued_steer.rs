@@ -31,8 +31,9 @@ use crate::error::{corrupt_identifier, map_sqlx, serialization};
 /// keeps. A steer refused by the current process (`?2`, `?3`) waits under its
 /// second ID for a new turn or a new process instead, so the same process is
 /// never asked in a loop; once another process serves the conversation, it may
-/// join a running turn again (#5208). An unconfirmed (`?4`) or unanswered (`?5`)
-/// fallback is never eligible on any process.
+/// join a running turn again (#5208). An unconfirmed (`?4`) fallback stays
+/// excluded, while unanswered non-person deliveries remain eligible on a new
+/// process or turn so they are never lost silently.
 macro_rules! next_input {
     ($only:literal) => {
         concat!(
@@ -46,7 +47,7 @@ macro_rules! next_input {
                   AND ((failed.state = 'failed' \
                         AND failed.runtime_generation = ?2 \
                         AND failed.provider_epoch = ?3) \
-                    OR json_extract(failed.provider_receipt_json, '$.errorCode') IN (?4, ?5)))"
+                    OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?4))"
         )
     };
 }
@@ -73,7 +74,7 @@ impl Waiting {
 
     pub(crate) fn next_batch(self) -> String {
         format!(
-            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?6",
+            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?5",
             self.eligible()
         )
     }
@@ -110,7 +111,6 @@ pub(crate) async fn next_on(
         .bind(&runtime.runtime_generation)
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_optional(connection)
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))
@@ -128,7 +128,6 @@ async fn next_batch_on(
         .bind(&runtime.runtime_generation)
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .bind(limit)
         .fetch_all(connection)
         .await
@@ -178,6 +177,7 @@ pub(crate) struct BatchMember {
     pub(crate) queued: AgentQueuedTurnRecordV1,
     pub(crate) notice: Option<AgentNoticeV1>,
     pub(crate) sender_label: Option<String>,
+    pub(crate) possible_duplicate: bool,
 }
 
 pub(crate) fn batch_sender_label(text: &str, notice: Option<&AgentNoticeV1>) -> Option<String> {
@@ -251,6 +251,33 @@ async fn is_refused_fallback_on(
     .map_err(|error| map_sqlx("read_input_refused_fallback", error))
 }
 
+/// Whether `intent` is a queued retry whose original steer ended without
+/// provider confirmation (interrupted by a backend stop with `NULL` receipt,
+/// or timed out with `agent_steer_unanswered`), so a non-person delivery
+/// carries a short possible-duplicate note (#5208).
+pub(crate) async fn original_unanswered_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+    else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND state = 'failed' \
+           AND (provider_receipt_json IS NULL \
+                OR json_extract(provider_receipt_json, '$.errorCode') = ?3))",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(original)
+    .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_input_unanswered_fallback", error))
+}
+
 /// Collects a prefix of `records` that can be safely combined into a single
 /// bounded input (#5208). Returns an empty vector whenever the queue should
 /// take the single-message path instead.
@@ -305,11 +332,13 @@ pub(crate) async fn select_batch_on(
         if is_refused_fallback_on(connection, &queued.intent).await? {
             refused_count += 1;
         }
+        let possible_duplicate = original_unanswered_on(connection, &queued.intent).await?;
         let sender_label = batch_sender_label(&queued.intent.input, notice.as_ref());
         collected.push(BatchMember {
             queued,
             notice,
             sender_label,
+            possible_duplicate,
         });
     }
     if refused_count < 2 && collected.len() < MIN_ORDINARY_BATCH_MESSAGES {
@@ -321,6 +350,7 @@ pub(crate) async fn select_batch_on(
             sender: member.sender_label.as_deref(),
             requested_at_ms: member.queued.intent.requested_at_ms,
             text: member.queued.intent.input.as_str(),
+            possible_duplicate: member.possible_duplicate,
         })
         .collect();
     let fit = dure_app::queued_batch_prefix_count(&entries, dure_app::MAX_QUEUED_BATCH_BYTES_V1);
@@ -338,6 +368,7 @@ pub(crate) fn render_batch_input(batch: &[BatchMember]) -> String {
             sender: member.sender_label.as_deref(),
             requested_at_ms: member.queued.intent.requested_at_ms,
             text: member.queued.intent.input.as_str(),
+            possible_duplicate: member.possible_duplicate,
         })
         .collect();
     dure_app::queued_batch_with_messages(&entries)
@@ -464,6 +495,9 @@ pub(crate) async fn prepare(
     };
     // Read before the claim, which drops the mark of what a client sent.
     let (person, mut client) = sender_on(&mut tx, &queued.intent).await?;
+    if !person && original_unanswered_on(&mut tx, &intent).await? {
+        intent.input = dure_app::with_possible_duplicate_note(&intent.input);
+    }
     // A copy after a cut carries no mark of who sent its original. Marking it
     // while it waits would change its priority, so it is protected from here
     // on, like a client's. A notice of Dure's own is told again instead.
@@ -597,7 +631,7 @@ impl Candidate {
         let mut ahead = 0;
         for &waiting in self.order {
             let sql = format!(
-                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?6) FROM \
+                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?5) FROM \
                  (SELECT client_message_id, ROW_NUMBER() OVER (ORDER BY queued_sequence) - 1 AS place {})",
                 waiting.eligible()
             );
@@ -606,7 +640,6 @@ impl Candidate {
                 .bind(&self.runtime.runtime_generation)
                 .bind(&self.runtime.provider_epoch)
                 .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
                 .bind(message.as_str())
                 .fetch_one(&mut *connection)
                 .await

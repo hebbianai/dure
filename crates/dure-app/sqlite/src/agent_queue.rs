@@ -1446,6 +1446,18 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await?
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
+            let delivered_input = if !crate::agent_queued_steer::is_person_input_on(
+                &mut tx,
+                session,
+                &queued.client_message_id,
+            )
+            .await?
+                && crate::agent_queued_steer::original_unanswered_on(&mut tx, &queued).await?
+            {
+                dure_app::with_possible_duplicate_note(&queued.input)
+            } else {
+                queued.input.clone()
+            };
             let body = if defer {
                 // Reserve a distinct local turn for this attempt, keeping
                 // the original queue receipt and client message ID. A
@@ -1482,11 +1494,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     dispatched_at_ms,
                 )
                 .await?;
-                Some(input_body(taken, queued.input.clone()))
+                Some(input_body(taken, delivered_input.clone()))
             };
             let intent = AgentStartTurnIntentV1 {
                 runtime: binding.runtime,
                 requested_at_ms: dispatched_at_ms,
+                input: delivered_input,
                 ..queued
             };
             let prepared =

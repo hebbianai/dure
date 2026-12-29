@@ -423,8 +423,9 @@ pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, with
 
 mod queued_batch_message;
 pub use queued_batch_message::{
-    MAX_QUEUED_BATCH_BYTES_V1, QueuedBatchMessage, format_queued_message_utc,
-    queued_batch_prefix_count, queued_batch_with_messages, queued_message_sender_from_input,
+    MAX_QUEUED_BATCH_BYTES_V1, POSSIBLE_DUPLICATE_NOTE_V1, QueuedBatchMessage,
+    format_queued_message_utc, queued_batch_prefix_count, queued_batch_with_messages,
+    queued_message_sender_from_input, with_possible_duplicate_note,
 };
 
 mod cloud_result;

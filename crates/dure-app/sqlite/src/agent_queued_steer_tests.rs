@@ -273,9 +273,8 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
                 .bind(binding.interaction_session_id.as_str())
                 .bind(&binding.runtime.runtime_generation)
                 .bind(&binding.runtime.provider_epoch)
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE);
-            if sql.contains("?6") {
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+            if sql.contains("?5") {
                 query = query.bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN);
             }
             let plan = query.fetch_all(&store.pool).await.unwrap();
@@ -470,7 +469,6 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         .bind(&binding.runtime.runtime_generation)
         .bind(&binding.runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_all(&store.pool)
         .await
         .unwrap();
@@ -1557,4 +1555,251 @@ async fn non_person_turn_wait_position_counts_person_messages_once() {
             .unwrap(),
         Some(2)
     );
+}
+
+/// When the backend stops between sending a child-result steer and receiving
+/// the provider's answer, recovery requeues it and after restart it arrives
+/// with the possible-duplicate note (#5208).
+#[tokio::test]
+async fn child_result_interrupted_by_backend_stop_arrives_with_possible_duplicate_note() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("child-stop.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let running = start_turn();
+    store
+        .record_agent_turn_intent(&running, None)
+        .await
+        .unwrap();
+
+    let child_id = AgentClientMessageIdV1::new("child-result-1").unwrap();
+    let part = super::child_result_notices::notice("fix-12", Some(child_id.as_str()));
+    let (notice, text) = dure_app::child_results_notice(&[&part]).unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: running.turn_id.clone(),
+        client_message_id: child_id.clone(),
+        input: text.clone(),
+        requested_at_ms: 200,
+        ..running.clone()
+    };
+    store
+        .record_agent_background_steer_intent_from(&steer, Some(&notice))
+        .await
+        .unwrap();
+
+    // Simulate backend stop before the provider answered the steer.
+    sqlx::query(
+        "UPDATE agent_turn_effects \
+         SET provider_receipt_json = json_object('owner', 'previous', 'background', 1) \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(child_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .recover_agent_turn_effects(&binding, 250, false)
+        .await
+        .unwrap();
+
+    let replacement = replace_runtime(&store, 1, 2, 260).await;
+    let delivered = store
+        .prepare_queued_agent_turn(session, &replacement, 270)
+        .await
+        .unwrap()
+        .expect("recovered child result must be delivered after restart");
+    assert_eq!(
+        delivered.intent.client_message_id.as_str(),
+        "child-result-1-queued"
+    );
+    assert!(
+        delivered
+            .intent
+            .input
+            .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1),
+        "expected possible-duplicate note, got: {}",
+        delivered.intent.input
+    );
+    assert!(delivered.intent.input.contains(&text));
+}
+
+/// When the backend stops between sending an inbox message steer and receiving
+/// the provider's answer, recovery requeues it and after restart it arrives
+/// with the possible-duplicate note while preserving its remote notice (#5208).
+#[tokio::test]
+async fn inbox_message_interrupted_by_backend_stop_arrives_with_possible_duplicate_note() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("inbox-stop.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let running = start_turn();
+    store
+        .record_agent_turn_intent(&running, None)
+        .await
+        .unwrap();
+
+    let inbox_id = AgentClientMessageIdV1::new("inbox-msg-1").unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: running.turn_id.clone(),
+        client_message_id: inbox_id.clone(),
+        input: "[dure send · from worker-2] Build green.".into(),
+        requested_at_ms: 200,
+        ..running.clone()
+    };
+    let notice = AgentNoticeV1::remote_message(AgentNoticeSenderV1 {
+        label: "worker-2".into(),
+        remote: None,
+    });
+    store
+        .record_agent_background_steer_intent_from(&steer, Some(&notice))
+        .await
+        .unwrap();
+
+    // Simulate backend stop before the provider answered the steer.
+    sqlx::query(
+        "UPDATE agent_turn_effects \
+         SET provider_receipt_json = json_object('owner', 'previous', 'background', 1) \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(inbox_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .recover_agent_turn_effects(&binding, 250, false)
+        .await
+        .unwrap();
+
+    let replacement = replace_runtime(&store, 1, 2, 260).await;
+    let delivered = store
+        .prepare_queued_agent_turn(session, &replacement, 270)
+        .await
+        .unwrap()
+        .expect("recovered inbox message must be delivered after restart");
+    assert_eq!(
+        delivered.intent.client_message_id.as_str(),
+        "inbox-msg-1-queued"
+    );
+    assert!(
+        delivered
+            .intent
+            .input
+            .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1),
+        "expected possible-duplicate note, got: {}",
+        delivered.intent.input
+    );
+    assert!(delivered.intent.input.contains("Build green."));
+    assert!(tail(&store).await.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&delivered.intent.client_message_id)
+            && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice: n, .. } if n == &notice)
+    }));
+}
+
+/// Legacy queued copies whose original steers got no answer stay in the queue
+/// across recovery and arrive together in a batch with the possible-duplicate
+/// note only on the unanswered entries (#5208).
+#[tokio::test]
+async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplicate_note() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("legacy-unanswered-batch.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let running = start_turn();
+    store
+        .record_agent_turn_intent(&running, None)
+        .await
+        .unwrap();
+
+    // 1: cleanly refused steer (no duplicate note)
+    // 2: unanswered steer (`agent_steer_unanswered`, gets duplicate note)
+    // 3: interrupted steer (`NULL` receipt, gets duplicate note)
+    for (index, text, receipt) in [
+        (
+            1,
+            "[dure send · from w1] refused report",
+            Some(json!({"errorCode": "turn_not_running"})),
+        ),
+        (
+            2,
+            "[dure send · from w2] silent report",
+            Some(json!({"errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE})),
+        ),
+        (3, "[dure send · from w3] restart report", None),
+    ] {
+        let orig_id = AgentClientMessageIdV1::new(format!("legacy-msg-{index}")).unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: running.turn_id.clone(),
+            client_message_id: orig_id.clone(),
+            input: text.into(),
+            requested_at_ms: 1_798_521_000_000 + index * 1_000,
+            ..running.clone()
+        };
+        store
+            .record_agent_background_steer_intent_from(&steer, None)
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: running.runtime.clone(),
+                client_message_id: orig_id.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: receipt,
+                updated_at_ms: 210 + index,
+            })
+            .await
+            .unwrap();
+        let copy_id =
+            AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(orig_id.as_str()))
+                .unwrap();
+        let copy = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(copy_id.as_str()).unwrap(),
+            client_message_id: copy_id,
+            ..steer
+        };
+        let _ = store.enqueue_agent_turn(&copy, None).await;
+    }
+
+    store
+        .recover_agent_turn_effects(&binding, 250, false)
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.queued_inputs.inputs.len(), 3);
+
+    // On a new process with a running turn, all three batch together and only
+    // the two unanswered copies carry the possible-duplicate note.
+    let replacement = replace_runtime(&store, 1, 2, 260).await;
+    let next_turn = AgentStartTurnIntentV1 {
+        runtime: replacement.clone(),
+        turn_id: AgentTurnIdV1::new("turn-new").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("turn-new-input").unwrap(),
+        input: "running turn on new process".into(),
+        requested_at_ms: 265,
+        ..running.clone()
+    };
+    store
+        .record_agent_turn_intent(&next_turn, None)
+        .await
+        .unwrap();
+    let drained = store
+        .claim_queued_agent_steer(session, &replacement, 270)
+        .await
+        .unwrap()
+        .expect("legacy unanswered copies must batch and drain on a new process");
+    let text = &drained.effect.intent.input;
+    assert!(text.contains("3 queued messages arrived while you were busy, oldest first:"));
+    assert!(text.contains("refused report"));
+    assert!(text.contains("silent report"));
+    assert!(text.contains("restart report"));
+    assert_eq!(
+        text.matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1).count(),
+        2,
+        "only the two unanswered copies should carry the note:\n{text}"
+    );
+    let msg1_end = text.find("--- Message 2").unwrap();
+    assert!(!text[..msg1_end].contains(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
 }
