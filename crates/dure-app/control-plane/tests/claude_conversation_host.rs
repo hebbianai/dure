@@ -1,6 +1,11 @@
+#[path = "support/fixture_process.rs"]
+pub mod fixture_process;
+
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -155,23 +160,21 @@ fn start_turn_intent(index: usize, suffix: &str, input: &str) -> serde_json::Val
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the channel-pinned Node executable and Claude driver dependencies"]
 async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"))
-        .canonicalize()
-        .unwrap();
-    let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-conversation-host-fixture.mjs")
-        .canonicalize()
-        .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-claude-exit-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let node = dunce::canonicalize(PathBuf::from(
+        std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"),
+    ))
+    .unwrap();
+    let entrypoint = dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-conversation-host-fixture.mjs"),
+    )
+    .unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-claude-exit-");
+
     let state_root = temporary.path().join("host-state");
     let runtime_root = temporary.path().join("runtime");
     for directory in [&state_root, &runtime_root] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let store = Arc::new(
         SqliteDomainStore::open(temporary.path().join("timeline.sqlite3"))
@@ -336,24 +339,21 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the channel-pinned Node executable and Claude driver dependencies"]
 async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"))
-        .canonicalize()
-        .unwrap();
-    let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-conversation-host-fixture.mjs")
-        .canonicalize()
-        .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-claude-chat-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let node = dunce::canonicalize(PathBuf::from(
+        std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"),
+    ))
+    .unwrap();
+    let entrypoint = dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-conversation-host-fixture.mjs"),
+    )
+    .unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-claude-chat-");
+
     let state_root = temporary.path().join("host-state");
     let runtime_root = temporary.path().join("runtime");
-    fs::create_dir(&state_root).unwrap();
-    fs::create_dir(&runtime_root).unwrap();
-    fs::set_permissions(&state_root, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&runtime_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&state_root).unwrap();
+    dure_private_files::create_private_directory(&runtime_root).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(temporary.path().join("timeline.sqlite3"))
             .await

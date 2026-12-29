@@ -25,14 +25,22 @@ use std::path::Path;
 use std::process::Command;
 
 /// Writes `script` to `path` as an owner-only executable, replacing any
-/// existing file. Takes the same arguments as `fs::write`. The script reaches
+/// existing file. On Windows it gets its folder's access, and this crate's
+/// shell scripts become programs there (`examples/fixture_script.rs`).
+/// Takes the same arguments as `fs::write`. The script reaches
 /// the writer as one argument, so it must fit the platform's argument limit
 /// (128 KiB on Linux); copy anything larger from a file.
-pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
-    // Some fixtures only name a program or inspect its contents. Tests
-    // that actually launch a shell script need Unix.
+pub fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
     #[cfg(windows)]
-    fs::write(path, script).unwrap();
+    {
+        let script = script.as_ref();
+        // Other crates' tests have no such program and start no script there.
+        if env!("CARGO_PKG_NAME") == "dure-control-plane" && script.starts_with(b"#!/bin/sh\n") {
+            windows_script::put(path.as_ref(), &windows_script::program(script));
+        } else {
+            fs::write(path, script).unwrap();
+        }
+    }
     #[cfg(unix)]
     run_writer(
         path.as_ref(),
@@ -42,8 +50,9 @@ pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRe
 }
 
 /// Copies the file at `source` to `path` as an owner-only executable,
-/// replacing any existing file. Takes the same arguments as `fs::copy`.
-pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
+/// replacing any existing file. On Windows it is an ordinary file with its
+/// folder's access. Takes the same arguments as `fs::copy`.
+pub fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
     #[cfg(windows)]
     fs::copy(source, path).unwrap();
     #[cfg(unix)]
@@ -54,11 +63,76 @@ pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef
 /// with the same contents, as an owner-only executable. The code under test
 /// writes in the test process, so a parallel test's fork can hold its file
 /// open; the new file is one no fork ever held.
-pub(crate) fn rewrite_fixture_executable(path: impl AsRef<Path>) {
+pub fn rewrite_fixture_executable(path: impl AsRef<Path>) {
     let path = path.as_ref();
     let contents = fs::read(path).unwrap();
     fs::remove_file(path).unwrap();
     write_fixture_executable(path, contents);
+}
+
+#[cfg(windows)]
+pub mod windows_script {
+    use std::path::{Path, PathBuf};
+
+    /// Comes between the program and its script.
+    pub const MARKER: &[u8] = b"\n-- fixture script 6f0c1f5e --\n";
+
+    /// The program that runs `script` with the shell of Git for Windows.
+    pub fn program(script: &[u8]) -> Vec<u8> {
+        let test = std::env::current_exe().unwrap();
+        let runner = test
+            .parent()
+            .and_then(|folder| folder.parent())
+            .unwrap()
+            .join("examples")
+            .join("fixture_script.exe");
+        let mut program = std::fs::read(&runner).unwrap_or_else(|error| {
+            panic!(
+                "{}: {error}; build it first: cargo build -p dure-control-plane --example fixture_script",
+                runner.display()
+            )
+        });
+        program.extend_from_slice(MARKER);
+        program.extend_from_slice(shell().to_str().unwrap().as_bytes());
+        program.push(b'\n');
+        program.extend_from_slice(script);
+        program
+    }
+
+    /// Windows keeps the file of a program that was just stopped for a moment.
+    pub fn put(path: &Path, program: &[u8]) {
+        const IN_USE: [Option<i32>; 2] = [Some(5), Some(32)];
+        for _ in 0..100 {
+            match std::fs::write(path, program) {
+                Err(error) if IN_USE.contains(&error.raw_os_error()) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                written => return written.unwrap(),
+            }
+        }
+        panic!("{} is still in use", path.display());
+    }
+
+    /// The shell beside the Git that runs here. Git says where it is: a build
+    /// script's tests compile this file, so it reads no variable itself.
+    pub fn shell() -> PathBuf {
+        static SHELL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let find = || {
+            let output = std::process::Command::new("git")
+                .arg("--exec-path")
+                .env_remove("GIT_EXEC_PATH")
+                .output()
+                .ok()?;
+            let folder = String::from_utf8(output.stdout).ok()?;
+            Path::new(folder.trim_end())
+                .ancestors()
+                .map(|above| above.join("bin").join("sh.exe"))
+                .find(|shell| shell.is_file())
+        };
+        SHELL
+            .get_or_init(|| find().expect("Git for Windows, whose shell runs the tests' scripts"))
+            .clone()
+    }
 }
 
 /// Has a writer process redirect `producer`, which reads `input` as `$1`,

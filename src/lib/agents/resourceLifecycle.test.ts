@@ -3,6 +3,7 @@ import type {
 	DurableProjectionRemovalRequest,
 } from "@/lib/agents/durableAgentRemoval";
 import type { HmuxManagedStopReceipt } from "@/lib/ipc";
+import * as backend from "@/lib/ipc/dureBackend";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { GitCheckoutCommandError } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
@@ -2791,6 +2792,17 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
 		expect(mocks.finalizeManaged).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([managed, newcomer]);
+	});
+
+	it("forgets the shared folder answer when the local project is removed", async () => {
+		const forget = vi.spyOn(backend, "forgetSharedProject").mockResolvedValue(undefined);
+		try {
+			await removeProjectWithResources("project-1");
+			expect(forget.mock.calls).toEqual([["/repo"]]);
+			expect(mocks.durableRemove.mock.invocationCallOrder[0]).toBeLessThan(forget.mock.invocationCallOrder[0]);
+		} finally {
+			forget.mockRestore();
+		}
 	});
 
   it("stops managed providers while retired-legacy registrations need no teardown", async () => {
