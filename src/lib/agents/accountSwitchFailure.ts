@@ -52,6 +52,7 @@ const PARKED = "agent_runtime_repair_required";
 const UNDER_WAY = "account_switch_under_way";
 const FINISHING = "account_switch_finishing";
 const UNCONFIRMED = "account_switch_unconfirmed";
+const ASKS_FOLDER = "account_move_asks_folder";
 /** A switch kept because the agent's own login failed, and one whose account
  * folder is missing or whose account isn't added there, which the accounts
  * fix: the switcher offers them in place of trying again. Another login
@@ -291,6 +292,12 @@ export function isSwitchNotFailed(failure: unknown): boolean {
 	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
 }
 
+/** Whether a move waits for the person's answer about the folder (#2857). It
+ * didn't fail, and may be asked for again once they said no. */
+export function isMoveAsking(failure: unknown): boolean {
+	return failureCode(failure) === ASKS_FOLDER;
+}
+
 /** Whether the same switch may work a moment later by itself: the agent or
  * its backend was busy, didn't answer in time or is still coming back. A login
  * that can't be used is not that, though the person may fix it. */
@@ -519,7 +526,7 @@ export function providerMoveFailure(
 		to: PROVIDERS[targetProviderId].label,
 	};
 	if (refusal.code === FOLDER_WAITING)
-		return new AccountSwitchFailure("account_move_asks_folder", t("agents.move.asksFolder", words), refusal);
+		return new AccountSwitchFailure(ASKS_FOLDER, t("agents.move.asksFolder", words), refusal);
 	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") return undefined;
 	if (refusal.details?.reasonCode === "controller_input_pending")
 		return new AccountSwitchFailure("account_move_unsent_text", t("agents.move.unsentText", words), refusal);

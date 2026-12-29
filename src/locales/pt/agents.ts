@@ -811,7 +811,7 @@ export const agents: Record<string, string> = {
 		"Onde o agente é executado, o Codex não usa a pasta da conta “{account}”, então nada foi alterado.",
 	"agents.move.unsentText": "Há texto não enviado no terminal de {name}. Envie ou apague o texto e depois continue com {to}.",
 	"agents.move.conversationUnread": "O Dure não consegue ler a conversa do {from} deste agente, então o {to} começaria sem ela.",
-	"agents.move.asksFolder": "{to} ainda não confia na pasta deste agente. Permita na pergunta do Dure e {name} mudará sozinho.",
+	"agents.move.asksFolder": "{to} ainda não confia na pasta deste agente. Escolha Confiar na pergunta do Dure e {name} mudará sozinho.",
 	"agents.move.stays": "{name} continua no {from}.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
 	"agents.accountSwitch.accountFolder":
