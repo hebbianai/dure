@@ -168,6 +168,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.cloud.setup": "Set up environments",
 	"work.cloud.invalidId": "Paste the full ID of a published environment.",
 	"work.cloud.textOnly": "Cloud accepts text only. Remove the attachments to continue.",
+	"work.cloud.loginWithRoom": "Login “{account}” has room.",
+	"work.cloud.taskLimit": "Codex Cloud can't take more tasks on this login right now.",
 	"work.cloud.notResumable": "This agent cannot resume without its cloud thread ID. Check the thread in {provider}.",
 	"work.cloud.review": "{name} starts from what's pushed to GitHub. Review its changes in {provider}.",
 	"work.new.computer": "Runs on",

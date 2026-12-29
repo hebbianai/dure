@@ -248,6 +248,18 @@ pub struct LoginUsageV1 {
     /// account working past a full window.
     #[serde(skip)]
     pub paid_usage: bool,
+    /// Antigravity group windows whose reported `resetsAt` has already passed
+    /// (`resets_at_ms <= observed_at_ms`), kept internal so post-reset checks
+    /// can verify that a full window actually reset without changing the
+    /// serialized usage shape (#5049).
+    #[serde(skip)]
+    pub reset_group_windows: Vec<GroupUsageWindowV1>,
+    /// Antigravity quota groups that had an unknown-reset (`resetsAt: null`)
+    /// bucket dropped because `observed_at_ms - captured_at_ms` exceeded its
+    /// window length without a newer reading (#5049). Prevents surviving
+    /// sibling windows from falsely proving room.
+    #[serde(skip)]
+    pub stale_unknown_groups: Vec<String>,
 }
 
 impl LoginUsageV1 {
@@ -1043,28 +1055,60 @@ fn antigravity_check(
         .collect::<Vec<_>>();
     quota_groups.sort_unstable();
     quota_groups.dedup();
-    let group_windows = snapshot
-        .map(|(captured_at_ms, _)| {
-            buckets
-                .iter()
-                .filter_map(|bucket| {
-                    let window = text(bucket.get("window"))?;
-                    Some(GroupUsageWindowV1 {
-                        group: text(bucket.get("group"))?,
-                        usage: check_window(
-                            bucket,
-                            "usedPercent",
-                            "resetsAt",
-                            &window,
-                            captured_at_ms,
-                            observed_at_ms,
-                        )?,
-                        window,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut group_windows = Vec::new();
+    let mut reset_group_windows = Vec::new();
+    let mut stale_unknown_groups = Vec::new();
+    if let Some((captured_at_ms, _)) = snapshot {
+        for bucket in buckets {
+            let (Some(group), Some(window)) =
+                (text(bucket.get("group")), text(bucket.get("window")))
+            else {
+                continue;
+            };
+            if let Some(usage) = check_window(
+                bucket,
+                "usedPercent",
+                "resetsAt",
+                &window,
+                captured_at_ms,
+                observed_at_ms,
+            ) {
+                group_windows.push(GroupUsageWindowV1 {
+                    group,
+                    window,
+                    usage,
+                });
+                continue;
+            }
+            match bucket.get("resetsAt") {
+                None | Some(Value::Null) => {
+                    if window_length_ms(&window).is_some_and(|length| {
+                        observed_at_ms.saturating_sub(captured_at_ms) > length
+                    }) {
+                        stale_unknown_groups.push(group);
+                    }
+                }
+                reset => {
+                    if let (Some(used_percent), Some(reset_ms)) = (
+                        percent(bucket.get("usedPercent")),
+                        seconds_ms(reset).filter(|reset| *reset <= observed_at_ms),
+                    ) {
+                        reset_group_windows.push(GroupUsageWindowV1 {
+                            group,
+                            window,
+                            usage: UsageWindowV1 {
+                                used_percent,
+                                resets_at_ms: Some(reset_ms),
+                                captured_at_ms,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+    }
+    stale_unknown_groups.sort_unstable();
+    stale_unknown_groups.dedup();
     let signed_out_detail = signed_out
         .then(|| snapshot_signed_out(snapshot, attempt, observed_at_ms))
         .flatten();
@@ -1076,6 +1120,8 @@ fn antigravity_check(
             quota_groups,
             last_check: usage_check(attempt),
             signed_out: signed_out_detail,
+            reset_group_windows,
+            stale_unknown_groups,
             ..LoginUsageV1::default()
         },
         signed_out,

@@ -126,7 +126,12 @@ pub(crate) async fn lookup(
                 .unwrap_or("Folder")
                 .to_owned();
             Resolved {
-                project: ProjectAuthority::for_folder(id, display_name, root)?,
+                project: ProjectAuthority::for_folder(
+                    id,
+                    display_name,
+                    root,
+                    state.credential_profiles.dure_home(),
+                )?,
                 owned: false,
                 register: true,
             }

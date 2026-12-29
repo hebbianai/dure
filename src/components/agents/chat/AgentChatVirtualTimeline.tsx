@@ -22,6 +22,7 @@ import {
 import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { ScrollToLatestButton } from "@/components/common/ScrollToLatestButton";
 import { t } from "@/lib/i18n";
+import { followCorner } from "@/lib/ui/composerClearance";
 import { createGestureScrollDeviation } from "@/lib/ui/gestureScrollDeviation";
 import {
 	createScrollEndFollow,
@@ -125,6 +126,11 @@ export function AgentChatVirtualTimeline({
 	const [focusedKey, setFocusedKey] = useState<string | null>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const [endFollow] = useState(createScrollEndFollow);
+	const [paddingEnd, setPaddingEnd] = useState(0);
+	useLayoutEffect(() => {
+		const scroller = scrollRef.current;
+		if (scroller) return followCorner(scroller, setPaddingEnd);
+	}, []);
 	const contentRef = useRef<HTMLDivElement | null>(null);
 	// Size corrections while the user scrolls shift the content instead of
 	// writing the native position; see createGestureScrollDeviation.
@@ -214,6 +220,7 @@ export function AgentChatVirtualTimeline({
 			);
 		},
 		paddingStart: 10 + headerHeight,
+		paddingEnd,
 		anchorTo: "end",
 		scrollEndThreshold: END_THRESHOLD_PX,
 		observeElementRect: observeChatViewport(endFollow),
@@ -288,16 +295,18 @@ export function AgentChatVirtualTimeline({
 
 	// A progress line can become an answer without changing the count.
 	// Conversely, Work can load steps above an answer without changing
-	// the last key. In either case keep a following view at the end.
+	// the last key. The space under the last row can change independently
+	// of both. Keep a following view at the end after the sizer commits.
 	const tailKey = items[items.length - 1]?.key;
 	const count = items.length;
-	const shownTail = useRef({ key: tailKey, count });
+	const shownTail = useRef({ key: tailKey, count, paddingEnd });
 	useLayoutEffect(() => {
-		if (shownTail.current.key === tailKey && shownTail.current.count === count) return;
-		shownTail.current = { key: tailKey, count };
+		const previous = shownTail.current;
+		if (previous.key === tailKey && previous.count === count && previous.paddingEnd === paddingEnd) return;
+		shownTail.current = { key: tailKey, count, paddingEnd };
 		if (endFollow.following && scrollRef.current?.offsetHeight)
 			virtualizer.scrollToEnd();
-	}, [tailKey, count, virtualizer, endFollow]);
+	}, [tailKey, count, paddingEnd, virtualizer, endFollow]);
 
 	const handledShowToken = useRef<number | undefined>(undefined);
 	useLayoutEffect(() => {

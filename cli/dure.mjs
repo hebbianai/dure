@@ -2689,7 +2689,7 @@ async function terminalLaunchIntegrationDependency() {
 
 async function cmdEnvironmentDoctor(opts) {
   const { reportEnvironment } = await import("./lib/environment-doctor-lines.mjs");
-  await reportEnvironment(environmentDependencies, opts);
+  await reportEnvironment(environmentDependencies, opts, APP_CHANNEL);
 }
 
 async function environmentDependencies() {

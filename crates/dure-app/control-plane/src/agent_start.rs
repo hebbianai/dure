@@ -32,7 +32,9 @@ mod cloud_offer;
 pub(crate) use cloud_offer::cloud_offer_when;
 pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
-pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
+pub(crate) use destination::{
+    CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, ROOM_PERCENT, choose_place, measured, proven_environment,
+};
 mod from_phone;
 pub(crate) use from_phone::{end_refused, follow_choice, tell_place, tell_refusal};
 mod environments;
@@ -360,11 +362,7 @@ pub(crate) async fn start(
     .await
     {
         Ok(planned) => planned,
-        Err(error) if error.details.is_some() => return Err(error),
-        Err(error) => {
-            let code = error.message;
-            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
-        }
+        Err(error) => return Err(crate::agent_spawn_preview_failure(state, &preview, error).await),
     };
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
