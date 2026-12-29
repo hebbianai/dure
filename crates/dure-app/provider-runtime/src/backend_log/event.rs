@@ -574,6 +574,8 @@ log_codes! {
     ProviderCopy {
         /// Codex's system skills.
         CodexSystemSkills => "codex_system_skills",
+        /// The account's session index before it rejoined the shared one.
+        CodexSessionIndex => "codex_session_index",
     }
 
     /// The step of writing an account's settings files that the disk or the
