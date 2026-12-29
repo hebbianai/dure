@@ -11,12 +11,12 @@ use hmux_host::local_discovery::{
     PresentationCheckpointSource, SessionClass, SessionRetirementPolicy, StaleDiscoveryReason,
 };
 use hmux_host::local_protocol::{ProcessProof, TerminalDefaultColors};
+use hmux_local_platform::user_scope;
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, StandaloneResurrectionRecipe,
     TerminalEnvironment, write_json_frame,
 };
-use hmux_local_platform::user_scope;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::ffi::OsStr;
@@ -227,9 +227,9 @@ impl SpawnedHost {
                 Err(kill_error) => match child.try_wait() {
                     Ok(Some(_)) => Ok(()),
                     Ok(None) => Err(kill_error.to_string()),
-                    Err(wait_error) => {
-                        Err(format!("{kill_error}; child liveness recheck failed: {wait_error}"))
-                    }
+                    Err(wait_error) => Err(format!(
+                        "{kill_error}; child liveness recheck failed: {wait_error}"
+                    )),
                 },
             },
             #[cfg(target_os = "macos")]
@@ -238,7 +238,9 @@ impl SpawnedHost {
     }
 }
 
-fn spawn_direct_host(executable: &std::path::Path) -> std::result::Result<SpawnedHost, HostSpawnFailure> {
+fn spawn_direct_host(
+    executable: &std::path::Path,
+) -> std::result::Result<SpawnedHost, HostSpawnFailure> {
     // Its own scope of the user's systemd keeps the agent after the login that
     // started it ends, and ends it apart from its siblings.
     let mut command = user_scope::command(executable, &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)]);
@@ -290,7 +292,12 @@ where
         env::current_exe().map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
     let mut spawned = {
         #[cfg(target_os = "macos")]
-        match super::macos_starter::try_spawn_host(&executable) {
+        match super::macos_starter::try_spawn_host(
+            &executable,
+            &packet.discovery_root,
+            &packet.workspace_id,
+            &packet.session_id,
+        ) {
             super::macos_starter::StarterAttempt::Started(host) => SpawnedHost::Starter(host),
             super::macos_starter::StarterAttempt::Failed(failure) => return Err(failure),
             super::macos_starter::StarterAttempt::Fallback => spawn_direct_host(&executable)?,
@@ -303,9 +310,8 @@ where
     let child_process = spawned.process_descriptor();
     inject_managed_create_fault("after_inert_host_spawn_before_reservation");
     if let Err(error) = before_release(child_process) {
-        let message = format!(
-            "could not durably reserve the Hmux Host process generation: {error}"
-        );
+        let message =
+            format!("could not durably reserve the Hmux Host process generation: {error}");
         return match spawned.stop_and_prove_gone() {
             Ok(()) => Err(HostSpawnFailure::definite(message)),
             Err(stop_error) => Err(HostSpawnFailure::uncertain(format!(
@@ -414,9 +420,11 @@ fn uncertain_host_spawn_after_stop_failure(
     let message = message.into();
     match probe_host_spawn_target(packet) {
         Ok(HostSpawnProbe::Ready) => Ok(()),
-        Ok(HostSpawnProbe::Absent | HostSpawnProbe::Pending(_)) => Err(HostSpawnFailure::uncertain(
-            format!("{message}; spawned Host could not be proven stopped: {stop_error}"),
-        )),
+        Ok(HostSpawnProbe::Absent | HostSpawnProbe::Pending(_)) => {
+            Err(HostSpawnFailure::uncertain(format!(
+                "{message}; spawned Host could not be proven stopped: {stop_error}"
+            )))
+        }
         Err(probe_error) => Err(HostSpawnFailure::uncertain(format!(
             "{message}; spawned Host could not be proven stopped: {stop_error}; \
              exact target reconciliation failed: {probe_error}"
@@ -446,19 +454,18 @@ fn probe_host_spawn_target(packet: &HostLaunchPacket) -> Result<HostSpawnProbe> 
         return Ok(HostSpawnProbe::Absent);
     }
     let root = DiscoveryRoot::open(&packet.discovery_root)?;
-    let found = match root
-        .find_current_manifest_by_session(&packet.workspace_id, &packet.session_id)
-    {
-        Ok(found) => found,
-        Err(hmux_host::local_discovery::DiscoveryError::SessionNotFound) => {
-            return Ok(HostSpawnProbe::Absent);
-        }
-        Err(hmux_host::local_discovery::DiscoveryError::StaleDiscovery {
-            reason: StaleDiscoveryReason::MissingManifest,
-            ..
-        }) => return Ok(HostSpawnProbe::Absent),
-        Err(error) => return Err(error.into()),
-    };
+    let found =
+        match root.find_current_manifest_by_session(&packet.workspace_id, &packet.session_id) {
+            Ok(found) => found,
+            Err(hmux_host::local_discovery::DiscoveryError::SessionNotFound) => {
+                return Ok(HostSpawnProbe::Absent);
+            }
+            Err(hmux_host::local_discovery::DiscoveryError::StaleDiscovery {
+                reason: StaleDiscoveryReason::MissingManifest,
+                ..
+            }) => return Ok(HostSpawnProbe::Absent),
+            Err(error) => return Err(error.into()),
+        };
     let common = found.manifest.common();
     if common.session_class != packet.session_class
         || common.provider_id != packet.provider_id

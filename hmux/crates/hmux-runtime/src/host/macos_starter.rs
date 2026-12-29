@@ -214,26 +214,66 @@ struct VerifiedStarter {
     ruid: u32,
 }
 
+struct FallbackContext<'a> {
+    discovery_root: &'a Path,
+    workspace_id: &'a str,
+    session_id: &'a str,
+    started_at: Instant,
+}
+
+impl FallbackContext<'_> {
+    fn log(&self, step: &str, detail: &str) {
+        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        crate::runtime_diagnostics::record_macos_starter_fallback(
+            self.discovery_root,
+            self.workspace_id,
+            self.session_id,
+            step,
+            elapsed_ms,
+            detail,
+        );
+        let line = format!(
+            "macOS session starter fell back to direct Host launch at step {step} ({elapsed_ms}ms): {detail}"
+        );
+        crate::runtime_log(&line);
+        let _ = writeln!(io::stderr(), "hmux-runtime: {line}");
+    }
+}
+
+enum LoadStarterOutcome {
+    NotEligible,
+    MissingBundle,
+    InvalidBundle,
+    Ready(VerifiedStarter),
+}
+
 impl VerifiedStarter {
-    fn load_installed() -> Option<Self> {
+    fn load_installed() -> LoadStarterOutcome {
         if !cfg!(target_arch = "aarch64") || !macos_at_least_15() {
-            return None;
+            return LoadStarterOutcome::NotEligible;
         }
         // Only start through the starter when this process already has Dure's
         // permissions and would be accepted by the starter's own caller check.
-        let own = own_audit_token()?;
+        let Some(own) = own_audit_token() else {
+            return LoadStarterOutcome::NotEligible;
+        };
         if !hmux_session_starter::caller::may_ask(&own) {
-            return None;
+            return LoadStarterOutcome::NotEligible;
         }
-        let app_path = installed_starter_app_path()?;
+        let Some(app_path) = installed_starter_app_path() else {
+            return LoadStarterOutcome::MissingBundle;
+        };
         // SAFETY: `geteuid` and `getuid` have no arguments and cannot fail.
         let (euid, ruid) = unsafe { (libc::geteuid(), libc::getuid()) };
-        Self::verify_bundle(
+        match Self::verify_bundle(
             &app_path,
             dure_code_signature::released_starter!(),
             euid,
             ruid,
-        )
+        ) {
+            Some(starter) => LoadStarterOutcome::Ready(starter),
+            None => LoadStarterOutcome::InvalidBundle,
+        }
     }
 
     fn verify_bundle(
@@ -294,12 +334,39 @@ impl VerifiedStarter {
 }
 
 /// Attempts to start an Hmux Host through the installed macOS session starter.
-pub(super) fn try_spawn_host(executable: &Path) -> StarterAttempt {
-    let Some(starter) = VerifiedStarter::load_installed() else {
-        return StarterAttempt::Fallback;
+pub(super) fn try_spawn_host(
+    executable: &Path,
+    discovery_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+) -> StarterAttempt {
+    let fallback = FallbackContext {
+        discovery_root,
+        workspace_id,
+        session_id,
+        started_at: Instant::now(),
+    };
+    let starter = match VerifiedStarter::load_installed() {
+        LoadStarterOutcome::Ready(starter) => starter,
+        LoadStarterOutcome::NotEligible => return StarterAttempt::Fallback,
+        LoadStarterOutcome::MissingBundle => {
+            fallback.log(
+                "starter_not_installed",
+                "installed session starter bundle not found",
+            );
+            return StarterAttempt::Fallback;
+        }
+        LoadStarterOutcome::InvalidBundle => {
+            fallback.log(
+                "starter_bundle_invalid",
+                "installed session starter bundle failed verification",
+            );
+            return StarterAttempt::Fallback;
+        }
     };
     let label = format!("{LABEL_PREFIX}{}", uuid::Uuid::new_v4().simple());
     let Some(order) = build_host_order(&label, executable) else {
+        fallback.log("order_build", "Host executable path is not absolute");
         return StarterAttempt::Fallback;
     };
     spawn_via_launchd(
@@ -307,6 +374,7 @@ pub(super) fn try_spawn_host(executable: &Path) -> StarterAttempt {
         &order,
         |token| starter.trusts(token),
         STARTER_HANDSHAKE_TIMEOUT,
+        &fallback,
     )
 }
 
@@ -315,52 +383,77 @@ fn spawn_via_launchd(
     order: &Order,
     trusts: impl Fn(&AuditToken) -> bool,
     timeout: Duration,
+    fallback: &FallbackContext<'_>,
 ) -> StarterAttempt {
     // Validate order encoding before touching `launchd` so an oversized or
     // malformed order never creates a transient job.
-    if order.encode().is_err() {
+    if let Err(error) = order.encode() {
+        fallback.log("order_encode", &error.to_string());
         return StarterAttempt::Fallback;
     }
-    let Ok(desk) = Desk::open() else {
-        return StarterAttempt::Fallback;
+    let desk = match Desk::open() {
+        Ok(desk) => desk,
+        Err(error) => {
+            fallback.log("desk_open", &error.to_string());
+            return StarterAttempt::Fallback;
+        }
     };
     let Some(plist_xml) = render_launchd_plist(&order.label, starter_executable, desk.name())
     else {
+        fallback.log("plist_render", "launchd plist inputs contain invalid bytes");
         return StarterAttempt::Fallback;
     };
-    let Ok((stdin_read, stdin_write)) = cloexec_pipe() else {
-        return StarterAttempt::Fallback;
+    let (stdin_read, stdin_write) = match cloexec_pipe() {
+        Ok(pipe) => pipe,
+        Err(error) => {
+            fallback.log("pipe", &error.to_string());
+            return StarterAttempt::Fallback;
+        }
     };
-    let Ok(stdout_null) = OpenOptions::new().write(true).open("/dev/null") else {
-        return StarterAttempt::Fallback;
+    let stdout_null = match OpenOptions::new().write(true).open("/dev/null") {
+        Ok(file) => file,
+        Err(error) => {
+            fallback.log("stdio_devnull", &error.to_string());
+            return StarterAttempt::Fallback;
+        }
     };
-    let Ok(stderr_file) = host_stderr_file() else {
-        return StarterAttempt::Fallback;
+    let stderr_file = match host_stderr_file() {
+        Ok(file) => file,
+        Err(error) => {
+            fallback.log("stdio_stderr", &error.to_string());
+            return StarterAttempt::Fallback;
+        }
     };
 
     let deadline = Instant::now() + timeout;
-    let Ok(plist_file) = PlistFile::create(&plist_xml) else {
-        return StarterAttempt::Fallback;
+    let plist_file = match PlistFile::create(&plist_xml) {
+        Ok(file) => file,
+        Err(error) => {
+            fallback.log("plist_create", &error.to_string());
+            return StarterAttempt::Fallback;
+        }
     };
-    let bootstrapped = launchctl_bootstrap(plist_file.path(), deadline);
+    let bootstrap_outcome = launchctl_bootstrap(plist_file.path(), deadline);
     // Delete the plist immediately after `launchctl bootstrap`; launchd does
     // not need it on disk once loaded.
     drop(plist_file);
-    if !bootstrapped {
+    if let Err(detail) = bootstrap_outcome {
         // If `launchctl bootstrap` timed out right after launchd accepted the
         // job, remove the label so it does not linger until next backend start.
         if Instant::now() >= deadline {
             launchctl_bootout(&order.label);
         }
+        fallback.log("launchctl_bootstrap", &detail);
         return StarterAttempt::Fallback;
     }
 
     let files = [stdin_read.as_fd(), stdout_null.as_fd(), stderr_file.as_fd()];
     let starter_token = match desk.give(order, files, trusts, deadline) {
         Ok(token) => token,
-        Err(_) => {
+        Err(error) => {
             drop(stdin_write);
             launchctl_bootout(&order.label);
+            fallback.log("desk_give", &error.to_string());
             return StarterAttempt::Fallback;
         }
     };
@@ -374,12 +467,28 @@ fn spawn_via_launchd(
         Ok(Report::Started(host_pid)) => {
             finish_started_host(host_pid, stdin_write, desk, starter_token)
         }
-        Ok(Report::NotStarted(_) | Report::Ended(_)) | Err(_) => {
+        Ok(Report::NotStarted(code)) => {
+            drop(stdin_write);
+            launchctl_bootout(&order.label);
+            fallback.log("desk_hear", &format!("starter reported NotStarted({code})"));
+            StarterAttempt::Fallback
+        }
+        Ok(Report::Ended(status)) => {
+            drop(stdin_write);
+            launchctl_bootout(&order.label);
+            fallback.log(
+                "desk_hear",
+                &format!("starter reported Ended({status}) before Started"),
+            );
+            StarterAttempt::Fallback
+        }
+        Err(error) => {
             // Close stdin without sending any launch packet so any Host that
             // could race past a timeout reads EOF and exits without creating an
             // agent, then remove the launchd job and fall back safely.
             drop(stdin_write);
             launchctl_bootout(&order.label);
+            fallback.log("desk_hear", &error.to_string());
             StarterAttempt::Fallback
         }
     }
@@ -721,7 +830,7 @@ impl Drop for PlistFile {
     }
 }
 
-fn launchctl_bootstrap(plist_path: &Path, deadline: Instant) -> bool {
+fn launchctl_bootstrap(plist_path: &Path, deadline: Instant) -> Result<(), String> {
     // SAFETY: `getuid` has no arguments and cannot fail.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let mut command = Command::new("/bin/launchctl");
@@ -749,18 +858,24 @@ fn launchctl_bootout(label: &str) {
     let _ = run_bounded(command, Instant::now() + LAUNCHCTL_BOOTOUT_TIMEOUT);
 }
 
-fn run_bounded(mut command: Command, deadline: Instant) -> bool {
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
+fn run_bounded(mut command: Command, deadline: Instant) -> Result<(), String> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("spawn failed: {error}"))?;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("exited with {status}")),
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
-            _ => {
+            Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return Err("timed out".to_string());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait failed: {error}"));
             }
         }
     }
@@ -1046,5 +1161,47 @@ mod tests {
         .expect("the committed signed session starter must pass production verification");
         assert_eq!(verified.code_hash.len(), 40);
         assert_eq!(verified.executable, app.join(STARTER_EXECUTABLE_REL));
+    }
+
+    #[test]
+    fn fallback_records_the_step_it_stopped_at() {
+        let root = tempfile::tempdir().unwrap();
+        let fallback = FallbackContext {
+            discovery_root: root.path(),
+            workspace_id: "ws-fallback",
+            session_id: "sess-fallback",
+            started_at: Instant::now(),
+        };
+        let invalid_order = Order {
+            label: "not-a-session-label".to_string(),
+            folder: PathBuf::from("/"),
+            umask: 0o022,
+            open_files: 256,
+            program: PathBuf::from("/bin/true"),
+            arguments: vec![OsString::from("bad\0arg")],
+            environment: vec![],
+        };
+        assert!(matches!(
+            spawn_via_launchd(
+                Path::new("/nonexistent/Dure"),
+                &invalid_order,
+                |_| false,
+                Duration::from_millis(50),
+                &fallback,
+            ),
+            StarterAttempt::Fallback
+        ));
+        let log_path = root
+            .path()
+            .join(".diagnostics/runtime-v1/starter-fallback.jsonl");
+        let content = fs::read_to_string(&log_path).expect("fallback log must be written");
+        let record: serde_json::Value =
+            serde_json::from_str(content.trim()).expect("valid jsonl fallback record");
+        assert_eq!(record["event"], "macos_starter_fallback");
+        assert_eq!(record["workspaceId"], "ws-fallback");
+        assert_eq!(record["sessionId"], "sess-fallback");
+        assert_eq!(record["step"], "order_encode");
+        assert!(record["elapsedMs"].is_u64());
+        assert!(!record["detail"].as_str().unwrap_or_default().is_empty());
     }
 }
