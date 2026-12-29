@@ -6603,6 +6603,11 @@ async fn event_read_batch_persists_once_and_rolls_back_observation_and_acknowled
 async fn exact_session_decision_answer_derives_authority_after_validating_opaque_fences() {
     let (_root, state, _launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
     let (context, session) = prepare_exact_session_run(&state).await;
+    state
+        .store
+        .put_wake_batch(&AgentIdV1::new("coordinator-1").unwrap(), Some(60_000))
+        .await
+        .unwrap();
     let target = context["target"].clone();
     let opened = invoke_orchestration(
         &state,
@@ -6639,6 +6644,13 @@ async fn exact_session_decision_answer_derives_authority_after_validating_opaque
     )
     .await;
     assert_eq!(opened["receipt"]["dispatchState"], "blocked");
+    assert!(
+        opened["receipt"]["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["wake"]["reasonCode"] != "batched_until_digest")
+    );
 
     let answer_body = json!({
         "schemaVersion": 1,

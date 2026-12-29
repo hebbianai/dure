@@ -71,6 +71,7 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [opts.runtime !== undefined && !RUNTIMES.includes(opts.runtime), `--runtime is ${oneOf(RUNTIMES)}.`],
     // What a Chat agent can't have comes before what else is wrong with the same option.
     [opts.runtime === "chat" && opts.setupCommand !== undefined, "--setup-command needs a terminal session: leave out --runtime chat."],
+    [opts.notifyBatch !== undefined && (opts.runtime === "chat" || opts.cloud), "--notify-batch needs a terminal with a durable inbox."],
     [opts.runtime === "chat" && opts.sendDelivery !== undefined, "--send-delivery needs a terminal session: leave out --runtime chat."],
     [opts.sendDelivery !== undefined && !sendDeliveries.includes(opts.sendDelivery), `--send-delivery is ${oneOf(sendDeliveries)}.`],
     [opts.worktreeSpecified && opts.worktree !== false && !opts.worktree, "--worktree needs a name."],
@@ -101,7 +102,7 @@ export function spawnReuseProblem(opts, { positionalPrompt }) {
     [opts.baseCommit !== undefined, "--base-commit"], [opts.branch !== undefined, "--branch"],
     [opts.skipPermissions === true, "--skip-permissions"], [opts.permissionOverride !== undefined, "--permission-override"],
     [opts.setupCommand !== undefined, "--setup-command"], [opts.runtime !== undefined, "--runtime"],
-    [opts.sendDelivery !== undefined, "--send-delivery"], [opts.backendSpecified === true, "--backend"],
+    [opts.notifyBatch !== undefined, "--notify-batch"], [opts.sendDelivery !== undefined, "--send-delivery"], [opts.backendSpecified === true, "--backend"],
     [opts.account !== undefined, "--account"], [opts.noRecovery === true, "--no-recovery"], [opts.ephemeral === true, "--ephemeral"], [opts.whenRoom === true, "--when-room"],
     [opts.model !== undefined, "--model"], [opts.effort !== undefined, "--effort"],
     [opts.parent !== undefined, "--parent"], [opts.parentWorkspace !== undefined, "--parent-workspace"], [opts.noParent === true, "--no-parent"],

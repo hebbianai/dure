@@ -19,9 +19,11 @@ import { agentFixture } from "@/test/agentFixtures";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 import "@/index.css";
 
-const [scene, language] = (
+const [scene, sizeOrLanguage, narrowLanguage] = (
 	new URLSearchParams(location.search).get("scene") ?? "waiting"
 ).split("-");
+const narrow = sizeOrLanguage === "narrow";
+const language = narrow ? narrowLanguage : sizeOrLanguage;
 const lang = resolveLang(langSettingFrom(language ?? "en"));
 await ensureLangLoaded(lang);
 setLang(lang);
@@ -37,7 +39,8 @@ const unconfirmed = (
 	text: TEXT,
 	...patch,
 });
-const SCENES: Record<string, Pick<AgentLoadV1, "handover" | "messages">> = {
+const SCENES: Record<string, Pick<AgentLoadV1, "handover" | "messages" | "digest">> = {
+	digest: { digest: { count: 3, dueAtMs: new Date().setHours(14, 40, 0, 0) } },
 	writing: {
 		handover: { state: "writing", episode: "qa-handover" },
 		messages: { waiting: 2 },
@@ -99,7 +102,7 @@ function Pane() {
 		return () => window.clearInterval(timer);
 	}, []);
 	return (
-		<div className="@container/chat flex h-screen flex-col justify-end bg-background pb-2 text-foreground">
+		<div style={narrow ? { width: 340 } : undefined} className="@container/chat flex h-screen flex-col justify-end bg-background pb-2 text-foreground">
 			<ChatComposerShell
 				onSubmit={() => {}}
 				notices={
