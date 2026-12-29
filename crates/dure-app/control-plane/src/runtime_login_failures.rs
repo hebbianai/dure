@@ -36,6 +36,7 @@ pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted:
 
 pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
     const CHECKS: &[&str] = &[
+        "credential_multiple_accounts_unsupported: ",
         "credential_overlay_wrong_type: ",
         "credential_overlay_wrong_target: ",
         "credential_overlay_source_untrusted: ",
@@ -48,6 +49,18 @@ pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
     CHECKS
         .iter()
         .find_map(|check| detail.find(check).map(|at| &detail[at..]))
+}
+
+#[cfg(test)]
+pub(crate) const WINDOWS_ACCOUNT_REFUSAL: &str =
+    "credential_multiple_accounts_unsupported: Several accounts aren't available on Windows yet.";
+
+#[test]
+fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
+    let detail =
+        format!("codex account work could not be prepared for launch: {WINDOWS_ACCOUNT_REFUSAL}");
+    assert_eq!(public_check_in(&detail), Some(WINDOWS_ACCOUNT_REFUSAL));
+    assert_eq!(preparation_check(Some(&detail)), None);
 }
 
 pub(crate) const OWN_LOGIN_CODES: [&str; 6] = [

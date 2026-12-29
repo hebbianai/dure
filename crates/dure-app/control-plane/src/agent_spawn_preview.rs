@@ -794,12 +794,22 @@ pub(crate) fn occupied_spawn_refusal_with_alternative(
     refused
 }
 
+#[test]
+fn windows_account_refusal_is_terminal() {
+    let check = crate::runtime_login_failures::WINDOWS_ACCOUNT_REFUSAL;
+    let refused = account_refusal(check.into());
+    assert_eq!(refused.code, "credential_multiple_accounts_unsupported");
+    assert_eq!(refused.message, check);
+    assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+}
+
 /// A preview's refusal as clients get it. One for the account is final for
 /// this request: it can't succeed until the person signs in, clears the
 /// account's folder or chooses another account, and nothing waits for that.
 pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
+        provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED => None,
         "codex_app_server_credential_unavailable" => Some(
             "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
              choose another account, then try again.",

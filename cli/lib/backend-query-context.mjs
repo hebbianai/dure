@@ -9,18 +9,24 @@ import { agentPlacement } from "./client-registry.mjs";
 
 const CLI_SCRIPT_PATH = fileURLToPath(new URL("../dure.mjs", import.meta.url));
 
+async function recordedSelection(explicitId) {
+  const { loadBackendProfiles, selectBackendProfile } = await import("./backend-profiles.mjs");
+  const { readPastSwitch } = await import("./local-backend-profile.mjs");
+  return readPastSwitch(() => selectBackendProfile(loadBackendProfiles(), { explicitId }));
+}
+
 /** The profile `--backend` names, or the one this environment selects. A
  * profile that can't be selected comes back as `{ error }`. With
- * `takesChanges`, a managed local backend is returned once it takes changes. */
-export async function backendProfileQueryContext(opts, { takesChanges = false } = {}) {
+ * `takesChanges`, a managed local backend is returned once it takes changes.
+ * `recordedOnly` reads the catalog without starting or updating that service. */
+export async function backendProfileQueryContext(opts, { takesChanges = false, recordedOnly = false } = {}) {
   try {
     const { selectBackendProfileForRequest } = await import("./local-backend.mjs");
     const { resolveBackendSshReferencesFromEnvironment } = await import("./backend-ssh-references.mjs");
-    const selection = await selectBackendProfileForRequest({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
-      takesChanges,
-    });
+    const explicitId = opts.backendSpecified ? opts.backend : undefined;
+    const selection = recordedOnly
+      ? await recordedSelection(explicitId)
+      : await selectBackendProfileForRequest({ cliScriptPath: CLI_SCRIPT_PATH, explicitId, takesChanges });
     return {
       profile: selection.profile,
       transportOptions: {
