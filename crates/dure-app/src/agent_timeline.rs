@@ -421,6 +421,12 @@ pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
+mod queued_batch_message;
+pub use queued_batch_message::{
+    MAX_QUEUED_BATCH_BYTES_V1, QueuedBatchMessage, format_queued_message_utc,
+    queued_batch_prefix_count, queued_batch_with_messages, queued_message_sender_from_input,
+};
+
 mod cloud_result;
 pub use cloud_result::{
     AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,

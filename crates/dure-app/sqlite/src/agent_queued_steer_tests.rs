@@ -262,11 +262,15 @@ async fn a_recorded_drain_survives_restart_as_unconfirmed_without_replaying() {
 async fn the_drain_selects_one_input_through_existing_indexes() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("drain-plan.sqlite")).await;
+    let binding = interaction_binding();
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
         "EXPLAIN QUERY PLAN {}",
         crate::agent_queued_steer::Waiting::Any.next()
     )))
-    .bind(interaction_binding().interaction_session_id.as_str())
+    .bind(binding.interaction_session_id.as_str())
+    .bind(&binding.runtime.runtime_generation)
+    .bind(&binding.runtime.provider_epoch)
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
     .fetch_all(&store.pool)
     .await
     .unwrap();
@@ -446,6 +450,7 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         "{person_turn_details:?}"
     );
 
+    let binding = interaction_binding();
     for waiting in [
         crate::agent_queued_steer::Waiting::Person,
         crate::agent_queued_steer::Waiting::Sent,
@@ -454,7 +459,10 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
             "EXPLAIN QUERY PLAN {}",
             waiting.next()
         )))
-        .bind(interaction_binding().interaction_session_id.as_str())
+        .bind(binding.interaction_session_id.as_str())
+        .bind(&binding.runtime.runtime_generation)
+        .bind(&binding.runtime.provider_epoch)
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_all(&store.pool)
         .await
         .unwrap();
@@ -513,15 +521,27 @@ async fn a_person_turn_drains_the_person_then_sent_input_and_leaves_the_backends
     };
     assert_eq!(marks().await, 2);
     let session = &background.interaction_session_id;
-    for input in [&typed, &first, &second] {
-        let taken = store
-            .prepare_queued_agent_steer(session, &background.runtime, 200)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(taken.intent.client_message_id, input.client_message_id);
-        assert_eq!(taken.intent.turn_id, start_turn().turn_id);
-    }
+    let first_taken = store
+        .prepare_queued_agent_steer(session, &background.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_taken.intent.client_message_id,
+        typed.client_message_id
+    );
+    assert_eq!(first_taken.intent.turn_id, start_turn().turn_id);
+    // Piled-up sent messages arrive together in oldest-first order (#5208).
+    let batched = store
+        .prepare_queued_agent_steer(session, &background.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(batched.intent.client_message_id, first.client_message_id);
+    assert_eq!(batched.intent.turn_id, start_turn().turn_id);
+    let pos_first = batched.intent.input.find(&first.input).unwrap();
+    let pos_second = batched.intent.input.find(&second.input).unwrap();
+    assert!(pos_first < pos_second, "{}", batched.intent.input);
     // A drain keeps the mark of what a client sent until its steer's outcome
     // is recorded (#4301). It no longer waits, and holds no send back.
     assert_eq!(marks().await, 2);
@@ -666,4 +686,628 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
             "busy {busy}, copy {copy:?}, deleted {deleted}"
         );
     }
+}
+
+fn runtime_turn_start(
+    generation: u64,
+    turn: &str,
+    msg: &str,
+    at_ms: i64,
+) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: interaction_binding().interaction_session_id,
+        runtime: runtime(generation),
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(msg).unwrap(),
+        input: format!("start turn {turn}"),
+        requested_at_ms: at_ms,
+    }
+}
+
+fn sent_report(
+    index: usize,
+    generation: u64,
+    requested_at_ms: i64,
+    padding: &str,
+) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: interaction_binding().interaction_session_id,
+        runtime: runtime(generation),
+        turn_id: AgentTurnIdV1::new(format!("send-turn-{index}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("send-msg-{index}")).unwrap(),
+        input: format!("[dure send · from worker-{index}] report #{index:03}{padding}"),
+        requested_at_ms,
+    }
+}
+
+async fn replace_runtime(store: &SqliteDomainStore, from: u64, to: u64, at_ms: i64) {
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: interaction_binding().interaction_session_id,
+            expected_binding_revision: from,
+            source: runtime(from),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(to),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: at_ms,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// 130 messages refused by one process (`turn_receipt_capacity_exceeded`),
+/// then a new process serving a running turn: all 130 arrive in order, each
+/// once, with sender and time, bounded by the batch size limit (#5208).
+#[tokio::test]
+async fn one_hundred_thirty_refused_messages_arrive_together_in_order_on_a_new_process() {
+    for (name, pad_len, expect_multiple_batches) in [
+        ("short-130-in-one-batch", 0usize, false),
+        ("sized-130-across-bounded-batches", 900usize, true),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join(format!("{name}.sqlite"))).await;
+        let session = interaction_binding().interaction_session_id;
+        let agent = interaction_binding().agent_id;
+        let pad = if pad_len == 0 {
+            String::new()
+        } else {
+            format!(" {}", "p".repeat(pad_len))
+        };
+
+        // Process 1 starts a running turn and refuses 130 direct steers.
+        let turn1 = start_turn();
+        store
+            .record_agent_turn_intent(&turn1, Some(AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+        let base_ms = 1_798_521_000_000_i64;
+        for i in 1..=130 {
+            let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, &pad);
+            let steer = AgentStartTurnIntentV1 {
+                turn_id: turn1.turn_id.clone(),
+                ..msg.clone()
+            };
+            store
+                .record_agent_steer_intent_from(&steer, None, None)
+                .await
+                .unwrap();
+            store
+                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                    schema_version: 1,
+                    interaction_session_id: session.clone(),
+                    runtime: runtime(1),
+                    client_message_id: msg.client_message_id.clone(),
+                    state: AgentTurnEffectStateV1::Failed,
+                    provider_receipt: Some(json!({
+                        "errorCode": "dure_claude_sdk_host_turn_receipt_capacity_exceeded"
+                    })),
+                    updated_at_ms: base_ms + (i as i64) * 1_000 + 1,
+                })
+                .await
+                .unwrap();
+            // Direct refused steer is queued under its `-queued` ID via Sent route.
+            let queued_id = dure_app::refused_steer_queue_id(msg.client_message_id.as_str());
+            let requeued = AgentStartTurnIntentV1 {
+                turn_id: AgentTurnIdV1::new(&queued_id).unwrap(),
+                client_message_id: AgentClientMessageIdV1::new(&queued_id).unwrap(),
+                ..msg
+            };
+            store
+                .queue_agent_input(&requeued, None, dure_app::AgentQueuedInputRouteV1::Sent)
+                .await
+                .unwrap();
+        }
+
+        // Same process (runtime 1) must never be asked again in a loop.
+        assert!(
+            store
+                .claim_queued_agent_steer(&session, &runtime(1), base_ms + 200_000)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Process 2 takes over and runs a long person turn.
+        replace_runtime(&store, 1, 2, base_ms + 300_000).await;
+        let turn2 = runtime_turn_start(2, "turn-2", "person-turn-2", base_ms + 300_001);
+        store
+            .record_agent_turn_intent(&turn2, Some(AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+
+        let mut delivered = Vec::new();
+        let mut step = 0_i64;
+        while let Some(claimed) = store
+            .claim_queued_agent_steer(&session, &runtime(2), base_ms + 301_000 + step)
+            .await
+            .unwrap()
+        {
+            step += 1;
+            assert!(claimed.sent);
+            assert_eq!(claimed.effect.intent.turn_id, turn2.turn_id);
+            assert!(
+                claimed.effect.intent.input.len() <= dure_app::MAX_QUEUED_BATCH_BYTES_V1,
+                "{name}: batch exceeded size limit: {}",
+                claimed.effect.intent.input.len()
+            );
+            delivered.push(claimed.effect.intent.input.clone());
+            store
+                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                    schema_version: 1,
+                    interaction_session_id: session.clone(),
+                    runtime: runtime(2),
+                    client_message_id: claimed.effect.intent.client_message_id,
+                    state: AgentTurnEffectStateV1::Accepted,
+                    provider_receipt: Some(json!({"accepted": true})),
+                    updated_at_ms: base_ms + 302_000 + step,
+                })
+                .await
+                .unwrap();
+        }
+
+        if expect_multiple_batches {
+            assert!(
+                delivered.len() >= 2 && delivered.len() < 10,
+                "{name}: expected a few bounded batches, got {}",
+                delivered.len()
+            );
+        } else {
+            assert_eq!(
+                delivered.len(),
+                1,
+                "{name}: all 130 short reports should arrive in one batch"
+            );
+        }
+
+        let joined = delivered.join("\n");
+        let mut last_pos = 0usize;
+        for i in 1..=130 {
+            let marker = format!("report #{i:03}");
+            let count = joined.matches(&marker).count();
+            assert_eq!(count, 1, "{name}: {marker} delivered {count} times");
+            let pos = joined.find(&marker).unwrap();
+            assert!(pos >= last_pos, "{name}: {marker} arrived out of order");
+            last_pos = pos;
+            assert!(
+                joined.contains(&format!("from worker-{i}, ")),
+                "{name}: missing sender for worker-{i}"
+            );
+            let expected_ts = dure_app::format_queued_message_utc(base_ms + (i as i64) * 1_000);
+            assert!(
+                joined.contains(&expected_ts),
+                "{name}: missing timestamp {expected_ts}"
+            );
+            let orig = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
+            assert_eq!(
+                store.agent_input_taken(&agent, &orig).await.unwrap(),
+                Some(true),
+                "{name}: send-msg-{i} should be recorded taken"
+            );
+        }
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    }
+}
+
+/// If the new process refuses the batched retry too, each member is requeued
+/// individually with its own text and the refusing process is not asked again
+/// in a loop (#5208).
+#[tokio::test]
+async fn a_new_process_that_refuses_a_batched_retry_does_not_loop() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refuse-batch-no-loop.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    let base_ms = 1_798_521_000_000_i64;
+
+    let turn1 = start_turn();
+    store.record_agent_turn_intent(&turn1, None).await.unwrap();
+    for i in 1..=5 {
+        let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: turn1.turn_id.clone(),
+            ..msg.clone()
+        };
+        store
+            .record_agent_steer_intent_from(&steer, None, None)
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: runtime(1),
+                client_message_id: msg.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
+                updated_at_ms: base_ms + (i as i64) * 1_000 + 1,
+            })
+            .await
+            .unwrap();
+        let queued_id = dure_app::refused_steer_queue_id(msg.client_message_id.as_str());
+        let requeued = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(&queued_id).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(&queued_id).unwrap(),
+            ..msg
+        };
+        store
+            .queue_agent_input(&requeued, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
+    }
+
+    replace_runtime(&store, 1, 2, base_ms + 10_000).await;
+    let turn2 = runtime_turn_start(2, "turn-2", "start-2", base_ms + 10_001);
+    store.record_agent_turn_intent(&turn2, None).await.unwrap();
+
+    // Process 2 gets the batch once and refuses it.
+    let claimed = store
+        .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_002)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claimed.effect.intent.input.contains("report #001"));
+    assert!(claimed.effect.intent.input.contains("report #005"));
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(2),
+            client_message_id: claimed.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
+            updated_at_ms: base_ms + 10_003,
+        })
+        .await
+        .unwrap();
+
+    // Process 2 must NOT receive the same messages again in a loop.
+    assert!(
+        store
+            .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_004)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Every member is queued individually with its original single-message text.
+    let waiting = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(waiting.len(), 5);
+    for (idx, item) in waiting.iter().enumerate() {
+        let n = idx + 1;
+        assert_eq!(
+            item.client_message_id.as_str(),
+            format!("send-msg-{n}-queued-queued")
+        );
+        assert!(
+            !item.preview.contains("queued messages arrived"),
+            "refused batch must requeue individual messages, not nested batch headers: {}",
+            item.preview
+        );
+    }
+
+    // Process 3 receives all 5 cleanly once in order.
+    replace_runtime(&store, 2, 3, base_ms + 20_000).await;
+    let turn3 = runtime_turn_start(3, "turn-3", "start-3", base_ms + 20_001);
+    store
+        .record_agent_turn_intent(&turn3, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let recovered = store
+        .claim_queued_agent_steer(&session, &runtime(3), base_ms + 20_002)
+        .await
+        .unwrap()
+        .unwrap();
+    for i in 1..=5 {
+        assert_eq!(
+            recovered
+                .effect
+                .intent
+                .input
+                .matches(&format!("report #{i:03}"))
+                .count(),
+            1
+        );
+    }
+    assert!(
+        store
+            .claim_queued_agent_steer(&session, &runtime(3), base_ms + 20_003)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// An unconfirmed fallback and a deleted message in the pile are neither sent;
+/// the person's own message goes first, alone, ahead of the pile (#5208).
+#[tokio::test]
+async fn an_unconfirmed_and_a_deleted_message_stay_out_of_the_pile_and_the_person_goes_first() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("pile-exclusions.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    let base_ms = 1_798_521_000_000_i64;
+
+    let turn1 = start_turn();
+    store.record_agent_turn_intent(&turn1, None).await.unwrap();
+
+    // 1: normal refused message
+    // 2: unconfirmed message with legacy `-queued` fallback
+    // 3: refused message later deleted by its sender
+    // 4: refused remote message with RemoteMessage notice
+    for (i, error_code, remote_sender) in [
+        (1usize, "turn_receipt_capacity_exceeded", None),
+        (2usize, dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE, None),
+        (3usize, "turn_receipt_capacity_exceeded", None),
+        (
+            4usize,
+            "turn_receipt_capacity_exceeded",
+            Some("remote-lead"),
+        ),
+    ] {
+        let mut msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        if remote_sender.is_some() {
+            msg.input = format!("remote report #{i:03}");
+        }
+        let notice = remote_sender.map(|label| {
+            AgentNoticeV1::remote_message(AgentNoticeSenderV1 {
+                label: label.into(),
+                remote: None,
+            })
+        });
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: turn1.turn_id.clone(),
+            ..msg.clone()
+        };
+        store
+            .record_agent_steer_intent_from(&steer, None, notice.as_ref())
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: runtime(1),
+                client_message_id: msg.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"errorCode": error_code})),
+                updated_at_ms: base_ms + (i as i64) * 1_000 + 1,
+            })
+            .await
+            .unwrap();
+        let queued_id = dure_app::refused_steer_queue_id(msg.client_message_id.as_str());
+        let requeued = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(&queued_id).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(&queued_id).unwrap(),
+            ..msg
+        };
+        let route = match notice.as_ref() {
+            Some(notice) => dure_app::AgentQueuedInputRouteV1::Backend(Some(notice)),
+            None => dure_app::AgentQueuedInputRouteV1::Sent,
+        };
+        store
+            .queue_agent_input(&requeued, None, route)
+            .await
+            .unwrap();
+    }
+
+    // Sender deletes message 3 before the new process drains the queue.
+    store
+        .cancel_queued_agent_turn(
+            &dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                client_message_id: AgentClientMessageIdV1::new("send-msg-3-queued").unwrap(),
+                notice_revision: None,
+            },
+            base_ms + 5_000,
+        )
+        .await
+        .unwrap();
+
+    // Person sends a message AFTER all 4 agent messages.
+    let person_msg = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(1),
+        turn_id: AgentTurnIdV1::new("person-urgent").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("person-urgent").unwrap(),
+        input: "Stop and answer me first.".into(),
+        requested_at_ms: base_ms + 6_000,
+    };
+    store
+        .queue_agent_input(
+            &person_msg,
+            Some(AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+
+    replace_runtime(&store, 1, 2, base_ms + 10_000).await;
+    let turn2 = runtime_turn_start(2, "turn-2", "start-2", base_ms + 10_001);
+    store.record_agent_turn_intent(&turn2, None).await.unwrap();
+
+    // Person's message goes FIRST, alone, unmodified.
+    let first = store
+        .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_002)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first.effect.intent.client_message_id,
+        person_msg.client_message_id
+    );
+    assert_eq!(first.effect.intent.input, "Stop and answer me first.");
+
+    // Next steer delivers ONLY messages 1 and 4 together in order.
+    let batch = store
+        .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_003)
+        .await
+        .unwrap()
+        .unwrap();
+    let text = &batch.effect.intent.input;
+    assert!(text.contains("report #001"), "{text}");
+    assert!(text.contains("from remote-lead, "), "{text}");
+    assert!(text.contains("remote report #004"), "{text}");
+    assert!(text.find("report #001").unwrap() < text.find("remote report #004").unwrap());
+    assert!(
+        !text.contains("report #002"),
+        "unconfirmed message leaked: {text}"
+    );
+    assert!(
+        !text.contains("report #003"),
+        "deleted message leaked: {text}"
+    );
+
+    // Nothing else is eligible (unconfirmed #2 stays excluded forever).
+    assert!(
+        store
+            .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_004)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Deleting a message while a batched steer is in flight keeps it out if the
+/// provider refuses the batch and Dure requeues the surviving members (#5208).
+#[tokio::test]
+async fn a_deleted_message_in_a_refused_batch_stays_out_on_requeue() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("delete-inflight-batch.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    let base_ms = 1_798_521_000_000_i64;
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    for i in 1..=3 {
+        let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        store
+            .queue_agent_input(&msg, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
+    }
+
+    let claimed = store
+        .claim_queued_agent_steer(&session, &runtime(1), base_ms + 5_000)
+        .await
+        .unwrap()
+        .unwrap();
+    // Sender deletes message 2 while the batch is in flight.
+    store
+        .withdraw_held_agent_input(
+            &session,
+            &AgentClientMessageIdV1::new("send-msg-2").unwrap(),
+            base_ms + 5_001,
+        )
+        .await
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(1),
+            client_message_id: claimed.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
+            updated_at_ms: base_ms + 5_002,
+        })
+        .await
+        .unwrap();
+
+    let waiting: Vec<String> = tail(&store)
+        .await
+        .queued_inputs
+        .inputs
+        .into_iter()
+        .map(|item| item.client_message_id.to_string())
+        .collect();
+    assert_eq!(waiting, vec!["send-msg-1-queued", "send-msg-3-queued"]);
+}
+
+/// Piled-up messages in an idle conversation start one turn together instead
+/// of costing one turn per message, while a person's message still goes first (#5208).
+#[tokio::test]
+async fn piled_up_messages_arrive_together_in_one_turn_when_idle() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("idle-batch.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    let base_ms = 1_798_521_000_000_i64;
+
+    for i in 1..=130 {
+        let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        store
+            .queue_agent_input(&msg, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
+    }
+    let person_msg = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(1),
+        turn_id: AgentTurnIdV1::new("person-idle").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("person-idle").unwrap(),
+        input: "Handle my request first.".into(),
+        requested_at_ms: base_ms + 200_000,
+    };
+    store
+        .queue_agent_input(
+            &person_msg,
+            Some(AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+
+    // Person's message starts first, alone.
+    let first = store
+        .prepare_queued_agent_turn(&session, &runtime(1), base_ms + 201_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.intent.client_message_id, person_msg.client_message_id);
+    assert_eq!(first.intent.input, "Handle my request first.");
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("person-idle-done").unwrap(),
+                    turn_id: Some(first.intent.turn_id),
+                    client_message_id: Some(first.intent.client_message_id),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                        detail: None,
+                    },
+                    created_at_ms: base_ms + 201_500,
+                },
+            }],
+        ))
+        .await
+        .unwrap();
+
+    // All 130 waiting reports start ONE turn together, oldest first.
+    let batch = store
+        .prepare_queued_agent_turn(&session, &runtime(1), base_ms + 202_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(batch.intent.input.len() <= dure_app::MAX_QUEUED_BATCH_BYTES_V1);
+    for i in 1..=130 {
+        assert_eq!(
+            batch
+                .intent
+                .input
+                .matches(&format!("report #{i:03}"))
+                .count(),
+            1
+        );
+    }
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
 }

@@ -485,13 +485,15 @@ pub(crate) async fn ensure_direct_input_order_on(
         || match delivery {
             DirectInput::Start => has_pending_on(connection, session).await?,
             DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
-                next_on(connection, session, Waiting::Person)
+                next_on(connection, session, &intent.runtime, Waiting::Person)
                     .await?
                     .is_some()
             }
-            DirectInput::Steer(None) => next_for_person_turn_on(connection, session)
-                .await?
-                .is_some(),
+            DirectInput::Steer(None) => {
+                next_for_person_turn_on(connection, session, &intent.runtime)
+                    .await?
+                    .is_some()
+            }
         };
     if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
@@ -1274,6 +1276,117 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
                 return Ok(None);
             };
+            // On a non-deferred start, the person's messages go first unless
+            // the head is Dure's LostAnswer question (#4436, #5208).
+            if !defer {
+                let head_is_lost_answer = crate::remote_message_notices::notice_on(
+                    &mut tx,
+                    session,
+                    &queued.client_message_id,
+                )
+                .await?
+                .is_some_and(|n| n.kind == AgentNoticeKindV1::LostAnswer);
+                if !head_is_lost_answer {
+                    let person_sql = format!(
+                        "SELECT queued.record_json {} \
+                         AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
+                             WHERE person.interaction_session_id = queued.interaction_session_id \
+                               AND person.client_message_id = queued.client_message_id) \
+                         AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS effect \
+                             WHERE effect.interaction_session_id = queued.interaction_session_id \
+                               AND effect.client_message_id = queued.client_message_id) \
+                         ORDER BY queued.queued_sequence LIMIT 1",
+                        turn_inputs_sql()
+                    );
+                    if let Some(source) =
+                        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(person_sql))
+                            .bind(session.as_str())
+                            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(|error| map_sqlx("claim_queued_turn", error))?
+                    {
+                        queued = decode(&source)?.intent;
+                    }
+                }
+                let batch_sql = format!(
+                    "SELECT queued.record_json {} \
+                     AND queued.queued_sequence >= ( \
+                         SELECT queued_sequence FROM agent_queued_turns \
+                         WHERE interaction_session_id = ?1 AND client_message_id = ?3) \
+                     ORDER BY queued.queued_sequence LIMIT ?4",
+                    turn_inputs_sql()
+                );
+                let raw = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(batch_sql))
+                    .bind(session.as_str())
+                    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                    .bind(queued.client_message_id.as_str())
+                    .bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|error| map_sqlx("claim_queued_turn", error))?;
+                let records = raw
+                    .into_iter()
+                    .map(|source| decode(&source))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let batch =
+                    crate::agent_queued_steer::select_batch_on(&mut tx, session, records, false)
+                        .await?;
+                if batch.len() >= 2 {
+                    let combined_input = crate::agent_queued_steer::render_batch_input(&batch);
+                    for member in &batch {
+                        record_state_on(
+                            &mut tx,
+                            &binding,
+                            &member.queued.intent,
+                            AgentQueuedTurnStateV1::Dispatched,
+                            dispatched_at_ms,
+                        )
+                        .await?;
+                    }
+                    let primary_member = &batch[0];
+                    let primary_intent = AgentStartTurnIntentV1 {
+                        runtime: binding.runtime.clone(),
+                        requested_at_ms: dispatched_at_ms,
+                        input: combined_input.clone(),
+                        ..primary_member.queued.intent.clone()
+                    };
+                    let prepared = crate::agent_timeline::prepare_start_on(
+                        &mut tx,
+                        &primary_intent,
+                        Some(input_body(None, combined_input)),
+                        quiet,
+                    )
+                    .await?;
+                    let secondary: Vec<(AgentStartTurnIntentV1, Option<dure_app::AgentNoticeV1>)> =
+                        batch[1..]
+                            .iter()
+                            .map(|member| {
+                                (
+                                    AgentStartTurnIntentV1 {
+                                        runtime: binding.runtime.clone(),
+                                        turn_id: primary_intent.turn_id.clone(),
+                                        requested_at_ms: dispatched_at_ms,
+                                        ..member.queued.intent.clone()
+                                    },
+                                    member.notice.clone(),
+                                )
+                            })
+                            .collect();
+                    crate::agent_timeline::record_batch_members_on(
+                        &mut tx,
+                        &prepared,
+                        &primary_member.queued.intent.input,
+                        primary_member.notice.as_ref(),
+                        &secondary,
+                    )
+                    .await?;
+                    tx.commit()
+                        .await
+                        .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
+                    return Ok(Some(prepared));
+                }
+            }
             // Dure's notice says what waits in it now, which is heard in this
             // same transaction, and is recorded taken as it said it.
             let taken = crate::child_result_notices::take_notice_on(
