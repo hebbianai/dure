@@ -5559,6 +5559,7 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
     // before launch, preview replay keeps the plan on `home` and starting or
     // applying the key refuses with `details.accountId == "home"` (the plan's
     // account, never `"work"`) without creating a workspace.
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     let home_dir_profile = home_dir.join("accounts/codex-home");
     fs::create_dir_all(home_dir_profile.join("sessions/own")).unwrap();
     let replayed_preview = dispatch(&state, &start_wire("auto-unread-work", "work", "automatic"))
@@ -5597,7 +5598,7 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
     // adopts the planned `home` profile and refuses with `details.accountId == "home"`.
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
-        generation: state.descriptor.backend_generation.clone(),
+        generation: state.descriptor.generation.clone(),
     };
     let phone_body = json!({
         "schemaVersion": 1, "idempotencyKey": "auto-unread-work", "note": "Describe the changes",
