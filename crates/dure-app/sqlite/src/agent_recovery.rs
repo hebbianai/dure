@@ -905,15 +905,17 @@ async fn prepare_native_on(
     else {
         return Ok(None);
     };
+    let effective_policy = policy_override.unwrap_or(&policy);
     // With both switches off only a limit may move the Agent, to another
     // provider, and only one it stopped at since that was allowed.
     let goes_on = cause == AccountRecoveryCauseV1::Limit
         && native.go_on_window.is_some_and(|window| {
             observed_at_ms < window.limit_ends_at_ms
-                && policy.goes_on_at(AgentInteractionProfileV1::NativeCli, window.stopped_at_ms)
+                && effective_policy
+                    .goes_on_at(AgentInteractionProfileV1::NativeCli, window.stopped_at_ms)
         });
     if terminal_epoch != native.terminal_epoch
-        || !(goes_on || policy.active_at(native.observed_at_ms))
+        || !(goes_on || effective_policy.active_at(native.observed_at_ms))
     {
         return Ok(None);
     }
@@ -926,7 +928,6 @@ async fn prepare_native_on(
     )
     .await?;
     let mut pools = RecoveryPools::at(observed_at_ms);
-    let effective_policy = policy_override.unwrap_or(&policy);
     let (targets, kept) = first_targets_on(
         connection,
         &mut pools,
@@ -960,8 +961,16 @@ async fn prepare_native_on(
         created_at_ms: observed_at_ms,
     }));
     if record.target().is_none() && kept.is_none() {
-        let target =
-            go_on_target_on(connection, &policy, &record, &login, &[], observed_at_ms).await?;
+        let target = go_on_target_on(
+            connection,
+            effective_policy,
+            &record,
+            &login,
+            &[],
+            observed_at_ms,
+            policy_override.is_some(),
+        )
+        .await?;
         *record.target_mut() = target;
     }
     if record.target().is_none() {
