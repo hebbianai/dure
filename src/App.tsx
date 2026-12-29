@@ -5,6 +5,7 @@ import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/Lazy
 import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
 import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
+import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
 import { SharedProjectQuestion } from "@/components/spaces/SharedProjectQuestion";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
@@ -517,6 +518,7 @@ export default function App() {
       </div>
       <AgentRemovalDialogHost />
       <AgentProjectMoveDialogHost />
+      <AgentProviderMoveDialogHost />
       <TeamFlowsDialogsHost />
       <WorkImportSessionDialogHost />
       {sharedProject && isMainWindow() && <SharedProjectQuestion {...sharedProject} />}

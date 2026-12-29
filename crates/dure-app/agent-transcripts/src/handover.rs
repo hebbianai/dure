@@ -296,9 +296,15 @@ fn text_with(
         ),
     });
     parts.push(if matches!(whole, Whole::Chat { rests: true, .. }) {
-        "You were at rest when you moved. Do what you are asked at the end of this message; \
-         don't go on with earlier work by yourself, and say nothing of this handover."
-            .to_owned()
+        format!(
+            "{} Do what you are asked at the end of this message; don't go on with earlier work \
+             by yourself, and say nothing of this handover.",
+            if turn.started && !turn.finished {
+                "Your last turn was stopped when you moved."
+            } else {
+                "You were at rest when you moved."
+            }
+        )
     } else if turn.finished || !turn.started {
         "Answer in one sentence that you have the work, then wait for the person.".to_owned()
     } else {
@@ -733,6 +739,41 @@ mod tests {
                 "Answer in one sentence that you have the work, then wait for the person."
             )
         );
+    }
+
+    #[test]
+    fn a_resting_move_waits_for_the_next_message_and_says_what_was_stopped() {
+        let ending = |state| {
+            let rows = rows(vec![
+                person("Fix the refund bug."),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+                lifecycle(state),
+            ]);
+            let whole = Whole::Chat {
+                agent: "agent-1",
+                rests: true,
+            };
+            text("claude", "codex", whole, false, Some(&bodies_of(&rows)))
+        };
+        let rested = ending(AgentTimelineLifecycleStateV1::TurnCompleted);
+        assert!(rested.contains("You were at rest when you moved. Do what you are asked"));
+        let stopped = ending(AgentTimelineLifecycleStateV1::TurnCanceled);
+        assert!(stopped.contains("Your last turn was stopped when you moved. Do what you are"));
+        for told in [rested, stopped] {
+            assert!(!told.contains("Go on from where"));
+            assert!(!told.contains("Answer in one sentence"));
+        }
+    }
+
+    #[test]
+    fn a_message_comes_after_every_handover_nobody_read_that_fits() {
+        assert_eq!(with_message(&[], "Add the totals."), "Add the totals.");
+        let asked = "\n\n--- What you are asked now ---\nAdd the totals.";
+        let two = with_message(&["newer".into(), "older".into()], "Add the totals.");
+        assert_eq!(two, format!("newer{EARLIER}older{asked}"));
+        let long = "x".repeat(dure_app::MAX_AGENT_TIMELINE_TEXT_BYTES_V1);
+        let one = with_message(&["newer".into(), long], "Add the totals.");
+        assert_eq!(one, format!("newer{asked}"));
     }
 
     #[test]

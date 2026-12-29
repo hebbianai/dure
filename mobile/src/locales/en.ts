@@ -1199,7 +1199,7 @@ export const en: Record<string, string> = {
   "agentChat.notice.accountMove.limit": "Moved to another account after a usage limit. The agent continues.",
   "agentChat.notice.accountMove.other": "Moved to another account. The agent continues.",
   "agentChat.notice.providerMove.limit": "Moved to {provider} after a usage limit. The agent continues.",
-  "agentChat.notice.providerMove.other": "Moved to {provider}. The agent continues.",
+  "agentChat.notice.providerMove.other": "Moved to {provider}.",
   "agentChat.notice.remoteSender": "{agent} on {backend}",
   "agentChat.notice.labelSender": "“{label}”",
   "agentChat.stop": "Stop",

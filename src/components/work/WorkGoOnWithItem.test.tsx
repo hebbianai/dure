@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { WorkGoOnWithItem } from "@/components/work/WorkGoOnWithItem";
+import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import { closeAgentProviderMoveQuestion } from "@/lib/agents/agentProviderMoveRequest";
+import { t } from "@/lib/i18n";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
+import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
+import type { AccountProfile, Agent } from "@/types";
+
+const calls = vi.hoisted(() => ({
+	move: vi.fn(),
+	moves: vi.fn(async (_profile: string, _target: string, _terminal: boolean, _atRest?: boolean) => true),
+	launch: vi.fn<() => unknown>(),
+	toast: vi.fn(),
+	error: vi.fn(),
+}));
+vi.mock("@/lib/agents/agentCredentialPort", () => ({ agentCredentialPort: () => ({ switch: calls.move }) }));
+vi.mock("@/lib/agents/providerMove", async (original) => ({
+	...(await original<typeof import("@/lib/agents/providerMove")>()),
+	backendMovesAgent: calls.moves,
+}));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showToast: calls.toast,
+	showErrorToast: calls.error,
+}));
+vi.mock("@/components/work/useWorkLaunchSelection", () => ({
+	useWorkLaunchSelection: () => ({ launch: calls.launch(), accounts, project: undefined, busy: false }),
+}));
+vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useBackendLogins: () => ({ registry: undefined, loading: false, failed: false, observing: false, retry: () => {} }),
+}));
+vi.mock("@/components/usage/useAccountUsageReport", () => ({ useAccountUsageReport: () => null }));
+
+const accounts = [
+	{ id: "acc-team", name: "Team", provider: "claude", dir: "/team" },
+	{ id: "codex-work", name: "Codex work", provider: "codex", dir: "/codex-work" },
+	{ id: "codex-other", name: "Codex other", provider: "codex", dir: "/codex-other" },
+] as AccountProfile[];
+
+const chat = agentFixture({
+	id: "chatty",
+	provider: "claude",
+	credentialId: "acc-team",
+	interactionProfile: {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "local",
+		interactionSessionId: "interaction-chatty",
+	},
+});
+const GO_ON = t("agents.chat.recovery.goOnWith", { provider: "Codex" });
+
+function titleMenu(agent: Agent = chat) {
+	render(
+		<>
+			<DropdownMenu defaultOpen>
+				<DropdownMenuTrigger>Docs</DropdownMenuTrigger>
+				<DropdownMenuContent>
+					<WorkGoOnWithItem agent={agent} dropdown />
+				</DropdownMenuContent>
+			</DropdownMenu>
+			<AgentProviderMoveDialogHost />
+		</>,
+	);
+}
+async function choose(login: string) {
+	fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
+	fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(login) }));
+}
+const busyAt = (revision: number) =>
+	new DureAgentRuntimeSourceActiveError(
+		new DureBackendRequestError("agent_runtime_source_busy", "source busy", { kind: "operation", disposition: "retry_same" }),
+		revision,
+	);
+
+beforeEach(() => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: "default" }));
+	calls.moves.mockResolvedValue(true);
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: null });
+	useStore.setState({ accounts });
+});
+afterEach(() => {
+	cleanup();
+	closeAgentProviderMoveQuestion();
+	vi.clearAllMocks();
+});
+
+describe("Go on with another provider, in a Work menu (#2857)", () => {
+	it("shows the provider and its logins, and moves the agent to the chosen one", async () => {
+		titleMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
+		expect(await screen.findByRole("menuitem", { name: /Codex work/ })).toBeTruthy();
+		expect(screen.queryByRole("menuitem", { name: /Team/ })).toBeNull();
+		expect(calls.move).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("menuitem", { name: /Codex other/ }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledExactlyOnceWith("codex-other", { targetProviderId: "codex" }));
+		// It asks the backend whether such a move starts no turn.
+		expect(calls.moves).toHaveBeenCalledWith("local", "codex", false, true);
+	});
+
+	it("is in the row's menu too", async () => {
+		render(
+			<ContextMenu>
+				<ContextMenuTrigger>row</ContextMenuTrigger>
+				<ContextMenuContent>
+					<WorkGoOnWithItem agent={chat} dropdown={false} />
+				</ContextMenuContent>
+			</ContextMenu>,
+		);
+		fireEvent.contextMenu(screen.getByText("row"));
+		await choose("Codex work");
+		await waitFor(() => expect(calls.move).toHaveBeenCalledExactlyOnceWith("codex-work", { targetProviderId: "codex" }));
+	});
+
+	it.each([
+		["a backend that would start a turn", chat, "default", false],
+		["an agent in Plan", chat, "plan", true],
+		["a terminal agent", managedAgentFixture({ id: "term", provider: "claude" }), "default", true],
+		["a provider none can take over from", { ...chat, provider: "gemini" as const }, "default", true],
+	])("isn't offered for %s", async (_name, agent, permissionMode, moves) => {
+		calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: permissionMode as never }));
+		calls.moves.mockResolvedValue(moves);
+		titleMenu(agent);
+		await new Promise((done) => setTimeout(done, 0));
+		expect(screen.queryByRole("menuitem")).toBeNull();
+	});
+
+	it("asks before it stops work, and cancelling leaves the agent as it is", async () => {
+		calls.move.mockRejectedValueOnce(busyAt(7));
+		titleMenu();
+		await choose("Codex work");
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByText(t("agents.move.stopAndGoOn", { provider: "Codex" }))).toBeTruthy();
+		fireEvent.click(within(dialog).getByRole("button", { name: t("common.cancel") }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(calls.move).toHaveBeenCalledOnce();
+		expect(calls.error).not.toHaveBeenCalled();
+	});
+
+	it("stops the work the person agreed to stop, once", async () => {
+		calls.move.mockRejectedValueOnce(busyAt(7));
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.runtime.discardSourceAction") }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
+		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 7 });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says that the folder's question is waiting, not that the move failed", async () => {
+		calls.move.mockRejectedValueOnce(new AccountSwitchFailure("account_move_asks_folder", "Codex doesn't trust this folder yet."));
+		titleMenu();
+		await choose("Codex work");
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith("Codex doesn't trust this folder yet.", expect.anything()));
+		expect(calls.error).not.toHaveBeenCalled();
+	});
+
+	it("says why the agent stayed", async () => {
+		calls.move.mockRejectedValueOnce(new Error("no room"));
+		titleMenu();
+		await choose("Codex work");
+		await waitFor(() =>
+			expect(calls.error).toHaveBeenCalledExactlyOnceWith(
+				t("agents.chat.recovery.goOnWithFailed", { provider: "Codex", reason: "no room" }),
+			),
+		);
+	});
+});

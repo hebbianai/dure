@@ -26,6 +26,7 @@ export function useProviderMoveLogins(
 		own,
 		currentCredentialId,
 		permissionMode,
+		atRest = false,
 	}: {
 		readonly accounts: AccountProfile[];
 		readonly project: Project | undefined;
@@ -33,6 +34,8 @@ export function useProviderMoveLogins(
 		readonly currentCredentialId: string | undefined;
 		/** The agent's mode, none while it isn't read. */
 		readonly permissionMode: DureProviderPermissionModeV1 | undefined;
+		/** For a move that answers no stop and must start no turn. */
+		readonly atRest?: boolean;
 	},
 ): {
 	readonly provider: Provider | undefined;
@@ -44,18 +47,18 @@ export function useProviderMoveLogins(
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
 	// An older backend moves fewer agents, such as Chats to Codex alone, and
 	// says which.
-	const asks = target !== undefined && asksBackendForMove(target, terminal);
+	const asks = target !== undefined && asksBackendForMove(target, terminal, atRest);
 	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
 	useEffect(() => {
 		if (!asks || profileId === undefined) return;
 		let shown = true;
-		void backendMovesAgent(profileId, target, terminal).then((moves) => {
+		void backendMovesAgent(profileId, target, terminal, atRest).then((moves) => {
 			if (shown) setAnswered({ profileId, target, terminal, moves });
 		});
 		return () => {
 			shown = false;
 		};
-	}, [asks, profileId, target, terminal]);
+	}, [asks, profileId, target, terminal, atRest]);
 	const moves =
 		!asks ||
 		(answered?.moves === true &&

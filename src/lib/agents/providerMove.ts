@@ -49,19 +49,34 @@ function moveCapability(target: Provider, terminal: boolean): string | undefined
 	return target === "claude" ? MOVE_TO_CLAUDE_CAPABILITY : undefined;
 }
 
+/** A Chat's move that answers no stop starts no turn: the next message goes to
+ * the new provider with what was said before. An older backend starts one. */
+const MOVE_AT_REST_CAPABILITY = "agent_runtime.transition.provider_move.at_rest.v1";
+
+function moveCapabilities(target: Provider, terminal: boolean, atRest: boolean): readonly string[] {
+	const capability = moveCapability(target, terminal);
+	return [...(capability ? [capability] : []), ...(atRest ? [MOVE_AT_REST_CAPABILITY] : [])];
+}
+
 /** Whether a move of an agent to `target` is offered only once
  * `backendMovesAgent` said that its backend makes it. */
-export function asksBackendForMove(target: Provider, terminal: boolean): boolean {
-	return moveCapability(target, terminal) !== undefined;
+export function asksBackendForMove(target: Provider, terminal: boolean, atRest = false): boolean {
+	return moveCapabilities(target, terminal, atRest).length > 0;
 }
 
 /** Whether `profileId`'s backend moves an agent to `target` in the view it
- * has; not when that can't be read. */
-export async function backendMovesAgent(profileId: string, target: Provider, terminal: boolean): Promise<boolean> {
-	const capability = moveCapability(target, terminal);
-	if (capability === undefined) return true;
+ * has, `atRest` without starting a turn there; not when that can't be read. */
+export async function backendMovesAgent(
+	profileId: string,
+	target: Provider,
+	terminal: boolean,
+	atRest = false,
+): Promise<boolean> {
+	const capabilities = moveCapabilities(target, terminal, atRest);
+	if (capabilities.length === 0) return true;
 	try {
-		return backendProfileDeclares(profileId, await listDureBackendProfilesIfAny(), capability);
+		const profiles = await listDureBackendProfilesIfAny();
+		return capabilities.every((capability) => backendProfileDeclares(profileId, profiles, capability));
 	} catch {
 		return false;
 	}
