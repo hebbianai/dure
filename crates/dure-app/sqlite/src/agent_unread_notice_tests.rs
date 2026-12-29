@@ -8,6 +8,8 @@ use dure_app::{
     AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1,
 };
 
+use sqlx::Row as _;
+
 /// The input a notice of Dure's is, under `message`.
 fn notice_input(message: &str, text: &str) -> AgentStartTurnIntentV1 {
     AgentStartTurnIntentV1 {
