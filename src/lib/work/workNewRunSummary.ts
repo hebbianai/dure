@@ -47,6 +47,7 @@ export interface WorkNewRunSummaryInput {
 export function remotePermissionSummary(
 	permission: LaunchPermissionSelection,
 	remotePermission: BackendLaunchPermissionState,
+	host: string,
 ): { text: string; tone?: "danger" } | null {
 	if (permission !== "inherit") {
 		return {
@@ -62,13 +63,19 @@ export function remotePermissionSummary(
 		return {
 			text:
 				origin === "backend_default"
-					? t("work.new.permissionOrigin.serverDefault", { mode: modeLabel })
-					: t("work.new.permissionOrigin.serverFallback", { mode: modeLabel }),
+					? t("work.new.permissionOrigin.serverDefault", {
+							mode: modeLabel,
+							host,
+						})
+					: t("work.new.permissionOrigin.serverFallback", {
+							mode: modeLabel,
+							host,
+						}),
 			...(mode === "skip_permissions" ? { tone: "danger" as const } : {}),
 		};
 	}
 	if (remotePermission.status === "unreadable") {
-		return { text: t("work.new.permissionOrigin.unavailable") };
+		return { text: t("work.new.permissionOrigin.unavailable", { host }) };
 	}
 	return null;
 }
@@ -147,6 +154,7 @@ export function buildWorkNewRunSummary(
 			const part = remotePermissionSummary(
 				input.permission,
 				input.remotePermission,
+				input.hostName,
 			);
 			if (part) parts.push({ key: "permission", ...part });
 		} else if (input.permission !== "inherit") {

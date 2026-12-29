@@ -156,6 +156,7 @@ describe("buildWorkNewRunSummary", () => {
 				key: "permission",
 				text: t("work.new.permissionOrigin.serverFallback", {
 					mode: t("agents.chat.permissionDefault"),
+					host: "Build box",
 				}),
 			},
 		]);
@@ -177,6 +178,7 @@ describe("buildWorkNewRunSummary", () => {
 				key: "permission",
 				text: t("work.new.permissionOrigin.serverDefault", {
 					mode: t("agents.chat.permissionDefault"),
+					host: "Build box",
 				}),
 			},
 		]);
@@ -198,6 +200,7 @@ describe("buildWorkNewRunSummary", () => {
 				key: "permission",
 				text: t("work.new.permissionOrigin.serverDefault", {
 					mode: t("agents.chat.permissionSkip"),
+					host: "Build box",
 				}),
 				tone: "danger",
 			},
@@ -257,7 +260,9 @@ describe("buildWorkNewRunSummary", () => {
 			{ key: "provider", text: PROVIDERS.claude.label },
 			{
 				key: "permission",
-				text: t("work.new.permissionOrigin.unavailable"),
+				text: t("work.new.permissionOrigin.unavailable", {
+					host: "Build box",
+				}),
 			},
 		]);
 

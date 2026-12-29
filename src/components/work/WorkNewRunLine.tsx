@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
 	launchPermissionLabel,
+	permissionModeLabel,
 	providerLaunchPermissionOverrides,
 	type LaunchPermissionSelection,
 } from "@/lib/agents/providerPermissions";
@@ -173,18 +174,27 @@ export function WorkNewRunLine({
 				description: launchPermissionDescription("inherit"),
 			};
 		}
-		const inherited = remotePermissionSummary("inherit", remotePermission);
+		const inherited = remotePermissionSummary("inherit", remotePermission, host);
 		const description =
 			remotePermission.status === "ready"
 				? remotePermission.resolved.origin === "backend_default"
 					? t("agents.permission.serverDefaultHint", { host })
-					: t("agents.permission.serverFallbackHint", { host })
+					: t("agents.permission.serverFallbackHint", {
+							host,
+							mode: permissionModeLabel(remotePermission.resolved.mode),
+						})
 				: remotePermission.status === "unreadable"
 					? t("agents.permission.serverUnavailableHint", { host })
 					: t("agents.permission.serverCheckingHint", { host });
 		return {
 			value: "inherit",
-			label: inherited?.text ?? launchPermissionLabel("inherit"),
+			label:
+				remotePermission.status === "unreadable"
+					? launchPermissionLabel("inherit")
+					: (inherited?.text ?? launchPermissionLabel("inherit")),
+			...(remotePermission.status === "unreadable" && inherited
+				? { triggerLabel: inherited.text }
+				: {}),
 			description,
 			...(inherited?.tone ? { tone: inherited.tone } : {}),
 		};
@@ -261,7 +271,7 @@ export function WorkNewRunLine({
 				</DropdownMenuTrigger>
 				<DropdownMenuContent
 					align="end"
-					className="w-80 max-w-[calc(100vw-2rem)]"
+					className="w-max min-w-80 max-w-[min(28rem,calc(100vw-2rem))]"
 				>
 					{state.offline && (
 						<DropdownMenuItem onSelect={() => state.backend.retry()}>
@@ -548,6 +558,7 @@ export function WorkNewRunLine({
 interface RunChoiceOption {
 	value: string;
 	label: string;
+	triggerLabel?: string;
 	description?: string;
 	tone?: "danger";
 }
@@ -580,11 +591,15 @@ function RunChoice({
 							: "text-muted-foreground",
 					)}
 				>
-					{selected?.label}
+					{selected?.triggerLabel ?? selected?.label}
 				</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent
-				className={hasDescriptions ? "w-max min-w-44 max-w-80" : undefined}
+				className={
+					hasDescriptions
+						? "w-max min-w-44 max-w-[min(22rem,calc(100vw-2rem))]"
+						: undefined
+				}
 			>
 				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
 					{options.map((option) => (

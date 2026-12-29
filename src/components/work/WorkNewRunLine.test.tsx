@@ -545,6 +545,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
 		const fallbackLabel = t("work.new.permissionOrigin.serverFallback", {
 			mode: t("agents.chat.permissionDefault"),
+			host: "Build box",
 		});
 		expect(trigger.textContent).toBe(
 			["Build box", PROVIDERS.claude.label, fallbackLabel].join(" ·"),
@@ -559,7 +560,10 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 			name: new RegExp(fallbackLabel.replace(/[()]/g, "\\$&")),
 		});
 		expect(radio.textContent).toContain(
-			t("agents.permission.serverFallbackHint", { host: "Build box" }),
+			t("agents.permission.serverFallbackHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionDefault"),
+			}),
 		);
 	});
 
@@ -574,6 +578,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
 		const expected = t("work.new.permissionOrigin.serverDefault", {
 			mode: t("agents.chat.permissionSkip"),
+			host: "Build box",
 		});
 		expect(trigger.querySelector(".text-destructive")?.textContent).toBe(expected);
 
@@ -592,9 +597,21 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 			<WorkNewRunLine state={unreadable} disabled={false} onFolder={vi.fn()} />,
 		);
 		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
-		expect(trigger.textContent).toContain(t("work.new.permissionOrigin.unavailable"));
+		const unavailableLabel = t("work.new.permissionOrigin.unavailable", {
+			host: "Build box",
+		});
+		expect(trigger.textContent).toContain(unavailableLabel);
 		fireEvent.keyDown(trigger, { key: "Enter" });
 		expect(retry).toHaveBeenCalledTimes(1);
+		const unreadablePerm = item(t("agents.chat.permissionLabel"))!;
+		expect(unreadablePerm.textContent).toContain(unavailableLabel);
+		fireEvent.keyDown(unreadablePerm, { key: "Enter" });
+		const unreadableRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(launchPermissionLabel("inherit")),
+		});
+		expect(unreadableRadio.textContent).toContain(
+			t("agents.permission.serverUnavailableHint", { host: "Build box" }),
+		);
 		fireEvent.keyDown(document.body, { key: "Escape" });
 
 		// Safe explicit override on a server whose saved default is bypass_approvals:
@@ -628,6 +645,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
 		const bypassDefaultLabel = t("work.new.permissionOrigin.serverDefault", {
 			mode: t("agents.chat.permissionSkip"),
+			host: "Build box",
 		});
 		const inheritRadio = await screen.findByRole("menuitemradio", {
 			name: new RegExp(bypassDefaultLabel.replace(/[()]/g, "\\$&")),
