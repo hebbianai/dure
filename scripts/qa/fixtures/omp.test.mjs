@@ -37,9 +37,9 @@ test("the smoke answers only a terminal wait, then requires work and one finish"
         now += elapsed;
         return value;
       },
-      model, clock: () => now,
+      model, clock: () => now, pause: async () => keys.push("paused"),
     });
-    assert.deepEqual(keys, ["held", "enter", "finish"]);
+    assert.deepEqual(keys, ["held", "paused", "enter", "finish"]);
     assert.equal(states.length, 0);
   }
   await run(blocked, 1500);
@@ -59,7 +59,7 @@ test("legacy omp returns to its editor before the final spinner disappears", asy
   const model = {};
   const blocked = { activity: "waiting", attention: "input_required", input_reason: "terminal_dialog" };
   await checkOmpDialog({
-    legacy: true, model,
+    legacy: true, model, pause: async () => {},
     async screen() { return screens.shift(); },
     async show() { return { agentRuntimeState: model.release ? { attention: "none" } : blocked }; },
     async verifyHeld() { assert(!model.release); },

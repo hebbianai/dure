@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 
 export function ompReply(model, { messages, tools }) {
   // Capability probes, titles and composer predictions are separate calls.
@@ -18,7 +19,7 @@ export function ompReply(model, { messages, tools }) {
 }
 
 export async function checkOmpDialog({
-  show, screen, enter, verifyHeld, waitFor, model, legacy, clock = () => performance.now(),
+  show, screen, enter, verifyHeld, waitFor, model, legacy, clock = () => performance.now(), pause = delay,
 }) {
   await waitFor(async () => (await screen()).includes("Allow tool: bash"), "shell approval");
   const opened = clock();
@@ -35,6 +36,8 @@ export async function checkOmpDialog({
   assert.equal(wait.approval_request, undefined);
   assert.equal(wait.question_request, undefined);
   await verifyHeld();
+  // omp 19.8.15 ignores keys just after its dialog opens (APPROVE_ARM_MS).
+  await pause(1000);
   // A terminal keystroke, never an attention response.
   await enter();
   await waitFor(() => model.release, "allowed command returned to the model");

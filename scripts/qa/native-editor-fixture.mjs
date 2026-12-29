@@ -159,6 +159,9 @@ export async function checkEditor({ provider, binary, version, args = [], config
         });
         assert(!failure, String(failure));
         console.log(provider, version, "passed, dialog raised in", elapsed, "ms");
+      } catch (error) {
+        console.error(await screen().catch(String));
+        throw error;
       } finally {
         await stop();
       }
