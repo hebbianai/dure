@@ -1,0 +1,212 @@
+@ plain 7547 17 work
+14 ● test plain
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ plain 8903 17 work
+14 ● test plain
+16  ⠵⠧⠵  ( 1s • esc to interrupt )
+@ plain 9025 18 done
+14 ● test plain
+16 ● Answer 1
+@ fast 6754 17 work
+14 ● test fast
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ fast 6806 18 done
+14 ● test fast
+16 ● Answer 1
+@ three 8578 17 work
+14 ● test three
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ three 10597 7 work
+2 ● test three
+4 ○ Bash(printf step1)
+6  ⠀⠀⠀  ( 2s • esc to interrupt • ctrl+b to background )
+@ three 12082 11 work
+2 ● test three
+4 ● Bash(printf step1)
+5   ⎿  Terminal output:
+6     step1
+8 ○ Bash(printf step2)
+10  ⣾⣏⡿  ( 3s • esc to interrupt )
+@ three 14487 9 work
+0 ● Bash(printf step2)
+1   ⎿  Terminal output:
+2     step2
+4 ○ Bash(printf step3)
+5   ⎿  Terminal output:
+6     step3
+8  ⠑⠡⠑  ( 5s • esc to interrupt • ctrl+b to background )
+@ three 16008 10 done
+0 ● Bash(printf step2)
+1   ⎿  Terminal output:
+2     step2
+4 ● Bash(printf step3)
+5   ⎿  Terminal output:
+6     step3
+8   Answer 4
+@ quiet 4216 17 work
+14 ● test quiet
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ quiet 26260 7 work
+2 ● test quiet
+4 ○ Bash(sleep 45)
+6  ⣿⣿⣿  ( 22s • esc to interrupt • ctrl+b to background )
+@ quiet 41845 7 work
+2 ● test quiet
+4 ○ Bash(sleep 45)
+6  ⠑⠉⠔  ( 37s • esc to interrupt • ctrl+b to background )
+@ quiet 52260 8 work
+2 ● test quiet
+4 ● Bash(sleep 45)
+5   ⎿  No output
+7  ⣿⣿⣿  ( 48s • esc to interrupt )
+@ quiet 52666 9 done
+2 ● test quiet
+4 ● Bash(sleep 45)
+5   ⎿  No output
+7   Answer 2
+@ background 12672 19 work
+10   * Tip: Use arrow keys (↑/↓) to navigate through your input history
+16 ● test background
+18  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ background 14676 7 work
+2 ● test background
+4 ○ Bash(sleep 12)
+6  ⠀⠀⠀  ( 2s • esc to interrupt • ctrl+b to background )
+@ background 16449 12 work
+2 ● test background
+4 ● Bash(sleep 12)
+5   ⎿  Terminal output:
+6     Command moved to background. Job ID: bg-1-1798506694159
+7     Output so far:
+9     Use CheckBackgroundJob("bg-1-1798506694159") to check status.
+11  ⣻⣧⣧  ( 3s • esc to interrupt )
+@ background 16540 13 done
+4 ● Bash(sleep 12)
+5   ⎿  Terminal output:
+6     Command moved to background. Job ID: bg-1-1798506694159
+7     Output so far:
+9     Use CheckBackgroundJob("bg-1-1798506694159") to check status.
+11   Answer 2
+@ cancel 7017 17 work
+14 ● test cancel
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ cancel 8282 17 cancel
+14 ● test cancel
+16  Interrupted by user - Press enter to continue
+@ error 6856 17 work
+14 ● test error
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ error 8099 18 error
+14 ● test error
+16 Error: 400 Fixture error
+@ retry 6826 17 work
+14 ● test retry
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ retry 8342 17 work
+14 ● test retry
+16  ⠉⠒⠅  ( 1s • esc to interrupt )
+@ retry 9875 17 work
+14 ● test retry
+16  ⠷⠟⠾  ( 3s • esc to interrupt )
+@ retry 10051 18 done
+14 ● test retry
+16 ● Answer 2
+@ queue 7236 17 work
+14 ● test queue
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ queue 9796 19 work
+14 ● test queue
+16   second
+18  ⠐⠈⠠  ( 2s • esc to interrupt )
+@ queue 9814 18 gap
+14 ● test queue
+16 ● Answer 1
+@ queue 9917 19 work
+14 ● test queue
+16 ● second
+18  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ queue 12326 19 work
+14 ● test queue
+16 ● second
+18  ⡀⠈⠠  ( 2s • esc to interrupt )
+@ queue 12466 19 done
+13 ● test queue
+15 ● second
+17 ● Answer 2
+@ resume 1349 18 resume
+14 ● test plain
+16 ● Answer 1
+@ narrow 12599 17 work
+14 ● test narrow
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ narrow 14100 18 done
+14 ● test narrow
+16 ● Answer 1
+@ short 8247 7 work
+4 ● test short
+6  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ short 9720 7 done
+3 ● test short
+5 ● Answer 1
+@ scroll 3362 17 work
+14 ● test scroll
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ scroll 7363 17 work
+14 ● test scroll
+16  ⣿⣿⣿  ( 4s • esc to interrupt )
+@ scroll 7478 19 done
+9   line 71
+11   line 72
+13   line 73
+15   line 74
+17   line 75
+@ quote 4005 17 work
+14 ● test quote
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ quote 5360 17 work
+14 ● test quote
+16  ⠳⠯⠳  ( 1s • esc to interrupt )
+@ quote 5557 19 done
+13 ● test quote
+15 ● Here
+17   ⣽⣏⣯  ( 0s • esc to interrupt )
+@ echo 3139 17 work
+14 ● test echo
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ echo 5088 7 work
+2 ● test echo
+4 ○ Bash(printf ' ⣽⣏⣯  ( 0s • esc to interrupt )')
+6  ⠠⠠⠠  ( 1s • esc to interrupt • ctrl+b to background )
+@ echo 6443 9 work
+2 ● test echo
+4 ● Bash(printf ' ⣽⣏⣯  ( 0s • esc to interrupt )')
+5   ⎿  Terminal output:
+6      ⣽⣏⣯  ( 0s • esc to interrupt )
+8  ⡾⡯⡧  ( 3s • esc to interrupt )
+@ echo 6573 10 done
+2 ● test echo
+4 ● Bash(printf ' ⣽⣏⣯  ( 0s • esc to interrupt )')
+5   ⎿  Terminal output:
+6      ⣽⣏⣯  ( 0s • esc to interrupt )
+8   Answer 2
+@ fake 2361 17 work
+14 ● test fake
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ fake 3835 18 done
+14 ● test fake
+16 ● Error: Fixture error
+@ next 7554 17 work
+14 ● test next
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ next 12251 19 work
+10   line 73
+12   line 74
+14   line 75
+16 ● next
+18  ⠛⠯⠗  ( 1s • esc to interrupt )
+@ next 12356 19 done
+9   line 73
+11   line 74
+13   line 75
+15 ● next
+17 ● Answer 2

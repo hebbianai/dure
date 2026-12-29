@@ -39,7 +39,8 @@ use super::approval_dialog::text_of;
 use super::cli_editors::CliEditor;
 use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
-    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
+    AgentProvider, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -120,11 +121,7 @@ impl TerminalReplay {
         if self.synchronized_update.is_open() {
             return false;
         }
-        let editor = self
-            .current_agent_provider()
-            .filter(|&agent| Some(agent) == self.launch_provider)
-            .and_then(CliEditor::for_provider);
-        let editor = editor.filter(|_| self.reads_drawn_dialog());
+        let editor = self.drawn_editor().map(|(_, editor)| editor);
         self.expire_dialog_repaint(now);
         if editor.is_some_and(|editor| editor.shows_dialog(self)) {
             self.drawn_dialog
@@ -151,6 +148,12 @@ impl TerminalReplay {
         {
             self.drawn_dialog = None;
         }
+    }
+
+    pub(super) fn drawn_editor(&self) -> Option<(AgentProvider, CliEditor)> {
+        let provider = self.current_agent_provider()?;
+        (Some(provider) == self.launch_provider && self.reads_drawn_dialog())
+            .then_some((provider, CliEditor::for_provider(provider)?))
     }
 
     fn reads_drawn_dialog(&self) -> bool {

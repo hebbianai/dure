@@ -1,0 +1,244 @@
+@ plain 2867 15 work
+12 ❯ test plain
+14  · Choreographing…  esc to interrupt • 0s • ↓ 0
+@ plain 4322 15 work
+10 ❯ test plain
+12 ⠶ Answer 1
+14  ✧ Choreographing…  esc to interrupt • 1s • ↓ 2
+@ plain 4404 15 done
+9 ❯ test plain
+11 ⠶ Answer 1
+13 ✻ Worked for 1s
+@ fast 2286 15 work
+12 ❯ test fast
+14  · Reasoning…  esc to interrupt • 0s • ↓ 0
+@ fast 2419 14 done
+10 ❯ test fast
+12 ⠶ Answer 1
+@ three 3837 15 work
+12 ❯ test three
+14  · Analyzing…  esc to interrupt • 0s • ↓ 0
+@ three 5420 15 work
+9 ❯ test three
+11 ■ Explored
+12 └─ Shell   printf step1
+14  ☆ Analyzing…  esc to interrupt • 1s • ↓ 0
+@ three 7084 15 work
+9 ❯ test three
+11 ■ Explored
+12 └─ Shell   printf step1 · printf step2
+14  ✧ Analyzing…  esc to interrupt • 3s • ↓ 4
+@ three 8532 15 work
+9 ❯ test three
+11 ■ Explored
+12 └─ Shell   printf step1 · printf step2 +1 more
+14  ⌘ Analyzing…  esc to interrupt • 4s • ↓ 6
+@ three 9849 15 done
+6 ❯ test three
+8 ■ Explored
+9 └─ Shell   printf step1 · printf step2 +1 more
+11 ⠶ Answer 4
+13 ✻ Worked for 6s
+@ quiet 3450 15 work
+12 ❯ test quiet
+14  · Studying…  esc to interrupt • 0s • ↓ 0
+@ quiet 25857 10 work
+4 ❯ test quiet
+6  SHELL  [python3 -c 'import time; time.sleep(45)']
+7  └  Processing…
+9  ☆ Drafting…  esc to interrupt • 22s • ↓ 0
+@ quiet 41976 10 work
+4 ❯ test quiet
+6  SHELL  [python3 -c 'import time; time.sleep(45)']
+7  └  Processing…
+9  ☆ Constructing…  esc to interrupt • 38s • ↓ 0
+@ quiet 52104 12 work
+4 ❯ test quiet
+6  SHELL  [python3 -c 'import time; time.sleep(45)']
+7  └ (no output)
+9 ⠶ Answer 2
+11  ✧ Tracing…  esc to interrupt • 48s • ↓ 5
+@ quiet 52146 13 done
+4 ❯ test quiet
+6  SHELL  [python3 -c 'import time; time.sleep(45)']
+7  └ (no output)
+9 ⠶ Answer 2
+11 ✻ Worked for 46s
+@ background 3774 15 work
+12 ❯ test background
+14  · Polishing…  esc to interrupt • 0s • ↓ 0
+@ background 5966 12 work
+4 ❯ test background
+6  SHELL  [python3 -c 'import time; time.sleep(12)']
+7  │ Started shell command in the background.
+8  │ Task: s0fu42u7
+9  └  ... +7 lines [ctrl+o to expand]
+11  · Shell command allowed  esc to interrupt • 2s • ↓ 9
+@ background 7311 14 work
+4 ❯ test background
+6  SHELL  [python3 -c 'import time; time.sleep(12)']
+7  │ Started shell command in the background.
+8  │ Task: s0fu42u7
+9  └  ... +7 lines [ctrl+o to expand]
+11 ⠶ Answer 2
+13  ✧ Shell command allowed  esc to interrupt • 3s • ↓ 78
+@ background 7358 15 done
+6  SHELL  [python3 -c 'import time; time.sleep(12)']
+7  │ Started shell command in the background.
+8  │ Task: s0fu42u7
+9  └  ... +7 lines [ctrl+o to expand]
+11 ⠶ Answer 2
+13 ✻ Worked for 1s
+@ cancel 2384 15 work
+12 ❯ test cancel
+14  · Designing…  esc to interrupt • 0s • ↓ 0
+@ cancel 3751 14 cancel
+10 ❯ test cancel
+12 ✻ Worked for 1s
+@ error 2382 15 work
+12 ❯ test error
+14  · Studying…  esc to interrupt • 0s • ↓ 0
+@ error 3710 15 error
+6 ❯ test error
+8 ⚠ Error: 400 Invalid_request_error Fixture error
+10   Type "continue" to try again. If the issue persists, contact support:
+11   https://commandcode.ai/discord
+13 ✻ Worked for 1s
+@ retry 2256 15 work
+12 ❯ test retry
+14  · Parsing…  esc to interrupt • 0s • ↓ 0
+@ retry 4261 15 work
+12 ❯ test retry
+14  · Parsing…  esc to interrupt • 2s • ↓ 0
+@ retry 5825 15 work
+10 ❯ test retry
+12 ⠶ Answer 2
+14  · Parsing…  esc to interrupt • 3s • ↓ 2
+@ retry 6006 15 done
+9 ❯ test retry
+11 ⠶ Answer 2
+13 ✻ Worked for 3s
+@ queue 3436 15 work
+12 ❯ test queue
+14  · Investigating…  esc to interrupt • 0s • ↓ 0
+@ queue 6123 14 work
+7 ❯ test queue
+9 ⠶ Answer 1
+11 ❯ second
+13  ⌘ Investigating…  esc to interrupt • 2s • ↓ 0
+@ queue 8608 15 work
+6 ❯ test queue
+8 ⠶ Answer 1
+10 ❯ second
+12 ⠶ Answer 2
+14  ◇ Investigating…  esc to interrupt • 5s • ↓ 4
+@ queue 8695 15 done
+5 ❯ test queue
+7 ⠶ Answer 1
+9 ❯ second
+11 ⠶ Answer 2
+13 ✻ Worked for 5s
+@ resume 1583 15 resume
+11 ❯ test plain
+13 ⠶ Answer 1
+@ narrow 2772 10 work
+7 ❯ test narrow
+9  · Threading…  0
+@ narrow 4339 13 done
+7 ❯ test narrow
+9 ⠶ Answer 1
+11 ✻ Worked for 1s
+@ short 4692 3 work
+0 ❯ test short
+2  · Demystifying…  esc to interrupt • 0s • ↓ 0
+@ short 6236 3 done
+1 ✻ Worked for 1s
+@ scroll 3601 15 work
+12 ❯ test scroll
+14  · Contemplificating…  esc to interrupt • 0s • ↓ 0
+@ scroll 7723 15 work
+6   line 72
+8   line 73
+10   line 74
+12   line 75
+14  ☆ Contemplificating…  esc to interrupt • 4s • ↓ 166
+@ scroll 7743 15 done
+5   line 72
+7   line 73
+9   line 74
+11   line 75
+13 ✻ Worked for 4s
+@ quote 4429 15 work
+12 ❯ test quote
+14  · Tracing…  esc to interrupt • 0s • ↓ 0
+@ quote 6055 15 work
+8 ❯ test quote
+10 ⠶ Here
+12    ◇ Choreographing…  esc to interrupt • 1s • ↓ 2
+14  ○ Tracing…  esc to interrupt • 1s • ↓ 9
+@ quote 6089 15 done
+7 ❯ test quote
+9 ⠶ Here
+11    ◇ Choreographing…  esc to interrupt • 1s • ↓ 2
+13 ✻ Worked for 1s
+@ echo 3453 15 work
+12 ❯ test echo
+14  · Tracing…  esc to interrupt • 0s • ↓ 0
+@ echo 5057 15 work
+9 ❯ test echo
+11 ■ Explored
+12 └─ Shell   printf  ◇ Choreographing…  esc…
+14  ◇ Tracing…  esc to interrupt • 1s • ↓ 2
+@ echo 6466 15 work
+7 ❯ test echo
+9 ■ Explored
+10 └─ Shell   printf  ◇ Choreographing…  esc…
+12 ⠶ Answer 2
+14  ○ Tracing…  esc to interrupt • 3s • ↓ 14
+@ echo 6518 15 done
+6 ❯ test echo
+8 ■ Explored
+9 └─ Shell   printf  ◇ Choreographing…  esc…
+11 ⠶ Answer 2
+13 ✻ Worked for 3s
+@ fake 2242 15 work
+12 ❯ test fake
+14  · Exploring…  esc to interrupt • 0s • ↓ 0
+@ fake 3768 15 done
+9 ❯ test fake
+11 ⠶ Error: Fixture error
+13 ✻ Worked for 1s
+@ next 2711 15 work
+12 ❯ test next
+14  · Mapping…  esc to interrupt • 0s • ↓ 0
+@ next 7563 15 work
+5   line 74
+7   line 75
+9 ❯ next
+11 ⠶ Answer 2
+13  ✧ Bibbidibobbidibooing…  esc to interrupt • 1s • ↓ 2
+14   ⎿  Tip: Branch from any earlier point with /tree
+@ next 7587 15 done
+5   line 74
+7   line 75
+9 ❯ next
+11 ⠶ Answer 2
+13 ✻ Worked for 1s
+@ error-fast 4122 15 work
+12 ❯ test error
+14  · Conceptualizing…  esc to interrupt • 0s • ↓ 0
+@ error-fast 4312 15 error
+8 ❯ test error
+10 ⚠ Error: 400 Invalid_request_error Fixture error
+12   Type "continue" to try again. If the issue persists, contact support:
+13   https://commandcode.ai/discord
+@ error-narrow 4672 10 work
+7 ❯ test error
+9  · Choreographing…  0
+@ error-narrow 6202 15 error
+5 ❯ test error
+7 ⚠ Error: 400 Invalid_request_error Fixture error
+9   Type "continue" to try again. If the issue persists,
+10   contact support:
+11   https://commandcode.ai/discord
+13 ✻ Worked for 1s

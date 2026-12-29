@@ -1272,8 +1272,8 @@ impl TerminalReplay {
     /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
-    /// the pane look idle. Outside a provider-reported working turn Escape
-    /// is a plain control write. An Escape may also dismiss a dialog the
+    /// the pane look idle. For drawn work the same key prevents
+    /// a partial answer from counting as a completed turn. An Escape may also dismiss a dialog the
     /// program reports open, which ends a raised wait for it, or close the
     /// confirmation of a sign-in (see `terminal_dialog`); returns the
     /// projection to publish then.
@@ -1283,7 +1283,10 @@ impl TerminalReplay {
         self.record_controller_write();
         self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
-            state.source == AgentRuntimeStateSource::ProviderEvent
+            (state.source == AgentRuntimeStateSource::ProviderEvent
+                || (self.program_status.drawn_work()
+                    && self.program_status.turn_state() == Some(ProgramStatusState::Working)
+                    && !self.terminal_dialog_open()))
                 && state.lifecycle == AgentRuntimeLifecycle::Running
                 && state.activity == AgentRuntimeActivity::Working
                 && !state.background_work
@@ -1424,7 +1427,8 @@ impl TerminalReplay {
     /// later provider report or accepted submit has superseded.
     #[must_use]
     pub fn has_interrupt_request(&self) -> bool {
-        self.interrupt_requested
+        // A screen can explain a cancelled answer, never authorize input.
+        self.interrupt_requested && self.provider_reports_turns()
     }
 
     pub(crate) fn is_semantically_quiescent(&self) -> bool {

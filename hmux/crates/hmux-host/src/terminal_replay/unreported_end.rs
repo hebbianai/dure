@@ -40,6 +40,32 @@ use super::{
 };
 
 impl TerminalReplay {
+    /// Follow only the launched program's own editor, on complete paints.
+    /// A dialog, draft or split repaint interrupts a rest without completing
+    /// the turn. An unfamiliar status row leaves just the original estimate.
+    pub(super) fn follow_drawn_work(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let Some((provider, editor)) = self.drawn_editor() else {
+            self.program_status.forget_drawn_work();
+            return Ok(None);
+        };
+        let state = if self.synchronized_update.is_open() || self.terminal_dialog_open() {
+            Some(ProgramStatusState::Blocked)
+        } else {
+            editor.turn(self, provider)
+        };
+        let previous = self.program_status.turn_state();
+        let Some(state) = state else {
+            self.program_status.forget_drawn_work();
+            self.rest_beside_turn = None;
+            return Ok(None);
+        };
+        self.program_status.drawn(provider, state, now);
+        self.program_work_changed(previous, now)
+    }
+
     /// Work reported by the running program itself, never a substitute
     /// for a provider or orchestration event. The matching root record
     /// carries the work through a dialog, a retry or a whole turn read at once.
@@ -66,7 +92,7 @@ impl TerminalReplay {
         if state.activity != AgentRuntimeActivity::Waiting
             || (state.attention != AgentRuntimeAttention::None
                 && !(state.attention == AgentRuntimeAttention::Error
-                    && self.program_state() != Some(ProgramStatusState::Error)))
+                    && self.program_status.turn_state() != Some(ProgramStatusState::Error)))
             || self.program_work_rest(now).is_none()
         {
             return Ok(None);
@@ -106,15 +132,15 @@ impl TerminalReplay {
         now: Instant,
         controller_rest: Option<Duration>,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let done = self.program_state() == Some(ProgramStatusState::Done);
+        let state = self.program_status.turn_state();
+        let done = state == Some(ProgramStatusState::Done);
         let provider_works = self.running_agent().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.activity == AgentRuntimeActivity::Working
                 && state.attention == AgentRuntimeAttention::None
                 && (!state.background_work || done)
         });
-        let failed =
-            controller_rest.is_some() && self.program_state() == Some(ProgramStatusState::Error);
+        let failed = controller_rest.is_some() && state == Some(ProgramStatusState::Error);
         if (!provider_works && controller_rest.is_none())
             || (!failed && !self.program_status.ends_turn(controller_rest.is_some()))
         {
@@ -138,9 +164,11 @@ impl TerminalReplay {
             if failed {
                 end.attention = AgentRuntimeAttention::Error;
             }
-            let completed = done && !self.empty_launch_turn();
+            // Cline and Command Code paint the same finish after Escape.
+            let cancelled = self.program_status.drawn_work() && self.interrupt_requested;
+            let completed = done && !cancelled && !self.empty_launch_turn();
             let published = self.fold_agent_runtime_observation(end, completed, false, now)?;
-            if !done {
+            if !done || cancelled {
                 self.turn_origin.clear_current();
             }
             self.working_deadline = None;

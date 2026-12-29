@@ -16,13 +16,24 @@ pub(super) const MAX_RECORDS: usize = 256;
 struct StoredRecord {
     record: ProgramStatusProjection,
     updated: Tick,
-    /// The last working report from this app, lost with its record.
-    working_at: Option<Instant>,
+}
+
+/// Only the root can confirm a turn. A drawn indicator occupies the same
+/// slot as a report, but is never published as an OSC record.
+#[derive(Clone, Copy)]
+pub(super) enum RootWork {
+    Reported(Instant),
+    Drawn {
+        provider: AgentProvider,
+        working_at: Instant,
+        state: ProgramStatusState,
+    },
 }
 
 #[derive(Default)]
 pub(super) struct ProgramStatusRecords {
     records: BTreeMap<RecordId, StoredRecord>,
+    pub(super) work: Option<RootWork>,
     clock: Tick,
     attribution: StartAttribution,
 }
@@ -37,12 +48,19 @@ impl ProgramStatusRecords {
         now: Instant,
     ) -> bool {
         let updated = self.tick();
-        let working_at = (record.state == ProgramStatusState::Working).then_some(now);
+        if id == RecordId::root() {
+            if record.state == ProgramStatusState::Working {
+                self.work = Some(RootWork::Reported(now));
+            } else if self
+                .records
+                .get(&id)
+                .is_none_or(|old| old.record.app != record.app)
+            {
+                self.work = None;
+            }
+        }
         if let Some(stored) = self.records.get_mut(&id) {
             stored.updated = updated;
-            if working_at.is_some() || stored.record.app != record.app {
-                stored.working_at = working_at;
-            }
             let changed = stored.record != record;
             stored.record = record;
             return changed;
@@ -54,22 +72,21 @@ impl ProgramStatusRecords {
                 .min_by_key(|(_, stored)| stored.updated)
                 .map(|(id, _)| id.clone());
             if let Some(oldest) = oldest {
+                if oldest == RecordId::root() {
+                    self.work = None;
+                }
                 self.records.remove(&oldest);
             }
         }
-        self.records.insert(
-            id,
-            StoredRecord {
-                record,
-                updated,
-                working_at,
-            },
-        );
+        self.records.insert(id, StoredRecord { record, updated });
         true
     }
 
     /// Removes the addressed record and its descendants.
     pub(super) fn clear(&mut self, id: &RecordId) -> bool {
+        if id == &RecordId::root() {
+            return self.clear_all();
+        }
         self.retain(|candidate, _| !id.contains(candidate))
     }
 
@@ -120,18 +137,12 @@ impl ProgramStatusRecords {
     pub(super) fn clear_all(&mut self) -> bool {
         let changed = !self.records.is_empty();
         self.records.clear();
+        self.work = None;
         changed
     }
 
-    pub(super) fn root_work(&self) -> Option<(&str, Instant)> {
-        let root = self.records.get(&RecordId::root())?;
-        Some((root.record.app.as_deref()?, root.working_at?))
-    }
-
-    pub(super) fn forget_root_work(&mut self) {
-        if let Some(root) = self.records.get_mut(&RecordId::root()) {
-            root.working_at = None;
-        }
+    pub(super) fn root_app(&self) -> Option<&str> {
+        self.records.get(&RecordId::root())?.record.app.as_deref()
     }
 
     pub(super) fn root_state(&self) -> Option<ProgramStatusState> {
@@ -154,6 +165,11 @@ impl ProgramStatusRecords {
     fn retain(&mut self, mut keep: impl FnMut(&RecordId, &StoredRecord) -> bool) -> bool {
         let before = self.records.len();
         self.records.retain(|id, stored| keep(id, stored));
+        if matches!(self.work, Some(RootWork::Reported(_)))
+            && !self.records.contains_key(&RecordId::root())
+        {
+            self.work = None;
+        }
         self.records.len() != before
     }
 
@@ -288,5 +304,32 @@ mod tests {
         assert_eq!(root_state(&records), Some(ProgramStatusState::Blocked));
         assert!(records.clear_all());
         assert!(!records.clear_all());
+    }
+
+    #[test]
+    fn only_a_root_report_can_replace_drawn_work() {
+        let mut records = ProgramStatusRecords::default();
+        let now = Instant::now();
+        records.mark_managed_shell(AgentProvider::Continue);
+        records.work = Some(RootWork::Drawn {
+            provider: AgentProvider::Continue,
+            working_at: now,
+            state: ProgramStatusState::Working,
+        });
+        apply(&mut records, "state=working:id=task");
+        apply(&mut records, "state=clear:id=task");
+        assert!(
+            matches!(records.work, Some(RootWork::Drawn { provider: AgentProvider::Continue, working_at, state: ProgramStatusState::Working }) if working_at == now)
+        );
+        assert!(records.root().is_none());
+        apply(&mut records, "state=idle:app=other");
+        assert!(records.work.is_none());
+        apply(&mut records, "state=working:app=goose");
+        apply(&mut records, "state=done:app=goose");
+        assert_eq!(records.root_app(), Some("goose"));
+        assert_eq!(records.root_state(), Some(ProgramStatusState::Done));
+        assert!(matches!(records.work, Some(RootWork::Reported(at)) if at >= now));
+        records.clear(&RecordId::root());
+        assert!(records.work.is_none());
     }
 }

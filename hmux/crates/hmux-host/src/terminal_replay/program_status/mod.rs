@@ -81,7 +81,7 @@ use crate::local_protocol::{
     ProgramStatusProjection, ProgramStatusState,
 };
 use open_review::OpenReviews;
-use records::ProgramStatusRecords;
+use records::{ProgramStatusRecords, RootWork};
 use report::{ProgramStatusCommand, RecordId};
 use std::time::{Duration, Instant};
 
@@ -320,8 +320,8 @@ impl ProgramStatus {
     /// turn must see its own work, even when startup or resume said done.
     pub(super) fn controller_submitted(&mut self, continuing: bool) {
         self.empty_launch_turn = None;
-        if !continuing || self.state().is_none_or(at_rest) {
-            self.records.forget_root_work();
+        if !continuing || self.turn_state().is_none_or(at_rest) {
+            self.records.work = None;
         }
     }
 
@@ -330,13 +330,63 @@ impl ProgramStatus {
         // A retry can go straight from error to done. Every other settled
         // outcome consumes the working report exactly once.
         if self.state() != Some(ProgramStatusState::Error) {
-            self.records.forget_root_work();
+            self.records.work = None;
         }
     }
 
+    pub(super) fn turn_state(&self) -> Option<ProgramStatusState> {
+        match self.records.work {
+            Some(RootWork::Drawn { state, .. }) => Some(state),
+            _ => self.state(),
+        }
+    }
+
+    pub(super) fn drawn_work(&self) -> bool {
+        matches!(self.records.work, Some(RootWork::Drawn { .. }))
+    }
+
+    pub(super) fn forget_drawn_work(&mut self) {
+        if self.drawn_work() {
+            self.records.work = None;
+        }
+    }
+
+    /// A standing answer, including one on resume, cannot start a turn.
+    pub(super) fn drawn(
+        &mut self,
+        provider: AgentProvider,
+        state: ProgramStatusState,
+        now: Instant,
+    ) {
+        let working_at = if state == ProgramStatusState::Working {
+            now
+        } else if let Some(RootWork::Drawn { working_at, .. }) = self.records.work {
+            working_at
+        } else {
+            return;
+        };
+        self.records.work = Some(RootWork::Drawn {
+            provider,
+            working_at,
+            state,
+        });
+    }
+
     fn controller_work(&self, provider: AgentProvider) -> Option<(Instant, Duration)> {
-        let (app, working_at) = self.records.root_work()?;
-        let (expected, rest) = (self.controller_turn)(app, self.state()?)?;
+        let (expected, working_at, rest) = match self.records.work? {
+            RootWork::Reported(at) => {
+                let (expected, rest) =
+                    (self.controller_turn)(self.records.root_app()?, self.state()?)?;
+                (expected, at, rest)
+            }
+            // Linux PTY: up to 105 ms between queued messages, 688 ms
+            // to the last repaint. Allow a second on a loaded machine.
+            RootWork::Drawn {
+                provider,
+                working_at,
+                ..
+            } => (provider, working_at, Duration::from_secs(1)),
+        };
         (provider == expected).then_some((working_at, rest))
     }
 
@@ -353,6 +403,9 @@ impl ProgramStatus {
     /// Whether the program says that its turn is over
     /// (`ProgramStatusAdapter::ends_turn`).
     pub(super) fn ends_turn(&self, controller: bool) -> bool {
+        if controller && self.drawn_work() {
+            return self.turn_state().is_some_and(at_rest);
+        }
         self.root().is_some_and(|root| {
             if !(self.ends_turn)(&root) {
                 return false;
@@ -569,6 +622,25 @@ impl TerminalReplay {
         self.program_state().is_some_and(at_rest)
     }
 
+    /// Both reported and drawn work use the same lease and continuous
+    /// rest, dated at the PTY read. A different outcome restarts the grace.
+    pub(super) fn program_work_changed(
+        &mut self,
+        previous: Option<ProgramStatusState>,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let started = self.follow_program_work(now)?;
+        if self.controller_rest(now).is_some() {
+            self.may_have_left_work |= !self.empty_launch_turn();
+            let state = self.program_status.turn_state();
+            let before = self.rest_beside_turn.filter(|_| state == previous);
+            self.rest_beside_turn = state
+                .is_some_and(at_rest)
+                .then(|| self.program_status.shown_since(before, now));
+        }
+        Ok(started)
+    }
+
     /// Publishes the program's changed records. A program that reports
     /// itself at rest (idle, done or failed: neither working nor waiting on
     /// the person) has closed the dialog it reported open, so the person's
@@ -596,21 +668,11 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        let started = self.follow_program_work(now)?;
-        // Date a controller turn's rest at the PTY read, not the next
-        // periodic tick. A change of outcome starts its own grace.
-        if self.controller_rest(now).is_some() {
-            self.may_have_left_work |= !self.empty_launch_turn();
-            let same = self
-                .running_agent()
-                .and_then(|state| state.program_status.as_ref())
-                .map(|root| root.state)
-                == self.program_state();
-            let before = self.rest_beside_turn.filter(|_| same);
-            self.rest_beside_turn = self
-                .program_rests()
-                .then(|| self.program_status.shown_since(before, now));
-        }
+        let previous = self
+            .running_agent()
+            .and_then(|state| state.program_status.as_ref())
+            .map(|root| root.state);
+        let started = self.program_work_changed(previous, now)?;
         self.program_reported_past_start();
         self.held_brief_start_moved(now);
         // A manual /compact may be cancelled without a provider hook.

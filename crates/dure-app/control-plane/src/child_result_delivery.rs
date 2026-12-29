@@ -2762,6 +2762,46 @@ mod tests {
     }
 
     #[test]
+    fn drawn_turn_has_one_delivery_marker_even_after_a_repaint_or_dialog() {
+        for provider in ["cline", "continue", "command-code"] {
+            for source in ["controller_input", "process_lifecycle"] {
+                let observed = |count: &str, revision: &str, attention: &str| {
+                    let mut state = runtime("waiting", attention, count);
+                    state["source"] = json!(source);
+                    state["revision"] = json!(revision);
+                    let mut host = inspection("ready", state);
+                    host.provider_id = provider.to_owned();
+                    host
+                };
+                let marker = |host: &HmuxSessionInspection| {
+                    assert!(!host.provider_reported());
+                    assert!(host.fresh_start_refusal().is_some());
+                    classify(host).map(|outcome| outcome_marker(outcome, "terminal", host))
+                };
+                assert_eq!(marker(&observed("0", "1", "none")), None);
+                let heard = marker(&observed("1", "2", "none")).unwrap();
+                assert_eq!(heard, "turn_completed:terminal:1");
+                assert_eq!(marker(&observed("1", "3", "none")).unwrap(), heard);
+                let dialog = observed("1", "4", "input_required");
+                assert_eq!(
+                    heard_first(
+                        ChildOutcomeV1::DialogOpen,
+                        "terminal",
+                        &dialog,
+                        Some(&heard),
+                        true
+                    ),
+                    ChildOutcomeV1::DialogOpen
+                );
+                assert_eq!(
+                    marker(&observed("2", "5", "none")).unwrap(),
+                    "turn_completed:terminal:2"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn current_program_work_vetoes_a_stop_beside_a_provider_report() {
         let mut state = runtime("waiting", "none", "1");
         state["source"] = json!("provider_event");
