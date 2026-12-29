@@ -3027,6 +3027,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(approval_offered(
             Some(&pending),
@@ -3119,6 +3120,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let offered = |runtime: Option<&_>, attention_id, asked, option| {
             offered_option(runtime, attention_id, asked, option)

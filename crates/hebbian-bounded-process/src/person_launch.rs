@@ -8,6 +8,8 @@ use std::process::Command;
 
 #[cfg(any(windows, test))]
 mod windows_path;
+#[cfg(windows)]
+pub use windows_path::cli::update_cli_path;
 
 /// The search path for a new program. Windows installers update the registry
 /// while this process keeps the PATH it started with.

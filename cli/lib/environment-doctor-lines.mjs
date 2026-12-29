@@ -1,9 +1,10 @@
 import { appRootDependency, requireClosedHome } from "./app-control-location.mjs";
 import { providerLifecycleExtensionLines } from "./provider-lifecycle-extensions.mjs";
+import { windowsCliPathProblem } from "./windows-cli-path.mjs";
 
 /** `dure doctor`: what `readDependencies` finds. That reads the Dure home, so
  * of one that others can change this is all there is to say. */
-export async function reportEnvironment(readDependencies, { json }) {
+export async function reportEnvironment(readDependencies, { json }, channel) {
   let refused;
   try {
     requireClosedHome();
@@ -11,6 +12,7 @@ export async function reportEnvironment(readDependencies, { json }) {
     refused = [appRootDependency()];
   }
   const report = { schemaVersion: 1, cli: { path: process.argv[1] ?? null }, dependencies: refused ?? await readDependencies() };
+  if (!refused) report.dependencies.push(...windowsCliPathProblem({ channel }));
   const lines = json ? [JSON.stringify(report, null, 2)] : environmentDoctorLines(report);
   for (const line of lines) process.stdout.write(`${line}\n`);
 }

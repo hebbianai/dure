@@ -1,14 +1,23 @@
 import type { ChosenPlace, StartPlaceWhy } from "../../../cli/lib/contracts/start-place.mjs";
 import { listOf, sentences, t } from "@/lib/i18n";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { timeUntil } from "@/lib/ui/moment";
-import type { Provider } from "@/types";
+import type { AccountProfile, Provider } from "@/types";
 import { cloudProvider } from "./cloudPlace";
 import {
+	launchAccountName,
 	launchAccountNote,
 	launchAccountReset,
 	type LaunchAccountNotice,
 	type StartNote,
 } from "./launchAccountNotice";
+
+export function cloudTaskLimit(alternative: unknown, accounts: readonly AccountProfile[]): string {
+	const message = t("work.cloud.taskLimit");
+	if (!isDureDomainIdV1(alternative)) return message;
+	const account = launchAccountName(alternative, "codex", accounts) ?? alternative;
+	return sentences([message, t("work.cloud.loginWithRoom", { account })]);
+}
 
 /** Where Dure sent a start that asked for the cloud "if possible", with the
  * names shown at launch. */
@@ -127,7 +136,7 @@ export function unknownPlace(provider: Provider, code: string | undefined): stri
 	const cloud = adapter?.name ?? provider;
 	if (UNANSWERED.has(code)) return t("work.place.unanswered", { cloud });
 	const said = adapter?.failure(code ?? "");
-	if (said && code !== "cloud_usage_limit" && code !== "cloud_rate_limit") return undefined;
+	if (said && code !== "cloud_usage_limit" && code !== "cloud_rate_limit" && code !== "cloud_task_limit") return undefined;
 	return sentences([...(said ? [said] : []), t("work.place.unknown", { cloud })]);
 }
 
@@ -164,6 +173,7 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":
+			if (why.code === "cloud_task_limit") return t("work.cloud.taskLimit");
 			if (why.code === "cloud_usage_limit")
 				return elsewhere === undefined
 					? t("work.place.why.refusedLimitOwn", { cloud })

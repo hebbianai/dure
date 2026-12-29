@@ -374,6 +374,306 @@ fn a_message_never_reaches_a_menu_the_program_reports_nothing_of() {
     fixture.stop(label);
 }
 
+/// Real Antigravity 1.6.4 screen fixture: draws `/model` on `$1.model`, draws
+/// the real 1.6.4 quota-limit menu (with `> Add AI credits` selected) on
+/// `$1.limit`, writes `$1.browser_opened` if Enter or text arrives while the
+/// limit menu is open, records `$1.arrow_seen` on an arrow key without closing
+/// the menu, closes the menu cleanly ONLY on bare Escape (`0x1b`) with nothing
+/// chosen, then reads subsequent prompts line-by-line into `$1`.
+fn antigravity_164_limit_menu_script() -> String {
+    let python = crate::published_process::python3();
+    let body = r#"
+import os, select, sys, termios, time, tty
+
+base = sys.argv[1]
+fd = sys.stdin.fileno()
+saved = termios.tcgetattr(fd)
+rule = "\u2500" * 80
+err = "\x1b]7501;state=error:app=antigravity\x07"
+
+model_menu = "\r\n".join([
+    "Switch Model",
+    "",
+    "  Search:",
+    "          " + "\u2500" * 20,
+    "",
+    "> Gemini 4 Neon     (current \u00b7 512K)",
+    "  Gemini 4 Carbon",
+    "",
+    "Keyboard: \u2191/\u2193 Navigate  \u2190/\u2192 Effort  enter Select  esc Go Back",
+    "",
+    "                                                            Gemini 4 Neon \u00b7 high",
+])
+limit_menu = "\r\n".join([
+    "Antigravity CLI  quota limit reached",
+    "Quota limit reached  (Google AI Ultra)",
+    "You are subscribed to the best Google AI plan.",
+    "",
+    "> Add AI credits",
+    "  Purchase top-up credits in your browser",
+    "  Switch model",
+    "  Continue with another available model (/model)",
+    "  Not now",
+    "  Wait until quota resets 9:38 PM",
+    "",
+    "Keyboard: \u2191/\u2193 Navigate  enter Select  esc Close",
+    "",
+    "                                                       auto \u00b7 Gemini Neon \u00b7 high",
+])
+at_rest = "? for shortcuts                                             Gemini 4 Neon \u00b7 high"
+
+def draw(below):
+    sys.stdout.write(f"\x1b[2J\x1b[H{err}\r\n{rule}\r\n>\r\n{rule}\r\n{below}\x1b[3;3H")
+    sys.stdout.flush()
+
+def touch(suffix, content=""):
+    with open(f"{base}.{suffix}", "w") as handle:
+        handle.write(content)
+
+try:
+    tty.setraw(fd)
+    draw(at_rest)
+    shown_model = False
+    while not os.path.exists(f"{base}.limit"):
+        if not shown_model and os.path.exists(f"{base}.model"):
+            shown_model = True
+            draw(model_menu)
+        time.sleep(0.02)
+    draw(limit_menu)
+    menu_bytes = bytearray()
+    while True:
+        chunk = os.read(fd, 64)
+        if not chunk:
+            sys.exit(0)
+        menu_bytes.extend(chunk)
+        touch("menu_bytes", menu_bytes.hex())
+        if chunk == b"\x1b":
+            ready, _, _ = select.select([fd], [], [], 0.06)
+            if not ready:
+                break
+            chunk += os.read(fd, 64)
+            menu_bytes.extend(chunk[1:])
+            touch("menu_bytes", menu_bytes.hex())
+        if b"\x1b[B" in chunk or b"\x1b[A" in chunk:
+            touch("arrow_seen")
+            continue
+        if b"\r" in chunk or b"\n" in chunk:
+            touch("browser_opened", "selected-add-ai-credits")
+            continue
+        touch("text_typed", chunk.hex())
+
+    draw(at_rest)
+    touch("menu_closed")
+    buf = bytearray()
+    while True:
+        chunk = os.read(fd, 256)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        while b"\r" in buf or b"\n" in buf:
+            idx = min(i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0)
+            line = buf[:idx].decode("utf-8", "replace")
+            del buf[:idx + 1]
+            if line:
+                with open(base, "a") as out:
+                    out.write(line + "\n")
+                sys.stdout.write(f"AGENT_PROMPT_CONSUMED:{line}\r\n")
+                sys.stdout.flush()
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+"#;
+    format!(
+        "exec '{python}' -c '{}' \"$1\"",
+        body.replace('\'', "'\\''")
+    )
+}
+
+/// Real Antigravity 1.6.4 screen test (#5049): `/model` never opens the limit
+/// menu or accepts Escape; the real 1.6.4 `"Quota limit reached"` menu refuses
+/// prompts, closes cleanly on bare Escape alone (choosing nothing and opening
+/// no browser), clears `limit_menu_since_unix_ms`, and lets waiting messages
+/// go in strictly in order.
+#[test]
+fn antigravity_164_limit_menu_closes_with_escape_only_and_never_opens_browser() {
+    let label = "agy-164-limit-menu";
+    let script = antigravity_164_limit_menu_script();
+    let fixture = UnixAgentPromptFixture::with_launch(
+        label,
+        &script,
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "antigravity",
+        |request| request,
+    );
+    let mut report = fixture.waiting_report(Some(label));
+    report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+    report.attention = hmux_client::AgentRuntimeAttention::Error;
+    assert_eq!(fixture.report(report), AgentStateReportOutcome::Applied);
+    let expected = ProviderConversationIdentitySeed::new("antigravity", label).unwrap();
+    let descriptor = fixture.created.session().descriptor().clone();
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let fence = descriptor.fence().unwrap();
+    let limit_menu_since = || {
+        super::background_work::observe(&fixture.discovery_root, &descriptor)
+            .agent_runtime_state
+            .unwrap()
+            .limit_menu_since_unix_ms
+    };
+    let send = |message: &str| {
+        let mut surface = fixture.surface();
+        let outcome = surface.send_existing_idle_agent_prompt_confirmed(
+            message.into(),
+            &expected,
+            Duration::from_secs(3),
+        );
+        surface.detach().unwrap();
+        outcome
+    };
+
+    // 1. `/model` menu is never dismissed as a limit menu.
+    fs::write(fixture.marker("model"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["esc Go Back"]);
+    assert_eq!(limit_menu_since(), None);
+    assert_eq!(
+        hmux_client::dismiss_local_limit_menu(
+            &catalog,
+            &fence,
+            Duration::from_secs(3),
+            Duration::from_secs(2),
+        )
+        .unwrap(),
+        hmux_client::LimitMenuDismissOutcome::Refused(
+            hmux_client::DismissLimitMenuRefusal::NotOpen
+        )
+    );
+
+    // 2. Real 1.6.4 `"Quota limit reached"` menu publishes `limit_menu_since_unix_ms`
+    // and refuses agent prompts without choosing anything.
+    fs::write(fixture.marker("limit"), b"").unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["Wait until quota resets 9:38 PM", "esc Close"],
+    );
+    let deadline = Instant::now() + STATE_WAIT;
+    while limit_menu_since().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "Host never published limit_menu_since_unix_ms for 1.6.4 limit menu"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let refused = send("must not buy credits").expect_err("limit menu must refuse prompts");
+    assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(refused.delivery_state(), "not_written");
+    assert!(!fixture.marker("browser_opened").exists());
+
+    // 3. Guarded dismiss writes ONLY bare Escape (0x1b), closes the menu,
+    // selects nothing, and opens no browser.
+    let outcome = hmux_client::dismiss_local_limit_menu(
+        &catalog,
+        &fence,
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    assert_eq!(outcome, hmux_client::LimitMenuDismissOutcome::Closed);
+    wait_for_path(&fixture.marker("menu_closed"));
+    assert_eq!(
+        fs::read_to_string(fixture.marker("menu_bytes")).unwrap(),
+        "1b",
+        "dismiss must write only bare Escape, never Enter or text"
+    );
+    assert!(
+        !fixture.marker("browser_opened").exists(),
+        "Add AI credits must never be selected"
+    );
+    assert!(!fixture.marker("text_typed").exists());
+    assert_eq!(limit_menu_since(), None);
+
+    // 4. Waiting messages now go in strictly in order.
+    send("first after reset").expect("first message goes in after Escape closes menu");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:first after reset"],
+    );
+    let mut after_first = fixture.waiting_report(Some(label));
+    after_first
+        .conversation_identity
+        .as_mut()
+        .unwrap()
+        .provider_id = "antigravity".into();
+    after_first.turn_completed = true;
+    assert_eq!(
+        fixture.report(after_first),
+        AgentStateReportOutcome::Applied
+    );
+    send("second after reset").expect("second message goes in after the first");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:second after reset"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "first after reset\nsecond after reset\n"
+    );
+    fixture.stop(label);
+}
+
+/// Real Antigravity 1.6.4 screen test (#5049): once a person types a key into
+/// the limit menu (e.g. moving selection with ArrowDown), the Host refuses to
+/// press Escape during the 60-second quiet window and leaves the menu untouched.
+#[test]
+fn antigravity_164_limit_menu_refuses_escape_while_person_is_active() {
+    let label = "agy-164-person-active";
+    let script = antigravity_164_limit_menu_script();
+    let fixture = UnixAgentPromptFixture::with_launch(
+        label,
+        &script,
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "antigravity",
+        |request| request,
+    );
+    let mut report = fixture.waiting_report(Some(label));
+    report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+    report.attention = hmux_client::AgentRuntimeAttention::Error;
+    assert_eq!(fixture.report(report), AgentStateReportOutcome::Applied);
+    let descriptor = fixture.created.session().descriptor().clone();
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let fence = descriptor.fence().unwrap();
+
+    fs::write(fixture.marker("limit"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["esc Close"]);
+
+    // Person navigates inside the menu.
+    fixture
+        .created
+        .session()
+        .send_input(b"\x1b[B".to_vec())
+        .unwrap();
+    wait_for_path(&fixture.marker("arrow_seen"));
+
+    let outcome = hmux_client::dismiss_local_limit_menu(
+        &catalog,
+        &fence,
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        hmux_client::LimitMenuDismissOutcome::Refused(
+            hmux_client::DismissLimitMenuRefusal::PersonActive
+        )
+    );
+    assert!(!fixture.marker("menu_closed").exists());
+    assert!(!fixture.marker("browser_opened").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.marker("menu_bytes")).unwrap(),
+        "1b5b42",
+        "only the person's ArrowDown reached the menu; no Escape was written"
+    );
+    fixture.stop(label);
+}
+
 /// The program closed its dialog and reported rest, but the Host's output
 /// reader has not applied that yet, so the Host still sees the dialog. The
 /// person's Up and Enter then reach the program's prompt and may start a
