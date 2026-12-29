@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentSpawnJournalStore as _, BackendFailureDispositionV1,
+    AgentExecutionProfileV1, AgentSpawnJournalStore as _, DomainStore as _,
     ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1, ProjectIdV1, ProviderIdV1,
     ProviderRecoveryAccountV1, ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1,
     ProviderRecoveryPolicyV1, ProviderRecoveryStore as _, ProviderRecoveryUsageV1, WorkspaceIdV1,
-    WorkspaceStore as _,
 };
 use dure_provider_profile::write_project_accounts;
 use serde_json::{Value, json};
@@ -20,7 +19,10 @@ use crate::workflow_tests::agent_recovery_tests::{
 };
 use crate::workflow_tests::child_result_delivery_tests::register_child_project;
 use crate::workflow_tests::orchestration_backend_request;
-use crate::{BackendRequest, BackendRequestAuthority, ServiceState, dispatch, now_ms};
+use crate::{
+    BackendFailureDispositionV1, BackendRequest, BackendRequestAuthority, ServiceState, dispatch,
+    now_ms,
+};
 
 struct OccupiedFolderHarness {
     _root: TempDir,
@@ -80,7 +82,7 @@ impl OccupiedFolderHarness {
     async fn set_policy(
         &self,
         key: &str,
-        revision: i64,
+        revision: u64,
         ids: &[&str],
         groups: Vec<ProviderRecoveryGroupV1>,
     ) -> ProviderRecoveryPolicyV1 {
