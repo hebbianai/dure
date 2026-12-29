@@ -163,7 +163,7 @@ describe("unfinishedNotice", () => {
 					kind: "notRunning",
 					messageWaits: false,
 					inPlace: true,
-					restsAfterFailure: "error",
+					restsAfterFailure: "failed",
 				},
 				{ session: "ended", displayState: "exited" },
 			),

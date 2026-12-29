@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useGoOnTarget } from "@/components/agents/chat/useGoOn";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { useProfiledAgent } from "@/components/team/useAgentNow";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,7 +26,6 @@ import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import { unfinishedBarParts } from "@/lib/work/unfinishedNotice";
 import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
-import { useStore } from "@/store";
 
 export function WorkUnfinishedBar({
 	profile,
@@ -36,13 +36,11 @@ export function WorkUnfinishedBar({
 }) {
 	const entry = useAgentUnfinishedItem(profile, agentId);
 	const key = unfinishedKey(profile, agentId);
-	const app = useStore((state) =>
-		state.agents.find(
-			(candidate) =>
-				candidate.id === agentId &&
-				agentManagerBackendProfileId(candidate) === profile,
-		),
-	);
+	const candidate = useProfiledAgent(agentId, profile);
+	const app =
+		candidate && agentManagerBackendProfileId(candidate) === profile
+			? candidate
+			: undefined;
 	const displayState = useAgentAttention(
 		(state) => state.displayStates[agentId],
 	);
@@ -66,7 +64,8 @@ export function WorkUnfinishedBar({
 		entry !== undefined &&
 		(entry.trigger === "stopped" ||
 			displayState === "exited" ||
-			app.runtimeBinding?.stopFence !== undefined);
+			(app.runtimeBinding?.runtime === "hmux_managed_v1" &&
+				app.runtimeBinding.stopFence !== undefined));
 	useEffect(() => {
 		if (app && needsResume) void checkConversationWriter(app);
 	}, [app, needsResume]);
