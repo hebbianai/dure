@@ -881,9 +881,10 @@ async fn next_resting_handover_on(
         .map(|notice| (next, notice)))
 }
 
-/// The resting handovers in this timeline, newest first, which no provider
-/// read ahead of `input`; none where `input` is a command
-/// ([`provider_command`]).
+/// The handovers in this timeline, newest first and each once, which no
+/// provider read ahead of `input`: of a move that left the Agent at rest, and
+/// one whose own turn was refused or ended unread. None where `input` is a
+/// command ([`provider_command`]), and none that `input` itself is.
 pub(crate) async fn unread_handovers(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -898,7 +899,7 @@ pub(crate) async fn unread_handovers(
         return Ok(Vec::new());
     }
     let read = newest_read_turn_on(&mut connection, &binding).await?;
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(RESTING_HANDOVERS)
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(HANDOVERS)
         .bind(session.as_str())
         .bind(binding.timeline_epoch.as_str())
         .bind(read)
@@ -925,7 +926,9 @@ pub(crate) async fn unread_handovers(
         .take_while(|(sequence, ..)| *sequence > read_until)
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
-            serde_json::from_str(row).map_err(|error| serialization("resting handover", error))?
+            serde_json::from_str(row).map_err(|error| serialization("handover", error))?
+            && markdown != input
+            && !unread.contains(&markdown)
         {
             unread.push(markdown);
         }
@@ -933,15 +936,20 @@ pub(crate) async fn unread_handovers(
     Ok(unread)
 }
 
-/// The resting handovers after ?3, newest first, each with the provider the
-/// Agent moved to. No index holds them, so ?3 keeps a long conversation from
-/// being read whole.
-pub(crate) const RESTING_HANDOVERS: &str = "\
+/// The handovers after ?3, newest first, each with the provider the Agent
+/// moved to, but one whose own turn is being started: that one is on its way.
+/// No index holds them, so ?3 keeps a long conversation from being read whole.
+pub(crate) const HANDOVERS: &str = "\
     SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json \
-    FROM agent_timeline_rows \
+    FROM agent_timeline_rows AS handover \
     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
-      AND turn_id IS NULL AND body_type = 'notice' \
+      AND body_type = 'notice' \
       AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
+      AND (turn_id IS NULL OR NOT EXISTS ( \
+        SELECT 1 FROM agent_turn_effects AS effect \
+        WHERE effect.interaction_session_id = handover.interaction_session_id \
+          AND effect.client_message_id = handover.client_message_id \
+          AND effect.state = 'prepared')) \
     ORDER BY sequence DESC";
 
 /// The newest turn between ?3 and ?4 that a provider accepted.

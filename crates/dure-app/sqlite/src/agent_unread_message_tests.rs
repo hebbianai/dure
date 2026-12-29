@@ -29,14 +29,25 @@ fn later() -> AgentStartTurnIntentV1 {
 
 /// The provider on runtime `generation` acknowledges `message`.
 async fn acknowledge(store: &SqliteDomainStore, generation: u32, message: &str) {
+    settle(store, generation, message, AgentTurnEffectStateV1::Accepted).await;
+}
+
+async fn settle(
+    store: &SqliteDomainStore,
+    generation: u32,
+    message: &str,
+    state: AgentTurnEffectStateV1,
+) {
     store
         .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: session(),
             runtime: runtime(generation),
             client_message_id: id(message),
-            state: AgentTurnEffectStateV1::Accepted,
-            provider_receipt: Some(json!({ "accepted": true })),
+            provider_receipt: Some(
+                json!({ "accepted": state == AgentTurnEffectStateV1::Accepted }),
+            ),
+            state,
             updated_at_ms: 115,
         })
         .await

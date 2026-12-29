@@ -488,6 +488,69 @@ async fn the_persons_message_waits_for_the_handover_to_another_provider() {
     }
 }
 
+/// A provider that takes over a stopped turn is given the handover in a turn of
+/// its own. Where it refuses that one, or ends without reading it, the agent
+/// knows nothing of the work: the handover goes with the next message, once.
+#[tokio::test]
+async fn a_handover_whose_own_turn_was_not_read_goes_with_the_next_message() {
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let limit = AgentTurnFailureReasonV1::UsageLimit;
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), Some(limit));
+    const TOLD: &str = "What was said before.";
+    for (state, killed) in [
+        (AgentTurnEffectStateV1::Failed, false),
+        (AgentTurnEffectStateV1::Uncertain, false),
+        (AgentTurnEffectStateV1::Accepted, true),
+        (AgentTurnEffectStateV1::Accepted, false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("handover-refused.sqlite")).await;
+        let unread = async |input| store.unread_handovers(&session(), input).await.unwrap();
+        provider_is_up(&store, 1, 1).await;
+        store
+            .queue_agent_input(
+                &notice_input("client-handover", TOLD),
+                None,
+                dure_app::AgentQueuedInputRouteV1::First(&moved),
+            )
+            .await
+            .unwrap();
+        store
+            .prepare_queued_agent_turn(&session(), &runtime(1), 111)
+            .await
+            .unwrap()
+            .expect("the handover begins a turn");
+        // On its way, it doesn't go with itself.
+        assert!(unread(TOLD).await.is_empty());
+        assert!(unread("").await.is_empty());
+
+        settle(&store, 1, "client-handover", state.clone()).await;
+        if killed {
+            host_records(&store, 1, 2, exited(KILLED)).await;
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .unwrap();
+            assert_eq!(waiting(&store).await, ["client-handover-queued"]);
+        }
+        let read = state == AgentTurnEffectStateV1::Accepted && !killed;
+        let expected: &[&str] = if read { &[] } else { &[TOLD] };
+        assert_eq!(unread("Go on.").await, expected, "{state:?}");
+        assert!(unread(TOLD).await.is_empty());
+        if killed {
+            // It is given again by itself, and read.
+            provider_is_up(&store, 2, 1).await;
+            store
+                .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+                .await
+                .unwrap()
+                .expect("the handover waits again");
+            acknowledge(&store, 2, "client-handover-queued").await;
+            assert!(unread("Go on.").await.is_empty());
+        }
+    }
+}
+
 /// The person deletes the message that waits again, so another one is the
 /// first the new provider reads (#2857).
 #[tokio::test]
@@ -579,7 +642,7 @@ async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
              AND lifecycle_state=? AND sequence>? AND sequence<?)",
         ),
         (
-            crate::agent_queue::RESTING_HANDOVERS,
+            crate::agent_queue::HANDOVERS,
             "(interaction_session_id=? AND timeline_epoch=? AND sequence>?)",
         ),
     ] {
