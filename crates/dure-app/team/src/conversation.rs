@@ -154,6 +154,11 @@ pub struct Message {
     /// ([`crate::ask`]). None once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    /// Words found in the text for a suggested reply when shown to the
+    /// person. They never wait for an answer as an `ask` does and grant
+    /// no permission. Empty when written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     /// Which message of the same conversation this one answers or refers to.
     /// None once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +218,7 @@ impl Message {
     /// theirs.
     pub fn empty(&mut self, at_ms: i64, signed: Option<SignedAs>) {
         self.body.clear();
+        self.choices.clear();
         self.mentions.clear();
         self.reactions.clear();
         self.attachments.clear();

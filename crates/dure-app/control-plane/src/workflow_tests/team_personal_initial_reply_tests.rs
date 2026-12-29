@@ -2313,6 +2313,29 @@ async fn old_order_scan_failure_logs_once_per_attempt_and_backs_off() {
     }
 }
 
+#[tokio::test]
+async fn an_old_order_and_its_report_offer_no_choices() {
+    let (root, state, _, _) = backend().await;
+    let mut request = child_note("run-abcdef012345", &root);
+    let text = "Which?\n- One\n- Two";
+    request["note"] = json!(text);
+    let (run, dm) = old_order(&state, request).await;
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page[0]["body"], text);
+    assert_eq!(page[0].get("choices"), None);
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let mut turn = first_turn(&run);
+    turn.response = Some(text.into());
+    assert!(
+        answer(&state, &opened, &home, &run.plan.agent_id, &turn)
+            .await
+            .unwrap()
+    );
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page[1]["body"], text);
+    assert_eq!(page[1].get("choices"), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn old_order_and_report_are_the_agents_on_desktop_and_phone() {
     use dure_hub_protocol::personal::{

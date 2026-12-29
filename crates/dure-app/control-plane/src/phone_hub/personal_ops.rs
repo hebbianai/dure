@@ -23,13 +23,14 @@
 //! the team switch and the hosted list never see the personal workspace, and
 //! these operations never see a hosted organization.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
 };
+use dure_team::conversation::Message;
 use dure_team::frame::Cursor;
 use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
@@ -168,7 +169,8 @@ pub(super) async fn serve(
                 }
                 break asked;
             };
-            let mut result = query_answer(state, &opened, given, &request.reads, asked).await?;
+            let mut result =
+                query_answer(state, &opened, given, personal, &request.reads, asked).await?;
             if !starts.is_empty()
                 && let Some(items) = result
                     .pointer_mut("/answer/with/items")
@@ -322,7 +324,7 @@ pub(super) async fn serve(
                     .project_orders(state, &home, answer, given.is_some())
                     .await;
             }
-            query_answer(state, &opened, given, &request.reads, watched).await
+            query_answer(state, &opened, given, true, &request.reads, watched).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;
@@ -361,10 +363,15 @@ async fn query_answer(
     state: &ServiceState,
     opened: &Opened,
     given: Option<&Arc<PersonalWorkspace>>,
+    personal: bool,
     reads: &[String],
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
+        // Check for a newer version before taking that fact off older clients' pages.
+        if personal {
+            suggest_replies(opened, answer).await;
+        }
         if !reads.iter().any(|feature| feature == MESSAGES_REPLACE) {
             let mut versions = false;
             for message in answer.messages_mut() {
@@ -391,6 +398,37 @@ async fn query_answer(
         |answer| json!({ "schemaVersion": 1, "answer": answer }),
     );
     Ok(for_reader(answer, given))
+}
+
+/// A watch can interleave conversations and edits of earlier messages.
+/// Pick the newest by sequence before checking who wrote it or what it says.
+async fn suggest_replies(opened: &Opened, answer: &mut Answer) {
+    let mut newest = BTreeMap::<_, &mut Message>::new();
+    for message in answer.messages_mut() {
+        if newest
+            .get(&message.conversation)
+            .is_none_or(|last| message.seq >= last.seq)
+        {
+            newest.insert(message.conversation.clone(), message);
+        }
+    }
+    let mut candidates = Vec::new();
+    for message in newest.values_mut() {
+        message.choices = dure_team::choices::for_message(message, &opened.person);
+        if !message.choices.is_empty() {
+            candidates.push((
+                message.conversation.clone(),
+                message.author.clone(),
+                message.seq,
+            ));
+        }
+    }
+    let direct = opened.direct_to_person(candidates).await;
+    for (place, message) in newest {
+        if !direct.contains(&place) {
+            message.choices.clear();
+        }
+    }
 }
 
 /// The phone names a notification reply `alert-<seq>-<time>` (push.rs).
