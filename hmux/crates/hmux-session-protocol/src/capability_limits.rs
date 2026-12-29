@@ -287,6 +287,7 @@ mod tests {
             "process_observed_agent_prompt_v1",
             "agent_prompt_while_working_v1",
             crate::MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+            crate::LIMIT_MENU_DISMISS_CAPABILITY,
             crate::AGENT_STATE_REPORT_CAPABILITY,
             crate::SESSION_RETIREMENT_ADMIN_CAPABILITY,
         ] {

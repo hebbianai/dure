@@ -131,6 +131,10 @@ pub struct ProgramStatusAdapter {
     /// How the row begins that a provider's program draws under each menu it
     /// reports no status for (`terminal_dialog`).
     pub menu_row: MenuRow,
+    /// How a row begins inside the provider's usage-limit menu, beside
+    /// `menu_row`, so the Host tells that menu apart from `/model` and its
+    /// other panels (`terminal_dialog`).
+    pub limit_menu_heading: MenuRow,
 }
 
 pub(super) struct ProgramStatus {
@@ -138,6 +142,7 @@ pub(super) struct ProgramStatus {
     controller_turn: ControllerTurn,
     silenced: bool,
     menu_row: MenuRow,
+    limit_menu_heading: MenuRow,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -181,6 +186,7 @@ impl Default for ProgramStatus {
             controller_turn: |_, _| None,
             silenced: false,
             menu_row: |_| None,
+            limit_menu_heading: |_| None,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
@@ -229,6 +235,7 @@ impl ProgramStatus {
             controller_turn: _,
             silenced: _,
             menu_row: _,
+            limit_menu_heading: _,
             scanner,
             open_reviews,
             records,
@@ -531,16 +538,30 @@ impl TerminalReplay {
         self.program_status.controller_turn = adapter.controller_turn;
         self.program_status.silenced = adapter.silenced;
         self.program_status.menu_row = adapter.menu_row;
+        self.program_status.limit_menu_heading = adapter.limit_menu_heading;
+    }
+
+    fn running_provider_id(&self) -> Option<&str> {
+        match self.current_agent_provider() {
+            Some(agent) => Some(agent.as_str()),
+            None => Some(
+                self.provider_conversation_identity
+                    .as_ref()?
+                    .provider_id
+                    .as_str(),
+            ),
+        }
     }
 
     /// How the row begins that the running provider's program draws under
     /// its menus.
     pub(super) fn menu_row(&self) -> Option<&'static str> {
-        let provider = match self.current_agent_provider() {
-            Some(agent) => agent.as_str(),
-            None => &self.provider_conversation_identity.as_ref()?.provider_id,
-        };
-        (self.program_status.menu_row)(provider)
+        (self.program_status.menu_row)(self.running_provider_id()?)
+    }
+
+    /// How a row begins inside the running provider's usage-limit menu.
+    pub(super) fn limit_menu_heading(&self) -> Option<&'static str> {
+        (self.program_status.limit_menu_heading)(self.running_provider_id()?)
     }
 
     /// Whether the program is one that reports its status: it has, or only

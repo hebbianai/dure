@@ -775,7 +775,7 @@ async fn inbox_wait(
     (!event || deferred).then_some(("delivery.waiting", receipts))
 }
 
-type Wait<'a> = (&'a Delivery, &'static str);
+type Wait<'a> = (&'a Delivery, &'static str, Option<i64>);
 
 /// Resolve the cheap delivery facts before asking this recipient's Host.
 /// A missing Host cannot undo a known hold or a durable settlement.
@@ -795,11 +795,15 @@ pub(crate) async fn waiting<'a>(
         } else if let Some((receipt, status)) = start_prompt(state, &agent, delivery).await {
             match status {
                 Some(AgentTurnEffectStateV1::Accepted) => {}
-                Some(AgentTurnEffectStateV1::Failed) => waits.push((delivery, "delivery.failed")),
-                Some(AgentTurnEffectStateV1::Prepared) => {
-                    waits.push((delivery, "delivery.waiting"));
+                Some(AgentTurnEffectStateV1::Failed) => {
+                    waits.push((delivery, "delivery.failed", None))
                 }
-                Some(AgentTurnEffectStateV1::Uncertain) => waits.push((delivery, UNCONFIRMED)),
+                Some(AgentTurnEffectStateV1::Prepared) => {
+                    waits.push((delivery, "delivery.waiting", None));
+                }
+                Some(AgentTurnEffectStateV1::Uncertain) => {
+                    waits.push((delivery, UNCONFIRMED, None))
+                }
                 None => {
                     if held_by_host(delivery, &receipt) {
                         note = Some((delivery, receipt));
@@ -820,7 +824,7 @@ pub(crate) async fn waiting<'a>(
                     if let Ok(Some(reason)) =
                         chat_wait(state, opened, &binding, Some(&page), delivery).await
                     {
-                        waits.push((delivery, reason));
+                        waits.push((delivery, reason, None));
                     }
                 }
             }
@@ -834,7 +838,7 @@ pub(crate) async fn waiting<'a>(
                 let known =
                     agent_spawn_apply::first_prompt_of_stopped(state, receipt, Ask::Host).await;
                 if let Some(reason) = never_got(known) {
-                    waits.push((*delivery, reason));
+                    waits.push((*delivery, reason, None));
                 }
             }
             // Unobserved Work receipts still wait in the inbox across
@@ -850,7 +854,7 @@ pub(crate) async fn waiting<'a>(
                         if let Ok(Some(reason)) =
                             chat_wait(state, opened, &binding, None, delivery).await
                         {
-                            waits.push((delivery, reason));
+                            waits.push((delivery, reason, None));
                         }
                     }
                 }
@@ -863,7 +867,7 @@ pub(crate) async fn waiting<'a>(
                         inbox_wait(state, opened, delivery, event, true).await
                         && !program_has(opened, delivery, &receipts, inputs.as_deref(), false).await
                     {
-                        waits.push((delivery, reason));
+                        waits.push((delivery, reason, None));
                     }
                 }
             }
@@ -874,13 +878,13 @@ pub(crate) async fn waiting<'a>(
     // Only the terminal's own waits depend on its current activity.
     let terminal_from = waits.len();
     if let Some((delivery, _)) = &note {
-        waits.push((*delivery, "delivery.waiting"));
+        waits.push((*delivery, "delivery.waiting", None));
     }
     let mut pending = Vec::new();
     let queues = work::queues(&selection.provider_id);
     for delivery in ordinary {
         if let Some((reason, receipts)) = inbox_wait(state, opened, delivery, event, queues).await {
-            waits.push((delivery, reason));
+            waits.push((delivery, reason, None));
             if !receipts.is_empty() {
                 pending.push((delivery, receipts));
             }
@@ -904,18 +908,33 @@ pub(crate) async fn waiting<'a>(
             });
         for (delivery, receipts) in pending {
             if program_has(opened, delivery, &receipts, inputs.as_deref(), elsewhere).await {
-                waits.retain(|(item, _)| item.id != delivery.id);
+                waits.retain(|(item, _, _)| item.id != delivery.id);
             }
         }
     }
-    if let Some(runtime) = host
-        .as_ref()
-        .and_then(|host| host.agent_runtime_state.as_ref())
+    if let Some(host) = host.as_ref()
+        && let Some(runtime) = host.agent_runtime_state.as_ref()
     {
         let reason = terminal_wait_reason(runtime);
-        for (_, why) in &mut waits[terminal_from..] {
+        let until_ms = if reason == "delivery.limit_menu"
+            && waits[terminal_from..]
+                .iter()
+                .any(|(_, why, _)| *why != UNCONFIRMED)
+        {
+            match crate::now_ms() {
+                Ok(now) => {
+                    crate::limit_menu::waiting_reset_for_agent(state, &agent, &selection, host, now)
+                        .await
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        for (_, why, until) in &mut waits[terminal_from..] {
             if *why != UNCONFIRMED {
                 *why = reason;
+                *until = until_ms;
             }
         }
     }
@@ -933,11 +952,12 @@ pub(crate) async fn waiting<'a>(
         None => first_prompt_heard(state, &receipt).await,
     };
     if known == FirstPrompt::Written {
-        waits.retain(|(item, _)| item.id != delivery.id);
+        waits.retain(|(item, _, _)| item.id != delivery.id);
     } else if let Some(reason) = never_got(known) {
-        for (item, why) in waits.iter_mut() {
+        for (item, why, until) in waits.iter_mut() {
             if item.id == delivery.id {
                 *why = reason;
+                *until = None;
             }
         }
     }
@@ -1053,11 +1073,11 @@ fn take_attempts(notices: &mut Vec<NotDelivered>) -> Vec<PrincipalId> {
     attempts
 }
 
-fn notice(agent: &PrincipalId, reason: &str) -> Option<NotDelivered> {
+fn notice(agent: &PrincipalId, reason: &str, until_ms: Option<i64>) -> Option<NotDelivered> {
     Some(NotDelivered {
         agent: agent.clone(),
         limit: LimitKind::new(reason).ok()?,
-        until_ms: None,
+        until_ms,
     })
 }
 
@@ -1085,7 +1105,7 @@ pub(super) async fn posted(
         notices.extend(
             ended
                 .iter()
-                .filter_map(|(item, reason)| notice(&item.principal, reason)),
+                .filter_map(|(item, reason)| notice(&item.principal, reason, None)),
         );
     }
 }
@@ -1235,8 +1255,10 @@ pub(crate) async fn annotate(
         .await;
         waits
     });
-    let attempts = ended.iter().map(|(item, reason)| (item, *reason));
-    for (delivery, reason) in attempts.chain(join_all(lookups).await.into_iter().flatten()) {
+    let attempts = ended.iter().map(|(item, reason)| (item, *reason, None));
+    for (delivery, reason, until_ms) in
+        attempts.chain(join_all(lookups).await.into_iter().flatten())
+    {
         for message in messages.iter_mut().filter(|message| {
             message.deleted_at_ms.is_none()
                 && message.conversation == delivery.conversation
@@ -1248,7 +1270,7 @@ pub(crate) async fn annotate(
         }) {
             message
                 .not_delivered
-                .extend(notice(&delivery.principal, reason));
+                .extend(notice(&delivery.principal, reason, until_ms));
         }
     }
 }
@@ -1260,6 +1282,7 @@ fn terminal_wait_reason(runtime: &AgentRuntimeState) -> &'static str {
     match runtime.attention {
         AgentRuntimeAttention::ApprovalRequired => "agent.approval",
         AgentRuntimeAttention::InputRequired => "agent.question",
+        _ if runtime.limit_menu_open() => "delivery.limit_menu",
         _ if runtime.is_turn_running() => "agent.step",
         _ => "delivery.waiting",
     }
@@ -1309,5 +1332,20 @@ mod tests {
             terminal_wait_reason(&runtime("waiting", "input_required", false)),
             "agent.question"
         );
+        let limit_menu: AgentRuntimeState = serde_json::from_value(json!({
+            "terminal_epoch": "terminal-epoch-1",
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "1",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "attention_id": "att-1",
+            "background_work": false,
+            "limit_menu_since_unix_ms": 1_000,
+        }))
+        .unwrap();
+        assert_eq!(terminal_wait_reason(&limit_menu), "delivery.limit_menu");
     }
 }

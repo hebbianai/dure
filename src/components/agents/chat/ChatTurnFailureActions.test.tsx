@@ -209,6 +209,74 @@ describe("a failed turn's actions", () => {
 		expect(button(recovery.signIn!.label)).toBeNull();
 	});
 
+	it("offer choosing any account alongside a recommended switch on a quiet neutral box (#5178)", () => {
+		const switchRun = vi.fn();
+		const chooseAccount = vi.fn();
+		const manageAccounts = vi.fn();
+		const value = failedSession(failedTurns({ reason: "usage_limit" }));
+		const view = render(
+			<AgentChatSurface
+				session={value}
+				recovery={{
+					switchAccount: { targetName: "work", run: switchRun },
+					chooseAccount,
+					manageAccounts,
+				}}
+			/>,
+		);
+		const box = document.querySelector("[data-slot=chat-failed-turn] [data-tone=attention]");
+		expect(box).toBeTruthy();
+		expect(box?.className).toContain("border-glass-hairline");
+		expect(box?.className).toContain("bg-glass-chrome");
+		expect(box?.className).not.toContain("border-status-warn");
+		expect(box?.className).not.toContain("bg-status-warn");
+		expect(box?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-warn");
+		const headline = box?.querySelector("[role=status]");
+		expect(headline?.className).toContain("text-foreground");
+		expect(headline?.className).not.toContain("text-status-warn");
+
+		const buttons = [...document.querySelectorAll("[data-turn-failure-actions] button")];
+		expect(buttons.map((action) => action.textContent)).toEqual([
+			t("agents.chat.recovery.switchTo", { name: "work" }),
+			t("agents.chat.recovery.chooseAccount"),
+		]);
+		fireEvent.click(buttons[0]!);
+		expect(switchRun).toHaveBeenCalledOnce();
+		fireEvent.click(buttons[1]!);
+		expect(chooseAccount).toHaveBeenCalledOnce();
+		expect(manageAccounts).not.toHaveBeenCalled();
+
+		// Once an account switch already answers the failure, both buttons clear.
+		view.rerender(
+			<AgentChatSurface
+				session={value}
+				recovery={{
+					switchAccount: { targetName: "work", run: switchRun },
+					chooseAccount,
+					manageAccounts,
+					answered: true,
+				}}
+			/>,
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+
+		// A real failure keeps the same neutral box with danger only on its icon.
+		view.rerender(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "provider_error" }))}
+			/>,
+		);
+		const dangerBox = document.querySelector("[data-slot=chat-failed-turn] [data-tone=danger]");
+		expect(dangerBox).toBeTruthy();
+		expect(dangerBox?.className).toContain("border-glass-hairline");
+		expect(dangerBox?.className).toContain("bg-glass-chrome");
+		expect(dangerBox?.className).not.toContain("border-status-error");
+		expect(dangerBox?.className).not.toContain("bg-status-error");
+		expect(dangerBox?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-error");
+		expect(dangerBox?.querySelector("[role=status]")?.className).toContain("text-foreground");
+		expect(dangerBox?.querySelector("[role=status]")?.className).not.toContain("text-status-error");
+	});
+
 	it("are offered by the latest failure only, and not while a turn runs", () => {
 		const rows = failedTurns(
 			{ reason: "rate_limit" },

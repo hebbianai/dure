@@ -265,6 +265,20 @@ impl HmuxSessionInspection {
             .is_some_and(AgentRuntimeState::is_signed_out)
     }
 
+    /// When the running provider's usage-limit menu was first observed open
+    /// below its prompt, on the Host's clock in Unix milliseconds.
+    pub(crate) fn limit_menu_since_unix_ms(&self) -> Option<u64> {
+        self.agent_runtime_state
+            .as_ref()
+            .and_then(AgentRuntimeState::limit_menu_since_unix_ms)
+    }
+
+    /// Whether the running provider's usage-limit menu is open below its
+    /// prompt.
+    pub(crate) fn limit_menu_open(&self) -> bool {
+        self.limit_menu_since_unix_ms().is_some()
+    }
+
     /// Why the Host itself waits on the person, when no provider asked: a
     /// dialog the program shows in its terminal, or prompts the person's
     /// unsent text holds. Either is resolved in that terminal, and prompts
@@ -764,6 +778,11 @@ pub(crate) struct AgentRuntimeState {
     /// unreadable descriptor. Older Hosts never say it.
     #[serde(default, deserialize_with = "readable_projection")]
     fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
+    /// When the running provider's usage-limit menu was first observed open
+    /// below its prompt, on the Host's clock in Unix milliseconds. Older Hosts
+    /// omit it.
+    #[serde(default)]
+    limit_menu_since_unix_ms: Option<u64>,
 }
 
 fn readable_projection<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
@@ -807,14 +826,25 @@ impl AgentRuntimeState {
         self.activity == AgentRuntimeActivity::Working && !self.background_work
     }
 
+    pub(crate) fn limit_menu_since_unix_ms(&self) -> Option<u64> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running)
+            .then_some(self.limit_menu_since_unix_ms)
+            .flatten()
+    }
+
+    pub(crate) fn limit_menu_open(&self) -> bool {
+        self.limit_menu_since_unix_ms().is_some()
+    }
+
     /// Whether this Host reading shows the session resting at its prompt and
     /// ready to accept a queued inbox wake (#2410): running, prompt accepting
     /// input (either waiting or resting beside background work after an ended
     /// turn, matching `runtime_agent_prompt_admission`), and neither awaiting
-    /// a person's input nor stopped at a usage/rate limit.
+    /// a person's input nor stopped at a usage/rate limit or limit menu.
     pub(crate) fn ready_for_wake(&self, terminal_epoch: &str) -> bool {
         self.is_well_formed(terminal_epoch)
             && self.lifecycle == AgentRuntimeLifecycle::Running
+            && !self.limit_menu_open()
             && (self.activity == AgentRuntimeActivity::Waiting || self.background_work)
             && match self.attention {
                 AgentRuntimeAttention::None => true,

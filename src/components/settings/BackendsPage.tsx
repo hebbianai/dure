@@ -16,6 +16,7 @@ import {
 	NotForgotten,
 	RemovalLines,
 	RemovalNotBegun,
+	SchedulesStillPaused,
 } from "@/components/settings/BackendRemovalLines";
 import {
 	BackendForgetDialog,
@@ -632,6 +633,7 @@ function BackendRow({
 				/>
 			</SettingRow>
 			<RemovalNotBegun profileId={backend.profileId} />
+			<SchedulesStillPaused profileId={backend.profileId} />
 			{removal && <RemovalLines run={removal} />}
 			{latest?.phase === "kept" && (
 				<KeptBackendNote profileId={backend.profileId} lost={latest.lost} />
@@ -777,6 +779,7 @@ function HostRow({
 				)}
 			</SettingRow>
 			{backend && <RemovalNotBegun profileId={backend.profileId} />}
+			{backend && <SchedulesStillPaused profileId={backend.profileId} />}
 			{removal && removal.phase !== "kept" && !acting ? (
 				<RemovalLines run={removal} />
 			) : (
