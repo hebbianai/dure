@@ -22,6 +22,10 @@ use futures_util::FutureExt as _;
 
 use super::*;
 use crate::agent_conversation::continuation;
+use crate::agent_inbox::{InboxMessageIds, withdraw_all};
+use crate::workflow_tests::agent_conversation_recovery_tests::{
+    headless_chat_fixture, provider_ends,
+};
 use crate::workflow_tests::inbox_digest_tests::worker_read;
 use crate::workflow_tests::team_personal_route_tests::{Mentioned, Turns, counted};
 
@@ -38,17 +42,46 @@ const INBOX: &str = "the inbox's read";
 /// the message stands.
 const CASES: &[(&str, &[&str])] = &[
     ("it waits in the queue", &[NEXT_TURN]),
-    ("a turn took it and was cut", &[NEXT_TURN]),
-    ("it waits again under a second ID", &[NEXT_TURN]),
-    ("a turn took it with another and was cut", &[NEXT_TURN]),
-    ("the notice of a cut waits with it", &[NEXT_TURN]),
+    (
+        "a turn holds it when its provider ends",
+        &[NEXT_TURN, RETRY],
+    ),
+    (
+        "a turn holds it with another when its provider ends",
+        &[NEXT_TURN, RETRY],
+    ),
+    (
+        "the notice of a cut turn waits with it",
+        &[NEXT_TURN, RETRY],
+    ),
+    (
+        "the notice of a cut turn waits with it and another",
+        &[NEXT_TURN, RETRY],
+    ),
+    ("a turn gave it back under a second ID", &[NEXT_TURN]),
+    ("a turn holds it and gives it back", &[NEXT_TURN]),
     ("the turn that took it failed", &[RETRY, RECOVERY]),
     ("it is in a terminal agent's inbox", &[INBOX]),
 ];
 
 /// Every table and column that keeps a message's words in one of the cases,
 /// as "database: table.column".
-const PLACES: &[&str] = &[];
+const PLACES: &[&str] = &[
+    // The queue: a message that waits, also under a second ID, and the
+    // notice of a cut turn.
+    "domain.sqlite: agent_queued_turns.record_json",
+    // The conversation: what a failed turn offers for sending again and
+    // what its recovery gives, and what a cut turn's notice is made of.
+    "domain.sqlite: agent_timeline_rows.body_json",
+    // What a turn took: the recovery's second read.
+    "domain.sqlite: agent_turn_effects.intent_json",
+    // A terminal agent's inbox, and the request that opened the message
+    // there, which answers the same request again and no reader.
+    "domain.sqlite: workflow_interactions.record_json",
+    "domain.sqlite: workflow_interaction_idempotency.entry_json",
+    // Work's own conversation, which the route reads.
+    "team/personal/org-*/team.sqlite3: message.body",
+];
 
 /// What one case found.
 struct Seen {
@@ -107,35 +140,15 @@ async fn the_agent_is_given_no_deleted_message_from_any_place_that_keeps_one() {
 
 async fn case(name: &str, deleted: bool) -> Seen {
     match name {
-        "it waits in the queue" => {
-            let (listed, seq) = written().await;
-            after(listed, seq, deleted, false).await
+        "it waits in the queue" => queued(deleted).await,
+        "a turn holds it when its provider ends" => cut_turn(deleted, false, false).await,
+        "a turn holds it with another when its provider ends" => {
+            cut_turn(deleted, true, false).await
         }
-        "a turn took it and was cut" => {
-            let (listed, seq) = written().await;
-            turn_takes(&listed).await;
-            after(listed, seq, deleted, true).await
-        }
-        "it waits again under a second ID" => {
-            let (listed, seq) = written().await;
-            turn_takes(&listed).await;
-            turn_is_cut(&listed).await;
-            after(listed, seq, deleted, false).await
-        }
-        "a turn took it with another and was cut" => {
-            let (listed, seq) = written().await;
-            write(&listed, "and is the build green?", "other").await;
-            turn_takes(&listed).await;
-            after(listed, seq, deleted, true).await
-        }
-        "the notice of a cut waits with it" => {
-            let (listed, seq) = written().await;
-            write(&listed, "and is the build green?", "other").await;
-            turn_takes(&listed).await;
-            turn_is_cut(&listed).await;
-            tell_the_cut(&listed).await;
-            after(listed, seq, deleted, false).await
-        }
+        "the notice of a cut turn waits with it" => cut_turn(deleted, false, true).await,
+        "the notice of a cut turn waits with it and another" => cut_turn(deleted, true, true).await,
+        "a turn gave it back under a second ID" => given_back(deleted, false).await,
+        "a turn holds it and gives it back" => given_back(deleted, true).await,
         "the turn that took it failed" => failed_turn(deleted).await,
         "it is in a terminal agent's inbox" => terminal_inbox(deleted).await,
         other => unreachable!("{other}"),
@@ -147,14 +160,8 @@ async fn case(name: &str, deleted: bool) -> Seen {
 /// agent's queue: its place in the conversation.
 async fn written() -> (Listed, u64) {
     let listed = Listed::working().await;
-    let seq = write(&listed, &format!("{WORD}, please"), "word").await;
-    (listed, seq)
-}
-
-/// The person writes `text`, and the route hands it on: its place.
-async fn write(listed: &Listed, text: &str, id: &str) -> u64 {
     let chat = &listed.chat;
-    let post = personal::post(&listed.dm, text, id);
+    let post = personal::post(&listed.dm, &format!("{WORD}, please"), "word");
     personal::command(&chat.state, None, &post).await.unwrap();
     pass(
         &chat.state,
@@ -164,94 +171,223 @@ async fn write(listed: &Listed, text: &str, id: &str) -> u64 {
     )
     .await
     .unwrap();
-    listed.newest().await
+    let seq = listed.newest().await;
+    (listed, seq)
 }
 
-/// The running turn takes what waits, as a provider that steers does.
-async fn turn_takes(listed: &Listed) {
+/// What Retry on a failed turn sends: the message its failure names.
+fn retry(page: dure_app::AgentTimelinePageV1) -> Option<(&'static str, String)> {
+    let input = page.latest_failure.and_then(|failure| failure.user_input);
+    input.map(|input| (RETRY, input))
+}
+
+/// The message waits in the queue of a Chat agent, the person deletes it in
+/// Work, and the agent's turn takes what waits.
+async fn queued(deleted: bool) -> Seen {
+    let (listed, seq) = written().await;
     let chat = &listed.chat;
-    let binding = chat.page().await.binding;
-    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
-    for _ in 0..4 {
-        let taken = chat.state.agent_conversations.start_queued_turn(&binding);
-        if !matches!(taken.await, Ok(Some(_))) {
-            break;
-        }
+    let root = chat._root.path().to_owned();
+    let mut kept = places(&root).await;
+    let heard = chat.provider.heard().len();
+    if deleted {
+        listed.delete(seq).await;
     }
-    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
-}
-
-/// The provider ends in the middle of its turn, and another takes its place.
-async fn turn_is_cut(listed: &Listed) {
-    let chat = &listed.chat;
-    let binding = chat.page().await.binding;
-    replace_runtime(&chat.state, &binding, chat.provider.clone()).await;
-}
-
-/// One step of Dure's loop for the agent while its provider takes nothing:
-/// a cut that is still to be told is queued as its notice.
-async fn tell_the_cut(listed: &Listed) {
-    let chat = &listed.chat;
-    let agent = &chat.conversation.binding.agent_id;
-    let _ = continuation::advance(&chat.state, agent, None).await;
-}
-
-/// Dure goes on: the steps its loop takes for the agent, with a provider
-/// that takes what it is given.
-async fn dure_goes_on(listed: &Listed) {
-    let chat = &listed.chat;
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     let agent = &chat.conversation.binding.agent_id;
     for _ in 0..4 {
         let _ = continuation::advance(&chat.state, agent, None).await;
     }
-}
-
-/// The rest of a Chat agent's case: the person deletes message `seq`
-/// when `deleted`, the turn is cut when `cut`, and Dure goes on.
-async fn after(listed: Listed, seq: u64, deleted: bool, cut: bool) -> Seen {
-    let root = listed.chat._root.path().to_owned();
-    let mut kept = places(&root).await;
-    let heard = listed.chat.provider.heard().len();
-    if deleted {
-        listed.delete(seq).await;
-    }
-    if cut {
-        turn_is_cut(&listed).await;
-    }
-    dure_goes_on(&listed).await;
     kept.extend(places(&root).await);
-    let given = given(&listed, heard).await;
-    Seen { kept, given }
-}
-
-/// What a Chat agent was given since its provider had heard `heard` inputs,
-/// and what it is given next: what waits in its queue, and a cut that is
-/// still to be told. What Retry on a failed turn sends is the message its
-/// failure names.
-async fn given(listed: &Listed, heard: usize) -> Vec<(&'static str, String)> {
-    let chat = &listed.chat;
-    let (store, page) = (&chat.state.store, chat.page().await);
-    let session = &page.binding.interaction_session_id;
     let mut given: Vec<(&'static str, String)> = Vec::new();
     for input in &chat.provider.heard()[heard..] {
         given.push((NEXT_TURN, input.clone()));
     }
-    let waits = store.read_queued_agent_turns(session, 0).await.unwrap();
-    for input in waits.inputs {
+    given.extend(retry(chat.page().await));
+    Seen { kept, given }
+}
+
+/// The person's message `id`, as one input of the turn that takes it.
+fn input(binding: &AgentInteractionBindingV1, id: &str, text: &str) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-taken").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: text.into(),
+        requested_at_ms: binding.updated_at_ms + 1,
+    }
+}
+
+/// A turn takes the person's message, as its provider's acknowledgement
+/// says: the message begins the turn, or joins it when `joins`.
+async fn takes(state: &ServiceState, intent: AgentStartTurnIntentV1, joins: bool) {
+    let person = Some(AgentInputOriginV1::Person);
+    if joins {
+        let joined = state.store.record_agent_steer_intent(&intent, person);
+        joined.await.unwrap();
+    } else {
+        let begun = state.store.record_agent_turn_intent(&intent, person);
+        begun.await.unwrap();
+    }
+    let acknowledged = dure_app::AgentCompleteTurnEffectV1 {
+        schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: intent.interaction_session_id,
+        runtime: intent.runtime,
+        client_message_id: intent.client_message_id,
+        state: dure_app::AgentTurnEffectStateV1::Accepted,
+        provider_receipt: Some(json!({ "accepted": true })),
+        updated_at_ms: intent.requested_at_ms,
+    };
+    let acknowledged = state.store.complete_agent_turn_effect(&acknowledged);
+    acknowledged.await.unwrap();
+}
+
+/// The sender of the message deleted it: what Work's delete asks of the
+/// agent's side for each delivery (`phone_hub/personal_delivery.rs`).
+async fn sender_deletes(state: &ServiceState, binding: &AgentInteractionBindingV1) {
+    let ids = InboxMessageIds {
+        interaction_id: "message.message-word".into(),
+        input_id: "message-word".into(),
+    };
+    let taken_back = withdraw_all(state, &binding.agent_id, &ids, true);
+    taken_back.await.unwrap();
+}
+
+/// What waits in the conversation's queue, as the agent is given it next.
+async fn waits(state: &ServiceState, binding: &AgentInteractionBindingV1) -> Vec<String> {
+    let (store, session) = (&state.store, &binding.interaction_session_id);
+    let queue = store.read_queued_agent_turns(session, 0).await.unwrap();
+    let mut waits = Vec::new();
+    for input in queue.inputs {
         let kept = store.inspect_agent_input(session, &input.client_message_id);
         if let Some(kept) = kept.await.unwrap() {
-            given.push((NEXT_TURN, kept.intent().input.clone()));
+            waits.push(kept.intent().input.clone());
         }
     }
-    let told = continuation::cut_turn::cut_to_tell(store, &page.binding, now_ms().unwrap());
+    waits
+}
+
+/// A Chat agent's turn holds the message, with another one when `other`,
+/// and its provider ends in the middle of that turn. The relaunch cuts the
+/// turn, and Dure gives what the turn held again: the message alone in
+/// place of the notice of the cut, or the notice with both. The person
+/// deletes the message while the turn holds it, or, when `told`, once that
+/// notice waits in the queue.
+async fn cut_turn(deleted: bool, other: bool, told: bool) -> Seen {
+    let (root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
+    // Nothing starts what waits by itself: each step of the conversation's
+    // loop is taken here.
+    let conversation = loops.pop().unwrap();
+    conversation.abort();
+    let _ = conversation.await;
+    let agent = &binding.agent_id;
+    let step = async || {
+        let _ = continuation::advance(&state, agent, None).await;
+    };
+    let current = async || {
+        let current = state.store.agent_interaction_for_agent(agent).await;
+        current.unwrap().unwrap()
+    };
+
+    let word = input(&binding, "message-word", &format!("{WORD}, please"));
+    takes(&state, word, false).await;
+    if other {
+        let other = input(&binding, "message-other", "and is the build green?");
+        takes(&state, other, true).await;
+    }
+    let mut kept = places(root.path()).await;
+    if deleted && !told {
+        sender_deletes(&state, &binding).await;
+    }
+    provider_ends(&state, &binding, false).await;
+    // A step asks for the relaunch that cuts the turn, and one after it
+    // queues what the turn held.
+    let relaunched = eventually(async || {
+        step().await;
+        let current = current().await;
+        let runs = state.agent_conversation_runtimes.resolve(&current).is_ok();
+        let queued = !waits(&state, &current).await.is_empty();
+        current.runtime != binding.runtime && runs && (queued || !told)
+    })
+    .await;
+    eprintln!("the provider was relaunched: {}", relaunched.is_ok());
+    if told {
+        kept.extend(places(root.path()).await);
+        if deleted {
+            sender_deletes(&state, &binding).await;
+        }
+    }
+    for _ in 0..4 {
+        step().await;
+    }
+    kept.extend(places(root.path()).await);
+    let current = current().await;
+    let mut given: Vec<(&'static str, String)> = Vec::new();
+    for input in runtime.commands.inputs.lock().unwrap().iter() {
+        given.push((NEXT_TURN, input.clone()));
+    }
+    for input in waits(&state, &current).await {
+        given.push((NEXT_TURN, input));
+    }
+    let told = continuation::cut_turn::cut_to_tell(&state.store, &current, now_ms().unwrap());
     if let Ok(Some(cut)) = told.await {
         given.push((NEXT_TURN, format!("{cut:?}")));
     }
-    if let Some(input) = page.latest_failure.and_then(|failure| failure.user_input) {
-        given.push((RETRY, input));
+    let service = state.agent_conversations.service();
+    let page = crate::timeline_bridge_test_support::newest_page(service, &current);
+    given.extend(retry(page.await));
+    for task in loops {
+        task.abort();
     }
-    given
+    Seen { kept, given }
+}
+
+/// A turn that ends without reading a message it took, or whose provider
+/// refuses it, gives it back: it waits again under a second ID. The person
+/// deletes the message once it waits there, or, when `held`, while the turn
+/// still holds it.
+async fn given_back(deleted: bool, held: bool) -> Seen {
+    let (root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
+    let conversation = loops.pop().unwrap();
+    conversation.abort();
+    let _ = conversation.await;
+
+    let word = input(&binding, "message-word", &format!("{WORD}, please"));
+    takes(&state, word.clone(), false).await;
+    let again = dure_app::refused_steer_queue_id("message-word");
+    let again = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+        turn_id: AgentTurnIdV1::new(&again).unwrap(),
+        ..word
+    };
+    let mut kept = places(root.path()).await;
+    if deleted && held {
+        sender_deletes(&state, &binding).await;
+    }
+    state.store.enqueue_agent_turn(&again, None).await.unwrap();
+    kept.extend(places(root.path()).await);
+    if deleted && !held {
+        sender_deletes(&state, &binding).await;
+    }
+    for _ in 0..4 {
+        let _ = continuation::advance(&state, &binding.agent_id, None).await;
+    }
+    kept.extend(places(root.path()).await);
+    let mut given: Vec<(&'static str, String)> = Vec::new();
+    for input in runtime.commands.inputs.lock().unwrap().iter() {
+        given.push((NEXT_TURN, input.clone()));
+    }
+    for input in waits(&state, &binding).await {
+        given.push((NEXT_TURN, input));
+    }
+    let service = state.agent_conversations.service();
+    let page = crate::timeline_bridge_test_support::newest_page(service, &binding);
+    given.extend(retry(page.await));
+    for task in loops {
+        task.abort();
+    }
+    Seen { kept, given }
 }
 
 /// The turn that took the message fails at a usage limit, and Dure waits
@@ -260,7 +396,16 @@ async fn given(listed: &Listed, heard: usize) -> Vec<(&'static str, String)> {
 async fn failed_turn(deleted: bool) -> Seen {
     let (mut listed, seq) = written().await;
     let queue = listed.chat.queue().await;
-    turn_takes(&listed).await;
+    // The running turn takes what waits, as a provider that steers does.
+    let running = listed.chat.page().await.binding;
+    listed
+        .chat
+        .provider
+        .lacks_steering
+        .store(false, Ordering::SeqCst);
+    let conversations = &listed.chat.state.agent_conversations;
+    let taken = conversations.start_queued_turn(&running);
+    taken.await.unwrap().unwrap();
     let root = listed.chat._root.path().to_owned();
     let binding = listed.chat.page().await.binding;
     let store = Arc::clone(&listed.chat.state.store);
@@ -338,12 +483,19 @@ async fn failed_turn(deleted: bool) -> Seen {
     if deleted {
         listed.delete(seq).await;
     }
-    let mut given = given(&listed, heard).await;
+    let mut given: Vec<(&'static str, String)> = Vec::new();
+    for input in &listed.chat.provider.heard()[heard..] {
+        given.push((NEXT_TURN, input.clone()));
+    }
+    given.extend(retry(listed.chat.page().await));
+    eprintln!("the recovery waits: {waits:?}");
     if let Some(waits) = waits
         && let Some(reset) = waits.resume_at_ms
     {
         let sent = store.prepare_agent_recovery_turn(&waits.attempt_id, reset);
-        if let Some(sent) = sent.await.unwrap() {
+        let sent = sent.await.unwrap();
+        eprintln!("the recovery's turn is prepared: {}", sent.is_some());
+        if let Some(sent) = sent {
             given.push((RECOVERY, sent.intent.input));
         }
     }
@@ -351,15 +503,20 @@ async fn failed_turn(deleted: bool) -> Seen {
     Seen { kept, given }
 }
 
-/// A terminal agent has the message in its inbox and has not read it yet.
-/// What it is given is what its inbox's read answers, and the words it is
-/// woken with.
+/// A terminal agent has the message in its inbox and was not woken with
+/// it: an earlier message woke the agent, which has not read its inbox
+/// since. What it is given is what its inbox answers, and what it is woken
+/// with from then on.
 async fn terminal_inbox(deleted: bool) -> Seen {
     let mentioned = Mentioned::start().await;
     let root = mentioned._root.path().to_owned();
-    let (seq, _) = mentioned.mention(&format!("{WORD}, please"), "word").await;
     let turns = Turns::new(counted(0, false));
-    mentioned.pass(&mut Route::default(), &turns).await;
+    let mut route = Route::default();
+    mentioned.mention("first, a hello", "hello").await;
+    mentioned.pass(&mut route, &turns).await;
+    let (seq, id) = mentioned.mention(&format!("{WORD}, please"), "word").await;
+    mentioned.pass(&mut route, &turns).await;
+    let woken = mentioned.wakes.requests().len();
     let mut kept = places(&root).await;
     if deleted {
         let delete = dure_team::host::Command::Delete {
@@ -373,6 +530,7 @@ async fn terminal_inbox(deleted: bool) -> Seen {
         let mut route = mentioned.restart().await;
         mentioned.pass(&mut route, &turns).await;
     }
+    let message = mentioned.message_of(&id).await.to_string();
     let start = json!(0);
     let read = worker_read(
         &mentioned.state,
@@ -383,9 +541,9 @@ async fn terminal_inbox(deleted: bool) -> Seen {
         None,
     );
     let read = read.await.to_string();
-    let woken = format!("{:?}", mentioned.wakes.requests());
+    let woken = format!("{:?}", &mentioned.wakes.requests()[woken..]);
     kept.extend(places(&root).await);
-    let given = vec![(INBOX, read), (INBOX, woken)];
+    let given = vec![(INBOX, message), (INBOX, read), (INBOX, woken)];
     Seen { kept, given }
 }
 
@@ -409,7 +567,18 @@ async fn places(root: &Path) -> BTreeSet<String> {
             if read.is_err() || &head != b"SQLite format 3\0" {
                 continue;
             }
-            let database = path.strip_prefix(root).unwrap().display().to_string();
+            // A personal workspace's folder is named for its organization.
+            let database: Vec<String> = path
+                .strip_prefix(root)
+                .unwrap()
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .map(|part| match part.starts_with("org-") {
+                    true => "org-*".to_owned(),
+                    false => part,
+                })
+                .collect();
+            let database = database.join("/");
             let copy = copies.path().join("copy.sqlite");
             let beside = |file: &Path, end: &str| {
                 std::path::PathBuf::from(format!("{}{end}", file.display()))

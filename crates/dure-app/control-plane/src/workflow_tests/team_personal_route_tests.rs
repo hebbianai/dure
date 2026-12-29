@@ -237,7 +237,7 @@ impl Mentioned {
         found.map(|found| found.state)
     }
 
-    async fn message_of(&self, delivery: &DeliveryId) -> Value {
+    pub(super) async fn message_of(&self, delivery: &DeliveryId) -> Value {
         let organization = self.opened().await.organization;
         let ids = mention_ids(&organization, delivery);
         parent_message(&self.state, &self.context, &ids.interaction_id).await
