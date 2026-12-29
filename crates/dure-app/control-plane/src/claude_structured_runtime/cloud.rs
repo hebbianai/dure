@@ -321,14 +321,12 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
                 .with_detail(Some(failure("cloud_claude_stop").detail))
                 .retaining_source());
         }
-        self.host
+        let retired = self
+            .host
             .runtime_registry
             .retire(&binding.interaction_session_id, &binding.runtime)
             .map_err(|_| conflict())?;
-        Ok(StructuredStop::new(
-            hmux_client::ManagedStopOutcome::Stopped,
-            None,
-        ))
+        Ok(StructuredStop::cloud(retired))
     }
 }
 

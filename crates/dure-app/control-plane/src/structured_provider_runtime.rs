@@ -191,19 +191,37 @@ impl StructuredProviderRuntimeErrorV1 {
 pub(crate) type StructuredProviderRuntimeFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, StructuredProviderRuntimeErrorV1>> + Send + 'a>>;
 
-/// Identifies the Host on the exact generation that the adapter stopped.
-/// An absent generation has no Host to attest to the stop.
+/// Who took the stop for this exact runtime generation.
+#[derive(Debug)]
+pub(crate) enum StopAuthority {
+    Host {
+        build_version: String,
+    },
+    /// A cloud Run has no Host. The backend retired its binding itself.
+    CloudBackend,
+}
+
 #[derive(Debug)]
 pub(crate) struct StructuredStop {
     pub outcome: ManagedStopOutcome,
-    pub host_build_version: Option<String>,
+    pub authority: Option<StopAuthority>,
 }
 
 impl StructuredStop {
     pub(crate) fn new(outcome: ManagedStopOutcome, session: Option<&SessionDescriptor>) -> Self {
         Self {
             outcome,
-            host_build_version: session.map(|session| session.host_build_version.clone()),
+            authority: session.map(|session| StopAuthority::Host {
+                build_version: session.host_build_version.clone(),
+            }),
+        }
+    }
+
+    pub(crate) fn cloud(retired: bool) -> Self {
+        Self {
+            outcome: ManagedStopOutcome::Stopped,
+            // An absent registration can be closed, but cannot attest to the stop.
+            authority: retired.then_some(StopAuthority::CloudBackend),
         }
     }
 
@@ -211,7 +229,9 @@ impl StructuredStop {
     pub(crate) fn fixture() -> Self {
         Self {
             outcome: ManagedStopOutcome::Stopped,
-            host_build_version: Some("fixture-host".into()),
+            authority: Some(StopAuthority::Host {
+                build_version: "fixture-host".into(),
+            }),
         }
     }
 }
