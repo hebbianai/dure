@@ -11,9 +11,7 @@ async fn send_delivery_crosses_the_preview_wire_and_is_listed_with_the_run() {
         &state.projects_catalog_path,
         "send-delivery-project".into(),
         "Send delivery fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()

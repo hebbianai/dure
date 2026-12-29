@@ -308,10 +308,10 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
     .unwrap();
     let cwd = PathBuf::from(started.lines().next().unwrap());
     if project_root {
-        assert_eq!(cwd, hmux.root.canonicalize().unwrap());
+        assert_eq!(cwd, dunce::canonicalize(&hmux.root).unwrap());
         assert!(!cwd.join(".git").exists());
     } else {
-        assert_ne!(cwd, hmux.root.canonicalize().unwrap());
+        assert_ne!(cwd, dunce::canonicalize(&hmux.root).unwrap());
         assert!(cwd.join(".git").is_file());
     }
     assert_eq!(
@@ -354,7 +354,7 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
 async fn due_schedule_reuses_the_spawn_saga_once_per_minute() {
     let (root, state, launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
     prepare_schedule(&root, &state).await;
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     let scheduled_for_ms = 120_000;
 
     schedule_runtime::tick(&state, scheduled_for_ms)
@@ -565,7 +565,7 @@ pub(crate) async fn prepare_project(root: &TempDir, state: &ServiceState) {
                 .success()
         );
     }
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "project-1".into(),
@@ -679,8 +679,7 @@ async fn prepare_plain_schedule(root: &TempDir, state: &ServiceState) {
         &state.projects_catalog_path,
         "project-1".into(),
         "Operations".into(),
-        root.path()
-            .canonicalize()
+        dunce::canonicalize(root.path())
             .unwrap()
             .to_string_lossy()
             .into_owned(),
@@ -722,7 +721,7 @@ async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss(
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(
         Path::new(&launcher.requests()[0].working_directory),
-        root.path().canonicalize().unwrap()
+        dunce::canonicalize(root.path()).unwrap()
     );
     assert!(!root.path().join(".git").exists());
     let pending = state.store.pending_schedule_occurrences(10).await.unwrap();
@@ -755,7 +754,7 @@ async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss(
 #[tokio::test]
 async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identity() {
     let (root, state, _, _) = fixture(vec![]).await;
-    let path = root.path().canonicalize().unwrap();
+    let path = dunce::canonicalize(root.path()).unwrap();
     fs::create_dir(path.join("child")).unwrap();
     // The canonical catalog treats a fresh backend as empty, without writing a file.
     let empty = project_resolve::resolve(&state, &json!({ "schemaVersion": 1, "path": path }))

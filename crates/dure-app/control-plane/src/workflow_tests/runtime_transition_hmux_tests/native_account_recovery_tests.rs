@@ -5,7 +5,7 @@
 
 use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
-use crate::agent_runtime_transition_apply::left_work::{self, NONE_RUNS};
+use crate::agent_runtime_transition_apply::left_work::NONE_RUNS;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
@@ -48,6 +48,7 @@ pub(super) async fn native_recovery_adopted(key: &str, adopted: Adopted) -> Nati
 /// The provider of `native_recovery_reporting_status`: it also writes to its
 /// terminal each state a test sends it (`program_reports`), as Claude Code
 /// reports its own status (OSC 7501).
+#[cfg(unix)]
 const STATUS_REPORTING_PROVIDER: &str = r#"#!/bin/sh
 states="${0%/*}/program-states"
 [ -p "$states" ] || mkfifo "$states" || exit 1
@@ -59,12 +60,14 @@ done
 
 /// `native_recovery` whose provider reports its own status when told to
 /// (`program_reports`).
+#[cfg(unix)]
 async fn native_recovery_reporting_status(key: &str) -> NativeRecovery {
     native_recovery_running(key, Adopted::WithItsLogin, STATUS_REPORTING_PROVIDER).await
 }
 
 /// Has the provider of `native_recovery_reporting_status` write `program`
 /// to its terminal, and waits until its Host publishes it.
+#[cfg(unix)]
 fn program_reports(
     hmux: &RealHmux,
     source: &WorkflowSessionGenerationV1,
@@ -106,17 +109,11 @@ async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) ->
         .parent()
         .unwrap()
         .join("accounts");
-    fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&directory).unwrap();
     let mut accounts = Vec::new();
     for name in ["account-a", "account-b"] {
         let profile_directory = format!("codex-{name}");
-        fs::create_dir(directory.join(&profile_directory)).unwrap();
-        fs::set_permissions(
-            directory.join(&profile_directory),
-            fs::Permissions::from_mode(0o700),
-        )
-        .unwrap();
+        dure_private_files::create_private_directory(&directory.join(&profile_directory)).unwrap();
         let profile = state
             .credential_profiles
             .register(
@@ -692,12 +689,8 @@ async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux(
                 accounts_root.join("codex-account-a-retired"),
             )
             .unwrap();
-            fs::create_dir(accounts_root.join("codex-account-a")).unwrap();
-            fs::set_permissions(
-                accounts_root.join("codex-account-a"),
-                fs::Permissions::from_mode(0o700),
-            )
-            .unwrap();
+            dure_private_files::create_private_directory(&accounts_root.join("codex-account-a"))
+                .unwrap();
             write_provider_login(
                 accounts_root.parent().unwrap(),
                 "codex",
@@ -936,6 +929,7 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
 
 /// A provider that keeps a server running in a process session of its own, as
 /// a script started in the background, and a helper in the provider's.
+#[cfg(unix)]
 const PROVIDER_WITH_A_SERVER: &str = r#"#!/bin/sh
 folder="${0%/*}"
 if [ ! -f "$folder/server.pid" ]; then
@@ -952,6 +946,8 @@ exec sleep 300
 /// server its provider had started running, and the new session is told of it
 /// by process ID and program, not of the helper that ended with the provider
 /// (#4681).
+// It ends the server its provider left with a Unix signal.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_hmux() {
@@ -1017,7 +1013,7 @@ async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_h
         .unwrap();
     let kept = std::mem::replace(&mut state.structured_runtimes, Arc::new(chats));
     assert_eq!(
-        left_work::chat_process(&state, &binding).await,
+        crate::agent_runtime_transition_apply::left_work::chat_process(&state, &binding).await,
         Some(original.provider_process.process_id)
     );
     state.structured_runtimes = kept;
@@ -1866,6 +1862,8 @@ async fn a_limit_with_a_recorded_reset_waits_for_it_without_typing() {
 /// each prompt up and drops it (#2463), which reads as a turn until the Host
 /// shows the same stop again. A look at the Host in between leaves the wait
 /// to that turn's end, and the wait outlives the prompt (#2466).
+// Its provider reads its states from a Unix named pipe.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_prompt_dropped_at_the_limit_keeps_the_wait_uses_real_hmux() {
@@ -2114,8 +2112,7 @@ impl ClaudeAtALimit {
     /// Turns account switching on, with one more account to move to.
     async fn add_an_account(&self, key: &str) {
         let directory = self.account.with_file_name("claude-other");
-        fs::create_dir_all(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_folders(&directory).unwrap();
         self.state
             .credential_profiles
             .register(
@@ -2199,10 +2196,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
         .unwrap()
         .join("accounts");
     let account = accounts.join("claude-account");
-    fs::create_dir_all(&account).unwrap();
-    for directory in [&accounts, &account] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&account).unwrap();
     let provider_id = ProviderIdV1::new("claude").unwrap();
     let profile = state
         .credential_profiles
@@ -2435,8 +2429,7 @@ async fn a_second_limit(
                 "usedPercent": 100.0, "resetsAt": reset_s}]})
     };
     let check = json!({"schemaVersion": 1, "snapshots": [full("account"), full("other")]});
-    fs::write(&usage, check.to_string()).unwrap();
-    fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&usage, check.to_string());
     state_reporter::report_turn_failure(
         &claude.hmux,
         &claude.source,
@@ -2798,12 +2791,10 @@ async fn codex_to_go_on_with(
     // The launcher looks for a login's earlier notes in this process's home, not
     // in the fixture's. A launch that names a memory folder has none to find.
     let settings = root.join("managed-claude-settings.json");
-    fs::write(
+    crate::fixture_files::write_private(
         &settings,
         json!({ "autoMemoryDirectory": "/notes" }).to_string(),
-    )
-    .unwrap();
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    );
     let programs = [
         ("dure.test.claude", "claude", executable),
         ("dure.test.codex", "codex", executable),
@@ -2813,8 +2804,7 @@ async fn codex_to_go_on_with(
     ));
     super::super::provider_move_tests::use_personal_logins(&mut fixture.state, &root);
     let folder = fixture.account.with_file_name("codex-work");
-    fs::create_dir_all(&folder).unwrap();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&folder).unwrap();
     let login = fixture
         .state
         .credential_profiles
@@ -3554,6 +3544,8 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
 }
 
 /// Trust given once a terminal's program has exited by itself starts no other.
+// It ends the program with a Unix signal.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_that_exits_takes_its_folder_question_with_it_uses_real_hmux() {

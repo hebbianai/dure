@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use super::kept_notice_tests::{backend, hosting, personal, timeline};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
-use crate::phone_hub::personal_secret::{self, OPERATION, Peer};
+#[cfg(not(windows))]
+use crate::phone_hub::personal_secret::OPERATION;
+use crate::phone_hub::personal_secret::{self, Peer};
 use crate::phone_hub::test_support::personal_phones;
 use dure_phone_hub::permission::Asks;
 use dure_phone_hub::personal::PersonalBackend;
@@ -549,6 +551,7 @@ async fn a_phone_reads_of_a_secrets_card_only_that_it_is_one_and_its_state() {
 /// that connected, and the agent's session root one of its parents. An
 /// agent without a terminal session of Hmux's has none.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "a process's parent isn't read yet (#1954)")]
 async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent() {
     let (_root, state) = setup().await;
     state.phone_hub.secrets.test().parents = None;
@@ -598,6 +601,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
 /// lead's, read from the OS hop by hop. The other agent, whose session this
 /// backend did not start, has no root at all.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "a process's parent isn't read yet (#1954)")]
 async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents() {
     use crate::workflow_launch::HmuxWorkflowSessionLauncher;
     use crate::workflow_launch::started_hosts::Generation;
@@ -633,6 +637,7 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
 /// The Chat names its agent. Its tool must still run under the Host of
 /// the exact live relay, including after a verified backend handover.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
     use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
     use crate::workflow_launch::{HmuxWorkflowSessionLauncher, started_hosts::Generation};
@@ -1029,6 +1034,7 @@ async fn a_new_agent_on_a_removed_agents_conversation_inherits_nothing() {
     assert_eq!(held_in(&state, &given).await[0]["state"], "taken_back");
 }
 
+#[cfg(not(windows))]
 async fn recent_dms(state: &ServiceState) -> Value {
     let body = json!({
         "schemaVersion": 1,
@@ -1102,6 +1108,8 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
         String::from_utf8_lossy(&answer)
     );
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // On Windows the answer's end is only read once the pipe was closed.
+    #[cfg(unix)]
     assert!(!handled.is_finished());
     drop(client);
     handled.await.unwrap().unwrap();
@@ -1111,6 +1119,7 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
     let (_root, mut state) = backend().await;
     let alert = state.phone_hub.message_reader().await;
@@ -1152,8 +1161,16 @@ async fn secret_alert_reply_is_refused_without_writing_its_words() {
             let kind = entry.file_type().unwrap();
             if kind.is_dir() {
                 check_files(&entry.path(), marker);
-            } else if kind.is_file() {
-                let bytes = fs::read(entry.path()).unwrap();
+            } else if kind.is_file()
+                // Locked on Windows: SQLite's index of the other files, and the
+                // file only one hub holds. Neither has words in it.
+                && !(cfg!(windows)
+                    && ["-shm", ".lock"]
+                        .iter()
+                        .any(|end| entry.path().to_string_lossy().ends_with(end)))
+            {
+                let bytes = fs::read(entry.path())
+                    .unwrap_or_else(|error| panic!("{}: {error}", entry.path().display()));
                 assert!(!bytes.windows(marker.len()).any(|part| part == marker));
             }
         }

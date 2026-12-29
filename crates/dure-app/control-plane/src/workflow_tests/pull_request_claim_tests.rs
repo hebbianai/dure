@@ -264,6 +264,7 @@ async fn every_claimed_branch_of_one_agent_is_watched_once() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn agent_process_must_still_match_the_live_generation_when_making_a_claim() {
     let mut f = Fixture::new().await;
     f.host(
@@ -291,6 +292,7 @@ async fn agent_process_must_still_match_the_live_generation_when_making_a_claim(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -328,6 +330,7 @@ async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn a_claim_cannot_impersonate_another_agent_even_with_its_exact_terminal_ids() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -394,6 +397,7 @@ async fn a_terminal_without_a_host_proof_still_gets_its_branch_pull_request() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn run_issue_records_the_workers_session_without_replacing_the_launchers_branch() {
     let mut f = Fixture::new().await;
     f.host_chat().await;
@@ -418,6 +422,7 @@ async fn run_issue_records_the_workers_session_without_replacing_the_launchers_b
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "a caller's agent isn't known yet (#1954)")]
 async fn terminal_then_chat_then_another_terminal_replace_one_agents_claim() {
     let mut f = Fixture::new().await;
     f.host_chat().await;

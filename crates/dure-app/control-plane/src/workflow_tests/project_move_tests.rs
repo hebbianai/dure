@@ -1,5 +1,9 @@
 use super::*;
 use agent_runtime_transition_apply::project_move;
+#[cfg(unix)]
+pub(super) use std::os::unix::fs::symlink as link_directory;
+#[cfg(windows)]
+pub(super) use std::os::windows::fs::symlink_dir as link_directory;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000185";
 
@@ -53,12 +57,10 @@ pub(super) async fn setup_provider_running(
         provider_extension::test_bundled_provider_registry(provider, executable, false)
     });
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_name = format!("{provider}-move");
     let profile = accounts.join(&profile_name);
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile).unwrap();
     if provider == "claude" {
         write_fixture_executable(
             root.path().join("codex-fixture"),
@@ -66,7 +68,7 @@ pub(super) async fn setup_provider_running(
         );
         let projects = root.path().join(".claude/projects");
         fs::create_dir_all(projects.join("original-project")).unwrap();
-        std::os::unix::fs::symlink(
+        link_directory(
             dunce::canonicalize(projects).unwrap(),
             profile.join("projects"),
         )
@@ -76,7 +78,7 @@ pub(super) async fn setup_provider_running(
     } else {
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
-        std::os::unix::fs::symlink(
+        link_directory(
             dunce::canonicalize(sessions).unwrap(),
             profile.join("sessions"),
         )
@@ -170,9 +172,7 @@ pub(super) async fn setup_provider_running(
         &state.projects_catalog_path,
         "destination".into(),
         "Destination".into(),
-        destination
-            .path()
-            .canonicalize()
+        dunce::canonicalize(destination.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -283,6 +283,7 @@ async fn apply(state: &ServiceState, plan: Value) -> Result<Value, BackendDispat
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_resumes_exact_history_at_destination_and_replays_one_writer() {
     let (root, destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
     let original = fs::read(destination.path().join(".git/HEAD")).unwrap();
@@ -303,7 +304,10 @@ async fn project_move_resumes_exact_history_at_destination_and_replays_one_write
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].working_directory,
-        destination.path().canonicalize().unwrap().to_str().unwrap()
+        dunce::canonicalize(destination.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(
         requests[0].provider_conversation_ref.as_deref(),
@@ -443,8 +447,7 @@ async fn project_move_rejects_stale_preview_missing_history_and_unproven_stop_be
             "revision" => plan["source"]["revision"] = json!(9),
             "destination" => {
                 fs::rename(destination.path(), root.path().join("retained-destination")).unwrap();
-                fs::create_dir(destination.path()).unwrap();
-                fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o700)).unwrap();
+                dure_private_files::create_private_directory(destination.path()).unwrap();
             }
             _ => {}
         }
@@ -477,6 +480,7 @@ async fn project_move_rejects_stale_preview_missing_history_and_unproven_stop_be
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_failed_start_keeps_source_workspace_and_journaled_repair() {
     let (_root, _destination, state, launcher) =
         setup(vec![LaunchOutcome::Reject("fixture_start_failed")]).await;
@@ -524,6 +528,7 @@ async fn project_move_failed_start_keeps_source_workspace_and_journaled_repair()
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() {
     let (_root, _destination, mut state, launcher) = setup(vec![
         LaunchOutcome::Reject("fixture_start_failed"),
@@ -586,6 +591,7 @@ async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_post_start_rejection_retains_target_before_uncertain_cleanup() {
     for boundary in ["registration", "source"] {
         let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
@@ -728,6 +734,7 @@ async fn project_move_live_preview_pins_idle_revision_and_output_without_stoppin
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_does_not_substitute_a_later_idle_observation_before_or_after_admission() {
     for admitted in [false, true] {
         for (revision, output) in [("4", "9"), ("3", "10")] {
@@ -764,6 +771,7 @@ async fn project_move_does_not_substitute_a_later_idle_observation_before_or_aft
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_project_move_keeps_exact_history_and_account_at_destination_after_reconnect() {
     let (root, destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -793,7 +801,10 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
     );
     assert_eq!(
         requests[0].working_directory,
-        destination.path().canonicalize().unwrap().to_str().unwrap()
+        dunce::canonicalize(destination.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert!(
         requests[0]
@@ -822,6 +833,7 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
 /// Only the folder Hmux recorded for the ended session says where the next one
 /// starts, and without that it starts at the root (#2062).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
     for (recorded, expected) in [
         (Some(""), ""),
@@ -833,7 +845,7 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
             "claude",
         )
         .await;
-        let parent = destination.path().canonicalize().unwrap();
+        let parent = dunce::canonicalize(destination.path()).unwrap();
         let subproject = parent.join("packages/app");
         fs::create_dir_all(&subproject).unwrap();
         let projects = root.path().join(".claude/projects");
@@ -856,7 +868,7 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
         assert_eq!(Path::new(&moved.working_directory), parent);
         if let Some(folder) = recorded {
             // The launch as Hmux records it; this launcher starts no Host.
-            let folder = parent.join(folder).canonicalize().unwrap();
+            let folder = dunce::canonicalize(parent.join(folder)).unwrap();
             moved.working_directory = folder.to_str().unwrap().into();
             let create =
                 crate::workflow_launch::managed_create_request(&moved, Default::default(), None)
@@ -884,7 +896,7 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
         .await;
         let launches = launcher.requests();
         assert_eq!(launches.len(), 2, "{restarted:?}");
-        let expected = parent.join(expected).canonicalize().unwrap();
+        let expected = dunce::canonicalize(parent.join(expected)).unwrap();
         assert_eq!(Path::new(&launches[1].working_directory), expected);
     }
 }
@@ -893,6 +905,7 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
 /// frozen at transition admission even if that subfolder is removed before the
 /// retry (#2062).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears() {
     let (root, destination, mut state, launcher) = setup_provider(
         vec![
@@ -903,7 +916,7 @@ async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears
         "claude",
     )
     .await;
-    let parent = destination.path().canonicalize().unwrap();
+    let parent = dunce::canonicalize(destination.path()).unwrap();
     let subfolder = parent.join("packages/app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
@@ -985,7 +998,7 @@ async fn setup_sleeping_claude_subfolder_agent(
     let mut all_outcomes = vec![LaunchOutcome::Succeed];
     all_outcomes.extend(outcomes);
     let (root, destination, mut state, launcher) = setup_provider(all_outcomes, "claude").await;
-    let parent = destination.path().canonicalize().unwrap();
+    let parent = dunce::canonicalize(destination.path()).unwrap();
     let subfolder = parent.join("packages/app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
@@ -1064,6 +1077,7 @@ async fn setup_sleeping_claude_subfolder_agent(
 /// that folder when its wake is authorized and wakes at the checkout root
 /// (#2062).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![LaunchOutcome::Succeed]).await;
@@ -1099,6 +1113,7 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
 /// uncertain first launch still sends the checkout root even if the subfolder
 /// is recreated before the retry (#2062).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_returns() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![
@@ -1237,7 +1252,8 @@ async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
             "#!/missing/interpreter",
             "version",
             "spawn",
-            Some(libc::ENOENT),
+            // Windows gives no code along.
+            cfg!(unix).then_some(libc::ENOENT),
         ),
         ("#!/bin/sh\nsleep 10", "version", "timed_out", None),
         (
@@ -1260,6 +1276,10 @@ async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
             Some(libc::SIGTERM),
         ),
     ] {
+        if cfg!(windows) && step == "session_list" {
+            // Its lists aren't asked for there yet (#1954).
+            continue;
+        }
         if step == "version" {
             write_fixture_executable(root.path().join("codex-fixture"), format!("{script}\n"));
         } else {
@@ -1298,6 +1318,7 @@ async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn background_previews_have_their_own_conversation_to_find_in_the_process_table() {
     let mut seen = vec![CONVERSATION.to_owned()];
     for _ in 0..2 {
@@ -1314,6 +1335,7 @@ async fn background_previews_have_their_own_conversation_to_find_in_the_process_
 /// From 2.1.285 `--resume` can open Claude's own background session in its old
 /// folder, so a move needs proof that none runs (#3893).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conversation() {
     let conversation = BackgroundConversation::new();
     let running = conversation.entry("working");
@@ -1371,7 +1393,7 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
         let called = fs::read_to_string(root.path().join("lists")).unwrap();
         assert_eq!(
             called,
-            format!("/|{}||", account.canonicalize().unwrap().display()),
+            format!("/|{}||", dunce::canonicalize(&account).unwrap().display()),
             "the list runs in the agent's account folder, without the backend's environment"
         );
         // It changes when the person stops that session, so no client hides
@@ -1392,12 +1414,12 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
 /// A session goes on in the account it began on after Dure switched the
 /// conversation to another one, and only that account's list shows it (#3893).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_on_an_account_the_conversation_left_holds_the_move_back() {
     let conversation = BackgroundConversation::new();
     let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
     let left = root.path().join("accounts/claude-left");
-    fs::create_dir(&left).unwrap();
-    fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&left).unwrap();
     let registered = state
         .credential_profiles
         .register(
@@ -1450,7 +1472,7 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
     // `claude stop` finds it only in that account's folder.
     assert_eq!(
         refused.details.unwrap()["accountFolder"],
-        json!(left.canonicalize().unwrap())
+        json!(dunce::canonicalize(&left).unwrap())
     );
     fs::write(&answers, conversation.entry("stopped")).unwrap();
     preview(&state, "left-account-stopped").await.unwrap();
@@ -1464,6 +1486,7 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
 /// The person can send the conversation to the background between the preview
 /// and the stop, which then keeps the running source.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
     let conversation = BackgroundConversation::new();
     let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
@@ -1515,6 +1538,7 @@ async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
 
 /// Or while it is stopped, before the launch.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_starting() {
     // A refusal is looked at again, as it may be the launch's own target.
     for (clear_lists, launches, lists) in [(9, 1, "xxx"), (2, 0, "xxxxx")] {
@@ -1560,6 +1584,7 @@ async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_s
 /// A client asks before it offers a move, and hears the preview's own refusal
 /// (#3893). A version that can't be read is no reason to withhold the move.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() {
     for (script, refusal) in [
         ("printf '2.1.223 (Claude Code)\\n'", Value::Null),
@@ -1622,6 +1647,7 @@ async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() {
     for provider in ["claude", "codex"] {
         let (root, destination, mut state, launcher) =
@@ -1672,7 +1698,7 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
         );
         let argv = String::from_utf8(output.stdout).unwrap();
         let argv = argv.lines().collect::<Vec<_>>();
-        let destination = destination.path().canonicalize().unwrap();
+        let destination = dunce::canonicalize(destination.path()).unwrap();
         let expected = if provider == "claude" {
             ["--resume", CONVERSATION]
         } else {
