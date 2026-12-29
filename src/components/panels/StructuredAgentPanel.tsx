@@ -522,7 +522,6 @@ export function StructuredAgentPanel({
 					pool: moveLogins.pool,
 					perform: (credentialId: string) =>
 						performAccountSwitch(credentialId, moveTarget),
-					skip: moveLogins.skip,
 				},
 			}),
 	});

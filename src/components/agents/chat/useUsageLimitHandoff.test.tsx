@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
@@ -151,7 +150,7 @@ it("doesn't go on with another provider's login that is signed out", async () =>
 	const props = input();
 	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
 	const pane = renderHook(() =>
-		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn(), skip: vi.fn() } }),
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
 	);
 	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
 	expect(pane.result.current.providerMove).toBeUndefined();
@@ -441,7 +440,6 @@ function claudeInput(
 				},
 			],
 			perform,
-			skip: vi.fn(),
 		},
 	};
 }
@@ -462,36 +460,40 @@ it("names the next login for the person's press once the first one's folder can'
 		})),
 	} as typeof read);
 	const taken = new AccountSwitchFailure("account_switch_folder_in_use", "Next's folder already has its own plugins.");
-	const perform = vi.fn().mockRejectedValue(taken);
+	const busy = new DureBackendRequestError("backend_busy", "busy", { kind: "operation", disposition: "retry_same" });
+	const perform = vi.fn().mockRejectedValueOnce(taken).mockRejectedValueOnce(busy).mockRejectedValue(taken);
 	const props = claudeInput("usage_limit", perform);
 	const spare = { ...props.moveTo.pool[0]!, id: "account-spare", name: "Spare", dir: "/fixture/spare" };
-	const pane = renderHook(() => {
-		const [skipped, setSkipped] = useState<string[]>([]);
-		return useUsageLimitHandoff({
-			...props,
-			moveTo: {
-				...props.moveTo,
-				pool: [...props.moveTo.pool, spare].filter(({ id }) => !skipped.includes(id)),
-				skip: (id) => setSkipped((before) => [...before, id]),
-			},
-		});
-	});
+	const moveTo = { ...props.moveTo, pool: [...props.moveTo.pool, spare] };
+	const pane = renderHook((current) => useUsageLimitHandoff(current), { initialProps: { ...props, moveTo } });
+	const named = { targetCredentialId: "account-spare", targetName: "Spare", named: true };
 	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
 	expect(pane.result.current.providerMove).not.toHaveProperty("named");
 
 	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
-	await waitFor(() =>
-		expect(pane.result.current.providerMove).toMatchObject({ targetCredentialId: "account-spare", targetName: "Spare", named: true }),
-	);
+	await waitFor(() => expect(pane.result.current.providerMove).toMatchObject(named));
 	expect(pane.result.current.providerMoveFailure?.error).toContain("its own plugins");
 	// Nothing started by itself.
 	expect(perform).toHaveBeenCalledTimes(1);
+	// The agent's other surfaces say the same.
+	const card = renderHook(() => useUsageLimitHandoff({ ...props, moveTo }));
+	await waitFor(() => expect(card.result.current.providerMove).toMatchObject(named));
 
+	// A backend that was busy leaves the name on the button.
 	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
 	expect(perform).toHaveBeenLastCalledWith("account-spare");
+	expect(pane.result.current.providerMove).toMatchObject(named);
+
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
 	// Neither can take it: the reason stays and no button repeats the move.
 	await waitFor(() => expect(pane.result.current.providerMove).toBeUndefined());
 	expect(pane.result.current.providerMoveFailure?.failed).toBe(true);
+
+	// Its next stop asks again: the person may have cleaned the folder.
+	const later = { ...props.failure, itemId: "later-row", createdAtMs: props.failure.createdAtMs + 1 };
+	pane.rerender({ ...props, moveTo, failure: later });
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
+	expect(pane.result.current.providerMove).not.toHaveProperty("named");
 	vi.mocked(usageRecent).mockResolvedValue(read);
 });
 

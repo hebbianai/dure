@@ -72,7 +72,6 @@ export function useWorkFailedTurnSwitch(
 			provider: to,
 			pool: other.pool,
 			perform: (credentialId: string) => moves.switch(credentialId, { targetProviderId: to }),
-			skip: other.skip,
 		};
 	const { credentialFailure, decision, episode, move, clear } = useUsageLimitDecision({
 		agentId: agent.id,

@@ -1,4 +1,4 @@
-import { switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
+import { isOccupiedFolderFailure, switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 
 type HandoffResult =
@@ -26,6 +26,9 @@ interface HandoffAttempt {
 interface HandoffEpisode {
 	readonly attempt: HandoffAttempt;
 	readonly result: HandoffResult;
+	/** The logins whose folders couldn't take the agent after this failure, so
+	 * that every surface offers another one. */
+	readonly refused?: readonly HandoffTarget[];
 }
 
 // Client presentation and attempt deduplication only. The canonical runtime
@@ -80,14 +83,20 @@ export const usageLimitHandoffState = {
 			failureAtMs,
 			...(goesTo && { target: goesTo }),
 		};
-		episodes.set(agentId, { attempt, result: { kind: "pending" } });
+		const refused = prior?.attempt.failureAtMs === failureAtMs ? prior.refused : undefined;
+		episodes.set(agentId, { attempt, result: { kind: "pending" }, ...(refused && { refused }) });
 		publish();
 		return attempt;
 	},
-	settle(attempt: HandoffAttempt, result: HandoffResult): void {
+	settle(attempt: HandoffAttempt, result: HandoffResult, folderTaken = false): void {
 		// A delayed response from an older failure cannot overwrite its successor.
-		if (episodes.get(attempt.agentId)?.attempt !== attempt) return;
-		episodes.set(attempt.agentId, { attempt, result });
+		const episode = episodes.get(attempt.agentId);
+		if (episode?.attempt !== attempt) return;
+		episodes.set(attempt.agentId, {
+			...episode,
+			result,
+			...(folderTaken && attempt.target && { refused: [...(episode.refused ?? []), attempt.target] }),
+		});
 		publish();
 	},
 	/** The agent runs on `at`, where its latest attempt asked, though that
@@ -150,11 +159,15 @@ export const usageLimitHandoffState = {
 					publish();
 				}
 			} else
-				this.settle(attempt, {
-					kind: "failed",
-					error: error instanceof Error ? error.message : String(error),
-					...(switchFailurePasses(error) && { passes: true }),
-				});
+				this.settle(
+					attempt,
+					{
+						kind: "failed",
+						error: error instanceof Error ? error.message : String(error),
+						...(switchFailurePasses(error) && { passes: true }),
+					},
+					isOccupiedFolderFailure(error),
+				);
 			throw error;
 		}
 	},

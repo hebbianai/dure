@@ -6,6 +6,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
 	limitedThisModelOnly,
@@ -152,12 +153,16 @@ export function useUsageLimitDecision({
 	const poolRef = useRef(signedIn);
 	poolRef.current = signedIn;
 	const moveProvider = moveTo?.provider;
-	const movePool = signedInAccounts(moveTo?.pool ?? []);
-	const movePoolRef = useRef(movePool);
-	movePoolRef.current = movePool;
 	const credentialFailure =
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
 	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
+	const refused = (episode?.refused ?? []).filter((login) => login.provider === moveProvider);
+	const movePool = signedInAccounts(moveTo?.pool ?? []).filter(
+		({ id }) => !refused.some((login) => login.credentialId === id),
+	);
+	const movePoolRef = useRef(movePool);
+	movePoolRef.current = movePool;
+	const anotherLogin = refused.length > 0;
 	const handled = episode !== undefined && episode.result.kind !== "failed";
 	// A move that ended in an error and got there after all, by itself or by
 	// the person's hand, answers its failure then (#2662). Any surface of the
@@ -280,11 +285,13 @@ export function useUsageLimitDecision({
 					),
 					nowSec,
 				});
-				if (across.kind === "handoff") {
+				const target = across.kind === "handoff" && others.find(({ id }) => id === across.targetCredentialId);
+				if (target) {
 					setMove({
 						provider: moveProvider,
-						targetCredentialId: across.targetCredentialId,
-						targetName: across.targetName,
+						targetCredentialId: target.id,
+						targetName: accountChoiceLabel(target),
+						...(anotherLogin && { named: true }),
 					});
 				}
 			})
@@ -312,6 +319,7 @@ export function useUsageLimitDecision({
 		ofThisModel,
 		moveProvider,
 		movePoolKey,
+		anotherLogin,
 	]);
 
 	/** Drops the choice once it was acted on. */
