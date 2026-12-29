@@ -2892,7 +2892,7 @@ impl TerminalReplay {
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
         self.drawn_dialog = None;
-        self.drawn_work_unreadable(Instant::now());
+        self.recheck_drawn_rest_after_resize(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)

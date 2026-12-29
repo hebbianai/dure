@@ -40,7 +40,7 @@ use super::cli_editors::CliEditor;
 use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
     AgentProvider, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
-    DismissLimitMenuRefusal, ProgramStatusState,
+    DismissLimitMenuRefusal, ProgramStatusBlockedKind, ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,7 @@ const LIMIT_MENU_DISMISS_COOLDOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DrawnDialog {
+    kind: ProgramStatusBlockedKind,
     since: Instant,
     repaint: Option<Instant>,
 }
@@ -262,13 +263,12 @@ impl TerminalReplay {
         }
         let editor = self.drawn_editor().map(|(_, editor)| editor);
         self.expire_dialog_repaint(now);
-        if editor.is_some_and(|editor| editor.shows_dialog(self)) {
-            self.drawn_dialog
-                .get_or_insert(DrawnDialog {
-                    since: now,
-                    repaint: None,
-                })
-                .repaint = None;
+        if let Some(kind) = editor.and_then(|editor| editor.dialog_kind(self)) {
+            self.drawn_dialog = Some(DrawnDialog {
+                kind,
+                since: self.drawn_dialog.map_or(now, |dialog| dialog.since),
+                repaint: None,
+            });
         } else if editor.is_some_and(|editor| editor.repainting_dialog(self))
             && let Some(dialog) = &mut self.drawn_dialog
         {
@@ -279,6 +279,10 @@ impl TerminalReplay {
             self.drawn_dialog = None;
         }
         was_open != self.drawn_dialog.is_some()
+    }
+
+    pub(super) fn drawn_dialog_kind(&self) -> Option<ProgramStatusBlockedKind> {
+        self.drawn_dialog().map(|dialog| dialog.kind)
     }
 
     pub(super) fn drawn_dialog_repainting(&self) -> bool {

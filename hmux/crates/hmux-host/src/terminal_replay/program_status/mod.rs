@@ -390,17 +390,30 @@ impl ProgramStatus {
     /// Cline clears a draft on Ctrl+C (or exits without one). Continue
     /// draws an explicit interrupted outcome. Only these combinations
     /// paint a cancellation like an ordinary answer.
-    pub(super) fn drawn_interrupt(&mut self, key: InterruptKey, now: Instant) {
+    pub(super) fn drawn_interrupt(
+        &mut self,
+        key: InterruptKey,
+        dialog: Option<ProgramStatusBlockedKind>,
+        now: Instant,
+    ) {
+        use AgentProvider::{Cline, CommandCode};
+        use InterruptKey::Escape;
+        use ProgramStatusState::{Blocked, Working};
+
         self.expire_drawn_repaint(now);
         if let Some(RootWork::Drawn {
             provider,
-            state: ProgramStatusState::Working,
+            state,
             interrupted_at,
             ..
         }) = &mut self.records.work
             && matches!(
-                (*provider, key),
-                (AgentProvider::Cline, InterruptKey::Escape) | (AgentProvider::CommandCode, _)
+                (*provider, *state, key, dialog),
+                (Cline, Working, Escape, None)
+                    | (CommandCode, Working, _, None)
+                    // Escape dismisses the approval with the usual finish.
+                    // Ctrl+C leaves the menu up.
+                    | (CommandCode, Blocked, Escape, Some(ProgramStatusBlockedKind::Permission))
             )
         {
             *interrupted_at = Some(now);
@@ -438,8 +451,9 @@ impl ProgramStatus {
             *unreadable_since = None;
             if state == ProgramStatusState::Working {
                 *working_at = now;
-                // Cancellation repainted within 59 ms in the PTY. If the
-                // spinner keeps drawing, the key may just have closed a menu.
+                // Even a denied approval finished repainting within 145 ms
+                // under load. A spinner that persists can mean the key
+                // just closed a menu.
                 if interrupted_at.is_some_and(|key| {
                     now.saturating_duration_since(key) >= Duration::from_millis(250)
                 }) {
@@ -870,16 +884,36 @@ mod tests {
             let now = Instant::now();
             status.drawn(provider, Working, now);
             status.drawn_unreadable(now);
-            status.drawn_interrupt(key, now);
+            status.drawn_interrupt(key, None, now);
             status.drawn(provider, Working, now + Duration::from_millis(20));
             assert_eq!(status.drawn_interrupted(), cancels);
             let later = now + Duration::from_millis(500);
             status.drawn(provider, Working, later);
             status.drawn(provider, Done, later);
             assert!(!status.drawn_interrupted());
-            status.drawn_interrupt(key, later);
+            status.drawn_interrupt(key, None, later);
             assert!(!status.drawn_interrupted());
         }
+    }
+
+    #[test]
+    fn only_escape_at_a_visible_command_code_approval_cancels() {
+        use ProgramStatusBlockedKind::{Permission, Question};
+
+        let mut status = ProgramStatus::default();
+        let now = Instant::now();
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Working, now);
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Blocked, now);
+        status.drawn_interrupt(InterruptKey::ControlC, Some(Permission), now);
+        assert!(!status.drawn_interrupted());
+        status.drawn_interrupt(InterruptKey::Escape, Some(Question), now);
+        assert!(!status.drawn_interrupted());
+        status.drawn_unreadable(now);
+        status.drawn_interrupt(InterruptKey::Escape, None, now);
+        assert!(!status.drawn_interrupted());
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Blocked, now);
+        status.drawn_interrupt(InterruptKey::Escape, Some(Permission), now);
+        assert!(status.drawn_interrupted());
     }
 
     #[test]

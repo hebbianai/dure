@@ -74,6 +74,22 @@ impl TerminalReplay {
         }
     }
 
+    /// Ink may not repaint after a height change. Read the resized cells
+    /// once. Only an already visible finish can survive reflow, and it
+    /// must rest again. Reflow cannot report new work or a new finish.
+    pub(super) fn recheck_drawn_rest_after_resize(&mut self, now: Instant) {
+        if self.program_status.drawn_work()
+            && self.program_status.ends_turn(true)
+            && !self.synchronized_update.is_open()
+            && let Some((provider, editor)) = self.drawn_editor()
+            && editor.turn(self, provider) == self.program_status.turn_state()
+        {
+            self.rest_beside_turn = None;
+        } else {
+            self.drawn_work_unreadable(now);
+        }
+    }
+
     /// Work reported by the running program itself, never a substitute
     /// for a provider or orchestration event. The matching root record
     /// carries the work through a dialog, a retry or a whole turn read at once.

@@ -4,6 +4,7 @@ use super::approval_dialog::text_of;
 use super::left_message::{DeferredPaste, ExpectedPaste, PastePadding};
 use super::line_reading::{DraftLayout, Editor, RowCell};
 use super::{AgentProvider, ProgramStatusState, TerminalReplay, turn_rows};
+use crate::local_protocol::ProgramStatusBlockedKind;
 use terminal_core_ghostty::ProjectedColor;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -113,9 +114,9 @@ impl CliEditor {
         })
     }
 
-    pub(super) fn shows_dialog(self, replay: &TerminalReplay) -> bool {
+    pub(super) fn dialog_kind(self, replay: &TerminalReplay) -> Option<ProgramStatusBlockedKind> {
         if replay.terminal.cursor_visible() {
-            return false;
+            return None;
         }
         let (row, column) = replay.terminal.cursor_position();
         match self {
@@ -124,7 +125,7 @@ impl CliEditor {
                     && replay.terminal.alternate_screen()
                     && replay.terminal.bracketed_paste() =>
             {
-                cline_dialog(replay, row).is_some()
+                cline_dialog(replay, row)
             }
             Self::Continue
                 if column == 0
@@ -132,7 +133,7 @@ impl CliEditor {
                     && !replay.terminal.alternate_screen()
                     && !replay.terminal.bracketed_paste() =>
             {
-                continue_dialog(replay, row).is_some()
+                continue_dialog(replay, row)
             }
             Self::CommandCode
                 if column == 0
@@ -140,9 +141,9 @@ impl CliEditor {
                     && !replay.terminal.alternate_screen()
                     && replay.terminal.bracketed_paste() =>
             {
-                command_code_dialog(replay, row).is_some()
+                command_code_dialog(replay, row)
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -242,7 +243,7 @@ fn row_text(replay: &TerminalReplay, row: u16) -> Option<String> {
 // Cline 3.0.77 parks the hidden cursor just after the spinner. The
 // controls replace the composer immediately above its mode and project
 // rows. At narrow widths the meter gets its own row.
-fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     let progress = row_text(replay, cursor)?;
     let spinner = progress.strip_prefix(' ')?.chars().next()?;
     if !('\u{2800}'..='\u{28ff}').contains(&spinner) {
@@ -271,11 +272,12 @@ fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         let options = std::iter::once(last)
             .chain(controls)
             .take_while(|line| line.starts_with("  "));
-        return (options.filter(|line| line.starts_with("  > ")).count() == 1).then_some(());
+        return (options.filter(|line| line.starts_with("  > ")).count() == 1)
+            .then_some(ProgramStatusBlockedKind::Question);
     }
     last.strip_prefix("  [y] ")?.split_once("   [n] ")?;
     controls.next()?.strip_prefix("   ")?;
-    Some(())
+    Some(ProgramStatusBlockedKind::Permission)
 }
 
 fn rule(row: &[RowCell]) -> bool {
@@ -528,7 +530,7 @@ fn continue_footer(replay: &TerminalReplay, cursor: u16) -> bool {
 // Continue 1.5.47 replaces the input box with the choices. Ink can
 // clip the top, so read up from the local status line. A narrow box
 // wraps labels and puts some shortcut hints on a continuation row.
-fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     let width = usize::from(replay.terminal.size().1);
     if !continue_footer(replay, cursor) || !row_text(replay, cursor)?.is_empty() {
         return None;
@@ -553,7 +555,8 @@ fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     let mut choices = lines.iter().filter(|s| !s.is_empty());
     if lines.iter().rev().nth(1)?.starts_with("↑/↓ ") {
         choices.find(|s| s.starts_with("? "))?;
-        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1).then_some(());
+        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1)
+            .then_some(ProgramStatusBlockedKind::Question);
     }
     let options = lines.iter().rposition(|s| s.ends_with("(tab)"))?;
     let controls = &lines[options..];
@@ -564,7 +567,7 @@ fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     });
     (keys.eq(["(tab)", "(shift+tab)", "(esc)"])
         && controls.iter().filter(|s| s.starts_with("> ")).count() == 1)
-        .then_some(())
+        .then_some(ProgramStatusBlockedKind::Permission)
 }
 
 // Only the local chat bullet qualifies. Shell and remote modes have
@@ -710,7 +713,7 @@ fn command_code_footer(
 // Command Code 1.100.3 leaves the cursor on an empty row under its
 // numbered menu. Questions have a progress strip above the choices,
 // and a sequence adds a wrapping shortcut line below them.
-fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     if !row_text(replay, cursor)?.is_empty() {
         return None;
     }
@@ -766,7 +769,8 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         && footer.len() <= 3
     {
         let shell = nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
-        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(());
+        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]")))
+            .then_some(ProgramStatusBlockedKind::Permission);
     }
 
     // The rule and its blank row may both have scrolled off. Completed
@@ -782,7 +786,7 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         return (strip.starts_with("✔ ")
             && number == 2
             && matches!(footer, [_, back] if back.starts_with("← ")))
-        .then_some(());
+        .then_some(ProgramStatusBlockedKind::Question);
     };
     next.strip_prefix("◯ ")?;
     if !steps.all(|step| step.starts_with("◯ ")) || number < 3 || !choices.last()?.ends_with("...")
@@ -796,7 +800,7 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         keys.nth(1)?.strip_prefix("1-9 ")?;
         keys.next_back()?.strip_prefix("Esc ")?;
     }
-    Some(())
+    Some(ProgramStatusBlockedKind::Question)
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<(Editor, u16)> {

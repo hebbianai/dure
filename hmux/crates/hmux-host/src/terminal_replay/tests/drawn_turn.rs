@@ -442,6 +442,80 @@ fn resize_during_rest_requires_a_complete_repaint_and_a_fresh_rest() {
 }
 
 #[test]
+fn a_height_resize_without_output_keeps_a_still_visible_finish() {
+    for provider in [Continue, CommandCode] {
+        let mut replay = session(provider, "resize");
+        submit(&mut replay);
+        let now = Instant::now();
+        for frame in frames(provider).filter(|f| f.case == "resize").take(2) {
+            replay
+                .ingest_output_at(screen(provider, &frame).as_bytes(), now)
+                .unwrap();
+        }
+        let old = replay.program_rest_deadline(now).unwrap();
+        replay.resize(30, 80).unwrap();
+        assert!(replay.program_rest_deadline(now).is_none());
+        replay
+            .expire_agent_runtime_state(now + Duration::from_millis(500))
+            .unwrap();
+        replay.expire_agent_runtime_state(old).unwrap();
+        assert_eq!(replay.agent_runtime_state().unwrap().activity, Working);
+        for seconds in [2, 5] {
+            replay
+                .expire_agent_runtime_state(now + Duration::from_secs(seconds))
+                .unwrap();
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, Waiting, "{provider:?}");
+            assert_eq!(state.turn_completed_count, 1);
+        }
+    }
+}
+
+#[test]
+fn escape_at_a_command_code_approval_cancels_the_turn() {
+    let mut replay = session(CommandCode, "approval-escape");
+    submit(&mut replay);
+    let start = Instant::now();
+    let mut paints = frames(CommandCode).filter(|f| f.case == "approval-escape");
+    let work = paints.next().unwrap();
+    let at = |ms| start + Duration::from_millis(ms);
+    replay
+        .ingest_output_at(screen(CommandCode, &work).as_bytes(), at(work.ms))
+        .unwrap();
+    let dialog = include_str!("recorded/command-code-dialogs.txt")
+        .split("\n---\n")
+        .next()
+        .unwrap()
+        .replace('\n', "\r\n");
+    let approval = format!("\x1b[2J\x1b[11;1H{dialog}\x1b[24;1H");
+    replay
+        .ingest_output_at(approval.as_bytes(), at(4043))
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    let mut now = start;
+    for frame in paints {
+        if let Some(("escape", ms)) = frame.event {
+            replay
+                .record_controller_interrupt_key_at(InterruptKey::Escape, at(ms))
+                .unwrap();
+            assert!(!replay.has_interrupt_request());
+        }
+        now = at(frame.ms);
+        replay
+            .ingest_output_at(screen(CommandCode, &frame).as_bytes(), now)
+            .unwrap();
+    }
+    for seconds in [2, 45] {
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(seconds))
+            .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.activity, Waiting);
+        assert_eq!(state.turn_completed_count, 0);
+    }
+}
+
+#[test]
 fn only_cancel_keys_that_stop_work_suppress_completion() {
     for provider in [Cline, Continue, CommandCode] {
         replay_case(provider, "key-draft-esc");

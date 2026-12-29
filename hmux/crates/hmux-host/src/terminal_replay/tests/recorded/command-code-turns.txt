@@ -343,3 +343,16 @@ resize 4278
 9 ❯ test resize
 11 ⠶ Answer 1
 13 ✻ Worked for 1s
+@ approval-escape 4012 15 work
+9 ❯ test approval
+11  SHELL  [printf ok > marker]
+12  └  Processing…
+14  ✧ Materializing…  esc to interrupt • 1s • ↓ 0
+@ approval-escape 5005 10 work
+escape 4972
+4 ❯ test approval
+6  SHELL  [printf ok > marker]
+7  └  Processing…
+9  · Permission denied  esc to interrupt • 2s • ↓ 0
+@ approval-escape 5028 6 cancel
+4 ❯ test approval

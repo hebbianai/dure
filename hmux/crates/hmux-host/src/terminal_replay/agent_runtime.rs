@@ -1295,8 +1295,9 @@ impl TerminalReplay {
         key: InterruptKey,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if !self.terminal_dialog_open() {
-            self.program_status.drawn_interrupt(key, now);
+        let dialog = self.drawn_dialog_kind();
+        if dialog.is_some() || !self.terminal_dialog_open() {
+            self.program_status.drawn_interrupt(key, dialog, now);
         }
         // Ctrl+C has no effect on hook-based prompt admission or Escape
         // handling. Keep the normal non-inserting edit in every program.
