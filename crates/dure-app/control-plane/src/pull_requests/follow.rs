@@ -212,8 +212,13 @@ pub(crate) async fn statuses(
             }
         }
     }
-    // A failed history read must not take the switches away.
-    if let Ok(events) = state.store.pull_request_events_of_agents(agents).await {
+    // A failed or slow history read must not take the switches away.
+    if let Ok(Ok(events)) = tokio::time::timeout(
+        Duration::from_millis(500),
+        state.store.pull_request_events_of_agents(agents),
+    )
+    .await
+    {
         for &id in agents {
             let mut facts =
                 listed_pull_request_facts(&events, |subject| subject.agent_id.as_str() == id);
