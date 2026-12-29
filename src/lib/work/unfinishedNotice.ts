@@ -27,14 +27,14 @@ export function workRowUnfinishedKey(
 
 /** Primary short phrase for why the agent did not finish. Explicit stops say
  * "Stopped without a result"; ended and rested agents say "Ended without a result". */
-export function unfinishedHeadline(trigger: AgentUnfinishedTriggerV1): string {
+function unfinishedHeadline(trigger: AgentUnfinishedTriggerV1): string {
 	return trigger === "stopped"
 		? t("work.unfinished.stopped")
 		: t("work.unfinished.ended");
 }
 
 /** Concise worktree fact string joined with ` · `, or undefined when clean. */
-export function unfinishedWorktreeDetail(
+function unfinishedWorktreeDetail(
 	worktree: AgentUnfinishedWorktreeV1 | undefined,
 ): string | undefined {
 	if (!worktree) return undefined;
@@ -72,7 +72,7 @@ export function unfinishedWorktreeDetail(
 }
 
 /** Secondary structural cause shown when there are no worktree facts to name. */
-export function unfinishedCauseDetail(
+function unfinishedCauseDetail(
 	cause: AgentUnfinishedCauseV1 | undefined,
 ): string | undefined {
 	if (cause === "no_completed_turn") return t("work.unfinished.noCompletedTurn");
