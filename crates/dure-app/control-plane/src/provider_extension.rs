@@ -869,7 +869,24 @@ pub(crate) fn test_launcher_provider_registry(
 #[cfg(test)]
 pub(crate) fn test_terminal_provider_registry(
     providers: &[(&'static str, &'static str, &str)],
+    claude_settings: &Path,
 ) -> AgentProviderRegistry {
+    let source = Arc::new(StaticProviderRuntimeIntegrationSource {
+        integrations: BTreeMap::from([
+            (
+                ProviderIdV1::new("codex").unwrap(),
+                ProviderRuntimeIntegrationV1::NotificationCommand {
+                    command: vec!["/fixture/managed-codex-notify.sh".into()],
+                },
+            ),
+            (
+                ProviderIdV1::new("claude").unwrap(),
+                ProviderRuntimeIntegrationV1::SettingsFile {
+                    path: claude_settings.to_str().unwrap().into(),
+                },
+            ),
+        ]),
+    });
     let mut registry = AgentProviderRegistry::default();
     for (extension, provider, executable) in providers {
         register_provider(
@@ -879,7 +896,7 @@ pub(crate) fn test_terminal_provider_registry(
                 "Dure test terminal provider",
                 provider,
                 executable,
-                test_integration_source(),
+                source.clone(),
                 test_structured_sessions([]),
             ),
         );

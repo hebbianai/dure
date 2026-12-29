@@ -175,7 +175,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const waits = state === "waiting" && goesOnElsewhere(agent.provider);
+	const waits = state === "waiting" && goesOnElsewhere(agent.provider, true);
 	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
 		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
@@ -226,7 +226,7 @@ function ChatAgentAsks({
 	const waits = useAgentAttention(
 		({ recoveryWaits, recoveryFaults }) =>
 			state === "waiting" &&
-			goesOnElsewhere(agent.provider) &&
+			goesOnElsewhere(agent.provider, false) &&
 			recoveryWaits[agent.id] !== undefined &&
 			recoveryFaults[agent.id] === undefined,
 	);

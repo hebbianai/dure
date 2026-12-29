@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type BackendLaunchFeatureState,
 	backendLaunchFeatureState,
+	backendLaunchPermissionState,
 	hostLaunchFeatureLine,
 	useBackendLaunchFeature,
+	useBackendLaunchPermission,
 	writeRefusal,
 } from "@/lib/settings/backendLaunchFeatures";
 import type { ProviderLaunchDefaultsDocumentV1 } from "@/lib/settings/providerLaunchDefaultsContract";
@@ -482,6 +484,84 @@ describe("a backend's launch feature, read and changed there", () => {
 			useBackendLaunchFeature(undefined, "claude", CODE_MODE_FEATURE),
 		);
 		expect(result.current.state).toBe("reading");
+		expect(mocks.invoke).not.toHaveBeenCalled();
+	});
+});
+
+describe("a remote backend's inherited launch permissions (#5222)", () => {
+	it("resolves saved defaults and server fallback from the shared per-backend cache without extra reads", async () => {
+		const fake = fakeBackend("perm-box", {
+			schemaVersion: 1,
+			revision: 1,
+			defaults: {
+				claude: { permissionMode: "bypass_approvals" },
+				codex: { permissionMode: "require_approvals" },
+			},
+			fingerprint: fingerprint(1),
+		});
+		const claude = renderHook(() =>
+			useBackendLaunchPermission("perm-box", "claude"),
+		);
+		const codex = renderHook(() =>
+			useBackendLaunchPermission("perm-box", "codex"),
+		);
+		const gemini = renderHook(() =>
+			useBackendLaunchPermission("perm-box", "gemini"),
+		);
+		await waitFor(() => {
+			expect(claude.result.current.state).toEqual({
+				status: "ready",
+				resolved: { mode: "skip_permissions", origin: "backend_default" },
+			});
+		});
+		expect(codex.result.current.state).toEqual({
+			status: "ready",
+			resolved: { mode: "default", origin: "backend_default" },
+		});
+		expect(gemini.result.current.state).toEqual({
+			status: "ready",
+			resolved: { mode: "default", origin: "backend_fallback" },
+		});
+		expect(
+			fake.requests.filter((r) => r.operation === "provider_launch_defaults.get"),
+		).toHaveLength(1);
+	});
+
+	it("reports reading before the first read, unreadable on failure, and keeps the last read on later errors", () => {
+		expect(backendLaunchPermissionState(undefined, "claude")).toEqual({
+			status: "reading",
+		});
+		expect(backendLaunchPermissionState({ failed: true }, "claude")).toEqual({
+			status: "unreadable",
+		});
+		expect(
+			backendLaunchPermissionState(
+				{
+					failed: true,
+					projection: {
+						backend,
+						readerVersion: 1,
+						document: {
+							schemaVersion: 1,
+							revision: 0,
+							defaults: {},
+							fingerprint: fingerprint(0),
+						},
+					},
+				},
+				"claude",
+			),
+		).toEqual({
+			status: "ready",
+			resolved: { mode: "default", origin: "backend_fallback" },
+		});
+	});
+
+	it("reads nothing without a profile", () => {
+		const { result } = renderHook(() =>
+			useBackendLaunchPermission(undefined, "claude"),
+		);
+		expect(result.current.state).toEqual({ status: "reading" });
 		expect(mocks.invoke).not.toHaveBeenCalled();
 	});
 });

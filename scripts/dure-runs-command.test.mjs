@@ -5449,6 +5449,30 @@ describe("Closed Agents", () => {
       return f;
     }
 
+    it("previews and removes OpenCode bypass with a provider-rules notice", async () => {
+      const f = runningFixture({ providerId: "opencode", permissionMode: "skip_permissions" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "opencode";
+      const notice = "OpenCode runs commands without asking, unless you changed that in OpenCode.";
+      const preview = await resume(f, "require_approvals");
+      expect(preview).toMatchObject({ ok: true, recovery: { state: "preview" } });
+      expect(formatRunsCommand(preview).split("\n")).toContain(notice);
+      expect(transitions(f)).toEqual([]);
+      const applied = await resume(f, "require_approvals", { confirmRestart: true });
+      expect(applied).toMatchObject({ ok: true, recovery: { state: "completed" } });
+      expect(applied.permissionNotice).toBe(notice);
+      expect(formatRunsCommand(applied).split("\n")).toContain(notice);
+      expect(transitions(f)).toMatchObject([{ body: { targetLaunchSelection: { permissionMode: "default" } } }]);
+    });
+
+    it("refuses an unsupported bypass before restarting Goose", async () => {
+      const f = runningFixture({ providerId: "goose" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "goose";
+      const report = await resume(f, "bypass_approvals", { confirmRestart: true });
+      expect(report.error).toMatchObject({ code: "permission_mode_unsupported",
+        message: "Goose does not support bypass_approvals." });
+      expect(transitions(f)).toEqual([]);
+    });
+
     it("previews, then restarts a running Agent once in that mode with its model and effort", async () => {
       const f = runningFixture();
       const preview = await resume(f, "bypass_approvals");
