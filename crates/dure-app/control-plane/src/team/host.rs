@@ -200,23 +200,17 @@ pub(super) fn record_team_failed(step: TeamStep, error: &impl SystemRefusal) {
     record(team_store_failed(step, error.reason(), error.system_code()));
 }
 
-impl SystemRefusal for StoreError {
-    fn system_code(&self) -> Option<SystemCode> {
-        match self {
-            Self::Io(error) => error.system_code(),
-            _ => None,
-        }
-    }
-
-    fn reason(&self) -> Option<Reason> {
-        Reason::of(self.code())
+pub(super) fn store_system_code(error: &StoreError) -> Option<SystemCode> {
+    match error {
+        StoreError::Io(error) => error.system_code(),
+        _ => None,
     }
 }
 
 impl SystemRefusal for TeamHostError {
     fn system_code(&self) -> Option<SystemCode> {
         match self {
-            Self::Unopened(error) | Self::Store(error) => error.system_code(),
+            Self::Unopened(error) | Self::Store(error) => store_system_code(error),
             Self::Storage(error) => error.system_code(),
             _ => None,
         }
@@ -231,7 +225,7 @@ impl SystemRefusal for TeamHostError {
             Self::Closed => Reason::of("not_hosted"),
             Self::NoRoute => Reason::of("no_route"),
             Self::TooMany => Reason::of("too_many"),
-            Self::Unopened(error) | Self::Store(error) => error.reason(),
+            Self::Unopened(error) | Self::Store(error) => Reason::of(error.code()),
             Self::Storage(_) => Reason::of("storage"),
         }
     }
@@ -966,7 +960,7 @@ impl TeamHost {
 async fn close_each(stores: BTreeMap<OrgId, TeamStore>) {
     for store in stores.into_values() {
         if let Err(error) = store.close().await {
-            record_team_failed(TeamStep::Close, &error);
+            record_team_failed(TeamStep::Close, &TeamHostError::Store(error));
         }
     }
 }
