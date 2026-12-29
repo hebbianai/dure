@@ -26,6 +26,9 @@ import {
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useWorkResume } from "@/components/work/useWorkResume";
+import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useAgentUnfinishedItem } from "@/lib/agents/agentUnfinishedStore";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
@@ -179,19 +182,33 @@ function SignedOutBar({ agent }: { agent: Agent }) {
 }
 
 /** An ended agent's line while its login needs a sign-in: that comes first,
- * and the Resume stays beside it unless it would stop there again. */
-function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: (second?: boolean) => ReactNode }) {
+ * and the Resume stays beside it unless it would stop there again. When no
+ * sign-in is required and the backend reports unfinished work, render the
+ * quiet unfinished bar in place of the plain "Not running" line (#4859). */
+function EndedLine({
+	agent,
+	state,
+	resume,
+	unfinished,
+}: {
+	agent: Agent;
+	state: ReactNode;
+	resume: (second?: boolean) => ReactNode;
+	unfinished?: ReactNode;
+}) {
 	const needed = useWorkNeedsSignIn(agent);
 	const signIn = useWorkAgentSignIn(agent);
-	if (!needed.signIn)
+	if (!needed.signIn) {
+		if (unfinished) return <>{unfinished}</>;
 		return (
-			<>
+			<NowLine>
 				{state}
 				{resume()}
-			</>
+			</NowLine>
 		);
+	}
 	return (
-		<>
+		<NowLine>
 			<span className="shrink-0">
 				{t(needed.signedOut ? "agents.status.signedOut" : "agents.row.stoppedAtSignIn")}
 			</span>
@@ -205,7 +222,7 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 				{t("agents.row.signInExit")}
 			</Button>
 			{!needed.signedOut && resume(true)}
-		</>
+		</NowLine>
 	);
 }
 
@@ -265,7 +282,13 @@ export function TeamAgentNow({
 	const app = ended !== undefined || signedOut !== undefined ? partnerApp : undefined;
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
-	if (now === undefined) return null;
+	const unfinishedProfile = profile ?? (partnerApp ? agentBackendProfileId(partnerApp) : undefined);
+	const unfinishedEntry = useAgentUnfinishedItem(unfinishedProfile, partnerAgentId);
+	const unfinishedBar =
+		unfinishedEntry && unfinishedProfile && partnerAgentId ? (
+			<WorkUnfinishedBar profile={unfinishedProfile} agentId={partnerAgentId} />
+		) : undefined;
+	if (now === undefined) return unfinishedBar ?? null;
 	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
@@ -306,8 +329,20 @@ export function TeamAgentNow({
 			</Button>
 		);
 	};
-	if (now.kind === "away")
-		return <NowLine>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</NowLine>;
+	if (now.kind === "away") {
+		const quietUnfinished = !now.restsAfterFailure ? unfinishedBar : undefined;
+		if (app) {
+			return (
+				<EndedLine
+					agent={app}
+					state={state}
+					resume={resumeButton}
+					unfinished={quietUnfinished}
+				/>
+			);
+		}
+		return quietUnfinished ?? <NowLine>{state}</NowLine>;
+	}
 	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
 		return (
 			<NowLine>

@@ -6,7 +6,7 @@ use std::time::Duration;
 use dure_app::{AgentUnfinishedWorktreeV1, MAX_UNFINISHED_BRANCH_BYTES_V1};
 use dure_source_control::{Budget, GitReader, is_argv_safe_sha};
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
 const MASS_DELETION_THRESHOLD: u32 = 20;
 const MAX_CHERRY_COMMITS: u32 = 30;
@@ -17,20 +17,38 @@ pub(crate) async fn inspect_worktree(
     root: PathBuf,
     base_commit_sha: Option<String>,
 ) -> Option<AgentUnfinishedWorktreeV1> {
-    tokio::task::spawn_blocking(move || inspect_sync(&root, base_commit_sha.as_deref()))
-        .await
-        .ok()
-        .flatten()
+    inspect_worktree_within(root, base_commit_sha, GIT_TIMEOUT).await
+}
+
+pub(super) async fn inspect_worktree_within(
+    root: PathBuf,
+    base_commit_sha: Option<String>,
+    timeout: Duration,
+) -> Option<AgentUnfinishedWorktreeV1> {
+    tokio::task::spawn_blocking(move || {
+        inspect_sync_with_timeout(&root, base_commit_sha.as_deref(), timeout)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(crate) fn inspect_sync(
     root: &Path,
     base_commit_sha: Option<&str>,
 ) -> Option<AgentUnfinishedWorktreeV1> {
+    inspect_sync_with_timeout(root, base_commit_sha, GIT_TIMEOUT)
+}
+
+fn inspect_sync_with_timeout(
+    root: &Path,
+    base_commit_sha: Option<&str>,
+    timeout: Duration,
+) -> Option<AgentUnfinishedWorktreeV1> {
     if !root.is_dir() {
         return None;
     }
-    let reader = GitReader::new(root, Budget::new(GIT_TIMEOUT, GIT_OUTPUT_LIMIT));
+    let reader = GitReader::new(root, Budget::new(timeout, GIT_OUTPUT_LIMIT));
     // Exclude untracked files so large build/scratch trees never blow the 64 KiB
     // read budget and hide tracked edits or unpushed commits.
     let (uncommitted_files, mut branch) = reader

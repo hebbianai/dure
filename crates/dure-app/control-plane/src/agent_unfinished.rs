@@ -6,8 +6,9 @@ mod git;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dure_app::{
     AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentGoalStatusV1,
@@ -53,10 +54,18 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_unfinished.changes.subscribe";
 pub(crate) const MAX_AGENTS: usize = 128;
 pub(crate) const REST_AFTER_MS: i64 = 60 * 60 * 1_000;
 const MAX_CACHED_AGENTS: usize = 2048;
+/// Short TTL for cached dedicated-worktree git readings during `list` calls
+/// so 128-agent desktop refreshes never stampede Git (#4859).
+const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Whole-list wall-clock budget for uncached git worktree probes so a full
+/// 128-agent `agent_unfinished.list` always finishes inside `REQUEST_DEADLINE`.
+const LIST_WORKTREE_BUDGET: Duration = Duration::from_secs(4);
+/// Minimum remaining budget needed to start an uncached git probe.
+const MIN_WORKTREE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Live terminal snapshots (from the shared Host pass), last-seen active turn
-/// counts per terminal Agent, scheduled rest-crossing deadlines, and the change
-/// announcement topic.
+/// counts per terminal Agent, scheduled rest-crossing deadlines, short-TTL
+/// worktree readings, and the change announcement topic.
 pub(crate) struct AgentUnfinished {
     changes: AgentChangeTopic,
     terminals: Mutex<BTreeMap<AgentIdV1, ObservedTerminal>>,
@@ -66,6 +75,26 @@ pub(crate) struct AgentUnfinished {
     last_terminal_turn: Mutex<BTreeMap<AgentIdV1, (String, u64)>>,
     /// Wall-clock ms at which a quiet Chat or hibernated Agent crosses `REST_AFTER_MS`.
     rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
+    /// Short-TTL dedicated-worktree inspection cache keyed by Agent.
+    worktrees: Mutex<BTreeMap<AgentIdV1, CachedWorktree>>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedWorktree {
+    root: PathBuf,
+    base_commit_sha: String,
+    observed_at: Instant,
+    worktree: Option<AgentUnfinishedWorktreeV1>,
+}
+
+#[derive(Clone, Copy)]
+enum WorktreeRead {
+    /// Always run Git now (used by `child_result_delivery` stop/exit notices)
+    /// and refresh the short-TTL cache with the new reading.
+    Fresh,
+    /// Reuse a fresh cached reading within `WORKTREE_CACHE_TTL`, and skip
+    /// uncached Git probes once `deadline` is reached (used by `list`).
+    Cached { deadline: Instant },
 }
 
 #[derive(Clone, Debug)]
@@ -123,11 +152,16 @@ impl AgentUnfinished {
             terminals: Mutex::default(),
             last_terminal_turn: Mutex::default(),
             rest_deadlines: Mutex::default(),
+            worktrees: Mutex::default(),
         })
     }
 
     pub(crate) fn runtime_changed(&self, agent_id: &AgentIdV1) {
         self.rest_deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+        self.worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
@@ -181,7 +215,59 @@ impl AgentUnfinished {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(agent_id);
+            self.worktrees
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
         }
+    }
+
+    fn cached_worktree(
+        &self,
+        agent_id: &AgentIdV1,
+        root: &Path,
+        base_commit_sha: &str,
+        now: Instant,
+    ) -> Option<Option<AgentUnfinishedWorktreeV1>> {
+        let map = self
+            .worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = map.get(agent_id)?;
+        if entry.root == root
+            && entry.base_commit_sha == base_commit_sha
+            && now.saturating_duration_since(entry.observed_at) < WORKTREE_CACHE_TTL
+        {
+            Some(entry.worktree.clone())
+        } else {
+            None
+        }
+    }
+
+    fn cache_worktree(
+        &self,
+        agent_id: &AgentIdV1,
+        root: PathBuf,
+        base_commit_sha: String,
+        worktree: Option<AgentUnfinishedWorktreeV1>,
+        now: Instant,
+    ) {
+        let mut map = self
+            .worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_CACHED_AGENTS && !map.contains_key(agent_id) {
+            map.pop_first();
+        }
+        map.insert(
+            agent_id.clone(),
+            CachedWorktree {
+                root,
+                base_commit_sha,
+                observed_at: now,
+                worktree,
+            },
+        );
     }
 
     fn last_active_turn(&self, agent_id: &AgentIdV1) -> Option<(String, u64)> {
@@ -414,13 +500,18 @@ pub(crate) async fn list(
         .into_iter()
         .map(|row| (row.agent_id, row.episode))
         .collect();
+    let worktree_read = WorktreeRead::Cached {
+        deadline: Instant::now() + LIST_WORKTREE_BUDGET,
+    };
     let mut unfinished = Vec::new();
     for agent_id in &agent_ids {
         if scheduled.contains(agent_id) {
             continue;
         }
         let dismissed = dismissals.get(agent_id).map(String::as_str);
-        if let Some(entry) = evaluate_with(state, agent_id, dismissed, None, now).await? {
+        if let Some(entry) =
+            evaluate_with(state, agent_id, dismissed, None, now, worktree_read).await?
+        {
             unfinished.push(entry);
         }
     }
@@ -496,6 +587,7 @@ pub(crate) async fn evaluate(
         dismissal.as_ref().map(|r| r.episode.as_str()),
         host,
         now,
+        WorktreeRead::Fresh,
     )
     .await
 }
@@ -517,7 +609,7 @@ pub(crate) async fn worktree_for_agent(
     {
         return None;
     }
-    inspect_dedicated_worktree(state, &receipt).await
+    inspect_dedicated_worktree(state, agent_id, &receipt, WorktreeRead::Fresh).await
 }
 
 /// True when `dismissed` already covers `episode`. For a terminal without a
@@ -605,6 +697,7 @@ async fn evaluate_with(
     dismissed: Option<&str>,
     host: Option<&HmuxSessionInspection>,
     now: i64,
+    worktree_read: WorktreeRead,
 ) -> Result<Option<AgentUnfinishedV1>, BackendDispatchError> {
     let observed = read_from(&state.store, agent_id)
         .await
@@ -657,7 +750,7 @@ async fn evaluate_with(
         return Ok(None);
     }
     let worktree = match receipt.as_ref() {
-        Some(receipt) => inspect_dedicated_worktree(state, receipt).await,
+        Some(receipt) => inspect_dedicated_worktree(state, agent_id, receipt, worktree_read).await,
         None => None,
     };
     let qualifies = match cand.trigger {
@@ -1351,7 +1444,9 @@ async fn terminal_error_held(
 
 async fn inspect_dedicated_worktree(
     state: &ServiceState,
+    agent_id: &AgentIdV1,
     receipt: &AgentSpawnJournalReceiptV1,
+    mode: WorktreeRead,
 ) -> Option<AgentUnfinishedWorktreeV1> {
     let AgentSpawnWorktreePolicyV1::Dedicated {
         base_commit_sha, ..
@@ -1365,11 +1460,66 @@ async fn inspect_dedicated_worktree(
         .await
         .ok()
         .flatten()?;
-    git::inspect_worktree(
-        PathBuf::from(workspace.root_path),
-        Some(base_commit_sha.clone()),
+    let root = PathBuf::from(workspace.root_path);
+    inspect_worktree_with_cache(
+        &state.agent_unfinished,
+        agent_id,
+        root,
+        base_commit_sha,
+        mode,
     )
     .await
+}
+
+async fn inspect_worktree_with_cache(
+    unfinished: &AgentUnfinished,
+    agent_id: &AgentIdV1,
+    root: PathBuf,
+    base_commit_sha: &str,
+    mode: WorktreeRead,
+) -> Option<AgentUnfinishedWorktreeV1> {
+    let now = Instant::now();
+    match mode {
+        WorktreeRead::Fresh => {
+            let result =
+                git::inspect_worktree(root.clone(), Some(base_commit_sha.to_owned())).await;
+            unfinished.cache_worktree(
+                agent_id,
+                root,
+                base_commit_sha.to_owned(),
+                result.clone(),
+                Instant::now(),
+            );
+            result
+        }
+        WorktreeRead::Cached { deadline } => {
+            if let Some(hit) = unfinished.cached_worktree(agent_id, &root, base_commit_sha, now) {
+                return hit;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            if remaining < MIN_WORKTREE_PROBE_TIMEOUT {
+                return None;
+            }
+            let probe_timeout = git::GIT_TIMEOUT.min(remaining);
+            let result = git::inspect_worktree_within(
+                root.clone(),
+                Some(base_commit_sha.to_owned()),
+                probe_timeout,
+            )
+            .await;
+            let finished = Instant::now();
+            if finished < deadline {
+                unfinished.cache_worktree(
+                    agent_id,
+                    root,
+                    base_commit_sha.to_owned(),
+                    result.clone(),
+                    finished,
+                );
+            }
+            result
+        }
+    }
 }
 
 async fn has_merged_pr(
@@ -1558,6 +1708,43 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_millis(20), feed.next())
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn worktree_cache_respects_ttl_invalidation_and_list_budget() {
+        let unfinished = AgentUnfinished::new();
+        let agent = AgentIdV1::new("agent-wt").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let sha = "a".repeat(40);
+        let sample = AgentUnfinishedWorktreeV1 {
+            uncommitted_files: 2,
+            unpushed_commits: 0,
+            branch: None,
+        };
+        let now = Instant::now();
+        unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample.clone()), now);
+
+        // Within TTL, cached lookup succeeds even when the list budget is already expired.
+        let expired = WorktreeRead::Cached {
+            deadline: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+        };
+        assert_eq!(
+            inspect_worktree_with_cache(&unfinished, &agent, root.clone(), &sha, expired).await,
+            Some(sample.clone())
+        );
+
+        // After TTL or runtime_changed invalidation, an expired budget skips uncached probes.
+        assert_eq!(
+            unfinished.cached_worktree(&agent, &root, &sha, now + WORKTREE_CACHE_TTL),
+            None
+        );
+        unfinished.runtime_changed(&agent);
+        assert_eq!(unfinished.cached_worktree(&agent, &root, &sha, now), None);
+        assert_eq!(
+            inspect_worktree_with_cache(&unfinished, &agent, root, &sha, expired).await,
+            None
         );
     }
 }

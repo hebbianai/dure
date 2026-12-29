@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkConversationRow } from "@/components/work/WorkConversationRow";
+import type { WorkRow } from "@/components/work/useWorkConversations";
+import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	unfinishedKey,
+	useAgentUnfinished,
+} from "@/lib/agents/agentUnfinishedStore";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
+
+const writeFirstMock = vi.fn();
+vi.mock("@/lib/work/writeFirst", () => ({
+	writeFirst: (...args: unknown[]) => writeFirstMock(...args),
+}));
+
+const dismissIpcMock = vi.fn();
+vi.mock("@/lib/ipc/dureAgentUnfinished", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/ipc/dureAgentUnfinished")>();
+	return {
+		...actual,
+		dismissAgentUnfinished: (...args: unknown[]) => dismissIpcMock(...args),
+	};
+});
+
+function sampleUnfinished(
+	overrides: Partial<AgentUnfinishedV1> = {},
+): AgentUnfinishedV1 {
+	return {
+		agentId: "agent-1",
+		episode: "rest:term:ep1:1",
+		trigger: "stopped",
+		worktree: {
+			uncommittedFiles: 4,
+			unpushedCommits: 0,
+		},
+		lastSentence: "Ran out of turns before committing.",
+		observedAtMs: 1_700_000_000_000,
+		...overrides,
+	};
+}
+
+function rowFixture(
+	agentId: string,
+	session: "live" | "ended" = "ended",
+): WorkRow {
+	const app = managedAgentFixture({ id: agentId, name: "auth-refactor" });
+	return {
+		key: `local ${agentId}`,
+		waits: false,
+		atMs: 1_700_000_000_000,
+		agent: {
+			id: agentId,
+			name: "auth-refactor",
+			profile: LOCAL_BACKEND_PROFILE,
+			session,
+			app,
+		},
+	};
+}
+
+describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
+	beforeAll(async () => {
+		await ensureLangLoaded("en");
+		setLang("en");
+	});
+
+	beforeEach(() => {
+		writeFirstMock.mockReset();
+		dismissIpcMock.mockReset();
+		useStore.setState({ agents: [], projects: [] });
+		useAgentAttention.setState({
+			displayStates: {},
+			waitsForLead: {},
+			restingSince: {},
+			restingAfterFailure: {},
+		});
+		useAgentUnfinished.setState({
+			items: {},
+			dismissing: {},
+			dismissError: {},
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+	});
+
+	it("renders neutral bar with stopped headline, worktree detail, last sentence, Go on, and It's fine", async () => {
+		const entry = sampleUnfinished();
+		useAgentUnfinished
+			.getState()
+			.applyBatch(LOCAL_BACKEND_PROFILE, ["agent-1"], new Map([["agent-1", entry]]));
+
+		writeFirstMock.mockResolvedValue({ taken: true });
+		dismissIpcMock.mockResolvedValue(true);
+
+		render(
+			<WorkUnfinishedBar profile={LOCAL_BACKEND_PROFILE} agentId="agent-1" />,
+		);
+
+		const status = screen.getByRole("status");
+		expect(status.textContent).toContain("Stopped without a result");
+		expect(status.textContent).toContain("4 changed files not committed");
+		expect(
+			screen.getByText(/Ran out of turns before committing\./),
+		).toBeTruthy();
+
+		const goOnBtn = screen.getByRole("button", { name: "Go on" });
+		fireEvent.click(goOnBtn);
+		await waitFor(() => {
+			expect(writeFirstMock).toHaveBeenCalledTimes(1);
+			expect(
+				screen.getByRole("button", { name: "Told it to go on" }),
+			).toBeTruthy();
+		});
+
+		const dismissBtn = screen.getByRole("button", { name: "It's fine" });
+		fireEvent.click(dismissBtn);
+		await waitFor(() => {
+			expect(dismissIpcMock).toHaveBeenCalledWith(
+				LOCAL_BACKEND_PROFILE,
+				"agent-1",
+				"rest:term:ep1:1",
+			);
+			expect(screen.queryByRole("status")).toBeNull();
+		});
+	});
+
+	it("keeps the bar visible and announces error if dismissal fails", async () => {
+		useAgentUnfinished
+			.getState()
+			.applyBatch(
+				LOCAL_BACKEND_PROFILE,
+				["agent-2"],
+				new Map([
+					[
+						"agent-2",
+						sampleUnfinished({
+							agentId: "agent-2",
+							episode: "rest:chat:turn-2",
+							trigger: "ended",
+							worktree: undefined,
+							cause: "no_completed_turn",
+							lastSentence: undefined,
+						}),
+					],
+				]),
+			);
+		dismissIpcMock.mockRejectedValue(new Error("backend busy"));
+
+		render(
+			<WorkUnfinishedBar profile={LOCAL_BACKEND_PROFILE} agentId="agent-2" />,
+		);
+
+		expect(screen.getByRole("status").textContent).toContain(
+			"Ended without a result",
+		);
+		expect(screen.getByRole("status").textContent).toContain(
+			"no completed turn",
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "It's fine" }));
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("backend busy");
+		});
+		expect(
+			useAgentUnfinished.getState().items[
+				unfinishedKey(LOCAL_BACKEND_PROFILE, "agent-2")
+			],
+		).toBeDefined();
+	});
+
+	it("shows unfinished summary on quiet/stopped Work rows without overriding working state", () => {
+		const row = rowFixture("agent-1", "ended");
+		useStore.setState({ agents: [row.agent!.app] });
+		useAgentAttention.setState({ displayStates: { "agent-1": "exited" } });
+		useAgentUnfinished
+			.getState()
+			.applyBatch(
+				LOCAL_BACKEND_PROFILE,
+				["agent-1"],
+				new Map([
+					[
+						"agent-1",
+						sampleUnfinished({
+							trigger: "stopped",
+							worktree: {
+								uncommittedFiles: 0,
+								unpushedCommits: 2,
+								branch: "agent/auth",
+							},
+						}),
+					],
+				]),
+			);
+
+		const menu = {
+			names: [],
+			choices: {
+				sections: {},
+				customSections: [],
+				unread: {},
+				hidden: {},
+			},
+			shortId: (id: string) => id,
+		};
+
+		const { rerender } = render(
+			<TooltipProvider>
+				<WorkConversationRow
+					row={row}
+					menu={menu}
+					under={false}
+					pinMark={false}
+					markedUnread={false}
+					selected={false}
+				/>
+			</TooltipProvider>,
+		);
+
+		expect(
+			screen.getByText(
+				"Stopped without a result · 2 commits not pushed on agent/auth",
+			),
+		).toBeTruthy();
+
+		// When the agent resumes working, the active Working state takes precedence.
+		const liveRow = rowFixture("agent-1", "live");
+		useStore.setState({ agents: [liveRow.agent!.app] });
+		useAgentAttention.setState({ displayStates: { "agent-1": "working" } });
+		rerender(
+			<TooltipProvider>
+				<WorkConversationRow
+					row={liveRow}
+					menu={menu}
+					under={false}
+					pinMark={false}
+					markedUnread={false}
+					selected={false}
+				/>
+			</TooltipProvider>,
+		);
+		expect(
+			screen.queryByText(
+				"Stopped without a result · 2 commits not pushed on agent/auth",
+			),
+		).toBeNull();
+	});
+});

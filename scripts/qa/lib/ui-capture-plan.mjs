@@ -515,6 +515,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
     about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
   },
+  "work-unfinished": {
+    page: "scripts/qa/work-unfinished.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko"],
+    about: "Work list and conversation bar for agents that ended, stopped, or rested without finishing: empty, few, stopped, many, narrow column, and Korean",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },

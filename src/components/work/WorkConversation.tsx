@@ -43,6 +43,8 @@ import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/com
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -282,6 +284,12 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
+			{!failure && !runtimeRepair && !lostThread && !session.page?.activeTurn && (
+				<WorkUnfinishedBar
+					profile={profile.backendProfileId}
+					agentId={agent.id}
+				/>
+			)}
 			{reviewAction}
 			<ChatComposer
 				session={session}
@@ -388,7 +396,15 @@ function WorkNativeConversation({
 	) : (
 		<>
 			{state === "exited" ? (
-				<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />
+				<>
+					{!held && agentBackendProfileId(agent) && (
+						<WorkUnfinishedBar
+							profile={agentBackendProfileId(agent) as string}
+							agentId={agent.id}
+						/>
+					)}
+					<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />
+				</>
 			) : (
 				<WorkTerminal
 					agent={agent}
@@ -507,10 +523,23 @@ function WorkNativeTranscript({
 			</>
 		);
 	}
+	const unfinishedProfile = agentBackendProfileId(agent);
+	const showUnfinished =
+		!held &&
+		state !== "working" &&
+		state !== "connecting" &&
+		state !== "unknown" &&
+		state !== "signedOut" &&
+		state !== "error" &&
+		state !== "limit" &&
+		unfinishedProfile !== undefined;
 	const composer = workPromptRecord(record, state);
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
+			{showUnfinished && (
+				<WorkUnfinishedBar profile={unfinishedProfile} agentId={agent.id} />
+			)}
 			{composer && firstMessage && <WorkFirstDraftOnWake agent={agent} {...firstMessage} />}
 			{firstMessage?.reviewAction}
 			{held ??
@@ -532,6 +561,9 @@ function WorkNativeTranscript({
 		</>
 	) : (
 		<KeptClear>
+			{showUnfinished && (
+				<WorkUnfinishedBar profile={unfinishedProfile} agentId={agent.id} />
+			)}
 			{endedSession}
 		</KeptClear>
 	);

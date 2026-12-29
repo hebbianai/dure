@@ -1,6 +1,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { readerMessageWaits } from "@/lib/team/recentConversations";
 import type { ListAgent, WorkConversationRow } from "@/lib/work/conversationList";
+import { workRowUnfinishedKey } from "@/lib/work/unfinishedNotice";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The app lists no agent for the row, and its backend says the agent was
@@ -37,6 +38,8 @@ export interface WorkFinishFacts {
 	readonly nowMs: number;
 	/** By backend-qualified row key. Only a confirmed normal turn is true. */
 	readonly turns: ReadonlyMap<string, boolean>;
+	/** Active unfinished-agent records keyed by `unfinishedKey(profile, agentId)` (#4859). */
+	readonly unfinished?: Readonly<Record<string, unknown>>;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -142,6 +145,10 @@ export function isFinishedWorkRow(
 	facts?: WorkFinishFacts,
 ): boolean {
 	if (activeLeadKeys.has(row.key)) return false;
+	const unfinishedKey = workRowUnfinishedKey(row);
+	if (unfinishedKey && facts?.unfinished && unfinishedKey in facts.unfinished) {
+		return false;
+	}
 	const candidate = finishCandidate(row, choices, displayStates, facts?.nowMs ?? 0);
 	if (!candidate) return false;
 	const completed = facts?.turns.get(row.key);

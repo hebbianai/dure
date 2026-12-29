@@ -10,7 +10,7 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::time::{Duration, Instant};
 
 use super::{
-    required_capabilities, request_id, route_authority, serialize_request, validate_wire_backend,
+    request_id, required_capabilities, route_authority, serialize_request, validate_wire_backend,
     DureBackendRouteV1, DureBackendTransportError, DureBackendTransportResult,
     DureBackendTransportState, PersistentConnection, SelectedProfile, WireBackend,
     BACKEND_PROTOCOL_API, SUBSCRIBE_CAPABILITY,
@@ -120,7 +120,17 @@ const FOLDER_QUESTIONS_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 7] = [
+/// Which Agents' unfinished-work state or dismissal changed on the backend (#4859).
+const UNFINISHED_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_unfinished.changes.subscribe",
+    capability: "agent_unfinished.v1",
+    topic: "agent_unfinished.changes",
+    reconnect: FeedReconnect::Resync,
+    // Older servers predate unfinished-agent detection; clients degrade quietly.
+    every_backend: false,
+};
+
+const BACKEND_FEEDS: [BackendFeed; 8] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
@@ -128,6 +138,7 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
     MUTE_CHANGES_FEED,
     FOLDER_QUESTIONS_FEED,
     NOTICES_FEED,
+    UNFINISHED_CHANGES_FEED,
 ];
 
 /// What a server has that takes the person's answer about a folder.
@@ -356,11 +367,7 @@ struct WireSubscriptionEvent {
     event: Value,
 }
 
-fn remove_if_current(
-    subscriptions: &ActiveSubscriptions,
-    subscription_id: &str,
-    generation: &str,
-) {
+fn remove_if_current(subscriptions: &ActiveSubscriptions, subscription_id: &str, generation: &str) {
     if let Ok(mut subscriptions) = subscriptions.entries.lock() {
         if subscriptions
             .get(subscription_id)
@@ -570,8 +577,14 @@ fn resolve_subscription_authority(
 ) -> Result<SubscriptionAuthority, DureBackendTransportError> {
     let selected = route_authority::select(root, config, route)?;
     let required = capabilities_for(&selected, kind)?;
-    let request =
-        serialize_request(&selected, request_id, kind.operation(), body, &required, None)?;
+    let request = serialize_request(
+        &selected,
+        request_id,
+        kind.operation(),
+        body,
+        &required,
+        None,
+    )?;
     Ok(SubscriptionAuthority {
         selected,
         request,
@@ -818,7 +831,7 @@ impl SubscriptionWorker {
                         }
                         Err(next) => error = next,
                     }
-                }
+                },
             };
             if !self.channel.deliver(message) {
                 break;
@@ -1023,26 +1036,28 @@ async fn open_subscription(
         follows_selected_generation && !current.same_connection_identity(&authority.selected);
     let subscriptions = Arc::downgrade(&state.subscriptions);
     let subscription_id = subscription_id.to_owned();
-    tauri::async_runtime::spawn(SubscriptionWorker {
-        connection,
-        authority,
-        reconnect_on_start,
-        root: root.to_path_buf(),
-        route: route.clone(),
-        body,
-        config: state.config.clone(),
-        request_id,
-        subscription_id,
-        kind,
-        channel: Box::new(channel),
-        cancel,
-        withdrawn,
-        alive: tokio::time::interval(ALIVE_EVERY),
-        copy_read: Instant::now(),
-        subscriptions,
-        recovery: state.recovery.clone(),
-    }
-    .run());
+    tauri::async_runtime::spawn(
+        SubscriptionWorker {
+            connection,
+            authority,
+            reconnect_on_start,
+            root: root.to_path_buf(),
+            route: route.clone(),
+            body,
+            config: state.config.clone(),
+            request_id,
+            subscription_id,
+            kind,
+            channel: Box::new(channel),
+            cancel,
+            withdrawn,
+            alive: tokio::time::interval(ALIVE_EVERY),
+            copy_read: Instant::now(),
+            subscriptions,
+            recovery: state.recovery.clone(),
+        }
+        .run(),
+    );
     Ok(initial)
 }
 
@@ -1307,28 +1322,24 @@ mod tests {
         .unwrap();
         assert_eq!(parsed["kind"], "event");
         assert_eq!(parsed["subscriptionId"], "subscription-1");
-        assert!(
-            subscription_event(
-                &event("request-stale", "generation-1"),
-                &selected,
-                &required,
-                "request-1",
-                "subscription-1",
-                &conversation,
-            )
-            .is_err()
-        );
-        assert!(
-            subscription_event(
-                &event("request-1", "generation-stale"),
-                &selected,
-                &required,
-                "request-1",
-                "subscription-1",
-                &conversation,
-            )
-            .is_err()
-        );
+        assert!(subscription_event(
+            &event("request-stale", "generation-1"),
+            &selected,
+            &required,
+            "request-1",
+            "subscription-1",
+            &conversation,
+        )
+        .is_err());
+        assert!(subscription_event(
+            &event("request-1", "generation-stale"),
+            &selected,
+            &required,
+            "request-1",
+            "subscription-1",
+            &conversation,
+        )
+        .is_err());
     }
 
     fn activity_event(request_id: &str, topic: &str) -> Vec<u8> {
@@ -1419,6 +1430,19 @@ mod tests {
         assert!(notices.accepts(Some("phone_hub.notices")));
         assert!(!notices.accepts(Some("agent_manager.changes")));
         assert!(!subscription_capabilities().any(|capability| capability == "phone_hub.v1"));
+        let unfinished_changes = SubscriptionKind::of(
+            "agent_unfinished.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            unfinished_changes,
+            SubscriptionKind::Feed(UNFINISHED_CHANGES_FEED)
+        );
+        assert_eq!(unfinished_changes.capability(), "agent_unfinished.v1");
+        assert!(unfinished_changes.accepts(Some("agent_unfinished.changes")));
+        assert!(!unfinished_changes.accepts(Some("agent_mute.changes")));
+        assert!(!subscription_capabilities().any(|capability| capability == "agent_unfinished.v1"));
         assert!(SubscriptionKind::of(SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 })).is_err());
         assert!(SubscriptionKind::of("agent_conversation.read", &json!({})).is_err());
 
@@ -1488,7 +1512,10 @@ mod tests {
         let capabilities = &mut server.profile.expected.capabilities;
         capabilities.extend([asks.into(), super::super::PERSISTENT_CAPABILITY.into()]);
         let refused = capabilities_for(&server, &kind).unwrap_err();
-        assert_eq!(refused.details, Some(json!({ "capability": FOLDER_ANSWERS })));
+        assert_eq!(
+            refused.details,
+            Some(json!({ "capability": FOLDER_ANSWERS }))
+        );
         let capabilities = &mut server.profile.expected.capabilities;
         capabilities.extend([FOLDER_ANSWERS.into(), DELEGATED_QUESTIONS.into()]);
         let told = capabilities_for(&server, &kind).unwrap();
@@ -1663,15 +1690,13 @@ mod tests {
                 .unwrap(),
             );
         }
-        assert!(
-            reserve(
-                &state.subscriptions,
-                "subscription-over-capacity",
-                "window-full",
-                "generation-over-capacity",
-            )
-            .is_err()
-        );
+        assert!(reserve(
+            &state.subscriptions,
+            "subscription-over-capacity",
+            "window-full",
+            "generation-over-capacity",
+        )
+        .is_err());
 
         assert_eq!(
             state.cancel_window_subscriptions("window-full"),
@@ -1682,15 +1707,13 @@ mod tests {
                 .await
                 .expect("window retirement must signal every subscription worker");
         }
-        assert!(
-            reserve(
-                &state.subscriptions,
-                "subscription-after-retirement",
-                "window-next",
-                "generation-next",
-            )
-            .is_ok()
-        );
+        assert!(reserve(
+            &state.subscriptions,
+            "subscription-after-retirement",
+            "window-next",
+            "generation-next",
+        )
+        .is_ok());
     }
 
     #[tokio::test]
@@ -1956,10 +1979,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            reset["event"]["topic"],
-            "agent_conversation.reset_required"
-        );
+        assert_eq!(reset["event"]["topic"], "agent_conversation.reset_required");
         let resumed = tokio::time::timeout(Duration::from_secs(1), events.recv())
             .await
             .unwrap()
@@ -2414,7 +2434,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(error["kind"], "error");
-        assert_eq!(error["error"]["code"], "backend_transport_authority_changed");
+        assert_eq!(
+            error["error"]["code"],
+            "backend_transport_authority_changed"
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), incidents.recv())
                 .await
@@ -2576,9 +2599,8 @@ done
         .await
         .unwrap();
         assert_eq!(initial.backend_id, "remote-backend");
-        let pinned_known_hosts = std::path::PathBuf::from(
-            std::fs::read_to_string(&material_log).unwrap().trim(),
-        );
+        let pinned_known_hosts =
+            std::path::PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
         let material_owner = pinned_known_hosts.parent().unwrap();
         let pid = std::fs::read_to_string(&pid_log)
             .unwrap()

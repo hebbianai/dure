@@ -24,6 +24,7 @@ import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { structuredActivityDisplayState } from "@/lib/agents/structuredAgentRuntime";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
@@ -48,6 +49,10 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
+import {
+	unfinishedRowLine,
+	workRowUnfinishedKey,
+} from "@/lib/work/unfinishedNotice";
 import type { WorkListChoices } from "@/lib/work/workSections";
 import { subscribeSettledWork, turnWasStopped } from "@/lib/work/workTurnReads";
 
@@ -102,6 +107,9 @@ function useAgentWords(
 	mark?: "waiting" | "working" | "error" | "limit";
 	stopped?: true;
 	heavyTurnWait?: true;
+	/** Row is quiet/ended/resting with no active work, failure, or wait, so an
+	 * unfinished-work summary can take the secondary line (#4859). */
+	quietForUnfinished?: true;
 } {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
@@ -142,8 +150,14 @@ function useAgentWords(
 	);
 	if (!now) {
 		if (row.agent?.session === "unreached" && workFirstStart(row.agent.app))
-			return { resumable: true };
-		return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
+			return { resumable: true, quietForUnfinished: true };
+		return turnStopped
+			? {
+					words: t("work.conversations.stopped"),
+					stopped: true,
+					quietForUnfinished: true,
+				}
+			: { quietForUnfinished: true };
 	}
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
@@ -159,6 +173,7 @@ function useAgentWords(
 		if (turnStopped && !now.restsAfterFailure) return {
 			words: t("work.conversations.stopped"),
 			stopped: true,
+			quietForUnfinished: now.kind !== "unreached" ? true : undefined,
 			...(resting ? { state: resting, mark: "waiting" as const } : {}),
 			...(now.kind === "unreached" ? {} : { resumable: true as const }),
 		};
@@ -170,9 +185,14 @@ function useAgentWords(
 				: now.messageWaits
 					? t("work.conversations.restingMessageWaits")
 					: resting;
+		const quietForUnfinished =
+			now.kind !== "unreached" && !now.restsAfterFailure && !now.messageWaits
+				? (true as const)
+				: undefined;
 		return {
 			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
 			...(now.kind === "unreached" ? { unreachable: said } : { resumable: true as const }),
+			...(quietForUnfinished ? { quietForUnfinished } : {}),
 			mark: !resting
 				? undefined
 				: now.restsAfterFailure === "limit"
@@ -277,6 +297,10 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
 	const said = useAgentWords(row, markedUnread, need, unlisted);
+	const unfinishedStoreKey = workRowUnfinishedKey(row);
+	const unfinished = useAgentUnfinished((state) =>
+		unfinishedStoreKey ? state.items[unfinishedStoreKey] : undefined,
+	);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
@@ -298,6 +322,17 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		readerMessageUnconfirmed(row.direct)
 			? t("work.conversations.deliveryUnconfirmed")
 			: undefined;
+	const unfinishedWords =
+		!failedStart &&
+		!folderWaits &&
+		!unconfirmed &&
+		!(waitsForLead && !row.waits) &&
+		!row.waits &&
+		!markedUnread &&
+		said.quietForUnfinished &&
+		unfinished
+			? unfinishedRowLine(unfinished)
+			: undefined;
 	const words = failedStart
 		? t(startWords)
 		: folderWaits
@@ -305,7 +340,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 			: (unconfirmed ??
 				(waitsForLead && !row.waits
 					? t("work.conversations.waitsForLead")
-					: (said.words ?? rowWords(row))));
+					: (unfinishedWords ?? said.words ?? rowWords(row))));
 	// The same action and words in the time's place and first in the menu.
 	const app = said.resumable ? row.agent?.app : undefined;
 	const { resume, resuming, label: resumeLabel } = useWorkResume(app);
@@ -381,8 +416,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 									{name}
 								</span>
 								{account && <RowAccount account={account} />}
-								{said.state && <span className="sr-only">, {said.state}</span>}
-								{((compact && (said.stopped || said.unreachable || said.heavyTurnWait)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
+								{said.state && !unfinishedWords && <span className="sr-only">, {said.state}</span>}
+								{((compact && (said.stopped || said.unreachable || said.heavyTurnWait)) || unconfirmed) && said.words && !unfinishedWords && <span className="sr-only">, {said.words}</span>}
+								{compact && unfinishedWords && <span className="sr-only">, {unfinishedWords}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
@@ -426,7 +462,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 											// Why it stopped or didn't start, that delivery was not
 											// confirmed, and a heavy-command turn wait (so its duration
 											// and program stay legible) are read on up to two lines.
-											waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait ? "line-clamp-2" : "truncate",
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait || unfinishedWords ? "line-clamp-2" : "truncate",
 											said.heavyTurnWait && "tabular-nums",
 										)}
 									>

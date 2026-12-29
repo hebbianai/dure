@@ -65,6 +65,8 @@
 		"agent_spawn.status": "agent_spawn.status",
 		"agent_spawn.suggest_name": "agent_spawn.start.v1",
 		"agent_spawn.suggest_provider": "agent_spawn.suggest_provider.v1",
+		"agent_unfinished.dismiss": "agent_unfinished.v1",
+		"agent_unfinished.list": "agent_unfinished.v1",
 		"backend.ping": "backend.connection.persistent",
 		"backend.release": "backend.release.v1",
 		"browser.resource": "browser.resource.v1",
