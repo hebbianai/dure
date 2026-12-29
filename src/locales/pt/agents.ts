@@ -313,6 +313,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.copy": "Copiar imagem",
 	"agents.chat.image.saveFailed": "Não foi possível salvar a imagem",
 	"agents.chat.queuedHint": "Enviado quando o turno atual terminar",
+	"agents.chat.queuedWaiting": "{count} mensagens na fila",
+	"agents.chat.queuedWaitingFor": "{count} mensagens na fila, a mais antiga há {duration}",
 	"agents.chat.queuedUntilRunning": "Enviado quando esta sessão voltar a funcionar",
 	"agents.chat.queuedRemove": "Descartar mensagem na fila",
 	"agents.chat.contextUsed": "Contexto: {percent}% usado",

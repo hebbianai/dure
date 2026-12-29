@@ -314,6 +314,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.copy": "复制图片",
 	"agents.chat.image.saveFailed": "无法保存图片",
 	"agents.chat.queuedHint": "当前回合结束后发送",
+	"agents.chat.queuedWaiting": "{count} 条消息等待中",
+	"agents.chat.queuedWaitingFor": "{count} 条消息等待中，最早的一条已等待 {duration}",
 	"agents.chat.queuedUntilRunning": "此会话再次运行后发送",
 	"agents.chat.queuedRemove": "删除排队消息",
 	"agents.chat.contextUsed": "上下文已使用 {percent}%",

@@ -315,6 +315,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.image.copy": "Copy image",
 	"agents.chat.image.saveFailed": "Could not save the image",
 	"agents.chat.queuedHint": "Sends when the current turn finishes",
+	"agents.chat.queuedWaiting": "{count} messages waiting",
+	"agents.chat.queuedWaitingFor": "{count} messages waiting, the oldest for {duration}",
 	"agents.chat.queuedUntilRunning": "Sends once this session runs again",
 	"agents.chat.queuedRemove": "Discard queued message",
 	"agents.chat.composerLabel": "Message the agent",

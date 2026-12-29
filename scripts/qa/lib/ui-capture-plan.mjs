@@ -30,6 +30,12 @@ const chatContext = {
   about: "Chat composer with conversation context usage and its tooltip",
 };
 
+const chatQueue = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"],
+  about: "A conversation and its composer with three messages, a closed or open queue, a long queue and a notice",
+};
+
 const agentKeptMessages = {
   page: "scripts/qa/agent-kept-messages.fixture.html",
   about: "The line above a terminal agent's message box about messages behind a handover: how many wait, during it and after, one that may not have arrived, and those for another conversation",
@@ -276,6 +282,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
+  "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },
