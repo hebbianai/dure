@@ -123,6 +123,73 @@ async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
     assert_eq!(fixture.claude.opens.lock().unwrap().len(), 1);
 }
 
+/// The person's message was waiting before Claude failed its first start: the
+/// next one is told once what was done, before that message, which stays.
+#[tokio::test]
+async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_message() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    let claude_login = selection().await.execution_profile;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    let on_codex = state.store.agent_interaction_for_agent(&agent()).await;
+    let on_codex = on_codex.unwrap().unwrap();
+    let person: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": on_codex.interaction_session_id,
+        "runtime": on_codex.runtime,
+        "turnId": "turn-person",
+        "clientMessageId": "person-1",
+        "input": "Then add the totals.",
+        "requestedAtMs": crate::now_ms().unwrap(),
+    }))
+    .unwrap();
+    state.store.enqueue_agent_turn(&person, None).await.unwrap();
+
+    let to_claude = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+        ..go_on_with_codex(&claude_login)
+    };
+    let first_failed = &fixture.claude.fail_once_published;
+    first_failed.store(true, Ordering::SeqCst);
+    agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(selected_provider(state).await, "codex");
+    for _ in 0..2 {
+        agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(selected_provider(state).await, "claude");
+    assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 1);
+
+    let session = &on_codex.interaction_session_id;
+    let queued = state.store.read_queued_agent_turns(session, 0).await;
+    let inputs = queued.unwrap().inputs;
+    let handover = dure_app::AgentNoticeV1::provider_move(
+        ProviderIdV1::new("codex").unwrap(),
+        ProviderIdV1::new("claude").unwrap(),
+        None,
+    );
+    let told = inputs
+        .iter()
+        .filter(|input| input.notice.as_ref() == Some(&handover))
+        .count();
+    assert_eq!(told, 1, "{inputs:?}");
+    assert_eq!(inputs[0].notice, Some(handover), "{inputs:?}");
+    let waiting = inputs.last().unwrap();
+    assert_eq!(waiting.client_message_id.as_str(), "person-1");
+    assert_eq!(waiting.preview, "Then add the totals.");
+}
+
 /// A recovery group is a boundary for cross-provider moves too: when either
 /// the source login or the target login is named in a recovery group of its
 /// own provider, the move is refused with `"{C} isn't in a group with {A}."`
