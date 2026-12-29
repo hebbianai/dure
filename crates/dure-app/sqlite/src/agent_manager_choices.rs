@@ -13,6 +13,25 @@ CREATE TABLE IF NOT EXISTS agent_manager_choices (
 )
 "#;
 
+// No backfill. A listing written by an older client says nothing about delivery.
+pub(crate) const CREATE_NOTICE_PARENTS: &str = "CREATE TABLE IF NOT EXISTS agent_notice_parents (
+    agent_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),
+    active INTEGER NOT NULL DEFAULT 1,
+    last_question TEXT,
+    PRIMARY KEY (agent_id, parent_id)
+)";
+pub(crate) const INDEX_NOTICE_PARENTS: &str = "CREATE INDEX IF NOT EXISTS agent_notice_parents_by_parent ON agent_notice_parents(parent_id, agent_id)";
+
+pub(crate) const ONE_NOTICE_PARENT: &str = "CREATE UNIQUE INDEX IF NOT EXISTS agent_notice_parents_current ON agent_notice_parents(agent_id) WHERE active = 1";
+
+pub struct NoticeMove {
+    pub child: AgentIdV1,
+    pub previous: Option<AgentIdV1>,
+    pub run: dure_app::OperationIdV1,
+    pub parent: Option<AgentIdV1>,
+}
+
 impl SqliteDomainStore {
     /// The recorded choice of each of these Agents that has one, in no
     /// particular order.
@@ -52,6 +71,52 @@ impl SqliteDomainStore {
         &self,
         records: &[AgentManagerChoiceRecordV1],
     ) -> Result<(), DomainStoreErrorV1> {
+        self.put_agent_manager_move(records, &[], None)
+            .await
+            .map(|_| ())
+    }
+
+    /// The sparse override map. Delivery reads one snapshot for the whole pass.
+    pub async fn notice_parents(
+        &self,
+    ) -> Result<std::collections::BTreeMap<AgentIdV1, AgentIdV1>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT agent_id,parent_id FROM agent_notice_parents WHERE active = 1",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_notice_parents", e))?
+        .into_iter()
+        .map(|(child, parent)| {
+            let parse = |id| {
+                AgentIdV1::new(id)
+                    .map_err(|e| crate::error::corrupt_identifier("agent_notice_parents", e))
+            };
+            Ok((parse(child)?, parse(parent)?))
+        })
+        .collect()
+    }
+
+    /// A Chat batch has a fresh input ID each time. Remember the last question
+    /// per recipient while a worker moves, even on returning to its first lead.
+    pub async fn question_heard(
+        &self,
+        child: &AgentIdV1,
+        parent: &AgentIdV1,
+        marker: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_notice_parents WHERE agent_id=?1 AND parent_id=?2 AND last_question=?3)")
+            .bind(child.as_str()).bind(parent.as_str()).bind(marker).fetch_one(&self.pool).await
+            .map_err(|e|map_sqlx("question_heard",e))
+    }
+
+    /// Move the listing, recipient and any waiting Chat part in one transaction.
+    pub async fn put_agent_manager_move(
+        &self,
+        records: &[AgentManagerChoiceRecordV1],
+        moves: &[NoticeMove],
+        hand_off: Option<(&AgentIdV1, &str)>,
+    ) -> Result<Vec<dure_app::AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
         let mut rows = Vec::with_capacity(records.len());
         for record in records {
             record.validate()?;
@@ -73,10 +138,75 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("write_agent_manager_choices", error))?;
         }
+        let mut changed = Vec::new();
+        for movement in moves {
+            let record = records
+                .iter()
+                .find(|r| r.agent_id == movement.child)
+                .ok_or_else(|| {
+                    crate::error::identity_conflict(
+                        "notice_parent",
+                        movement.child.as_str(),
+                        "a transfer needs a listing",
+                    )
+                })?;
+            // Commit the handoff receipt with the move. A retry never takes back
+            // a worker that was subsequently moved elsewhere.
+            if let Some((from, key)) = hand_off {
+                let saved = sqlx::query("UPDATE agent_hand_offs SET workers_json =
+                   json_insert(coalesce(workers_json, '[]'), '$[#]', ?3)
+                   WHERE agent_id=?1 AND request_key=?2 AND recipient=?4 AND completed_at_ms IS NOT NULL")
+                    .bind(from.as_str()).bind(key).bind(movement.child.as_str())
+                    .bind(record.manager_choice.manager().map(AgentIdV1::as_str))
+                    .execute(&mut *transaction).await.map_err(|e|map_sqlx("record_handed_worker",e))?;
+                if saved.rows_affected() != 1 {
+                    return Err(crate::error::identity_conflict(
+                        "hand_off",
+                        key,
+                        "the recipient did not take the work",
+                    ));
+                }
+            }
+            if let Some(session) = crate::child_result_notices::detach_on(
+                &mut transaction,
+                &movement.run,
+                movement
+                    .previous
+                    .as_ref()
+                    .map(|parent| (&movement.child, parent)),
+                record.updated_at_ms,
+            )
+            .await?
+            {
+                changed.push(session);
+            }
+            for statement in [
+                "DELETE FROM agent_notice_parents WHERE agent_id=?1 AND active=1 AND last_question IS NULL",
+                "UPDATE agent_notice_parents SET active=0 WHERE agent_id=?1 AND active=1",
+            ] {
+                sqlx::query(statement)
+                    .bind(movement.child.as_str())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|e| map_sqlx("release_notice_parent", e))?;
+            }
+            if let Some(parent) = &movement.parent {
+                sqlx::query(
+                    "INSERT INTO agent_notice_parents(agent_id,parent_id) VALUES(?1,?2)
+                    ON CONFLICT(agent_id,parent_id) DO UPDATE SET active=1",
+                )
+                .bind(movement.child.as_str())
+                .bind(parent.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(|e| map_sqlx("write_notice_parent", e))?;
+            }
+        }
         transaction
             .commit()
             .await
-            .map_err(|error| map_sqlx("write_agent_manager_choices", error))
+            .map_err(|error| map_sqlx("write_agent_manager_choices", error))?;
+        Ok(changed)
     }
 }
 
@@ -162,6 +292,73 @@ mod tests {
                 .is_err()
         );
         assert!(choices(&store, &["agent-a", "agent-b"]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_current_parent_keeps_a_previous_parents_question_receipt() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_notice_parents(agent_id,parent_id,active,last_question)
+                 VALUES ('worker','first',0,'input_required:one'), ('worker','second',1,NULL)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.notice_parents().await.unwrap(),
+            [(agent("worker"), agent("second"))].into()
+        );
+        assert!(
+            store
+                .question_heard(&agent("worker"), &agent("first"), "input_required:one")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .question_heard(&agent("worker"), &agent("second"), "input_required:one")
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_manager_upgrade_keeps_old_choices_listing_only() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let old = record(
+            "agent-worker",
+            AgentManagerChoiceV1::Agent(agent("agent-lead")),
+            1,
+        );
+        store
+            .put_agent_manager_choices(std::slice::from_ref(&old))
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE IF EXISTS agent_notice_parents")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE agent_hand_offs DROP COLUMN workers_json")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE store_metadata SET schema_version = 125")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        store.close().await;
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(choices(&migrated, &["agent-worker"]).await, vec![old]);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_notice_parents")
+            .fetch_one(&migrated.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]

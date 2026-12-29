@@ -27,6 +27,8 @@ struct Request {
     brief: String,
     issue: Option<String>,
     reporters: BTreeSet<AgentIdV1>,
+    #[serde(default)]
+    workers: BTreeSet<AgentIdV1>,
     reuse: Option<AgentIdV1>,
     #[serde(default)]
     claimed: bool,
@@ -162,6 +164,10 @@ pub(crate) async fn apply(
     };
     if r.schema_version != 1
         || r.brief.len() > 16 * 1024
+        || body
+            .get("workers")
+            .and_then(Value::as_array)
+            .is_some_and(|workers| workers.len() > 32)
         || r.reporters.len() > 32
         || !crate::valid_token(&r.retry_key)
         || r.finish.as_ref().is_some_and(|k| !crate::valid_token(k))
@@ -181,8 +187,14 @@ pub(crate) async fn apply(
     }
     let now = now_ms().map_err(|_| "backend_clock_invalid")?;
     let (conversation, episode) = current(state, &agent, now).await?;
-    let fingerprint =
-        hash(&serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters)).map_err(|_| invalid())?);
+    let fingerprint = hash(
+        &if r.workers.is_empty() {
+            serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters))
+        } else {
+            serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters, &r.workers))
+        }
+        .map_err(|_| invalid())?,
+    );
     let scope = episode.map_or_else(
         || format!("run:{}", r.retry_key),
         |start| format!("episode:{conversation}:{start}"),
@@ -190,12 +202,16 @@ pub(crate) async fn apply(
     let key = format!("split-{}", hash(format!("{agent}:{scope}").as_bytes()));
     let key = r.finish.as_deref().unwrap_or(&key);
     for report in &r.reporters {
-        if manager_of(&state.store, report).await?.as_ref() != Some(&agent) {
+        if !r.workers.contains(report)
+            && manager_of(&state.store, report).await?.as_ref() != Some(&agent)
+        {
             return Ok(json!({"state":"unrelated","agentId":report}));
         }
     }
     if let Some(to) = &r.reuse {
-        if r.reporters.contains(to) || manager_of(&state.store, to).await?.as_ref() != Some(&agent)
+        if r.workers.contains(to)
+            || r.reporters.contains(to)
+            || manager_of(&state.store, to).await?.as_ref() != Some(&agent)
         {
             return Ok(json!({"state":"unrelated","agentId":to}));
         }
@@ -236,10 +252,20 @@ pub(crate) async fn apply(
     let same = row.fingerprint == fingerprint;
     if let Some(id) = row.recipient {
         let id = AgentIdV1::new(id).map_err(|_| invalid())?;
-        return Ok(
-            json!({"state":if same{"handed"}else{"already"},"agentId":id,"name":name(state,&id).await?,
-            "pending":row.reporters_pending.unwrap_or_default(),"replay":true}),
-        );
+        let mut answer = json!({"state":if same{"handed"}else{"already"},"agentId":id,"name":name(state,&id).await?,
+            "pending":row.reporters_pending.unwrap_or_default(),"replay":true});
+        if same {
+            crate::agent_manager::hand_off_workers(
+                state,
+                &agent,
+                key,
+                &id,
+                &r.workers,
+                &mut answer,
+            )
+            .await?;
+        }
+        return Ok(answer);
     }
     if !same {
         return Ok(json!({"state":"pending","key":key}));
@@ -264,6 +290,7 @@ pub(crate) async fn apply(
         );
     };
     let mut pending = r.reporters;
+    pending.retain(|id| !r.workers.contains(id));
     let won = state
         .store
         .complete_hand_off(
@@ -298,9 +325,10 @@ pub(crate) async fn apply(
                 .map_err(store_error)?;
         }
     }
-    Ok(
-        json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won}),
-    )
+    let mut answer = json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won});
+    crate::agent_manager::hand_off_workers(state, &agent, key, &to, &r.workers, &mut answer)
+        .await?;
+    Ok(answer)
 }
 
 /// The newest confirmed handoff has the same lifetime as the load figures.
@@ -310,17 +338,13 @@ pub(super) async fn show(
     now: i64,
     answer: &mut Value,
 ) -> Result<(), BackendDispatchError> {
-    let Some((to, work, at)) = state
-        .store
-        .recent_hand_off(id, now - WINDOW)
-        .await
-        .map_err(store_error)?
-    else {
+    let Some((to, hand, until)) = recent(state, id, now).await? else {
         return Ok(());
     };
-    let to = AgentIdV1::new(to).map_err(|_| invalid())?;
-    let until = at + WINDOW;
-    let value = json!({"agentId":to,"work":work,"name":name(state,&to).await?});
+    let mut value = json!({"agentId":to,"work":hand.work,"name":hand.name});
+    if let Some(workers) = hand.workers {
+        value["workers"] = json!(workers);
+    }
     if answer.get("load").is_none() {
         answer["load"] = json!({"todayCompactionCount":0,"todayHeldUpSeconds":0,"heldUpSeconds":0,"untilMs":until});
     }
@@ -330,4 +354,27 @@ pub(super) async fn show(
     }
     load["handOff"] = value;
     Ok(())
+}
+
+pub(super) async fn recent(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    now: i64,
+) -> Result<Option<(AgentIdV1, dure_hub_protocol::agent_context::HandOff, i64)>, BackendDispatchError>
+{
+    let Some((to, work, at, workers)) = state
+        .store
+        .recent_hand_off(id, now - WINDOW)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
+    let to = AgentIdV1::new(to).map_err(|_| invalid())?;
+    let hand = dure_hub_protocol::agent_context::HandOff {
+        name: name(state, &to).await?,
+        work,
+        workers: (workers > 0).then_some(workers),
+    };
+    Ok(Some((to, hand, at + WINDOW)))
 }

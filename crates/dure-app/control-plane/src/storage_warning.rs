@@ -297,9 +297,12 @@ async fn live_leads(
 ) -> BTreeMap<String, ChildParent> {
     let project_ids: BTreeSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
     let mut leads = BTreeMap::new();
+    let Ok(routes) = crate::run_links::NoticeParents::read(&state.store).await else {
+        return leads;
+    };
     for run in state.run_links.in_projects(&project_ids) {
         // A lead on a computer that uses this backend isn't warned here.
-        let LinkedParent::Here(parent) = &run.parent else {
+        let LinkedParent::Here(parent) = &routes.current(&run.agent_id, &run.parent) else {
             continue;
         };
         let key = lead_key(parent);
@@ -393,6 +396,7 @@ async fn warn_leads(
     projects: &[ProjectProjection],
     at: Instant,
 ) -> bool {
+    let _delivery = state.agent_manager_lock.read().await;
     let leads = live_leads(state, projects).await;
     let has_unsettled = warnings
         .volumes

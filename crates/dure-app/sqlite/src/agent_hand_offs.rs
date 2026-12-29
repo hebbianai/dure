@@ -18,6 +18,8 @@ pub(crate) const CREATE: &str = "CREATE TABLE IF NOT EXISTS agent_hand_offs (
     PRIMARY KEY(agent_id, request_key)
 )";
 
+pub(crate) const ADD_WORKERS: &str = "ALTER TABLE agent_hand_offs ADD COLUMN workers_json TEXT";
+
 pub struct HandOffRequest<'a> {
     pub key: &'a str,
     pub fingerprint: &'a str,
@@ -38,6 +40,23 @@ pub struct HandOff {
 }
 
 impl SqliteDomainStore {
+    /// Only a confirmed handoff is evidence of a relationship.
+    pub async fn handed_to(
+        &self,
+        from: &AgentIdV1,
+        to: &AgentIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_hand_offs
+            WHERE agent_id=?1 AND recipient=?2 AND completed_at_ms IS NOT NULL)",
+        )
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("handed_to", e))
+    }
+
     /// Only the caller that inserts the row may write to an idle terminal.
     /// New Runs can retry through their own idempotent start.
     pub async fn reserve_hand_off(
@@ -173,13 +192,30 @@ impl SqliteDomainStore {
     }
 
     /// The current quiet line. An unconfirmed dispatch has no line.
+    pub async fn hand_off_workers(
+        &self,
+        agent: &AgentIdV1,
+        key: &str,
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT workers_json FROM agent_hand_offs WHERE agent_id=?1 AND request_key=?2",
+        )
+        .bind(agent.as_str())
+        .bind(key)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("hand_off_workers", e))?;
+        serde_json::from_str(json.as_deref().unwrap_or("[]"))
+            .map_err(|e| crate::error::serialization("handoff workers", e))
+    }
+
     pub async fn recent_hand_off(
         &self,
         agent: &AgentIdV1,
         since: i64,
-    ) -> Result<Option<(String, String, i64)>, DomainStoreErrorV1> {
+    ) -> Result<Option<(String, String, i64, i64)>, DomainStoreErrorV1> {
         sqlx::query_as(
-            "SELECT recipient,summary,completed_at_ms FROM agent_hand_offs
+            "SELECT recipient,summary,completed_at_ms,coalesce(json_array_length(workers_json),0) FROM agent_hand_offs
              WHERE agent_id=?1 AND completed_at_ms>?2 ORDER BY completed_at_ms DESC, rowid DESC LIMIT 1",
         )
         .bind(agent.as_str()).bind(since).fetch_optional(&self.pool).await
@@ -241,7 +277,7 @@ mod tests {
         );
         assert_eq!(
             store.recent_hand_off(&parent, 0).await.unwrap(),
-            Some(("child".into(), "Review".into(), 25))
+            Some(("child".into(), "Review".into(), 25, 0))
         );
         assert!(store.recent_hand_off(&parent, 25).await.unwrap().is_none());
     }

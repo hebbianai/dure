@@ -612,6 +612,16 @@ async fn update(
     // A stopped Agent keeps no change that could start it again (#3902). A
     // stop that kept its source left the Agent running, with its change.
     if next.state == AgentRuntimeCloseStateV1::Stopped {
+        if close_owner_on(connection, &next.intent.operation_id).await?
+            == AgentRuntimeCloseOwnerV1::AgentRemoval
+        {
+            crate::agent_runtime_removal::forget_links_on(
+                connection,
+                &next.intent.operation_id,
+                next.updated_at_ms,
+            )
+            .await?;
+        }
         crate::agent_runtime_at_rest::forget_stopped_on(connection, &next.intent.source.agent_id)
             .await?;
     }

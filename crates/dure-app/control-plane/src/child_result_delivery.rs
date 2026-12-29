@@ -1,4 +1,4 @@
-//! Tells the agent that started a Run what became of it. When a child
+//! Tells a Run’s current parent what became of it. When a child
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A stop at rest after a turn the parent already
 //! heard stays in the Run and the parent's waits without a second notice, and
@@ -13,7 +13,7 @@
 //! children, each child with its newest outcome
 //! ([`crate::child_result_notices`]).
 //!
-//! The parent link is the Run's recorded request: the exact Session that
+//! The default parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.
 //! A Session stands for the one Agent recorded on it, since an account switch
 //! or a rehost moves that Agent to another one.
@@ -385,6 +385,9 @@ struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
     parent: LinkedParent,
+    // Outcome IDs keep the original identity across moves. A question is
+    // addressed separately to each agent while it remains open.
+    recorded: LinkedParent,
     created_at_ms: i64,
     /// Whether its first prompt failed ([`crate::run_links::RunLink`]).
     prompt_failed: bool,
@@ -608,6 +611,9 @@ pub(crate) async fn tick(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
+    // Hold destinations through the last batch commit. Another delivery
+    // pass can still settle a request answered during an in-flight write.
+    let _delivery = state.agent_manager_lock.read().await;
     refresh_children(state, deliveries).await?;
     deliveries.resume_for_changed_leads();
     deliveries.forget_changed_conversations();
@@ -734,7 +740,13 @@ async fn deliver_outcomes(
             .collect();
         for (operation_id, child) in &mut deliveries.children {
             match parts.get(operation_id) {
-                Some(part) => child.take_in(part),
+                Some(part)
+                    if members.contains(operation_id)
+                        || child.waiting_in.as_ref() == Some(&conversation) =>
+                {
+                    child.take_in(part)
+                }
+                Some(_) => {}
                 None if child.waiting_in.as_ref() == Some(&conversation) => {
                     child.waiting_in = None;
                 }
@@ -853,6 +865,38 @@ async fn refresh_children(
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
     state.run_links.refresh(state).await?;
+    let parents = crate::run_links::NoticeParents::read(&state.store).await?;
+    for (run, child) in &mut deliveries.children {
+        let current = parents.current(&child.agent_id, &child.recorded);
+        // Two moves can return to the same parent between ticks. Its queued
+        // part may have left in the first move even though its ID is unchanged.
+        if current != child.parent || child.waiting_in.is_some() {
+            let part = state
+                .store
+                .child_result_notice(run)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?;
+            if current == child.parent && part.as_ref().is_some_and(|p| p.pending.is_some()) {
+                continue;
+            }
+            child.parent = current;
+            child.conversation = None;
+            child.terminal = None;
+            child.lead = None;
+            child.retry_at_ms = 0;
+            child.failures = 0;
+            child.finished = false;
+            child.paused = false;
+            child.check_requests = true;
+            child.settled = false;
+            child.held_stop = None;
+            child.waiting_in = None;
+            child.delivered.clone_from(&child.heard_turn);
+            if let Some(part) = part {
+                child.take_in(&part);
+            }
+        }
+    }
     let (links, seen) = state.run_links.since(deliveries.seen_links);
     // What a Chat parent heard of each child, and what waits for it, as an
     // earlier control plane recorded it, before the child is observed.
@@ -877,9 +921,10 @@ async fn refresh_children(
             continue;
         };
         let child = entry.insert(LinkedChild {
+            parent: parents.current(&link.agent_id, &link.parent),
             agent_id: link.agent_id,
             name: link.name,
-            parent: link.parent,
+            recorded: link.parent,
             created_at_ms: link.created_at_ms,
             prompt_failed: link.prompt_failed,
             held_epoch: link.held_epoch,
@@ -1151,6 +1196,29 @@ async fn deliver_outcome(
         }
     };
     let (recipient, moved) = recipient(state, &child.agent_id, &parent).await?;
+    let question = matches!(
+        observed.outcome,
+        ChildOutcomeV1::ApprovalRequired | ChildOutcomeV1::InputRequired
+    );
+    let parent = match &child.recorded {
+        LinkedParent::Here(original) if !question => original.clone(),
+        _ => parent,
+    };
+    if pending.is_none()
+        && child.parent != child.recorded
+        && state
+            .store
+            .terminal_child_outcome_delivered(&interaction_id(
+                operation_id,
+                &parent,
+                &observed.marker,
+            ))
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?
+    {
+        child.sent(&observed);
+        return Ok(None);
+    }
     if first_reading && moved {
         child.note_old_news(&observed, now);
     }
@@ -1489,7 +1557,10 @@ async fn maybe_deliver_unfinished(
     }
     let digest = outcome_digest(
         operation_id,
-        parent,
+        match &child.recorded {
+            LinkedParent::Here(original) => original,
+            _ => parent,
+        },
         crate::agent_unfinished::notice_episode_key(&unfinished.episode),
     );
     let ids = InboxMessageIds {
@@ -1846,7 +1917,7 @@ async fn observe_child(
         let marker = format!("first_prompt:{epoch}:agent_exited");
         let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
         let sent = async |marker: String| -> Result<bool, BackendDispatchError> {
-            Ok(match &child.parent {
+            Ok(match &child.recorded {
                 LinkedParent::Here(parent) => !state
                     .store
                     .orchestration_message_progress(&interaction_id(run, parent, &marker))
@@ -4203,6 +4274,10 @@ mod tests {
         let child = |id: &str| LinkedChild {
             agent_id: AgentIdV1::new(format!("agent-{id}")).unwrap(),
             name: id.into(),
+            recorded: LinkedParent::Here(ChildParent::Session(AgentSpawnParentV1 {
+                session_id: "parent-session".into(),
+                workspace_id: "parent-workspace".into(),
+            })),
             parent: LinkedParent::Here(ChildParent::Session(AgentSpawnParentV1 {
                 session_id: "parent-session".into(),
                 workspace_id: "parent-workspace".into(),

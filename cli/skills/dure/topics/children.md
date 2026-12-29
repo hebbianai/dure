@@ -89,8 +89,10 @@ base branch that Git can verify. An agent using your GitHub login can merge outs
 
 `dure runs parent CHILD... --parent AGENT` lists an agent under another one of
 its project, as **Move under** does in Work. `--no-parent` puts it at the top
-level and `--run-parent` back under the parent it was started with. Only the
-listing changes: waits and messages keep following the parent of its Run.
+level, keeping notices with the last parent. `--run-parent` restores the
+starting parent. Child waits, results and open questions follow the move.
+Only the current parent can move a worker to an agent it started or handed
+work to, or back. A person can move any worker. Earlier moves only list it.
 
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words. Its
 handle and Agent ID still select it, and only a person changes a name a person

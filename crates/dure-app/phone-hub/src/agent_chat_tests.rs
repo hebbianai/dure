@@ -4584,6 +4584,7 @@ fn phone_context_repeats_no_load_on_conversation_changes() {
     let load = AgentLoad {
         can_compact: true,
         can_handover: true,
+        hand_off: None,
         handover: None,
         line: Some(LongLine {
             episode: "c:1".into(),

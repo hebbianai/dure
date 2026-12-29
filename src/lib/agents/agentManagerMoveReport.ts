@@ -11,6 +11,8 @@ import { showErrorToast } from "@/lib/toast";
 
 /** Each refusal `agent_manager.choose` names, as the reason a person reads. */
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {
+	agent_manager_no_run_parent: "agents.manager.refusal.noRunParent",
+	agent_manager_client_link: "agents.manager.refusal.clientLink",
 	agent_manager_agent_not_found: "agents.manager.refusal.agentNotFound",
 	agent_manager_manager_not_found: "agents.manager.refusal.managerNotFound",
 	agent_manager_manager_is_moving: "agents.manager.refusal.managerIsMoving",

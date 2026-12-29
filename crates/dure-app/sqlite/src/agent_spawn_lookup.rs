@@ -46,7 +46,7 @@ pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
     plan_field!("request.parent.sessionId"),
     " = ?2 AND ",
     plan_field!("request.parent.workspaceId"),
-    " = ?3 AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
+    " = ?3 AND NOT EXISTS (SELECT 1 FROM agent_notice_parents WHERE active = 1 AND agent_id = planned_agent_id) AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
 
 /// The second half starts from the Sessions this Agent ran in, and takes a Run
@@ -54,11 +54,12 @@ pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
 /// Its index is named: "names no parent Agent" fits most records, and SQLite
 /// would read those instead. The `+` takes the columns' text affinity away:
 /// with it, SQLite can't compare them through an index of expressions.
-pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
+macro_rules! started_by {
+    () => {concat!(
     "SELECT operation_id FROM ( \
-        SELECT operation_id FROM agent_spawn_receipts WHERE ",
+        SELECT operation_id, planned_agent_id FROM agent_spawn_receipts WHERE ",
     plan_field!("request.parentAgent.agentId"),
-    " = ?2 UNION SELECT operation_id FROM agent_runtime_session_history AS mine \
+    " = ?2 UNION SELECT operation_id, planned_agent_id FROM agent_runtime_session_history AS mine \
         CROSS JOIN agent_spawn_receipts INDEXED BY agent_spawn_receipts_by_parent_session \
         WHERE mine.agent_id = ?2 AND ",
     plan_field!("request.parent.sessionId"),
@@ -71,7 +72,16 @@ pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
             WHERE other.session_id = mine.session_id \
               AND other.runtime_workspace_id = mine.runtime_workspace_id \
               AND other.agent_id NOT IN (?2, planned_agent_id)) \
-    ) WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
+    ) WHERE operation_id > ?1"
+    )};
+}
+pub(crate) const STARTED_BY_AGENT: &str = concat!(started_by!(), " ORDER BY operation_id LIMIT 65");
+pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
+    started_by!(),
+    " AND NOT EXISTS (SELECT 1 FROM agent_notice_parents WHERE active = 1 AND agent_id = planned_agent_id)
+      UNION SELECT operation_id FROM agent_notice_parents AS moved
+      CROSS JOIN agent_spawn_receipts ON planned_agent_id = moved.agent_id
+      WHERE moved.active = 1 AND moved.parent_id = ?2 AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
 
 /// One page of a listing, in operation order, with one Run more than a page
@@ -102,6 +112,9 @@ pub(crate) async fn page_on(
             .bind(after)
             .bind(session_id.as_str())
             .bind(workspace_id.as_str()),
+        AgentSpawnListing::StartedByAgent(agent_id) => sqlx::query_scalar(STARTED_BY_AGENT)
+            .bind(after)
+            .bind(agent_id.as_str()),
         AgentSpawnListing::ChildrenOfAgent(agent_id) => sqlx::query_scalar(CHILDREN_OF_AGENT)
             .bind(after)
             .bind(agent_id.as_str()),

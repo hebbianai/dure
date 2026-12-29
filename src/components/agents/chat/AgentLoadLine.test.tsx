@@ -976,3 +976,14 @@ it("shows the entire first line and links to the recipient on this backend", asy
 	fireEvent.click(target);
 	expect(openWorkRow).toHaveBeenCalledWith({ key: "build\nchild" });
 });
+
+it.each([[1, "1 worker"], [3, "3 workers"]] as const)("names %i workers beside the recipient", async (workers, words) => {
+  vi.mocked(readAgentLoad).mockResolvedValue({
+    ...facts, line: undefined, handOff: { agentId: "child", name: "Sam", work: "Review the tests", workers },
+  });
+  render(<AgentLoadLine agentId="parent" profile="build" busy={false} />);
+  const target = await screen.findByRole("button", { name: "Sam" });
+  expect(target.closest('[data-slot="agent-hand-off"]')?.textContent).toBe(
+    `Handed to Sam with ${words}: Review the tests`,
+  );
+});

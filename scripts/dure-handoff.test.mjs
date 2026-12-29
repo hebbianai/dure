@@ -187,6 +187,17 @@ describe("dure run --hand-off", () => {
     expect(requestBackend.mock.calls[1][1].body).toMatchObject({ reuse: "agent-worker" });
   });
 
+  it("moves up to 32 named workers only with a handoff and checks support before starting", async () => {
+    const workers = Array.from({ length: 32 }, (_, i) => "agent-" + i);
+    expect(parseLaunchArgs("run", ["--hand-off", "task", "--with", ...workers]).opts)
+      .toMatchObject({ workers, rest: ["task"] });
+    for (const args of [["--with", "one"], ["--hand-off", "task", "--with"],
+      ["--hand-off", "task", "--with", ...workers, "extra"]]) expect(parseLaunchArgs("run", args).error).toBeTruthy();
+    const requestBackend = vi.fn();
+    await expect(planHandOff({ ...input, opts: { workers }, requestBackend })).rejects.toThrow(/Update/);
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
+
   it("uses only the caller as parent, without a permission override, and accepts explicit reporters", () => {
     expect(parseLaunchArgs("run", ["--hand-off", "--reporter", "A", "--reporter", "B", "work"]).opts)
       .toMatchObject({ handOff: true, reporters: ["A", "B"], rest: ["work"] });
@@ -204,6 +215,29 @@ describe("dure run --hand-off", () => {
       await expect(planHandOff({ ...input, requestBackend, ...changes })).rejects.toThrow();
     }
     expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("keeps moved workers and names only the failed moves to repeat", async () => {
+    const capability = "agent_manager.notices.v1";
+    const current = { profile: { ...local.profile, expected: { capabilities: [operation, capability] } } };
+    const page = (name) => ({ result: { schemaVersion: 1, nextCursor: null, runs: [{
+      name, agentId: "agent-" + name, operationId: "run-" + name, providerId: "codex", workspaceId: "w",
+      projectId: "p", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1,
+    }] } });
+    const requestBackend = vi.fn().mockResolvedValueOnce(page("one")).mockResolvedValueOnce(page("two"))
+      .mockResolvedValueOnce({ result: { state: "start", key: "split-one" } })
+      .mockResolvedValueOnce({ result: { state: "handed", agentId: "child", name: "Sam",
+        workers: 1, failedWorkers: ["agent-two"], leadsNotTold: ["agent-one"] } });
+    const plan = await planHandOff({ ...input, backend: current, registry: { state: "available", agents: [] },
+      opts: { workers: ["one", "two"] }, requestBackend });
+    const answer = await plan.finish();
+    expect(requestBackend.mock.calls[3][1]).toMatchObject({ operation, requiredCapabilities: [operation, capability],
+      body: { finish: "split-one", workers: ["agent-one", "agent-two"] } });
+    expect(answer.ok).toBe(false);
+    expect(answer.message).toContain("with 1 worker.");
+    expect(answer.message).toContain("agent-one: --notify none");
+    expect(answer.message).toContain("dure runs parent agent-two --parent child");
+    expect(answer.message).not.toContain("dure runs parent agent-one");
   });
 
   it("uses one reserved key for the normal Run and its confirmation", async () => {

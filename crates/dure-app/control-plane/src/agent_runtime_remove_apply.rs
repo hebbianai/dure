@@ -205,6 +205,7 @@ pub(super) async fn finish_locked(
         .take_back_made_trust(&close.intent.source.agent_id)
         .await
         .map_err(runtime_error)?;
+    let _serial = state.agent_manager_lock.write().await;
     state
         .store
         .finish_agent_runtime_removal(&close.intent.operation_id, now_ms().map_err(runtime_error)?)

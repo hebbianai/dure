@@ -45,7 +45,13 @@ pub(super) async fn lead_answers_until(
     if !run.leads_not_told.is_empty() {
         return None;
     }
-    let lead = match run.parents.into_iter().next()?.1 {
+    let routes = crate::run_links::NoticeParents::read(store).await.ok()?;
+    let lead = match routes
+        .moved(asking.agent_id)
+        .cloned()
+        .map(RunParent::Agent)
+        .or_else(|| run.parents.into_iter().next().map(|(_, p)| p))?
+    {
         RunParent::Agent(lead) => lead,
         RunParent::Session { lead, .. } => lead?,
     };

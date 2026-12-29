@@ -46,7 +46,7 @@ export const AGENT_MANAGER_BATCH = 128;
  * computers, or even Run parents. Asking it again until it is replaced only
  * fails the same way, and moving an agent there needs an update. */
 export function agentManagerUnsupported(error: unknown): boolean {
-	return [CAPABILITY, SERVERS_CAPABILITY, RUN_PARENTS_CAPABILITY].some(
+	return [CAPABILITY, SERVERS_CAPABILITY, "agent_manager.notices.v1", RUN_PARENTS_CAPABILITY].some(
 		(capability) => dureBackendCapabilityMissing(error, capability),
 	);
 }
@@ -164,6 +164,8 @@ function parseLinks(
 	) {
 		return undefined;
 	}
+	const noticeParents = asRecord(result.noticeParents ?? {});
+	if (!noticeParents) return undefined;
 	const links = new Map<string, AgentManagerLinkV1>();
 	for (const entry of answers) {
 		const item = asRecord(entry);
@@ -192,7 +194,11 @@ function parseLinks(
 		) {
 			return undefined;
 		}
+		const noticeParentId = Object.prototype.hasOwnProperty.call(noticeParents, agentId) ? noticeParents[agentId] : undefined;
+		if (noticeParentId !== undefined && (typeof noticeParentId !== "string" || noticeParentId === agentId ||
+			!parseAgentRunParentV1({agentId: noticeParentId}))) return undefined;
 		links.set(agentId, {
+			...(noticeParentId ? { noticeParentId } : {}),
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
 		});
@@ -236,14 +242,8 @@ function parseLinks(
 /** Back where an Agent was before a person moved it. */
 const LET_GO: AgentManagerChoiceV1 = { runParent: true };
 
-/** Records where a person put these Agents, which `profileId` runs: with
- * `managerHere`, under an agent of this computer that a server they run on
- * knows nothing of, so this computer's backend keeps it; otherwise on the
- * backend that runs them, and then no agent of this computer has them. Under
- * another of its agents, the server is asked first, as it can refuse. Out from
- * under any, this computer lets go first, so that a server that is away or too
- * old doesn't keep an Agent here. Resolves once every Agent is confirmed; a
- * refused choice rejects with the backend's code. */
+/** Only release an older local listing after the agent's backend has
+ * accepted the move. A refusal leaves both links in place. */
 export async function chooseAgentManager(
 	profileId: string,
 	agentIds: readonly string[],
@@ -256,14 +256,14 @@ export async function chooseAgentManager(
 		source: agentManagerSourceHere(profileId),
 		choice: managerHere ? managerChoice : LET_GO,
 	};
-	const both = "agentId" in managerChoice ? [own, here] : [here, own];
+	const both = [own, here];
 	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
 	for (const { source, choice } of steps) {
 		try {
 			await recordChoice(source, agentIds, choice, invokeCommand);
 		} catch (error) {
 			// A backend that predates the record has none to let go of.
-			if (!("runParent" in choice && agentManagerUnsupported(error))) {
+			if (!(choice === LET_GO && agentManagerUnsupported(error))) {
 				throw error;
 			}
 		}
@@ -278,7 +278,7 @@ async function recordChoice(
 ): Promise<void> {
 	const { result } = await requester(source.profileId, invokeCommand)(
 		"agent_manager.choose",
-		{ ...requestBody(source, agentIds), managerChoice },
+		{ ...requestBody(source, agentIds), managerChoice, ...(managerChoice === LET_GO ? {} : { caller: null }) },
 	);
 	const receipt = asRecord(result);
 	const agents = receipt?.agents;

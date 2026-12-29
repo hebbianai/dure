@@ -284,13 +284,17 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
     if state.run_links.refresh(state).await.is_err() {
         return;
     }
+    let _delivery = state.agent_manager_lock.read().await;
+    let Ok(routes) = crate::run_links::NoticeParents::read(&state.store).await else {
+        return;
+    };
     let parents: BTreeMap<_, _> = state
         .run_links
         .since(0)
         .0
         .into_iter()
         .filter_map(|link| {
-            let LinkedParent::Here(parent) = link.parent else {
+            let LinkedParent::Here(parent) = routes.current(&link.agent_id, &link.parent) else {
                 return None;
             };
             Some((link.agent_id, parent))

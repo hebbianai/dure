@@ -309,8 +309,10 @@ function HandOffLine({
 	profile: string;
 	indented?: boolean;
 }) {
-	const [before, after] = tAround("agents.compaction.handed", "name", {
-		work: handOff.work,
+	const key = !handOff.workers ? "agents.compaction.handed"
+		: handOff.workers === 1 ? "agents.compaction.handedOne" : "agents.compaction.handedMany";
+	const [before, after] = tAround(key, "name", {
+		count: handOff.workers ?? 0, work: handOff.work,
 	});
 	return (
 		<WaitBar tone="quiet" slot="agent-hand-off" indented={indented}>

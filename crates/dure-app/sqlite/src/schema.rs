@@ -2131,6 +2131,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
     crate::agent_hand_offs::CREATE,
+    crate::agent_hand_offs::ADD_WORKERS,
     crate::agent_start_queue::CREATE_QUEUE,
     crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
     crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
@@ -2248,6 +2249,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_claims::ADD_OTHER_ISSUES,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
+    crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
+    crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
+    crate::agent_manager_choices::ONE_NOTICE_PARENT,
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
@@ -4545,6 +4549,26 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     125,
                     &statements,
                     "migrate_v124_to_v125",
+                )
+                .await?;
+            }
+            125 => {
+                let mut statements = vec![
+                    crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
+                    crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
+                    crate::agent_manager_choices::ONE_NOTICE_PARENT,
+                ];
+                if !table_column_exists(pool, "agent_hand_offs", "workers_json").await? {
+                    statements.push(crate::agent_hand_offs::ADD_WORKERS);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    125,
+                    126,
+                    &statements,
+                    "migrate_v125_to_v126",
                 )
                 .await?;
             }

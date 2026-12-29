@@ -57,12 +57,11 @@ Children and leads
     a grace period (default 30m). Keep worktrees and history.
   --issue N  Check local Git claims if supported. Other owners don't block
     a start. Fresh terminals with automatic retry keys also claim it.
-  --hand-off  Give a child one task here. With --issue a sole idle direct
-    report holding it takes it. A busy owner keeps it.
-  --reporter AGENT  Repeat per direct report to redirect to the worker.
-    Your conversation and reporters see line one. Only the worker gets the rest.
-  One new child per load episode. After a lost reply repeat the same handoff.
-  Check an uncertain terminal write before retrying. Keep secrets out.
+  --hand-off "BRIEF" [--with CHILD...]  Give away a task and up to 32
+    workers. With --issue the sole idle direct owner takes it.
+  --reporter AGENT  Tell a reporter where to write. Repeat per agent.
+    Only the recipient gets details after line one. Keep secrets out.
+  One child per episode. Repeat after a lost reply. Check uncertain writes.
   [--lead [--merge-policy auto|review]]  Start a lead to divide the goal
     (dure skills get dure-lead). Workers merge green PRs by default. With
     review the lead waits for GitHub approval or a person's lead:approved label.

@@ -106,6 +106,11 @@ describe("one row above the composer", () => {
     row.read({ agent_load_v1: true, agent_load: value });
     return row;
   };
+  it.each([[1, "1 worker"], [3, "3 workers"]] as const)("shows %i workers on the phone", (workers, words) => {
+    const row = make({ can_handover: false, can_compact: false,
+      hand_off: { name: "Sam", work: "Review the tests", workers } });
+    expect(row.node.textContent).toContain(`Handed to Sam with ${words}: Review the tests`);
+  });
   const buttons = () => [...document.querySelectorAll("button")];
   const tap = (name: string) => {
     const button = buttons().find((each) => each.textContent === name || each.getAttribute("aria-label") === name);

@@ -20,6 +20,17 @@ const missing = (capability: string) => ({
 const lead = { sessionId: "s-lead", workspaceId: "ws", leadAgentId: "lead" };
 
 describe("readAgentManagerLinks", () => {
+	it("reads an override separately from the starting parent and listing", async () => {
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1,
+			links: [{agentId: "worker", runParent: lead, managerChoice: {topLevel: true}}],
+			noticeParents: {worker: "new-lead"},
+			unread: [],
+		}));
+		const {links} = await readAgentManagerLinks({profileId}, ["worker"], invoke);
+		expect(links.get("worker")).toMatchObject({runParent: lead, noticeParentId:"new-lead"});
+	});
+
 	it("reads each Agent's Run parent and recorded choice", async () => {
 		const invokeCommand = vi.fn().mockResolvedValue(
 			answer({
@@ -189,6 +200,7 @@ describe("chooseAgentManager", () => {
 		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
 			operation: "agent_manager.choose",
 			body: {
+				caller: null,
 				schemaVersion: 1,
 				agentIds: ["worker-1", "worker-2"],
 				managerChoice: { agentId: "lead" },
@@ -284,7 +296,7 @@ describe("chooseAgentManager", () => {
 			true,
 			f.invokeCommand,
 		);
-		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under }]]);
+		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under, caller: null }]]);
 	});
 
 	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
@@ -304,19 +316,19 @@ describe("chooseAgentManager", () => {
 		};
 		const onServer = (managerChoice: AgentManagerChoiceV1) => [
 			"build-box",
-			{ schemaVersion: 1, agentIds: ["worker"], managerChoice },
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice, caller: null },
 		];
 		const here = ["local", letGo];
 		const top = { topLevel: true } as const;
 		const there = { agentId: "lead-there" };
 		const back = { runParent: true } as const;
-		// Out from under any, it doesn't wait for a server that is away.
+		// A refused notice move keeps both listings in place.
 		const away = (body: Record<string, unknown>) =>
 			!body.profileId && missing("x");
 		for (const choice of [top, back]) {
-			const asked = [here, onServer(choice)];
+			const asked = [onServer(choice), here];
 			expect(await move(choice)).toEqual({ asked, failed: false });
-			expect(await move(choice, away)).toEqual({ asked, failed: true });
+			expect(await move(choice, away)).toEqual({ asked: [onServer(choice)], failed: true });
 		}
 		// Under another there, what the server refuses changes nothing here.
 		const asked = [onServer(there), here];
@@ -328,10 +340,10 @@ describe("chooseAgentManager", () => {
 		// An older backend has no record to let go of; a failing one may.
 		const older = (body: Record<string, unknown>) =>
 			missing(body.profileId ? "agent_manager.servers.v1" : "agent_manager.v1");
-		expect((await move(back, older)).failed).toBe(false);
+		expect((await move(back, older)).failed).toBe(true);
 		expect((await move(top, older)).failed).toBe(true);
 		expect(await move(top, (body) => body.profileId && missing("x"))).toEqual({
-			asked: [here],
+			asked: [onServer(top), here],
 			failed: true,
 		});
 	});

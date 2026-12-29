@@ -308,6 +308,8 @@ pub enum AgentSpawnListing<'a> {
     ChildrenOfSession(&'a AgentSpawnParentV1),
     /// Runs that recorded this Agent as their parent, or, without naming an
     /// Agent, a Session that no Agent but this one and the Run's own ran in.
+    StartedByAgent(&'a AgentIdV1),
+    /// Runs whose notices this Agent receives now.
     ChildrenOfAgent(&'a AgentIdV1),
 }
 

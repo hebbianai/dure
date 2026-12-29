@@ -106,11 +106,20 @@ export function createAgentLoadRow(
     if (state.load?.line && !state.load.handover) {
       keyboard.observe(document.documentElement, { attributes: true, attributeFilter: ["data-keyboard"] });
     }
+    const hand = state.load?.hand_off;
+    const handed = hand && t(!hand.workers ? "agents.compaction.handed" :
+      hand.workers === 1 ? "agents.compaction.handedOne" : "agents.compaction.handedMany",
+    { name: hand.name, work: hand.work, count: hand.workers ?? 0 });
     const row = loadDisplay(state, pending, document.documentElement.dataset.keyboard === "on");
     if (!row || (row.kind === "compacting" && compacting)) {
       if (state.question) state = { ...state, question: undefined };
       drawQuestion();
-      if (!node.hidden) {
+      if (handed) {
+        node.hidden = false;
+        line.textContent = handed;
+        node.replaceChildren(line);
+        controlsDrawn = undefined;
+      } else if (!node.hidden) {
         node.hidden = true;
         node.replaceChildren();
         controlsDrawn = undefined;
@@ -121,6 +130,7 @@ export function createAgentLoadRow(
     // A notice can arrive between touch down and release. Keep the controls
     // in place while their actions and the episode they act on are the same.
     const words = [sentence(row, terminal)];
+    if (handed) words.unshift(handed);
     if (active() && waiting) {
       words.push(waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
     }

@@ -149,6 +149,60 @@ impl SqliteDomainStore {
     }
 }
 
+/// Detach just this Run from the old queue. A turn taking the same input
+/// serializes here, so its committed heard marker wins over a move.
+pub(crate) async fn detach_on(
+    connection: &mut SqliteConnection,
+    run: &OperationIdV1,
+    previous: Option<(&dure_app::AgentIdV1, &dure_app::AgentIdV1)>,
+    now: i64,
+) -> Result<Option<AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
+    let Some(mut part) = part_on(connection, run).await? else {
+        return Ok(None);
+    };
+    let session = part.interaction_session_id.clone();
+    let pending = part.pending.take();
+    // A dropped steer cannot requeue an earlier recipient's part.
+    part.heard_part = None;
+    if let Some(marker) = part.heard.as_deref()
+        && (marker.starts_with("input_required:") || marker.starts_with("approval_required:"))
+    {
+        if let Some((child, parent)) = previous {
+            sqlx::query(
+                "INSERT INTO agent_notice_parents(agent_id,parent_id,active,last_question)
+               VALUES(?1,?2,0,?3) ON CONFLICT(agent_id,parent_id) DO UPDATE SET last_question=?3",
+            )
+            .bind(child.as_str())
+            .bind(parent.as_str())
+            .bind(marker)
+            .execute(&mut *connection)
+            .await
+            .map_err(|e| map_sqlx("keep_question_receipt", e))?;
+        }
+        part.heard.clone_from(&part.heard_turn);
+    }
+    put_on(connection, &[part]).await?;
+    let Some(pending) = pending else {
+        return Ok(None);
+    };
+    let input = &pending.input_id;
+    if held_by_on(connection, &session, input).await?.is_empty()
+        && let Some(row) = crate::agent_queue::receipt_on(connection, &session, input).await?
+        && row.state == dure_app::AgentQueuedTurnStateV1::Queued
+    {
+        let binding = crate::agent_timeline::required_binding(connection, &session).await?;
+        crate::agent_queue::record_state_on(
+            connection,
+            &binding,
+            &row.intent,
+            dure_app::AgentQueuedTurnStateV1::Canceled,
+            now,
+        )
+        .await?;
+    }
+    Ok(Some(session))
+}
+
 async fn part_on(
     connection: &mut SqliteConnection,
     operation_id: &OperationIdV1,

@@ -2658,3 +2658,15 @@ ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;
 
 -- step 124 -> 125 (oldest reader 53, oldest writer 53)
 ALTER TABLE work_claims ADD COLUMN other_issues_json TEXT;
+
+-- step 125 -> 126 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_notice_parents (
+    agent_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),
+    active INTEGER NOT NULL DEFAULT 1,
+    last_question TEXT,
+    PRIMARY KEY (agent_id, parent_id)
+);
+CREATE INDEX IF NOT EXISTS agent_notice_parents_by_parent ON agent_notice_parents(parent_id, agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_notice_parents_current ON agent_notice_parents(agent_id) WHERE active = 1;
+ALTER TABLE agent_hand_offs ADD COLUMN workers_json TEXT;

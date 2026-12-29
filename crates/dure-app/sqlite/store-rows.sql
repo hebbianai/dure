@@ -511,3 +511,8 @@ UPDATE work_claims SET other_issues_json = json_object(
     'primary', record_json, 'agent', proven_agent_id,
     'claims', json_array(json_set(record_json, '$.claim.issue', '3', '$.agentId', proven_agent_id)))
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 125 -> 126
+INSERT INTO agent_notice_parents (agent_id, parent_id, active, last_question)
+VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
+UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';

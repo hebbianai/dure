@@ -1,4 +1,4 @@
-//! `agent_spawn.children`: the Runs that record one parent, each with where
+//! `agent_spawn.children`: the Runs reporting to one parent, each with where
 //! it stands now. A parent that waits for its children (`dure wait
 //! --children`) reads this instead of observing each child itself, so a
 //! child settles by the same rule as the Messages its parent is sent.
@@ -70,10 +70,23 @@ pub(crate) async fn list(
         _ => return Err(invalid()),
     };
     let (field, parent) = &asked;
-    let (receipts, next_cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
+    let (receipts, next_cursor, routes) = {
+        let _serial = state.agent_manager_lock.read().await;
+        let (receipts, cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
+        let routes = crate::run_links::NoticeParents::read(&state.store).await?;
+        (receipts, cursor, routes)
+    };
+    let routes = &routes;
     // The children are read together, so a page takes as long as its slowest.
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
+        // Do not leak the former parent beside the current one.
+        if routes.moved(&receipt.plan.agent_id).is_some()
+            && let Some(fields) = run.as_object_mut()
+        {
+            fields.remove("parent");
+            fields.remove("parentAgent");
+        }
         run[*field] = parent.clone();
         attach(state, receipt, &mut run, observe_prompt, true).await;
         run

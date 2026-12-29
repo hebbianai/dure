@@ -106,6 +106,10 @@ const READS: &[(&str, Read)] = &[
         read::<AgentExecutionProfileV1>,
     ),
     (
+        "agent_hand_offs.workers_json",
+        read::<Vec<dure_app::AgentIdV1>>,
+    ),
+    (
         "agent_manager_choices.record_json",
         read::<AgentManagerChoiceRecordV1>,
     ),

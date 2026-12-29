@@ -1012,7 +1012,7 @@ async fn prepare_control_plane(
         runtime_idle: idle::IdleRuntime::from_environment(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
-        agent_manager_lock: Mutex::new(()),
+        agent_manager_lock: tokio::sync::RwLock::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         // One that was frozen finds every request that waited at once, and only
         // the last still has someone to hear the answer.

@@ -169,7 +169,7 @@ export async function collectRunsCommand({
       backend = await resolveBackend();
       if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
       return { ...base, ...chosenBackend, ...withTypedRunsError(await collectAgentManagerChoice({ selectors, parent: opts.parent,
-        runParent: opts.runParent === true, registry: loadRegistry(), backend, resolveAppBackend, requestBackend })) };
+        runParent: opts.runParent === true, environment, registry: loadRegistry(), backend, resolveAppBackend, requestBackend })) };
     } catch (error) {
       return failure(backendRequestFailure(error, backend?.profile));
     }

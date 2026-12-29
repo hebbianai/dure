@@ -15,7 +15,7 @@ type AgentLoadSenderV1 =
 
 /** Load v1 fixes the rolling window at three hours. Today's counts use the person's midnight. */
 export interface AgentLoadV1 {
-	readonly handOff?: { agentId: string; name: string; work: string };
+	readonly handOff?: { agentId: string; name: string; work: string; workers?: number };
 	/** Absent on older backends and unsupported agents. */
 	readonly canHandover?: boolean;
 	readonly handover?: Handover;
@@ -113,7 +113,11 @@ export async function readAgentLoad(
 			handed.work.trim() &&
 			!/[\r\n]/.test(handed.name + handed.work)
 		) {
-			load.handOff = { agentId: handed.agentId, name: handed.name, work: handed.work };
+			const workers = handed.workers;
+			load.handOff = {
+				agentId: handed.agentId, name: handed.name, work: handed.work,
+				...(typeof workers === "number" && Number.isInteger(workers) && workers > 0 && workers <= 32 ? { workers } : {}),
+			};
 		}
 		if (profileId === "local") {
 			if (canHandover === true) load.canHandover = true;

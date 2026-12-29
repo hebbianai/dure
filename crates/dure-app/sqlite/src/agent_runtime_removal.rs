@@ -235,6 +235,7 @@ impl crate::SqliteDomainStore {
                 "runtime removal is not stopped",
             ));
         }
+        forget_links_on(&mut transaction, operation, completed_at_ms).await?;
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_unfinished::forget_removed_on(&mut transaction, operation.as_str()).await?;
@@ -292,4 +293,38 @@ fn conflict(intent: &AgentRuntimeCloseIntentV1, reason: &str) -> DomainStoreErro
         intent.source.agent_id.as_str(),
         reason,
     )
+}
+
+/// Both an explicit removal and a dispatch stop own the close. A plain
+/// runtime stop can still be resumed, so it keeps all links.
+pub(crate) async fn forget_links_on(
+    connection: &mut SqliteConnection,
+    operation: &OperationIdV1,
+    completed_at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    // Only the moving workers leave this parent's queue. Receipts
+    // already taken by a turn remain evidence of delivery.
+    let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT operation_id FROM agent_notice_parents AS moved
+             JOIN agent_spawn_receipts AS runs ON moved.agent_id = runs.planned_agent_id
+             WHERE moved.active = 1 AND moved.parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)"
+        ).bind(operation.as_str()).fetch_all(&mut *connection).await
+            .map_err(|error|map_sqlx("removed_notice_parent",error))?;
+    for run in runs {
+        let run = OperationIdV1::new(run).map_err(|error| {
+            crate::error::corrupt_identifier("agent_spawn_receipts.operation_id", error)
+        })?;
+        crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms).await?;
+    }
+    for statement in [
+            "DELETE FROM agent_notice_parents WHERE
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1) IN (agent_id, parent_id)",
+            "DELETE FROM agent_manager_choices WHERE
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             IN (agent_id, json_extract(record_json, '$.managerChoice.agentId'))",
+        ] {
+            sqlx::query(statement).bind(operation.as_str()).execute(&mut *connection).await
+                .map_err(|error| map_sqlx("forget_manager_links",error))?;
+        }
+    Ok(())
 }

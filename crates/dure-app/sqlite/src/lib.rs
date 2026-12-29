@@ -41,6 +41,7 @@ mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;
 mod agent_manager_choices;
+pub use agent_manager_choices::NoticeMove;
 mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;

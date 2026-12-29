@@ -59,6 +59,36 @@ impl LinkedParent {
     }
 }
 
+/// A delivery pass takes one snapshot, including overrides made before
+/// this backend started. Never consult listing choices to route a notice.
+pub(crate) struct NoticeParents(BTreeMap<AgentIdV1, AgentIdV1>);
+
+impl NoticeParents {
+    pub(crate) async fn read(
+        store: &dure_app_sqlite::SqliteDomainStore,
+    ) -> Result<Self, BackendDispatchError> {
+        store
+            .notice_parents()
+            .await
+            .map(Self)
+            .map_err(|_| BackendDispatchError::from("agent_manager_unavailable"))
+    }
+
+    pub(crate) fn moved(&self, child: &AgentIdV1) -> Option<&AgentIdV1> {
+        self.0.get(child)
+    }
+
+    pub(crate) fn current(&self, child: &AgentIdV1, recorded: &LinkedParent) -> LinkedParent {
+        match self.moved(child) {
+            Some(id) => LinkedParent::Here(ChildParent::Agent {
+                agent_id: id.clone(),
+                session: None,
+            }),
+            None => recorded.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RunLinks {
     known: Mutex<Known>,
@@ -314,11 +344,12 @@ pub(crate) async fn waits_for_a_child(
     agent_id: &AgentIdV1,
 ) -> Result<bool, BackendDispatchError> {
     state.run_links.refresh(state).await?;
+    let parents = NoticeParents::read(&state.store).await?;
     for run in state.run_links.since(0).0 {
         if state.run_links.is_settled(&run.operation_id) {
             continue;
         }
-        let started_here = match &run.parent {
+        let started_here = match &parents.current(&run.agent_id, &run.parent) {
             LinkedParent::Here(ChildParent::Agent { agent_id: lead, .. }) => lead == agent_id,
             LinkedParent::Here(ChildParent::Session(session)) => {
                 session_lead(&state.store, session, &run.agent_id)

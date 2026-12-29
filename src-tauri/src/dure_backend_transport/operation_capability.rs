@@ -138,6 +138,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "agent_spawn.start.v1",
     },
     BodyCapability {
+        operations: &["agent_manager.choose"],
+        applies: |body| body.get("caller").is_some(),
+        capability: "agent_manager.notices.v1",
+    },
+    BodyCapability {
         operations: &["agent_manager.links", "agent_manager.choose"],
         applies: |body| body.get("profileId").is_some(),
         capability: ONLY_HERE,
@@ -1425,6 +1430,22 @@ mod tests {
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({})),
                 super::operation_capability(operation)
+            );
+        }
+    }
+
+    #[test]
+    fn moving_notices_requires_an_explicit_caller_and_capability() {
+        for caller in [
+            serde_json::Value::Null,
+            serde_json::json!({"agentId":"parent"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(
+                    "agent_manager.choose",
+                    &serde_json::json!({"caller":caller})
+                ),
+                Some("agent_manager.notices.v1")
             );
         }
     }

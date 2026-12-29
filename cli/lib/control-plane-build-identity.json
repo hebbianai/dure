@@ -38,6 +38,7 @@
       "agent_conversation.subscribe.v9",
       "agent_conversation.subscribe.v10",
       "agent_checkpoint.binding.ensure",
+      "agent_manager.notices.v1",
       "agent_manager.servers.v1",
       "agent_manager.v1",
       "agent_lifecycle.v1",
