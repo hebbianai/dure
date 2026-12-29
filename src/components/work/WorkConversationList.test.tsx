@@ -892,6 +892,44 @@ describe("the mark on a Work row (#2651)", () => {
 		expect(named("elsewhere").querySelector(".terminal-glyph")).toBeNull();
 	});
 
+	it("marks an unlisted headless Chat row as needing attention from backend chat activity (#5195)", () => {
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					headless: {
+						agentId: "headless",
+						interactionSessionId: "interaction-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		listed.rows = [row("headless", 0)];
+		render(<WorkConversationList />);
+		expect(dotTone("headless")).toBe("attention");
+
+		// A departed unlisted agent (`here === false`) moves to Finished and shows no stale attention dot.
+		cleanup();
+		listed.rows = [
+			row("headless", 0, {
+				with: [{ principal: "agent", kind: "agent", agentId: "headless", name: "headless", here: false }],
+			}),
+		];
+		render(<WorkConversationList />);
+		const finishedToggle = document.querySelector<HTMLButtonElement>(
+			"[data-slot='work-finished-band'] button[aria-expanded]",
+		);
+		expect(finishedToggle).toBeTruthy();
+		fireEvent.click(finishedToggle as HTMLButtonElement);
+		expect(dotTone("headless")).toBeUndefined();
+	});
+
 	it("keeps a failed session's red over the orange", () => {
 		listed.rows = [agentRow("failed", 1, "error")];
 		render(<WorkConversationList />);
