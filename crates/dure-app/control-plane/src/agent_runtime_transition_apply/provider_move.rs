@@ -337,16 +337,22 @@ fn starts_moved_agents(
 /// Whether recovery can move the Agent of `source` to `provider` on `login` by
 /// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too. So far it moves Agents only away from Claude, though a
-/// person may move one back: nothing yet keeps an Agent from going to and fro
-/// between two providers at their limits.
+/// organizations too. Chats go both ways between Claude Code and Codex; a
+/// terminal goes back to Claude Code by its person's press alone so far.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    source.provider_id.as_str() == "claude"
+    let by_itself = match (source.provider_id.as_str(), provider.as_str()) {
+        ("claude", _) => true,
+        ("codex", "claude") => {
+            source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        }
+        _ => false,
+    };
+    by_itself
         && starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
