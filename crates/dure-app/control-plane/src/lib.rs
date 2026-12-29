@@ -60,7 +60,6 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
-#[cfg(test)]
 use agent_spawn_preview::preview_agent_spawn;
 use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
