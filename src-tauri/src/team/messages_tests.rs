@@ -188,6 +188,7 @@ fn kept_post(organization: &Organization, command: &Command, seq: u64) -> Messag
         ask: None,
         answers: None,
         replaces: None,
+        choices: Vec::new(),
         replaced_by: None,
         signed: Some(SignedAs {
             log: signed.log,
