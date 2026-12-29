@@ -294,6 +294,60 @@ describe("dependencyEntries", () => {
     ]);
   });
 
+  test("keeps shared native hmux/dure-app dependencies once and ignores versioned final binary folders without fingerprints", () => {
+    const root = scratch();
+    const hmuxRelease = "hmux/target/release";
+    const appRelease = "crates/dure-app/target/release";
+    const names = new Set([
+      "hmux-cli", "hmux_cli", "hmux-runtime", "hmux_runtime", "hmux-host", "hmux_host",
+      "dure-control-plane", "dure_control_plane", "dure-session-runtime", "dure_session_runtime",
+    ]);
+    // Native hmux sidecar + native macOS remote tree share hmux/target/release intermediates,
+    // while versioned remote outputs live under remote-agent-tools/<build>/<triple>/release with no .fingerprint.
+    unit(root, hmuxRelease, `hmux-runtime-${ID("1")}`, N("1"), [N("2"), N("3")]);
+    compiled(root, hmuxRelease, `hmux-runtime-${ID("1")}`, [], new Date());
+    unit(root, hmuxRelease, `hmux-host-${ID("2")}`, N("2"), [N("3")]);
+    compiled(root, hmuxRelease, `hmux-host-${ID("2")}`, [], new Date());
+    unit(root, hmuxRelease, `tokio-${ID("3")}`, N("3"));
+    // Unified crates/dure-app build compiles dure-control-plane + dure-session-runtime in one release profile.
+    unit(root, appRelease, `dure-control-plane-${ID("4")}`, N("4"), [N("5"), N("6")]);
+    compiled(root, appRelease, `dure-control-plane-${ID("4")}`, [], new Date());
+    unit(root, appRelease, `dure-session-runtime-${ID("5")}`, N("5"), [N("6")]);
+    compiled(root, appRelease, `dure-session-runtime-${ID("5")}`, [], new Date());
+    unit(root, appRelease, `sqlx-${ID("6")}`, N("6"));
+    write(root, [
+      `${hmuxRelease}/deps/libhmux_host-${ID("2")}.rlib`,
+      `${hmuxRelease}/deps/libtokio-${ID("3")}.rlib`,
+      `${hmuxRelease}/hmux-runtime`,
+      "hmux/target/remote-agent-tools/0.3.96+abc.dure/aarch64-apple-darwin/release/hmux",
+      "hmux/target/remote-agent-tools/0.3.96+abc.dure/aarch64-apple-darwin/release/hmux-runtime",
+      `${appRelease}/deps/libdure_session_runtime-${ID("5")}.rlib`,
+      `${appRelease}/deps/libsqlx-${ID("6")}.rlib`,
+      `${appRelease}/dure-control-plane`,
+      `${appRelease}/dure-git-checkout-helper`,
+    ]);
+    expect(
+      dependencyEntries(root, ["hmux/target", "crates/dure-app/target"], names, {
+        programs: new Set(["hmux-cli", "hmux-runtime"]),
+      }),
+    ).toEqual(
+      [
+        `${appRelease}/.fingerprint/dure-control-plane-${ID("4")}`,
+        `${appRelease}/.fingerprint/dure-session-runtime-${ID("5")}`,
+        `${appRelease}/.fingerprint/sqlx-${ID("6")}`,
+        `${appRelease}/deps/dure_control_plane-${ID("4")}.d`,
+        `${appRelease}/deps/dure_session_runtime-${ID("5")}.d`,
+        `${appRelease}/deps/libdure_session_runtime-${ID("5")}.rlib`,
+        `${appRelease}/deps/libsqlx-${ID("6")}.rlib`,
+        `${hmuxRelease}/.fingerprint/hmux-host-${ID("2")}`,
+        `${hmuxRelease}/.fingerprint/tokio-${ID("3")}`,
+        `${hmuxRelease}/deps/hmux_host-${ID("2")}.d`,
+        `${hmuxRelease}/deps/libhmux_host-${ID("2")}.rlib`,
+        `${hmuxRelease}/deps/libtokio-${ID("3")}.rlib`,
+      ].sort(),
+    );
+  });
+
   test("keeps nothing when no own crate was built, and finds nothing where no Cargo target is", () => {
     const root = scratch();
     unit(root, host, `serde-${ID("2")}`, N("2"));
