@@ -130,12 +130,12 @@ export function createAgentLoadRow(
     // A notice can arrive between touch down and release. Keep the controls
     // in place while their actions and the episode they act on are the same.
     const words = [sentence(row, terminal)];
-    if (handed) words.unshift(handed);
     if (active() && waiting) {
       words.push(waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
     }
     if (state.problem) words.push(t(`agents.context.${state.problem}`));
-    const text = words.join(" ");
+    // The handed work is the lead's own words and may end without a period.
+    const text = [...(handed ? [handed] : []), words.join(" ")].join("\n");
     if (line.textContent !== text) line.textContent = text;
     const controls = JSON.stringify([
       row.episode, row.kind, row.kind === "offer" ? row.fresh : row.compact, !!state.sending, currentLanguage(),

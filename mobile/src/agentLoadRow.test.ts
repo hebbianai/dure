@@ -111,6 +111,13 @@ describe("one row above the composer", () => {
       hand_off: { name: "Sam", work: "Review the tests", workers } });
     expect(row.node.textContent).toContain(`Handed to Sam with ${words}: Review the tests`);
   });
+  it("keeps the handed work on a line of its own", () => {
+    const row = make({ can_handover: true, can_compact: true, line: { episode: "long", held_up_seconds: 5400 },
+      hand_off: { name: "Sam", work: "Review the tests", workers: 3 } });
+    const [handed, ...rest] = (row.node.querySelector("p")?.textContent ?? "").split("\n");
+    expect(handed).toBe("Handed to Sam with 3 workers: Review the tests");
+    expect(rest.join("")).toMatch(/^This agent /);
+  });
   const buttons = () => [...document.querySelectorAll("button")];
   const tap = (name: string) => {
     const button = buttons().find((each) => each.textContent === name || each.getAttribute("aria-label") === name);

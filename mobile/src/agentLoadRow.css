@@ -20,6 +20,7 @@
 .agent-load p {
   grid-column: 1 / -1;
   margin: 0;
+  white-space: pre-line;
 }
 
 .agent-load p:lang(ko),
