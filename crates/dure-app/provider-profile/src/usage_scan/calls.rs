@@ -44,7 +44,16 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Origin {
+    Itself,
+    Fork,
+    #[default]
+    Unknown,
+}
+
 pub struct Call {
+    pub origin: Origin,
     pub provider: &'static str,
     pub conversation: String,
     pub account: Option<String>,
@@ -56,9 +65,12 @@ pub struct Call {
     pub uncertain: bool,
 }
 
+#[derive(Default)]
 pub struct Scan {
     pub calls: Vec<Call>,
     pub bytes: u64,
+    /// If only older files failed, more recent windows can still be complete.
+    pub complete_after_ms: Option<i64>,
     pub complete: bool,
     pub resumable: bool,
 }
@@ -77,7 +89,10 @@ struct Log {
     resume: Resume,
     conversation: String,
     thread: Option<String>,
+    has_writer: bool,
     account: Option<String>,
+    origin: Origin,
+    spawn_parent: Option<String>,
     parent: Option<String>,
     fork_at: Option<i64>,
     referenced: bool,
@@ -100,6 +115,7 @@ struct Event {
     session: Option<Box<str>>,
     writes: u64,
     cumulative: bool,
+    origin: Origin,
 }
 
 fn id(value: Option<&str>) -> Option<String> {
@@ -128,6 +144,27 @@ impl Log {
                 .map_or(stamp.mtime, |d| d.as_nanos() as u64),
             ..Self::default()
         }
+    }
+
+    fn codex_owner<'a>(&'a self, registered: &dyn Fn(&str) -> bool) -> (&'a str, Origin) {
+        if self.origin == Origin::Fork {
+            // A Dure worker can have a different thread ID but share its
+            // starter's session. Its own binding takes priority.
+            if self.has_writer
+                && let Some(id) = self.thread.as_deref().filter(|id| registered(id))
+            {
+                return (id, Origin::Itself);
+            }
+            if let Some(parent) = self
+                .spawn_parent
+                .as_deref()
+                .or(self.parent.as_deref())
+                .filter(|id| registered(id))
+            {
+                return (parent, Origin::Fork);
+            }
+        }
+        (&self.conversation, self.origin)
     }
 
     // A wider window invalidates a projection only if it needs an event
@@ -177,10 +214,9 @@ impl Log {
             // SessionMeta.id owns the counters. session_id is shared by
             // every subagent and only identifies the Dure conversation.
             let meta = &v["payload"];
-            self.thread = id(meta["id"].as_str()).or_else(|| id(meta["session_id"].as_str()));
-            if let Some(name) = id(meta["session_id"].as_str()).or_else(|| self.thread.clone()) {
-                self.conversation = name;
-            }
+            let writer = id(meta["id"].as_str());
+            let session = id(meta["session_id"].as_str());
+            self.has_writer = writer.is_some();
             self.parent = id(meta["forked_from_id"]
                 .as_str()
                 .or_else(|| meta["forked_from"].as_str()));
@@ -188,6 +224,29 @@ impl Log {
                 self.fork_at = timestamp;
             }
             self.referenced = meta["history_base"].is_object();
+            // A spawned thread may start with empty counters. Only the
+            // fork fields above authorize dropping a copied prefix.
+            self.spawn_parent = id(meta
+                .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                .or_else(|| meta.get("parent_thread_id"))
+                .or_else(|| meta.pointer("/history_base/thread_id"))
+                .and_then(Value::as_str));
+            self.origin = if self.parent.is_some()
+                || self.spawn_parent.is_some()
+                || meta["thread_source"] == "subagent"
+                || meta.pointer("/source/subagent").is_some()
+                || matches!((&writer, &session), (Some(a), Some(b)) if a != b)
+            {
+                Origin::Fork
+            } else if writer.is_some() && (writer == session || meta["source"] == "cli") {
+                Origin::Itself
+            } else {
+                Origin::Unknown
+            };
+            self.thread = writer.or_else(|| session.clone());
+            if let Some(name) = session.or_else(|| self.thread.clone()) {
+                self.conversation = name;
+            }
             return;
         }
         let Some(at) = timestamp else {
@@ -217,13 +276,19 @@ impl Log {
                     .map(String::into_boxed_str),
                 writes: r.cache_write,
                 cumulative: false,
+                origin: match v["isSidechain"].as_bool() {
+                    Some(true) => Origin::Fork,
+                    _ if id(v["agentId"].as_str()).is_some() => Origin::Fork,
+                    Some(false) => Origin::Itself,
+                    None => Origin::Unknown,
+                },
             };
             // Streaming updates replace one message in place, including
             // after a tail read. Keep different candidate owners separate.
             if let Some(key) = event.key() {
                 let index = *messages.entry(key).or_insert(self.events.len());
                 if let Some(old) = self.events.get_mut(index) {
-                    if event.at >= old.at {
+                    if prefer_claude(&event, old).unwrap_or(event.at >= old.at) {
                         *old = event;
                     }
                     return;
@@ -271,6 +336,7 @@ impl Event {
             session: None,
             writes: 0,
             cumulative,
+            origin: Origin::Unknown,
         }
     }
     // Charge the inline slot and the owned allocations. Allow for size
@@ -380,10 +446,12 @@ impl CallCache {
             from..=to,
             folders,
             Instant::now() + self.limits.time,
-            &|_, _| false,
+            &|_, _| None,
         )
     }
 
+    /// The lookup returns the earliest Dure binding for a provider conversation.
+    /// Resolve it at count time, including when every event came from the cache.
     pub fn scan_bound(
         &mut self,
         home: &Path,
@@ -391,7 +459,7 @@ impl CallCache {
         window: std::ops::RangeInclusive<i64>,
         folders: &[(&'static str, String, PathBuf)],
         deadline: Instant,
-        claude_bound: &dyn Fn(&str, i64) -> bool,
+        first_binding: &dyn Fn(&str, &str) -> Option<i64>,
     ) -> Scan {
         let (from, to) = window.into_inner();
         // The snapshot also needs time to deduplicate and difference totals.
@@ -451,6 +519,7 @@ impl CallCache {
             return Scan {
                 calls: vec![],
                 bytes: 0,
+                complete_after_ms: None,
                 complete: false,
                 resumable: true,
             };
@@ -471,7 +540,13 @@ impl CallCache {
         let mut full = false;
         let cap = self.limits.retained_bytes;
         let mut next = HashMap::new();
+        // Files are newest first, using the same cutoff as discovery.
+        // A failure below this watermark only affects the older window.
+        let mut watermark = None;
         for (name, path, stamp, account) in &inputs {
+            if budget.complete {
+                watermark = Some((stamp.mtime / 1_000_000) as i64);
+            }
             let cached = self
                 .files
                 .remove(path)
@@ -569,7 +644,14 @@ impl CallCache {
                 break;
             }
         }
+        // A failure finding a parent baseline can affect even recent calls.
+        let files_complete = budget.complete;
+        budget.complete = true;
         self.parent_totals(&mut next, &mut inputs, discovery.older, &mut budget);
+        if !budget.complete {
+            watermark = None;
+        }
+        budget.complete &= files_complete;
         // Retain warm files excluded by a narrower provider or time filter.
         for (path, mut log) in self.files.drain() {
             log.trim(from);
@@ -585,7 +667,10 @@ impl CallCache {
             budget.resumable = false;
         }
         let start = Instant::now();
-        let scan = self.count(&inputs, budget, from, to, claude_bound);
+        let mut scan = self.count(&inputs, budget, from, to, first_binding);
+        if !scan.complete {
+            scan.complete_after_ms = watermark;
+        }
         self.count_time = start.elapsed();
         scan
     }
@@ -596,11 +681,12 @@ impl CallCache {
         budget: Budget,
         from: i64,
         to: i64,
-        claude_bound: &dyn Fn(&str, i64) -> bool,
+        first_binding: &dyn Fn(&str, &str) -> Option<i64>,
     ) -> Scan {
         let mut scan = Scan {
             calls: vec![],
             bytes: budget.bytes,
+            complete_after_ms: None,
             complete: budget.complete,
             resumable: budget.resumable,
         };
@@ -612,6 +698,8 @@ impl CallCache {
             .filter_map(|(_, path, ..)| self.files.get(path))
             .map(|log| log.events.len())
             .sum();
+        let claude_bound =
+            |id: &str, at| first_binding("claude", id).is_some_and(|start| start <= at);
         let mut messages: HashMap<&str, (&Log, &Event, bool)> = HashMap::with_capacity(expected);
         let mut anonymous = HashSet::new();
         let mut baselines: HashMap<&str, (i64, Counts)> = HashMap::new();
@@ -628,10 +716,17 @@ impl CallCache {
                     if let Some(key) = &e.message {
                         messages
                             .entry(key)
-                            .and_modify(|owner| select_claude_owner(owner, log, e, claude_bound))
+                            .and_modify(|owner| select_claude_owner(owner, log, e, &claude_bound))
                             .or_insert((log, e, false));
                     } else if anonymous.insert((e.owner(log), e.at, e.counts, e.writes)) {
-                        scan.add(provider, log, e, e.counts, from..=to, true);
+                        scan.add(
+                            provider,
+                            (log, e),
+                            (e.owner(log), e.origin),
+                            e.counts,
+                            from..=to,
+                            true,
+                        );
                     }
                 }
             } else {
@@ -657,7 +752,14 @@ impl CallCache {
         // session bound when the call happened, then the original file.
         scan.calls.reserve(messages.len());
         for (log, e, uncertain) in messages.into_values() {
-            scan.add("claude", log, e, e.counts, from..=to, uncertain);
+            scan.add(
+                "claude",
+                (log, e),
+                (e.owner(log), e.origin),
+                e.counts,
+                from..=to,
+                uncertain,
+            );
         }
         for events in threads.values_mut() {
             events.sort_by_key(|(_, e)| e.at);
@@ -712,8 +814,8 @@ impl CallCache {
                 if counts != (0, 0, 0) {
                     scan.add(
                         "codex",
-                        log,
-                        e,
+                        (log, e),
+                        log.codex_owner(&|id| first_binding("codex", id).is_some()),
                         counts,
                         from..=to,
                         uncertain || log.conversation.is_empty(),
@@ -726,6 +828,15 @@ impl CallCache {
 }
 
 type Candidate<'a> = (&'a Log, &'a Event);
+
+// A sidechain can repeat a main-conversation message with the same ID.
+fn prefer_claude(new: &Event, old: &Event) -> Option<bool> {
+    match (new.origin, old.origin) {
+        (Origin::Itself, Origin::Fork) => Some(true),
+        (Origin::Fork, Origin::Itself) => Some(false),
+        _ => None,
+    }
+}
 
 fn select_claude_owner<'a>(
     selected: &mut (&'a Log, &'a Event, bool),
@@ -751,7 +862,7 @@ fn select_claude_owner<'a>(
             std::cmp::Reverse((l.created, l.stamp.mtime)),
         )
     };
-    if rank(log, event) >= rank(owner, record) {
+    if prefer_claude(event, record).unwrap_or_else(|| rank(log, event) >= rank(owner, record)) {
         *selected = (log, event, selected.2);
     }
 }
@@ -796,8 +907,8 @@ impl Scan {
     fn add(
         &mut self,
         provider: &'static str,
-        log: &Log,
-        e: &Event,
+        (log, e): Candidate<'_>,
+        (conversation, origin): (&str, Origin),
         (input, output, cached): Counts,
         span: std::ops::RangeInclusive<i64>,
         uncertain: bool,
@@ -805,7 +916,8 @@ impl Scan {
         if span.contains(&e.at) {
             self.calls.push(Call {
                 provider,
-                conversation: e.owner(log).to_owned(),
+                conversation: conversation.to_owned(),
+                origin,
                 account: log.account.clone(),
                 at: e.at,
                 input: if provider == "codex" {
@@ -833,6 +945,106 @@ mod tests {
         format!(
             "{{\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{{\"id\":\"m{i}\",\"usage\":{{\"output_tokens\":1}}}}}}\n"
         )
+    }
+
+    #[test]
+    fn a_shared_session_id_is_not_a_registered_writer() {
+        let mut log = Log::default();
+        log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new());
+        assert_eq!(log.codex_owner(&|id| id == "root"), ("root", Origin::Fork));
+    }
+
+    #[test]
+    fn origins_survive_a_resumed_scan_and_copied_calls_keep_their_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let write = |path: &str, lines: Vec<Value>| {
+            let path = temp.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                path,
+                lines
+                    .into_iter()
+                    .map(|v| format!("{v}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+        };
+        use serde_json::json;
+        let stamp = "2026-01-01T00:00:02Z";
+        let message = |id: &str, side: Value| {
+            json!({"timestamp":stamp,"sessionId":"root",
+            "isSidechain":side,"message":{"id":id,"usage":{"input_tokens":2}}})
+        };
+        let mut subagent = message("third", Value::Null);
+        subagent["agentId"] = json!("sub");
+        write(
+            ".claude/projects/a.jsonl",
+            vec![
+                message("first", json!(false)),
+                message("unknown", Value::Null),
+            ],
+        );
+        write(
+            ".claude/projects/b.jsonl",
+            vec![
+                message("first", json!(true)),
+                message("second", json!(true)),
+                subagent,
+            ],
+        );
+        let token = |n| {
+            json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count",
+            "info":{"total_token_usage":{"input_tokens":n}}}})
+        };
+        let header = |payload: Value| json!({"type":"session_meta","payload":payload});
+        write(
+            ".codex/sessions/a.jsonl",
+            vec![header(json!({"id":"root","session_id":"root"})), token(2)],
+        );
+        write(
+            ".codex/sessions/b.jsonl",
+            vec![
+                header(json!({"id":"child","session_id":"root","forked_from_id":"root"})),
+                token(2),
+                token(4),
+                token(6),
+            ],
+        );
+        write(
+            ".codex/sessions/c.jsonl",
+            vec![header(json!({"id":"root2"})), token(2)],
+        );
+        for records in [1, usize::MAX] {
+            let mut cache = CallCache::default();
+            cache.limits.records = records;
+            let mut result = cache.scan(temp.path(), None, FROM, TO);
+            assert_eq!(result.resumable, records == 1);
+            for _ in 0..12 {
+                if !result.resumable {
+                    break;
+                }
+                result = cache.scan(temp.path(), None, FROM, TO);
+            }
+            assert!(result.complete);
+            for provider in ["claude", "codex"] {
+                let calls: Vec<_> = result
+                    .calls
+                    .iter()
+                    .filter(|c| c.provider == provider)
+                    .collect();
+                assert_eq!(calls.len(), 4);
+                assert!(calls.iter().all(|c| c.input == 2));
+                for (origin, expected) in
+                    [(Origin::Itself, 1), (Origin::Fork, 2), (Origin::Unknown, 1)]
+                {
+                    assert_eq!(
+                        calls.iter().filter(|c| c.origin == origin).count(),
+                        expected,
+                        "{provider} {origin:?}"
+                    );
+                }
+            }
+        }
     }
 
     type Figure = (String, i64, u64, u64, Option<u64>, u64);
