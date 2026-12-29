@@ -434,7 +434,7 @@ describe("what waits on the Work list", () => {
 		draw([session("limited", "error")]);
 		expect(waits()).toHaveLength(1);
 		expect(row("limited").classList).toContain("work-row--waits");
-		expect(words("limited")).toBe(t("home.needsYou.error"));
+		expect(words("limited")).toBe(t("agents.chat.lifecycle.turn_failed"));
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
@@ -480,7 +480,7 @@ describe("what waits on the Work list", () => {
 		expect(waits()).toHaveLength(2);
 		for (const id of ["terminal", "chat"]) {
 			expect(row(id).classList).toContain("work-row--waits");
-			expect(words(id)).toBe(t("home.needsYou.error"));
+			expect(words(id)).toBe(t("agents.chat.lifecycle.turn_failed"));
 		}
 	});
 
@@ -501,7 +501,7 @@ describe("what waits on the Work list", () => {
 		// Once the reset time has passed, the row keeps no stale limit line.
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
 		expect(row("limited").querySelector(".work-row__state")).toBeNull();
-		expect(words("limited")).toBe(t("home.needsYou.error"));
+		expect(words("limited")).toBe(t("agents.chat.lifecycle.turn_failed"));
 
 		// With `atLimit` and no reset time, the row says Limit reached instead of a generic error (#4724).
 		draw([
@@ -530,7 +530,7 @@ describe("what waits on the Work list", () => {
 		const reached = recoveryText({ limitResetsAtMs }, Date.now());
 		expect(words("limited")).toBe(reached);
 		expect(words("rests")).toBe(reached);
-		expect(words("older")).toBe(t("home.needsYou.error"));
+		expect(words("older")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(row("goes-on").textContent).not.toContain(reached);
 		// Going on by itself is what the person needs to know.
 		const continues = recoveryText({ continuesAtMs }, Date.now()) ?? "";
@@ -995,7 +995,7 @@ describe("what waits on the Work list", () => {
 		expect(words("ended")).toBe(t("common.exited"));
 		expect(row("ended").querySelector(".session-row__badge")?.getAttribute("aria-hidden")).toBe("true");
 		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
-		expect(words("broke")).toBe(t("home.needsYou.error"));
+		expect(words("broke")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");
 

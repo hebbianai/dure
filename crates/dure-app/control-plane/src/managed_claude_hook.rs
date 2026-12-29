@@ -6,8 +6,8 @@
 //! person's answers and prints them for Claude (#2359).
 //! PreCompact decides guidance locally before sending a best-effort report.
 
-mod coalescing;
-mod short_summary;
+pub(crate) mod coalescing;
+pub(crate) mod short_summary;
 
 use std::{
     collections::BTreeMap,
@@ -26,8 +26,8 @@ use hmux_client::AgentStateReportOutcome;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
-const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
-const MAX_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 /// What the hook leaves of Claude's own limit, so that it ends by itself and
 /// says why instead of being killed.
 const EXIT_MARGIN: Duration = Duration::from_millis(600);
@@ -42,7 +42,7 @@ const SESSION_START_TIMEOUT: Duration =
 /// published hook names it.
 const RUNTIME_ENV: &str = "DURE_HMUX_RUNTIME_EXECUTABLE";
 /// The variables that name the exact Host generation the hook runs in.
-const FENCE_VARIABLES: [&str; 7] = [
+pub(crate) const FENCE_VARIABLES: [&str; 7] = [
     "HMUX_SESSION_ID",
     "HMUX_WORKSPACE_ID",
     "HMUX_RUNNER_PRINCIPAL",
@@ -101,7 +101,7 @@ fn identifier(value: &str) -> bool {
 /// Shared with the direct Python hook: a host-wide clock captured before any
 /// input or transport wait, never a receiver timestamp or process-local epoch.
 #[cfg(unix)]
-fn source_sequence() -> Result<u64, HookFailure> {
+pub(crate) fn source_sequence() -> Result<u64, HookFailure> {
     let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: clock_gettime writes one timespec to a valid output pointer.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, time.as_mut_ptr()) } != 0 {
@@ -119,7 +119,7 @@ fn source_sequence() -> Result<u64, HookFailure> {
 
 /// Python's Windows monotonic clock uses the performance counter too.
 #[cfg(windows)]
-fn source_sequence() -> Result<u64, HookFailure> {
+pub(crate) fn source_sequence() -> Result<u64, HookFailure> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
@@ -140,7 +140,7 @@ fn source_sequence() -> Result<u64, HookFailure> {
 
 /// The exact Host generation the hook's environment names: every field a
 /// plain identifier, and the channel epoch a positive decimal.
-fn session_fence(
+pub(crate) fn session_fence(
     environment: &BTreeMap<String, String>,
 ) -> Result<hmux_client::SessionFence, HookFailure> {
     let value = |variable: &str| {
@@ -175,7 +175,7 @@ fn session_fence(
 /// Claude process whose event it is. A Claude process the pane's provider did
 /// not start in place (a background session, say) inherits the same fence;
 /// the broker tells them apart by this process.
-fn hook_parent_process() -> Option<u32> {
+pub(crate) fn hook_parent_process() -> Option<u32> {
     // The broker accepts an unknown announcer. Windows has no exec shim
     // here to establish that the parent is Claude.
     #[cfg(windows)]
@@ -185,15 +185,15 @@ fn hook_parent_process() -> Option<u32> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Input {
-    body: Vec<u8>,
-    coalescing: Option<Coalescing>,
+pub(crate) struct Input {
+    pub(crate) body: Vec<u8>,
+    pub(crate) coalescing: Option<Coalescing>,
 }
 
 /// What a report does to the tool-call coalescing of its thread, keyed by
 /// conversation, and `…/subagent` for a subagent's tool calls.
 #[derive(Debug, PartialEq)]
-enum Coalescing {
+pub(crate) enum Coalescing {
     /// A tool call: one the hook reported moments ago for the same thread
     /// needs no second report.
     ToolCall(String),
@@ -203,7 +203,7 @@ enum Coalescing {
     Ends(String),
 }
 
-fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
+pub(crate) fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
     if raw.is_empty() || raw.len() > MAX_INPUT_BYTES {
         return Err(HookFailure::InvalidInput);
     }
@@ -343,7 +343,7 @@ fn coalesce(
 /// A question the Host took the report of, for the wait that follows it.
 #[cfg(unix)]
 #[derive(Debug)]
-struct ReportedQuestion {
+pub(crate) struct ReportedQuestion {
     reporter: hmux_client::ManagedClaudeHookReporter,
     fence: hmux_client::SessionFence,
     event: Value,
@@ -355,7 +355,7 @@ struct ReportedQuestion {
 /// answers it in the terminal.
 #[cfg(windows)]
 #[derive(Debug)]
-enum ReportedQuestion {}
+pub(crate) enum ReportedQuestion {}
 
 impl ReportedQuestion {
     #[cfg(windows)]
@@ -379,7 +379,7 @@ impl ReportedQuestion {
 /// when there is one, keeps the coalescing stamps (`coalesce`). Returns the
 /// question the event asks, when the hook can wait for answers to it.
 /// Kills and reaps the broker child before returning if `deadline` expires.
-async fn report_to_broker(
+pub(crate) async fn report_to_broker(
     runtime: PathBuf,
     root: Option<PathBuf>,
     fence: hmux_client::SessionFence,
@@ -446,7 +446,7 @@ fn session_start(raw: &[u8]) -> Option<Value> {
 
 /// Hook output for a `SessionStart` in a repository's primary checkout. Any
 /// other event, a linked worktree or a failed query yields no guidance.
-async fn session_start_guidance(
+pub(crate) async fn session_start_guidance(
     raw: &[u8],
     fallback_cwd: &Path,
     deadline: Instant,
@@ -469,7 +469,10 @@ async fn session_start_guidance(
 /// Claude applies hook output only after a successful exit, so a failed report
 /// must not discard guidance that was already written, and a failure that
 /// degrades never fails the hook. Either way its code goes to stderr.
-fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), HookFailure> {
+pub(crate) fn completed(
+    delivered: Result<(), HookFailure>,
+    guided: bool,
+) -> Result<(), HookFailure> {
     match delivered {
         Err(failure) if guided || failure.degrades() => {
             eprintln!("{}", failure.code());
@@ -604,6 +607,3 @@ pub async fn run(runtime: Option<PathBuf>) -> Result<(), HookFailure> {
     });
     completed(delivered, guidance.is_some())
 }
-
-#[cfg(test)]
-mod tests;

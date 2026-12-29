@@ -970,7 +970,11 @@ describe("Dure Hmux IDE CLI", () => {
       for (const command of ["stop", "remove"]) {
         const result = await runCli([command, "worker", "--yes", ...extra], isolatedEnvironment({ HOME: home }));
         expect(result.code).toBe(1);
-        expect(result.stderr).toContain("Usage:");
+        if (extra.length === 1 && extra[0] === "--backend") {
+          expect(result.stderr).toBe("--backend needs a backend profile ID.\n");
+        } else {
+          expect(result.stderr).toContain("Usage:");
+        }
       }
       expect(requested).toBe(false);
     },

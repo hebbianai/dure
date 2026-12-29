@@ -7,10 +7,7 @@ use serde_json::{Value, json};
 use dure_control_plane::control_plane_identity;
 
 fn repository_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap()
+    dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap()
 }
 
 #[test]
@@ -39,9 +36,9 @@ fn manifest_rust_identity_and_node_projection_conform() {
         .args([
             "--input-type=module",
             "--eval",
-            "const contract = await import(process.argv[1]); process.stdout.write(JSON.stringify({ currentBuildId: contract.CONTROL_PLANE_BUILD_ID, previousBuildId: contract.PREVIOUS_CONTROL_PLANE_BUILD_ID, apiVersion: contract.CONTROL_PLANE_IDENTITY_API_VERSION, kind: contract.CONTROL_PLANE_IDENTITY_KIND, capabilities: contract.CONTROL_PLANE_CAPABILITIES }));",
+            "const { pathToFileURL } = await import('node:url'); const contract = await import(pathToFileURL(process.argv[1])); process.stdout.write(JSON.stringify({ currentBuildId: contract.CONTROL_PLANE_BUILD_ID, previousBuildId: contract.PREVIOUS_CONTROL_PLANE_BUILD_ID, apiVersion: contract.CONTROL_PLANE_IDENTITY_API_VERSION, kind: contract.CONTROL_PLANE_IDENTITY_KIND, capabilities: contract.CONTROL_PLANE_CAPABILITIES }));",
         ])
-        .arg(format!("file://{}", module.display()))
+        .arg(&module)
         .output()
         .unwrap();
     assert!(

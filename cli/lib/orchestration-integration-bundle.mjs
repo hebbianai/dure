@@ -78,6 +78,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-options.mjs",
   "orchestration-compact-read.mjs",
   "client-command-tail.mjs",
+  "option-value.mjs",
   "program-launch.mjs",
   "ssh-config-address.mjs",
   "backend-ssh-routes.mjs",

@@ -5,7 +5,8 @@
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
  * - `usage-limit`: the account's limit, in the colour of what waits (#4493);
- * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `signed-out`: an expired sign-in. Use `&switch` to offer another account;
+ * - `runtime`, `model`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
  *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
  *   for a Codex Cloud failure;
@@ -56,9 +57,9 @@
  *   was cut shows again, with its failure.
  * - `notice-withdrawn`: Dure withdrew its notice of a cut turn, as it could
  *   not go on without a message its sender deleted (#5068): the turn shows
- *   with its failure, and each message that is left says that its delivery
- *   could not be confirmed. The computer's session is ready again, so it
- *   names no failure to act on.
+ *   with its failure, that message reads as deleted in its place (#5097), and
+ *   each message that is left says that its delivery could not be confirmed.
+ *   The computer's session is ready again, so it names no failure to act on.
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
@@ -342,13 +343,19 @@ if (shown === "notices" || shown === "diff") {
     message: "Message delivery could not be confirmed. Check the conversation before sending again.",
     client_message_id,
   });
+  const first = said("user", "Run the login suite now.", "prompt-2");
+  // The deleted one crosses without its words, with the row that says so
+  // right after it and again where the delete happened.
+  const gone = said("user", "", "steered");
   items.push(
-    said("user", "Run the login suite now.", "prompt-2"),
-    said("user", "Also run the signup suite.", "steered"),
+    first,
+    gone,
+    { kind: "message_deleted", sequence, client_message_id: "steered" },
     said("user", "And send me the numbers.", "later"),
     { kind: "status", sequence: ++sequence, state: "turn_failed", reason: "runtime_replaced", client_message_id: "prompt-2" },
     unconfirmed("prompt-2"),
     unconfirmed("later"),
+    { kind: "message_deleted", sequence: ++sequence, client_message_id: "steered" },
   );
 } else if (shown === "unconfirmed" && query.has("pair")) {
   const lost = (id: string): AgentChatItem => ({
@@ -498,6 +505,7 @@ const chat = createAgentChatView({
     const wait = { cause: "connection_lost", attemptId: "attempt-1", ...(atMs === undefined ? {} : { atMs }) };
     return { goesOn: goesOn(wait, now, "laptop", { of: () => (state === "not-reached" ? "not_reached" : undefined), choose: async () => {} }) };
   },
+  ...(query.has("switch") ? { switchAccount: () => () => {} } : {}),
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(

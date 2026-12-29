@@ -589,6 +589,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.held_reason = None;
     shown.held_account = None;
     shown.signed_out = None;
+    shown.turn_failure = None;
     shown.at_limit = None;
     shown.switching_account = None;
     shown.terminal_dialog = None;
@@ -630,6 +631,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         question: _,
         agent_settings: _,
         continues_at_ms: _,
+        turn_failure: _,
         recovery_fault: _,
         limit_resets_at_ms: _,
         go_on_with_model: _,
@@ -647,6 +649,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         held_reason: _,
         held_account: _,
         recovery_pinned: _,
+        follow_pull_request: _,
         signed_out: _,
         at_limit: _,
         switching_account: _,
@@ -791,7 +794,7 @@ mod tests {
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
                 "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
                 "cloudTurnUnconfirmed": true,
-                "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
+                "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true, "followPullRequest": true,
                 "signedOut": true, "atLimit": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
                 "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },

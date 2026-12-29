@@ -159,6 +159,17 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 		expect(turnFailureCause([saysSo()], "message-2")).toBeUndefined();
 	});
 
+	it("is unconfirmed still once the message was deleted and that row reads so (#5097)", () => {
+		const deleted = (value: Record<string, unknown>) =>
+			({ type: "provider_evidence", namespace: "dure.delivery", kind: "deleted", value }) as const;
+		const gone = row(2, "message-1", deleted({ clientMessageId: "message-1", message: true }));
+		const saidSo = row(3, "message-1", deleted({ clientMessageId: "message-1", unconfirmed: true }));
+		expect(latestTurnFailure(latest, [started, gone, saidSo, failed])?.cause?.unconfirmed).toBe(true);
+		// The row that tells of the delete says nothing of the delivery.
+		const told = row(5, "message-1", deleted({ clientMessageId: "message-1" }));
+		expect(turnFailureCause([gone, told], "message-1")).toBeUndefined();
+	});
+
 	it("leaves a cloud's own words to the row that has them", () => {
 		const cloud = saysSo("Claude did not confirm delivery. Check Claude before sending again.");
 		expect(turnFailureCause([cloud], "message-1")).toBeUndefined();

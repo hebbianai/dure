@@ -172,8 +172,14 @@ pub(super) async fn project_of(
     if authority.root() != std::path::Path::new(&record.root_path) {
         return None;
     }
+    let home = state.credential_profiles.dure_home().to_owned();
     let observed = tokio::task::spawn_blocking(move || {
-        ProjectAuthority::for_folder(id.as_str().into(), record.display_name, record.root_path)
+        ProjectAuthority::for_folder(
+            id.as_str().into(),
+            record.display_name,
+            record.root_path,
+            &home,
+        )
     })
     .await
     .ok()?
