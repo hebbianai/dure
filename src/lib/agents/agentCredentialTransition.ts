@@ -21,6 +21,7 @@ import {
 import { requestManagedCredentialSwitch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -43,6 +44,7 @@ export function requestAgentCredentialTransition({
 	targetCredentialId,
 	sourcePanelId,
 	shareConversations,
+	projectAccountsOverride,
 	stopAtRevision,
 	targetProviderId,
 	keepCurrentLogin,
@@ -54,6 +56,9 @@ export function requestAgentCredentialTransition({
 	/** The person agreed that accounts share their conversations for this
 	 * switch (`accountConversationSharing`). */
 	shareConversations?: true;
+	/** Main-window-only proof that the person confirmed moving outside the
+	 * project's allowed account set (#4643). */
+	projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 	/** A person chose Stop and switch for this exact busy Chat. */
 	stopAtRevision?: number;
 	/** Another provider the agent goes on with, on that provider's login
@@ -86,7 +91,10 @@ export function requestAgentCredentialTransition({
 			// the login a waiting switch left are the requests they were: none
 			// of them waits.
 			const immediate =
-				stopAtRevision !== undefined || movesProvider || keepCurrentLogin;
+				stopAtRevision !== undefined ||
+				movesProvider ||
+				keepCurrentLogin ||
+				projectAccountsOverride !== undefined;
 			try {
 				if (!immediate) {
 					const outcome = await transitionAgentRuntimeAtRest({
@@ -112,6 +120,7 @@ export function requestAgentCredentialTransition({
 					targetCredentialId,
 					{
 						shareConversations,
+						...(projectAccountsOverride && { projectAccountsOverride }),
 						backendProfileId,
 						...(targetProviderId && { targetProviderId }),
 						...(keepCurrentLogin && { keepCurrentLogin }),

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	automaticPauseText,
 	foldSkippedRuns,
 	isScheduleDraftValid,
+	lastBlocker,
 	newScheduleDraft,
 	occurrenceStatus,
 	parseOccurrence,
@@ -329,6 +331,25 @@ describe("schedule contracts", () => {
 		expect(() =>
 			parseOccurrence({ ...occurrence, operationId: undefined }),
 		).toThrow();
+	});
+	it("formats project_accounts automatic pause sentence with account and project names (#4643)", () => {
+		expect(
+			automaticPauseText("project_accounts", "5m ago", {
+				account: "Personal",
+				project: "Client App",
+			}),
+		).toBe(
+			t("automations.autoPause", {
+				time: "5m ago",
+				last: t("automations.autoPause.projectAccounts", {
+					account: "Personal",
+					project: "Client App",
+				}),
+			}),
+		);
+		expect(lastBlocker("project_accounts")).toBe(
+			t("automations.autoPause.row.projectAccounts"),
+		);
 	});
 });
 

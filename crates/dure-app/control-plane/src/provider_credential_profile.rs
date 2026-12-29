@@ -2937,6 +2937,7 @@ where
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
                 organization: login.organization.clone(),
+                provider_identity: login.group_identity.clone(),
             }
         };
         // A check that found the login signed out needs no question.

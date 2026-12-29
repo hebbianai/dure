@@ -88,6 +88,7 @@ const HELD_TEXT: Readonly<
 	unlisted: "home.row.heldUnlisted",
 	outside_group: "home.row.heldOutsideGroup",
 	other_organization: "home.row.heldOtherOrganization",
+	project_accounts: "home.row.heldProjectAccounts",
 };
 
 /** That the agent rests and for how long (#3928), or what its recovery does by itself, in the desktop's words: when
