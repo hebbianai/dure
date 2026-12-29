@@ -4477,8 +4477,7 @@ async fn write_turn_outcome_on(
                     "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
                 })
             });
-            let allow_requeue =
-                !reserved && batch_retry_unanswered && (!from_recovery || primary_is_drain);
+            let allow_requeue = !reserved && batch_retry_unanswered && primary_is_drain;
             let primary_protected = batch.primary_protected
                 || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
                     == Some(true);
