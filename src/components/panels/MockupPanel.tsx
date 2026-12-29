@@ -17,6 +17,7 @@ import {
 } from "@/lib/design/mockupSrcdoc";
 import { describeMockupElement, formatMockupComment } from "@/lib/design/mockupReview";
 import { stepZoom } from "@/lib/files/imageZoom";
+import { pathInFolder } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { readFile } from "@/lib/ipc/files";
 import { schemeOverrideCss } from "@/lib/theme/themePreference";
@@ -88,10 +89,8 @@ export function MockupPanel(props: IDockviewPanelProps<MockupPanelParams>) {
 	// Agents whose worktree contains this mockup — a repo-relative path in the
 	// prompt resolves against the AGENT's cwd, so a cross-worktree default
 	// would silently edit another checkout's copy.
-	const matchingAgents = agents.filter(
-		(agent) =>
-			agent.worktreePath &&
-			(path === agent.worktreePath || path.startsWith(`${agent.worktreePath}/`)),
+	const matchingAgents = agents.filter((agent) =>
+		pathInFolder(path, agent.worktreePath),
 	);
 	const orderedAgents = [
 		...matchingAgents,

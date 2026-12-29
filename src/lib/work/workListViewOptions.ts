@@ -9,6 +9,7 @@ import {
 	isFinishedWorkRow,
 	type WorkFinishFacts,
 } from "@/lib/work/finishedAgents";
+import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	leadsFirst,
 	rowChoices,
@@ -377,12 +378,18 @@ export function projectWorkListView<R extends WorkConversationRow>({
 			activeLeadKeys,
 			finish,
 		);
+		const unfinishedKey = workRowUnfinishedKey(row);
+		const isUnfinished = Boolean(
+			unfinishedKey !== undefined && finish?.unfinished?.[unfinishedKey],
+		);
 		const included =
 			isUrgent ||
 			isPinned ||
 			Boolean(section) ||
 			listed.has(row.key) ||
-			isFinished;
+			isFinished ||
+			isUnfinished ||
+			activeLeadKeys.has(row.key);
 		if (!included) continue;
 
 		totalBeforeFilter += 1;

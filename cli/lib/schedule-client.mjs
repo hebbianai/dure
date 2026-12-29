@@ -19,6 +19,7 @@ const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_prefere
 // with their occurrences.
 export const SCHEDULE_AGENT_TARGET_CAPABILITY = "schedule.agent_target_v1";
 const SCHEDULE_PROGRESS_CAPABILITY = "schedule.progress_v1";
+const REMOVAL_PAUSE_CAPABILITY = "schedule.removal_pause_v1";
 const BLOCK_REASONS = {
   no_turn: "no turn started within 10 minutes",
   sign_in: "sign-in required",
@@ -115,6 +116,7 @@ function validSchedule(value, scheduleId) {
       "createdAtMs",
       "updatedAtMs",
       ...(value?.autoPause === undefined ? [] : ["autoPause"]),
+      ...(value?.pausedByRemoval === undefined ? [] : ["pausedByRemoval"]),
       ...deletedKeys,
     ]) &&
     value.schemaVersion === SCHEDULE_CLIENT_SCHEMA_VERSION &&
@@ -124,6 +126,7 @@ function validSchedule(value, scheduleId) {
     value.revision > 0 &&
     boundedText(value.name, 256, SCHEDULE_TEXT) &&
     typeof value.enabled === "boolean" &&
+    (value.pausedByRemoval === undefined || (value.pausedByRemoval === true && !value.enabled && value.autoPause === undefined)) &&
     (value.autoPause === undefined || (!value.enabled &&
       exactKeys(value.autoPause, ["reason", "atMs"]) && validReason(value.autoPause.reason) &&
       nonNegativeInteger(value.autoPause.atMs) && value.autoPause.atMs <= 8.64e15)) &&
@@ -351,6 +354,7 @@ function requestBody(options) {
         idempotencyKey: options.idempotencyKey,
         name: options.name,
         enabled: options.enabled,
+        ...(options.pausedByRemoval && { pausedByRemoval: true }),
         expression: options.expression,
         timezone: options.timezone,
         ...targetOf(options),
@@ -400,6 +404,8 @@ export async function collectScheduleCommand(options = {}) {
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
           ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
           ...(progress ? [SCHEDULE_PROGRESS_CAPABILITY] : []),
+          ...(["list", "show"].includes(normalized.action) && profile.expected?.capabilities?.includes(REMOVAL_PAUSE_CAPABILITY)
+            ? [REMOVAL_PAUSE_CAPABILITY] : []),
           ...(normalized.cleanup ? [SCHEDULE_CLEANUP_CAPABILITY] : []),
           ...(normalized.action === "put" && normalized.worktree?.kind === "project_root"
             ? ["schedule.worktree_project_root_v1"] : []),
@@ -493,6 +499,7 @@ function scheduleUpdateCommand(schedule, changes = {}) {
     scheduleId: schedule.scheduleId,
     name: changes.name ?? schedule.name,
     enabled: changes.enabled ?? schedule.enabled,
+    pausedByRemoval: changes.pausedByRemoval,
     expression: changes.expression ?? schedule.expression,
     timezone: changes.timezone ?? schedule.timezone,
   };
@@ -612,11 +619,12 @@ export function formatScheduleCommand(report) {
 }
 
 function pauseLine(schedule, source) {
-  if (!schedule.autoPause || schedule.deletedAtMs !== undefined) return "";
-  const { reason, atMs } = schedule.autoPause;
+  if (schedule.deletedAtMs !== undefined || (!schedule.autoPause && !schedule.pausedByRemoval)) return "";
   const ended = shutdownRefusal(schedule.runTemplate?.providerId);
   if (ended) return `\n${schedule.scheduleId} paused. ${ended.message}`;
   const resume = `dure schedule set ${schedule.scheduleId} --expected-revision ${schedule.revision} --enabled --backend ${source.profileId}`;
+  if (schedule.pausedByRemoval) return `\n${schedule.scheduleId} was paused by backend removal. Resume with ${resume}`;
+  const { reason, atMs } = schedule.autoPause;
   return `\n${schedule.scheduleId} paused itself after 3 runs made no progress (${reasonWords(reason)}). Off since ${new Date(atMs).toISOString()}. Resume with ${resume}`;
 }
 

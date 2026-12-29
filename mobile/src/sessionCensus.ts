@@ -91,11 +91,14 @@ const JOIN_MS = 1_000;
 /** Unseen this long, Home reads the Hubs as soon as it is seen again. */
 const RETURN_READ_MS = 3_000;
 
+const HOME_POLL_MS = 2_000;
+const INCOMING_POLL_MS = 10_000;
+
 /**
  * One census owner for the phone's two sources of sessions: the paired
  * computers' Hubs, and the phone's own direct SSH census of its stored servers.
  *
- * Every read of the Hubs, Home's 2 s poll and an explicit one alike, joins a
+ * Every read of the Hubs, a poll and an explicit one alike, joins a
  * Hub's ask begun under [`JOIN_MS`] ago and asks the others again, so no read
  * waits behind another; a Hub's answer is shown unless a later ask's already
  * is. Home unseen for [`RETURN_READ_MS`] reads the Hubs as soon as it is seen.
@@ -111,12 +114,16 @@ export function createSessionCensus(options: {
   root: HTMLElement;
   current: () => CensusState;
   epoch: () => number;
+  /** Work or an open chat needs the listing itself. */
   home: () => boolean;
+  /** A conversation shown alone needs the incoming card and count, even
+   * when no screen needs the listing itself. */
+  incoming?: () => boolean;
   detached: () => void;
   publish: (patch: Partial<CensusState>, background: boolean, visible: boolean) => void;
   reconcile: (publish: (patch: Partial<CensusState>) => void) => Promise<void>;
-  /** Called whenever a Hub catalog read answers (even if the catalog itself did
-   * not change) and on return to the app while Work is visible. */
+  /** Called for explicit reads, for each answer while reading the list (even
+   * unchanged) and on return while Work is visible. Never for a card alone. */
   hubAnswered?: (
     hubSessions: Readonly<Record<string, HubSessions>>,
     hubErrors: Readonly<Record<string, string>>,
@@ -135,7 +142,7 @@ export function createSessionCensus(options: {
   const viewport = window;
   let disposed = false;
   let suspended = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: { id: ReturnType<typeof setTimeout>; since: number; interval: number } | undefined;
   /** Explicit reads not yet answered, in the epoch they began in. */
   let reading = { epoch: 0, count: 0 };
   /** Reads of the Hubs running. */
@@ -151,11 +158,12 @@ export function createSessionCensus(options: {
   /** This epoch's asks: each Hub's ask still out, and the order of the one shown. */
   let asks = { epoch: 0, next: 0, out: new Map<string, HubAsk>(), shown: new Map<string, number>() };
 
-  const active = () => !disposed && !suspended && options.root.isConnected &&
-    page.visibilityState !== "hidden" && options.home();
+  const foreground = () => !disposed && !suspended && options.root.isConnected && page.visibilityState !== "hidden";
+  const active = () => foreground() && options.home();
+  const incoming = () => foreground() && options.incoming?.();
   const live = () => !disposed;
   const clearTimer = () => {
-    clearTimeout(timer);
+    clearTimeout(timer?.id);
     timer = undefined;
   };
   const serverFlight = createFlight({ epoch: options.epoch, live, run: readServers });
@@ -178,31 +186,37 @@ export function createSessionCensus(options: {
 
   function sync(): void {
     finishAt(deadline);
-    if (!active()) {
-      clearTimer();
+    const listing = active();
+    const unseen = unseenSince === undefined ? 0 : Date.now() - unseenSince;
+    if (listing) unseenSince = undefined;
+    else {
       if (unseenSince === undefined) readingPeriod++;
       unseenSince ??= Date.now();
       pauseTurns();
+    }
+    if ((!listing && !incoming()) || options.current().hubs.length === 0) {
+      clearTimer();
       return;
     }
-    const unseen = unseenSince === undefined ? 0 : Date.now() - unseenSince;
-    unseenSince = undefined;
-    if (options.current().hubs.length === 0) return;
-    if (unseen >= RETURN_READ_MS) {
+    if (listing && unseen >= RETURN_READ_MS) {
       clearTimer();
       void readHubs(false);
       return;
     }
-    if (timer !== undefined || hubReads > 0) return;
+    const interval = listing ? HOME_POLL_MS : INCOMING_POLL_MS;
+    if (timer?.interval === interval || hubReads > 0) return;
     // ponytail: desktop-local and desktop-SSH sessions share the Hub catalog.
-    // Read it 2s after completion while Home is visible. The Hub currently
-    // offers snapshots, not a watch; keep one request in flight. Direct SSH
+    // The Hub offers snapshots, not a watch. Keep one request in flight and
+    // measure both intervals from its completion, even across navigation. Direct SSH
     // (including failed auth) runs on explicit reads, and when a Hub hands
     // boxes back (`handsBack`).
-    timer = setTimeout(() => {
+    const since = timer?.since ?? Date.now();
+    clearTimer();
+    const id = setTimeout(() => {
       timer = undefined;
-      if (active()) void readHubs(false);
-    }, 2_000);
+      if (active() || incoming()) void readHubs(false);
+    }, Math.max(0, since + interval - Date.now()));
+    timer = { id, since, interval };
   }
 
   /**

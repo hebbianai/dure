@@ -39,6 +39,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
+import { removalPausedSchedules } from "./backend-stops.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
 import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
@@ -643,6 +644,7 @@ async function reportInstall(kind, host, { assessed, asset, build, token }, { pa
     readiness,
     replaced: added.replaced,
     profile: added.profile,
+    ...(kind === "dure.backend.install" && { removalPausedSchedules: await removalPausedSchedules(host) }),
   };
 }
 
@@ -819,6 +821,7 @@ export function formatBackendInstallReport(report) {
       ? ""
       : ` (it had ${report.previousRelease})`;
   const update = report.kind === "dure.backend.update";
+  const count = report.removalPausedSchedules?.count ?? 0;
   const hostLabel = formatAppSshHostLabel({ id: report.hostId, name: report.hostName });
   const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${hostLabel}`;
   const host = update ? id : hostLabel;
@@ -843,5 +846,8 @@ export function formatBackendInstallReport(report) {
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
     providerSignInNext(id),
+    ...(count === 0 ? [] : [count === 1
+      ? "1 schedule from before is paused. Turn it on again in Automations."
+      : `${count} schedules from before are paused. Turn them on again in Automations.`]),
   ].join("\n");
 }

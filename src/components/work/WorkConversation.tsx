@@ -43,6 +43,11 @@ import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/com
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
+import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { displayStateAllowsUnfinished } from "@/lib/work/unfinishedNotice";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -204,6 +209,12 @@ function WorkChatConversation({
 	// input alike, so the column offers its Resume and sign-in too. The
 	// account menu belongs to the Agent's pane.
 	const signIn = useWorkAgentSignIn(agent);
+	const needed = useWorkNeedsSignIn(agent);
+	const restingAfterFailure = useAgentAttention((state) =>
+		Boolean(state.restingAfterFailure[agent.id]),
+	);
+	const chatUnfinishedProfile =
+		agentManagerBackendProfileId(agent) ?? profile.backendProfileId;
 	const latestFailure = session.page?.latestFailure;
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
@@ -285,6 +296,20 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
+			{!failure &&
+				!runtimeRepair &&
+				!lostThread &&
+				!needed.signIn &&
+				!restingAfterFailure &&
+				!session.page?.activeTurn &&
+				(session.page?.pendingRequests.length ?? 0) === 0 &&
+				session.queuedMessages.length === 0 &&
+				!currentProviderExit(session) && (
+					<WorkUnfinishedBar
+						profile={chatUnfinishedProfile}
+						agentId={agent.id}
+					/>
+				)}
 			{reviewAction}
 			{shutdown ? (
 				<WorkQuietLine slot="work-resting">{shutdown}</WorkQuietLine>
@@ -303,6 +328,32 @@ function WorkChatConversation({
 			)}
 		</AgentChatTranscript>
 	);
+}
+
+function NativeUnfinishedBar({
+	agent,
+	state,
+	held,
+}: {
+	readonly agent: Agent;
+	readonly state: AgentDisplayState;
+	readonly held?: ReactNode;
+}) {
+	const needed = useWorkNeedsSignIn(agent);
+	const restingAfterFailure = useAgentAttention((s) =>
+		Boolean(s.restingAfterFailure[agent.id]),
+	);
+	const profile = agentManagerBackendProfileId(agent);
+	if (
+		held ||
+		!profile ||
+		needed.signIn ||
+		restingAfterFailure ||
+		!displayStateAllowsUnfinished(state)
+	) {
+		return null;
+	}
+	return <WorkUnfinishedBar profile={profile} agentId={agent.id} />;
 }
 
 function WorkNativeConversation({
@@ -395,14 +446,20 @@ function WorkNativeConversation({
 	) : (
 		<>
 			{state === "exited" ? (
-				<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />
+				<>
+					<NativeUnfinishedBar agent={agent} state={state} held={held} />
+					<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />
+				</>
 			) : (
-				<WorkTerminal
-					agent={agent}
-					paneId={paneId}
-					focusTerminalToken={focusTerminalToken}
-					focusedToken={focusedToken}
-				/>
+				<>
+					<WorkTerminal
+						agent={agent}
+						paneId={paneId}
+						focusTerminalToken={focusTerminalToken}
+						focusedToken={focusedToken}
+					/>
+					<NativeUnfinishedBar agent={agent} state={state} held={held} />
+				</>
 			)}
 			<WorkContinuedNote agent={agent} />
 			{state !== "exited" && firstMessage?.reviewAction}
@@ -499,6 +556,7 @@ function WorkNativeTranscript({
 						focusedToken={focusedToken}
 					/>
 					<WorkContinuedNote agent={agent} />
+					<NativeUnfinishedBar agent={agent} state={state} held={held} />
 					{firstMessage?.reviewAction}
 					{held}
 				</>
@@ -510,6 +568,7 @@ function WorkNativeTranscript({
 				{readFailure && readFailure !== "missing" && (
 					<PanelStatus role="alert">{t("agents.nativeChat.transcriptUnavailable")}</PanelStatus>
 				)}
+				<NativeUnfinishedBar agent={agent} state={state} held={held} />
 				{endedSession}
 			</>
 		);
@@ -518,6 +577,7 @@ function WorkNativeTranscript({
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
+			<NativeUnfinishedBar agent={agent} state={state} held={held} />
 			{composer && firstMessage && <WorkFirstDraftOnWake agent={agent} {...firstMessage} />}
 			{firstMessage?.reviewAction}
 			{held ??
@@ -539,6 +599,7 @@ function WorkNativeTranscript({
 		</>
 	) : (
 		<KeptClear>
+			<NativeUnfinishedBar agent={agent} state={state} held={held} />
 			{endedSession}
 		</KeptClear>
 	);

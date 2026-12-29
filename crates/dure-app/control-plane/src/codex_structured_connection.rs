@@ -5,7 +5,8 @@ use crate::agent_conversation::AgentConversationService;
 use crate::attach_progress;
 use crate::backend_log::event::AttachStep;
 use crate::codex_app_server_protocol::{
-    has_nothing_to_resume, refuses_turn_pages, whole_thread_params,
+    config_read_params, configured_developer_instructions, has_nothing_to_resume,
+    join_developer_instructions, refuses_turn_pages, whole_thread_params,
 };
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
@@ -15,31 +16,19 @@ use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES, OrderedReply,
 };
 use crate::managed_provider_connection::{
-    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection, conflict,
+    launch_failed, safe_token, unavailable,
 };
-use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
-use crate::provider_credential_profile::provider_state_directory;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
 };
 use dure_app::{AgentIdV1, AgentInteractionBindingV1, AgentTimelineStore};
+use dure_provider_profile::provider_state_directory;
 
 /// The most an attach holds of what arrives before its replies: four of the
 /// largest messages a connection accepts.
 const MAX_ATTACH_INCOMING_BYTES: usize = 4 * MAX_MESSAGE_BYTES;
-
-#[derive(serde::Deserialize)]
-struct InstructionConfiguration {
-    config: DeveloperInstructions,
-}
-
-#[derive(serde::Deserialize)]
-struct DeveloperInstructions {
-    developer_instructions: Option<String>,
-    #[serde(default)]
-    mcp_servers: std::collections::BTreeMap<String, serde_json::Value>,
-}
 
 /// Per-thread configuration overrides. Codex passes its own process
 /// environment to MCP servers and tool shells only through configuration, so
@@ -100,20 +89,14 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         }
         attach_progress::reached(AttachStep::Config);
         let configuration = client
-            .request(
-                "config/read",
-                serde_json::json!({ "cwd": cwd, "includeLayers": false }),
-            )
+            .request("config/read", config_read_params(cwd.to_str()))
             .await
             .map_err(failed_at("config/read"))?;
-        let configuration: InstructionConfiguration =
-            serde_json::from_value(configuration).map_err(|_| launch_failed())?;
+        let configured =
+            configured_developer_instructions(&configuration).ok_or_else(launch_failed)?;
         let context =
             crate::structured_provider_runtime::goal::tool_instructions(&binding.agent_id);
-        let instructions = match configuration.config.developer_instructions {
-            Some(existing) => format!("{existing}\n\n{context}"),
-            None => context,
-        };
+        let instructions = join_developer_instructions(configured, &context);
         let (thread_method, mut thread_params) = match binding.provider_conversation_ref.as_deref()
         {
             Some(thread_id) => (
@@ -125,10 +108,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         thread_params["developerInstructions"] = serde_json::Value::String(instructions);
         let orchestration_home = conversation_service.backend_home().filter(|_| {
             configuration
-                .config
-                .mcp_servers
-                .get("dure-orchestration")
-                .and_then(|server| server.get("command"))
+                .pointer("/config/mcp_servers/dure-orchestration/command")
                 .and_then(serde_json::Value::as_str)
                 .is_some()
         });
@@ -328,7 +308,7 @@ async fn confirm_login(
 /// Codex runs on another home than the account's folder. Its code is one of
 /// the clients' login failures (`cli/lib/contracts/agent-login-failures.mjs`).
 pub(crate) fn runs_on_another_home() -> Error {
-    error(
+    Error::new(
         ErrorKind::CredentialStale,
         "codex_app_server_credential_stale",
     )
@@ -336,7 +316,7 @@ pub(crate) fn runs_on_another_home() -> Error {
 
 /// Codex says nobody is signed in to the account; a login failure too.
 pub(crate) fn signed_out() -> Error {
-    error(
+    Error::new(
         ErrorKind::CredentialUnavailable,
         "codex_app_server_credential_unavailable",
     )
@@ -355,7 +335,7 @@ fn attach_backlog_exceeded(binding: &AgentInteractionBindingV1) -> Error {
         crate::backend_log::event::ConversationId::of(&binding.interaction_session_id),
         crate::backend_log::event::Count::of(MAX_ATTACH_INCOMING_BYTES),
     ));
-    error(
+    Error::new(
         ErrorKind::RuntimeUnavailable,
         "codex_app_server_attach_backlog_exceeded",
     )

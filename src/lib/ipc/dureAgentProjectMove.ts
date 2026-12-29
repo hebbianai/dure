@@ -3,6 +3,7 @@ import {
 	type DureBackendInvoke,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import { readDureProjects } from "@/lib/ipc/dureProjects";
 import {
 	type AgentProjectMovePlan,
@@ -50,6 +51,7 @@ export function createAgentProjectMoveClient(options: {
 			agentId: string,
 			projectId: string,
 			authority: DureBackendRouteAuthorityV1,
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 		): Promise<AgentProjectMovePlan> {
 			const { result } = await request(
 				"agent_runtime.project_move.preview.v1",
@@ -58,6 +60,7 @@ export function createAgentProjectMoveClient(options: {
 					agentId,
 					projectId,
 					idempotencyKey: crypto.randomUUID(),
+					...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 				},
 				exact(authority),
 			);
@@ -72,6 +75,7 @@ export function createAgentProjectMoveClient(options: {
 		async apply(
 			plan: AgentProjectMovePlan,
 			authority: DureBackendRouteAuthorityV1,
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 		) {
 			if (
 				!isAgentProjectMovePlan(
@@ -87,6 +91,7 @@ export function createAgentProjectMoveClient(options: {
 					schemaVersion: 1,
 					plan,
 					confirmRestart: true,
+					...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 				},
 				exact(authority),
 			);

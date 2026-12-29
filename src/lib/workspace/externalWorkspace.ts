@@ -5,7 +5,7 @@ import {
 	openExternalFileNative,
 	openExternalWorkspaceNative,
 } from "@/lib/ipc/externalWorkspace";
-import { normalizeSlashPath } from "@/lib/files/paths";
+import { pathInFolder, pathKey } from "@/lib/files/paths";
 import { gitPaneLocation } from "@/lib/scm/gitPaneTarget";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -145,14 +145,7 @@ function localAgentPath(agent: Agent, project: Project | undefined): string {
 }
 
 function containsPath(root: string, candidate: string): boolean {
-	const normalizedRoot = normalizeSlashPath(root.trim());
-	const normalizedCandidate = normalizeSlashPath(candidate.trim());
-	return (
-		normalizedCandidate === normalizedRoot ||
-		(normalizedRoot === "/"
-			? normalizedCandidate.startsWith("/")
-			: normalizedCandidate.startsWith(`${normalizedRoot}/`))
-	);
+	return pathInFolder(candidate.trim(), root.trim());
 }
 
 interface LocalFileWorkspace {
@@ -192,8 +185,7 @@ function localFileWorkspace(
 	}
 	return candidates.sort((left, right) => {
 		const depth =
-			normalizeSlashPath(right.path).length -
-			normalizeSlashPath(left.path).length;
+			pathKey(right.path.trim()).length - pathKey(left.path.trim()).length;
 		if (depth || left.kind === right.kind) return depth;
 		return left.kind === "agent" ? -1 : 1;
 	})[0];

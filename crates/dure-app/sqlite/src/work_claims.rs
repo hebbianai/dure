@@ -1,3 +1,6 @@
+mod progress;
+pub use progress::*;
+
 use dure_app::{
     AgentIdV1, DomainStoreErrorV1, MAX_WORK_CLAIMS_LISTED_V1, WORK_CLAIM_SCHEMA_VERSION_V1,
     WorkClaimPutReceiptV1, WorkClaimPutRequestV1, WorkClaimRecordV1, work_claim_overlaps,
@@ -263,6 +266,60 @@ impl RepositoryClaims {
         }
         Ok(())
     }
+}
+
+pub(crate) async fn claim_started_issue(
+    connection: &mut SqliteConnection,
+    issue: &dure_app::QueuedIssueV1,
+    receipt: &dure_app::AgentSpawnJournalReceiptV1,
+) -> Result<(), DomainStoreErrorV1> {
+    use dure_app::AgentSpawnJournalStateV1::{PromptDeliveryUncertain, Succeeded};
+    if !matches!(receipt.state, Succeeded | PromptDeliveryUncertain) {
+        return Ok(());
+    }
+    let plan = &receipt.plan;
+    let session_id = receipt
+        .completed
+        .iter()
+        .find_map(|stage| match &stage.evidence {
+            dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => {
+                Some(session.session_id.clone())
+            }
+            _ => None,
+        });
+    // A Chat has no terminal session. The backend has the agent's own launch proof.
+    let holder = session_id
+        .clone()
+        .unwrap_or_else(|| plan.agent_id.as_str().to_owned());
+    let claim = WorkClaimRecordV1 {
+        schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
+        agent_id: Some(plan.agent_id.clone()),
+        claimed_at_ms: receipt.updated_at_ms,
+        updated_at_ms: receipt.updated_at_ms,
+        claim: dure_app::WorkClaimV1 {
+            repository: issue.repository.clone(),
+            holder: holder.clone(),
+            session_id,
+            workspace_id: Some(plan.workspace_id.as_str().to_owned()),
+            issue: Some(issue.issue.clone()),
+            paths: Vec::new(),
+            branch: None,
+            worktree: None,
+            note: None,
+        },
+    };
+    claim.claim.validate()?;
+    let held = RepositoryClaims::read(connection, &issue.repository, &holder, Some(&claim)).await?;
+    // The worker may already have declared a branch or paths while its launch was finishing.
+    if held
+        .owned
+        .iter()
+        .any(|old| old.claim.issue.is_none() || old.claim.issue == claim.claim.issue)
+    {
+        return Ok(());
+    }
+    held.replace(connection, &issue.repository, held.for_put(&claim, true))
+        .await
 }
 
 fn branch_claim_query() -> String {

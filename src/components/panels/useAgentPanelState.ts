@@ -17,6 +17,7 @@ import {
 	transitionAgentRuntime,
 } from "@/lib/agents/agentRuntimeTransitionAction";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -101,6 +102,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			sourcePanelId: string,
 			options?: {
 				shareConversations?: true;
+				projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 				targetProviderId?: Provider;
 				keepCurrentLogin?: true;
 			},

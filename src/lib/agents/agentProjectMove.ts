@@ -15,6 +15,8 @@ import {
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
+import { t } from "@/lib/i18n";
 import type { PreparedAgentProjectMove } from "./agentProjectMoveTypes";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { useStore } from "@/store";
@@ -130,14 +132,36 @@ export async function prepareAgentProjectMove(
 		projectAgentRuntimeTransition(agentId, observed);
 		return { ...read, outcome: "completed" as const };
 	};
+	const state = useStore.getState();
+	const currentProjectName =
+		listed.projects.find((project) => project.id === here)?.displayName ??
+		state.projects?.find((project) => project.id === here)?.name ??
+		here;
+	const currentAgent = state.agents?.find(
+		(candidate) => candidate.id === agentId,
+	);
+	const currentAccountLabel = currentAgent?.accountId
+		? (state.accounts?.find((a) => a.id === currentAgent.accountId)?.name ??
+			currentAgent.accountId)
+		: t("common.systemDefault");
 	const move: PreparedAgentProjectMove = {
+		agentId,
+		backendProfileId: source.backendProfileId,
+		agentName: currentAgent?.name ?? agentId,
+		currentProjectName,
+		currentAccountLabel,
 		projects,
 		complete,
 		recoveredPlan,
 		recoveredStatus: pending?.state,
-		async preview(projectId: string) {
+		async preview(
+			projectId: string,
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
+		) {
 			preDispatch();
-			const plan = await client.preview(agentId, projectId, authority);
+			const plan = await (projectAccountsOverride
+				? client.preview(agentId, projectId, authority, projectAccountsOverride)
+				: client.preview(agentId, projectId, authority));
 			if (
 				plan.source.revision !== sourceRevision ||
 				(conversation != null && plan.providerConversationRef !== conversation)
@@ -166,7 +190,10 @@ export async function prepareAgentProjectMove(
 				beforeTransition: preDispatch,
 			});
 		},
-		async apply(plan: AgentProjectMovePlan) {
+		async apply(
+			plan: AgentProjectMovePlan,
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
+		) {
 			preDispatch();
 			let mutationAuthority = authority;
 			if (attempted) {
@@ -185,7 +212,9 @@ export async function prepareAgentProjectMove(
 			}
 			attempted = true;
 			try {
-				await client.apply(plan, mutationAuthority);
+				await (projectAccountsOverride
+					? client.apply(plan, mutationAuthority, projectAccountsOverride)
+					: client.apply(plan, mutationAuthority));
 			} catch (error) {
 				// What became of the move, by the classifier `dure runs move`
 				// reads it with: done, or refused with the runtime still as it
@@ -210,6 +239,6 @@ export async function prepareAgentProjectMove(
 	return {
 		...move,
 		repair: (plan) => held(() => move.repair(plan)),
-		apply: (plan) => held(() => move.apply(plan)),
+		apply: (plan, override) => held(() => move.apply(plan, override)),
 	};
 }

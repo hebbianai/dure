@@ -67,12 +67,22 @@ impl SqliteDomainStore {
         &self,
         operation_id: &OperationIdV1,
     ) -> Result<bool, DomainStoreErrorV1> {
-        sqlx::query("DELETE FROM held_agent_starts WHERE operation_id = ?1")
+        let mut tx = self
+            .begin_immediate_with_retry("release_agent_start")
+            .await?;
+        let deleted = sqlx::query("DELETE FROM held_agent_starts WHERE operation_id = ?1")
             .bind(operation_id.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
-            .map(|deleted| deleted.rows_affected() > 0)
-            .map_err(|error| map_sqlx("release_agent_start", error))
+            .map_err(|error| map_sqlx("release_agent_start", error))?;
+        let released = deleted.rows_affected() > 0;
+        if released {
+            crate::agent_start_queue::finish_held_issue(&mut tx, operation_id).await?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_sqlx("release_agent_start", e))?;
+        Ok(released)
     }
 }
 

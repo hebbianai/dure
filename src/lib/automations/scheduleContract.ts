@@ -59,6 +59,7 @@ interface ScheduleFacts {
 	createdAtMs: number;
 	updatedAtMs: number;
 	autoPause?: { reason: string; atMs: number };
+	pausedByRemoval?: boolean;
 	deletedAtMs?: number;
 }
 
@@ -190,21 +191,31 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 	)
 		scheduleContractError();
 	// An unreadable optional observation must not hide the whole schedule list.
-	if (record.autoPause !== undefined) {
-		const pause = asRecord(record.autoPause);
+	let normalized = record;
+	if (normalized.autoPause !== undefined) {
+		const pause = asRecord(normalized.autoPause);
 		if (
-			record.enabled ||
+			normalized.enabled ||
 			!pause ||
 			!validReason(pause.reason) ||
 			!integer(pause.atMs) ||
 			pause.atMs > 8.64e15
 		) {
-			const { autoPause: _invalid, ...schedule } = record;
-			return schedule as unknown as AutomationSchedule;
+			const { autoPause: _invalid, ...rest } = normalized;
+			normalized = rest;
 		}
 	}
+	if (
+		normalized.pausedByRemoval !== undefined &&
+		(normalized.pausedByRemoval !== true ||
+			normalized.enabled ||
+			normalized.autoPause !== undefined)
+	) {
+		const { pausedByRemoval: _invalid, ...rest } = normalized;
+		normalized = rest;
+	}
 	// Preserve optional execution identity and worktree fields on every edit.
-	return record as unknown as AutomationSchedule;
+	return normalized as unknown as AutomationSchedule;
 }
 
 export function parseOccurrence(value: unknown): ScheduleOccurrence {
@@ -349,16 +360,27 @@ const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
 	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "usageLimit" }],
 	["question", { run: "automations.blocked.question", last: "question" }],
 	["folder_trust", { run: "automations.blocked.folderTrust", last: "folderTrust" }],
+	["project_accounts", { run: "automations.blocked.projectAccounts", last: "projectAccounts" }],
 	["start_failed", { run: "automations.startFailed", last: "startFailed" }],
 ]);
 
 /** Why Dure paused a schedule, in the editor's full sentences. */
-export function automaticPauseText(reason: string, time: string): string {
+export function automaticPauseText(
+	reason: string,
+	time: string,
+	context?: { readonly account?: string; readonly project?: string },
+): string {
 	const last = BLOCKED.get(reason)?.last;
-	return t("automations.autoPause", {
-		time,
-		last: last ? t(`automations.autoPause.${last}`) : "",
-	}).trimEnd();
+	const detail =
+		reason === "project_accounts"
+			? t("automations.autoPause.projectAccounts", {
+					account: context?.account ?? t("common.default"),
+					project: context?.project ?? t("automations.project"),
+				})
+			: last
+				? t(`automations.autoPause.${last}`)
+				: "";
+	return t("automations.autoPause", { time, last: detail }).trimEnd();
 }
 
 /** The last blocker in a few words, for a schedule's row. */

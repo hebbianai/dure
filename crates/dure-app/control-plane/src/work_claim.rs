@@ -1,5 +1,7 @@
 //! Advisory work claims: declare, list and release what a holder works on.
 
+mod progress;
+
 use dure_app::{
     DomainStoreErrorV1, WORK_CLAIM_SCHEMA_VERSION_V1, WorkClaimPutRequestV1, WorkClaimV1,
 };
@@ -96,14 +98,20 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(store_error)?;
             if receipt.recorded {
+                state
+                    .agent_unfinished
+                    .claims_changed(receipt.claim.agent_id.as_ref());
                 state.pull_requests.run_changed();
             }
             serde_json::to_value(receipt).map_err(|_| "work_claim_receipt_invalid".into())
         }
-        "work_claim.list" => {
+        "work_claim.list" | "work_claim.progress" => {
             let request: List = parse(body.clone())?;
             if request.schema_version != WORK_CLAIM_SCHEMA_VERSION_V1 {
                 return Err(request_invalid("unsupported schemaVersion"));
+            }
+            if operation == "work_claim.progress" {
+                return Ok(progress::read(state, request.repository.as_deref()).await);
             }
             let (claims, complete) = state
                 .store
@@ -127,6 +135,9 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(store_error)?;
             if !released.is_empty() {
+                state
+                    .agent_unfinished
+                    .claims_changed(released[0].agent_id.as_ref());
                 state.pull_requests.run_changed();
             }
             let mut answer = json!({ "schemaVersion": 1, "released": released.first() });

@@ -3,6 +3,7 @@
 // moves up, takes out and changes the concurrency limit.
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
@@ -16,6 +17,8 @@ import { wholeProjectId } from "./project-selector.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
 export const AGENT_SPAWN_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
+
+const PROGRESS_CAPABILITY = "work_claim.progress.v1";
 
 function providerLabel(id) {
   if (!id) return "-";
@@ -66,7 +69,12 @@ function queueRequest(backend, operation, body, { requestBackend, deadlineMs } =
   const approval = approvalCapability(body.start?.providerId, body.start?.permissionOverride);
   return (requestBackend ?? performBackendProfileRequest)(backend.profile, {
     operation,
-    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, ...(approval ? [approval] : [])],
+    requiredCapabilities: [
+      AGENT_SPAWN_QUEUE_CAPABILITY,
+      ...(approval ? [approval] : []),
+      ...(body.issue ? [PROGRESS_CAPABILITY] : []),
+      ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY]),
+    ],
     body: { schemaVersion: 1, ...body },
     ...(deadlineMs === undefined ? {} : { deadlineMs }),
   });
@@ -93,6 +101,7 @@ function queueCatchError(error, profile) {
 /** Enqueues a `dure run --when-room` start on the target backend. */
 export async function enqueueAgentRun({
   explicitName,
+  issue,
   unattended: nobodyThere = nobodyAtTerminal(),
   appSelected = false,
   implicitProject = false,
@@ -111,6 +120,7 @@ export async function enqueueAgentRun({
   parent,
   startedByAgent = false,
   sendDelivery,
+  notifyBatchMs,
   notify,
   noRecovery = false,
   ephemeral = false,
@@ -126,6 +136,13 @@ export async function enqueueAgentRun({
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
   const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ?? unsupportedError(backend, "queue a start for when there is room");
   if (refusal) return { ...base, ok: false, error: refusal };
+
+  if (issue && !backend.profile.expected?.capabilities?.includes(PROGRESS_CAPABILITY)) {
+    return { ...base, ok: false, error: {
+      code: "agent_spawn_request_invalid",
+      message: "Pass --issue without --when-room; issue assignment requires a started agent.",
+    } };
+  }
 
   const autoProblem = queuedAutoProviderProblem(providerId);
   if (autoProblem) {
@@ -149,7 +166,8 @@ export async function enqueueAgentRun({
       },
     };
   }
-  const deliveryRefusal = await sendDeliveryUnsupported({ providerId, sendDelivery, backend, deadlineMs });
+  const deliveryRefusal = (notifyBatchMs === undefined ? null : backendCapabilityUnsupported(backend, WAKE_POLICY, "hold messages for a digest")) ??
+    await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs });
   if (deliveryRefusal) return { ...base, ok: false, error: deliveryRefusal };
 
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
@@ -172,7 +190,7 @@ export async function enqueueAgentRun({
       },
     };
   }
-  const effectiveInteractionPreference =
+  const effectiveInteractionPreference = notifyBatchMs !== undefined ? "native_cli" :
     chatFallback && interactionPreference === "native_cli" && setupCommand === undefined &&
     sendDelivery === undefined && backend.profile?.transport?.kind === "ssh"
       ? undefined
@@ -192,6 +210,7 @@ export async function enqueueAgentRun({
     ...(effectiveInteractionPreference === undefined ? {} : { interactionPreference: effectiveInteractionPreference }),
     ...(setupCommand === undefined ? {} : { setupCommand }),
     ...(sendDelivery === undefined ? {} : { sendDelivery }),
+    ...(notifyBatchMs === undefined ? {} : { notifyBatchMs }),
     ...parentFields,
   };
   const start = startRequest(baseReq, {
@@ -212,6 +231,7 @@ export async function enqueueAgentRun({
       {
         idempotencyKey,
         start,
+        ...(issue ? { issue } : {}),
         ...(notify === undefined ? {} : { notify }),
         ...(noRecovery ? { noRecovery: true } : {}),
         ...(ephemeral ? { ephemeral: true } : {}),
@@ -247,10 +267,11 @@ export function formatQueuedRun(report) {
 /** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
 export async function runQueuedAgent(opts, {
   projectPath, providerId, worktree, executionProfile, runInterface,
-  runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs,
+  runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs,
 }) {
   const queued = await enqueueAgentRun({
     explicitName: opts.name,
+    issue: opts.issue,
     appSelected: opts.account === undefined,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
@@ -266,6 +287,7 @@ export async function runQueuedAgent(opts, {
     parent: runParent.parent,
     startedByAgent: runParent.startedByAgent,
     sendDelivery: opts.sendDelivery,
+    notifyBatchMs,
     notify,
     noRecovery: opts.noRecovery === true,
     ephemeral: opts.ephemeral === true,

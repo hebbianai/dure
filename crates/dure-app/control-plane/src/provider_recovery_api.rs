@@ -283,6 +283,18 @@ pub(crate) async fn invoke(
                 {
                     result["defaultFirstSetupOpen"] = json!(open);
                 }
+                if let Some(identity) = state
+                    .credential_profiles
+                    .observe_profile_login(
+                        &request.provider_id,
+                        &dure_app::AgentExecutionProfileV1::ProviderDefault,
+                        now_ms().unwrap_or(0),
+                    )
+                    .await
+                    .and_then(|obs| obs.group_identity)
+                {
+                    result["defaultProviderIdentity"] = json!(identity);
+                }
                 let superseded =
                     crate::host_pass::superseded(state, &request.provider_id, None).await;
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();

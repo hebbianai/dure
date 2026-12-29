@@ -200,9 +200,10 @@ mod tests {
         let (dure, helper) = UnixStream::pair().unwrap();
         let mut teller = Teller::new(&helper, &KEY);
         teller.tell(&Said::Opened(FORMAT)).unwrap();
-        teller.tell(&Said::Sound(vec![0.002; 3200])).unwrap();
+        // Nobody reads yet, and macOS holds 8 KiB for a socket.
+        teller.tell(&Said::Sound(vec![0.002; 1600])).unwrap();
         let recording = follow(dure, &KEY).unwrap();
-        assert_eq!(recording.drain().unwrap().samples, [0.002; 3200]);
+        assert_eq!(recording.drain().unwrap().samples, [0.002; 1600]);
         assert!(recording.drain().is_none());
     }
 
@@ -232,15 +233,17 @@ mod tests {
         let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
         let format = Format {
             channels: 1,
-            sample_rate: 10,
+            sample_rate: 2,
         };
         teller.tell(&Said::Opened(format)).unwrap();
-        teller.tell(&Said::Sound(vec![0.5; 6_000])).unwrap();
+        // Ten minutes, in less than the 8 KiB macOS holds for a socket that
+        // nobody reads yet.
+        teller.tell(&Said::Sound(vec![0.5; 1_200])).unwrap();
         let recording = follow(dure, &KEY).unwrap();
         // Nobody has finished or dropped the recording.
         assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
         assert_eq!(recording.meter().ended(), Some(crate::Ended::Full));
-        assert_eq!(recording.finish().unwrap().samples.len(), 6_000);
+        assert_eq!(recording.finish().unwrap().samples.len(), 1_200);
     }
 
     #[test]
