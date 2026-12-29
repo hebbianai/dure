@@ -1292,25 +1292,6 @@ impl BackendDispatchError {
     }
 }
 
-/// A login a switch would launch on and can't prepare, refused before
-/// anything changed. The code stays the registry's, which recovery and
-/// clients classify; the message is the check a start names, when there is
-/// one, so the refusal says what to fix (#2733). A check from the closed
-/// list the clients word goes beside the code as `reasonCheck` too, so a
-/// client that reads it says what to fix in its own words (#2662).
-impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
-    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
-        let mut refused = Self::from(failure.error.code());
-        if let Some(check) = runtime_login_failures::preparation_check(failure.detail.as_deref()) {
-            refused = refused.with_details(json!({ "reasonCheck": check }));
-        }
-        match failure.public_check() {
-            Some(check) => refused.with_message(check),
-            None => refused,
-        }
-    }
-}
-
 /// A moment as the text Dure writes for an agent names it.
 fn utc_minute(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map_or_else(
@@ -5361,28 +5342,6 @@ fn structured_provider_runtime_error(
         message: error.code.clone(),
         code: error.code,
         details,
-        disposition,
-    }
-}
-
-fn provider_credential_profile_error(
-    error: provider_credential_profile::ProviderCredentialProfileErrorV1,
-) -> BackendDispatchError {
-    use provider_credential_profile::ProviderCredentialProfileErrorV1;
-
-    let disposition = match error {
-        ProviderCredentialProfileErrorV1::RequestInvalid
-        | ProviderCredentialProfileErrorV1::Conflict => BackendFailureDispositionV1::Terminal,
-        ProviderCredentialProfileErrorV1::StaleGeneration => {
-            BackendFailureDispositionV1::StaleGeneration
-        }
-        ProviderCredentialProfileErrorV1::Unavailable
-        | ProviderCredentialProfileErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
-    BackendDispatchError {
-        code: error.code().into(),
-        message: error.code().into(),
-        details: None,
         disposition,
     }
 }

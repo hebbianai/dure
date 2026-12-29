@@ -301,7 +301,7 @@ pub(super) async fn after_task_limit(
                 may_stay: false,
                 allow_own: false,
                 require_week: false,
-                included_room: Some(crate::agent_start::ROOM_PERCENT),
+                included_room: Some(crate::provider_login_observation::ROOM_PERCENT),
                 read_only: false,
                 default_only: true,
             }),

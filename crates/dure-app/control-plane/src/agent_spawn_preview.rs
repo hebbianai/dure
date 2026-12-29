@@ -778,7 +778,7 @@ pub(crate) fn occupied_spawn_refusal_with_alternative(
     failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
     alternative: Option<String>,
 ) -> BackendDispatchError {
-    let mut refused = account_refusal(agent_spawn_apply::spawn_preparation_error(&failure));
+    let mut refused = account_refusal(failure.spawn_preparation_error());
     let mut details = serde_json::Map::new();
     if crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref())
         && let Some(account_id) = execution_profile.reference_id()
