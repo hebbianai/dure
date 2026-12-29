@@ -410,7 +410,20 @@ async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
     acknowledge(&store, 1, "client-message-1").await;
     assert!(unread().await.is_empty());
 
-    host_records(&store, 1, 1, exited(KILLED)).await;
+    // The provider writes the turn's start as well, and ends.
+    host_records_of(
+        &store,
+        1,
+        1,
+        Some(("turn-1", "client-message-1")),
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnStarted,
+            detail: None,
+        },
+    )
+    .await;
+    assert!(unread().await.is_empty());
+    host_records(&store, 1, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
         .await
@@ -436,6 +449,43 @@ async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
         .unwrap();
     assert!(waiting(&store).await.is_empty());
     assert_eq!(unread().await, ["What was said before."]);
+}
+
+/// A provider that takes over a stopped turn reads the handover before what
+/// the person wrote meanwhile, though that waited longer (#2857). On another
+/// account of the same provider the person's message goes first (#5208).
+#[tokio::test]
+async fn the_persons_message_waits_for_the_handover_to_another_provider() {
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let limit = AgentTurnFailureReasonV1::UsageLimit;
+    let elsewhere =
+        AgentNoticeV1::provider_move(provider("claude"), provider("codex"), Some(limit));
+    for (moved, first) in [
+        (elsewhere, "client-handover"),
+        (AgentNoticeV1::account_move(limit), "client-message-1"),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("handover-first.sqlite")).await;
+        provider_is_up(&store, 1, 1).await;
+        store
+            .enqueue_agent_turn(&start_turn(), Some(dure_app::AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+        store
+            .queue_agent_input(
+                &notice_input("client-handover", "What was said before."),
+                None,
+                dure_app::AgentQueuedInputRouteV1::First(&moved),
+            )
+            .await
+            .unwrap();
+        let began = store
+            .prepare_queued_agent_turn(&session(), &runtime(1), 111)
+            .await
+            .unwrap()
+            .expect("a message begins a turn");
+        assert_eq!(began.intent.client_message_id, id(first));
+    }
 }
 
 /// The person deletes the message that waits again, so another one is the
@@ -493,6 +543,34 @@ async fn a_resting_handover_outlives_the_message_it_went_with() {
 async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("resting-handover-plan.sqlite")).await;
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), None);
+    let handover = notice_input("client-handover", "What was said before.");
+    store
+        .enqueue_agent_turn_from(&handover, None, Some(&moved))
+        .await
+        .unwrap();
+    store
+        .take_resting_handover(&session(), &runtime(1), 111)
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    // Whoever reads a row before the turn finds it corrupt.
+    let corrupt = sqlx::query(
+        "UPDATE agent_timeline_rows SET body_json = '{' \
+         WHERE client_message_id = 'client-handover' AND body_type = 'notice'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(corrupt.rows_affected(), 1);
+    let unread = store.unread_handovers(&session(), "").await.unwrap();
+    assert!(unread.is_empty());
+
     let mut connection = store.pool.acquire().await.unwrap();
     for (query, expected) in [
         (

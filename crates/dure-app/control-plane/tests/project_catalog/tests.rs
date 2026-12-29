@@ -69,6 +69,41 @@ fn a_folder_others_may_change_is_trusted_only_where_nobody_else_can_sign_in() {
     assert!(!only_the_user_writes(&path, &Others(true)));
 }
 
+/// Another program may let its accounts read Dure's folder. The records in it
+/// keep lists of their own, so they are still read and written.
+#[cfg(windows)]
+#[test]
+fn a_record_is_taken_from_a_folder_others_may_read_and_not_change() {
+    use crate::private_record::{read, write_bytes};
+    let root = tempdir().unwrap();
+    let home = root.path().join("home");
+    dure_private_files::create_private_directory(&home).unwrap();
+    let record = home.join("record");
+    write_bytes(&record, b"first").unwrap();
+    let grant = |right: &str| {
+        let everyone = format!("*S-1-1-0:(OI)(CI)({right})");
+        let icacls = std::process::Command::new("icacls")
+            .arg(&home)
+            .args(["/grant", &everyone])
+            .output()
+            .unwrap();
+        assert!(icacls.status.success());
+    };
+    grant("RX");
+    assert!(dure_private_files::assert_owner_directory(&home).is_err());
+    assert_eq!(read(&record).unwrap().unwrap(), b"first");
+    write_bytes(&record, b"second").unwrap();
+    assert_eq!(read(&record).unwrap().unwrap(), b"second");
+    assert!(Entry::at(&record).unwrap().owner_only());
+    // One that took the folder's list over is refused.
+    let open = home.join("open");
+    fs::write(&open, b"open").unwrap();
+    assert!(read(&open).is_err());
+    grant("M");
+    assert!(read(&record).is_err());
+    assert!(write_bytes(&record, b"third").is_err());
+}
+
 #[test]
 fn shared_project_answers_cover_only_a_real_project_and_its_linked_worktree() {
     let fixture = tempdir().unwrap();

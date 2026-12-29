@@ -184,7 +184,7 @@ pub fn profile_links(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{for_everyone, write_owner_file};
+    use crate::test_support::{open_too_far, write_owner_file};
     use serde_json::Value;
 
     /// Cases the CLI's `backend-host-links.mjs` is held to as well.
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(host_links(root.path()).unwrap().len(), 2);
 
         // Another account could have written it.
-        for_everyone(&path);
+        open_too_far(&path);
         assert_eq!(
             host_links(root.path()).unwrap_err().code,
             "backend_transport_reference_unavailable"

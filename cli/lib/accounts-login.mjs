@@ -2,8 +2,8 @@ import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
-import { basename, dirname, join, resolve, sep, win32 } from "node:path";
-import { createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { appRootDirectory, createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
@@ -207,6 +207,20 @@ async function publish(folder, auth, canceled, sleep, errorOutput) {
   return false;
 }
 
+/**
+ * Makes `home` when it is missing, and answers whether it did. On Windows a
+ * mode closes nothing, so an account's folder in Dure's gets a closed list.
+ */
+function makeHome(home, environment, homeDirectory) {
+  const place = relative(resolve(appRootDirectory(environment, homeDirectory), "accounts"), home);
+  if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place) &&
+    !fs.existsSync(home)) {
+    createPrivateFolder(home);
+    return true;
+  }
+  return fs.mkdirSync(home, { recursive: true, mode: 0o700 }) !== undefined;
+}
+
 export async function loginCodex({ deviceAuth }, { environment, homeDirectory, errorOutput, onInterrupt, sleep }) {
   const home = resolve(environment.CODEX_HOME || join(homeDirectory, ".codex"));
   const auth = join(home, "auth.json");
@@ -229,9 +243,9 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
     else if (child.kill(signal)) timer = setTimeout(forceStop, 1500).unref();
   }, { repeat: true });
   try {
-    const created = fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const created = makeHome(home, environment, homeDirectory);
     reap(home);
-    const first = created !== undefined || environment.DURE_CODEX_FIRST_LOGIN === "1";
+    const first = created || environment.DURE_CODEX_FIRST_LOGIN === "1";
     const existing = fs.lstatSync(auth, { throwIfNoEntry: false, bigint: true });
     const settings = loginSettings(home, existing, environment, first ? undefined : errorOutput);
     if (settings) {

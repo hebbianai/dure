@@ -2292,6 +2292,8 @@ pub fn run() {
     #[cfg(windows)]
     launch_environment::offer_dure_command(&app_instance.channel().name);
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
+    #[cfg(windows)]
+    app_home::close_entries_in_background();
     dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
     #[cfg(target_os = "macos")]
