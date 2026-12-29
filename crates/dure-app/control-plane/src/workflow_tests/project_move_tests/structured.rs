@@ -964,7 +964,12 @@ mod manual_move_hold_tests {
         aid: &AgentIdV1,
         want: &AgentExecutionProfileV1,
     ) {
-        let b = st.store.agent_interaction(aid).await.unwrap().unwrap();
+        let b = st
+            .store
+            .agent_interaction_for_agent(aid)
+            .await
+            .unwrap()
+            .unwrap();
         super::super::super::agent_recovery_tests::fail_chat(st, b, None, now_ms().unwrap()).await;
         assert_eq!(
             crate::agent_recovery::advance(st, aid).await,
