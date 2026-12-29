@@ -6,19 +6,25 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::Entry;
 use crate::entry::refused;
 
 /// Make `link` a new link to the folder `target`, given by its whole path. On
 /// Windows only this account may change where it leads, and it has to reach
-/// `target`, which a drive of another computer can't promise.
+/// `target`, which a drive of another computer can't promise. There it is an
+/// empty folder for a moment, so one caller at a time makes it.
 ///
 /// # Errors
 /// `AlreadyExists` when `link` is there. `PermissionDenied` when `target` is
-/// no folder but a link or a file. Nothing is left then.
+/// no folder but a link or a file. No link is left then.
 pub fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
+    if !target.is_absolute() {
+        return Err(refused("a folder is linked by its whole path"));
+    }
+    // With a separator at its end, a link would be looked through.
+    let target: &Path = &target.components().collect::<PathBuf>();
     let folder = Entry::at(target)?;
     if folder.is_link() || !folder.metadata().is_dir() {
         return Err(refused("only a real folder can be linked"));
@@ -52,7 +58,8 @@ fn reaches(link: &Path, folder: &Entry) -> io::Result<()> {
 
 /// Whether the link `link` leads to `target` by the path [`link_folder`]
 /// writes. One that gets there through another link does not count: whoever
-/// may change that one would decide where this one leads.
+/// may change that one would decide where this one leads. So `target` has to be
+/// the folder's real path, without a link in it.
 ///
 /// # Errors
 /// When `link` is no link, or cannot be read.
@@ -68,7 +75,7 @@ pub fn folder_link_leads_to(link: &Path, target: &Path) -> io::Result<bool> {
 /// Remove the link `link`, never what it leads to.
 ///
 /// # Errors
-/// `PermissionDenied` when it is no link, or when it cannot be removed.
+/// `PermissionDenied` when it is no link, else the system's own.
 pub fn unlink_folder(link: &Path) -> io::Result<()> {
     if !Entry::at(link)?.is_link() {
         return Err(refused("only a link is removed here"));
@@ -83,7 +90,6 @@ pub fn unlink_folder(link: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// A temporary folder by its real path, as a caller gives it.
     fn places() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -157,12 +163,14 @@ mod tests {
         link_folder(&around, &link).unwrap();
         assert_eq!(fs::read(link.join("said.jsonl")).unwrap(), b"one");
         assert!(!folder_link_leads_to(&link, &shared).unwrap());
-        // Nor is the link itself linked again.
-        assert_eq!(
-            link_folder(&detour, &shared.with_file_name("again"))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        // Nor is the link itself linked again, or a path that isn't whole.
+        for target in [detour.clone(), detour.join(""), PathBuf::from("detour")] {
+            assert_eq!(
+                link_folder(&target, &shared.with_file_name("again"))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
     }
 }
