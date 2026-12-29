@@ -143,6 +143,18 @@ describe("talkQuestion", () => {
 		expect(options().filter((each) => each.querySelector(".glyph"))).toEqual(chosen);
 	});
 
+	it("keeps the structured answer when a question also carries suggested replies", async () => {
+		query.mockResolvedValue(page({ ...asking(choice()), choices: ["A", "B"] }));
+		await open();
+		expect(host.querySelector(".talk__suggestions")).toBeNull();
+		expect(chips()).toBe(3);
+		await pick("Keep the old login");
+		expect(posts()).toEqual([{
+			do: "post", conversation: "cnv-1", clientId: "answer-1", body: "",
+			answers: { seq: 2, value: { kind: "select", optionIds: ["o1"] } },
+		}]);
+	});
+
 	it("sends several choices together, in the question's order, once enough are chosen", async () => {
 		query.mockResolvedValue(page(asking(choice(2))));
 		await open();
