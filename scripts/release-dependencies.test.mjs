@@ -810,4 +810,82 @@ describe("releaseDependencies", () => {
   test("throws when GitHub's run listing is not a list, so the step fails and the build compiles everything", () => {
     expect(() => find(undefined, {})).toThrow("the release run listing is not a list");
   });
+
+  test("falls back to an earlier combined archive when no run keeps the slim per-job artifact yet", () => {
+    const primary = "release-dependencies-macos-hmux";
+    const fallback = "release-dependencies-macos";
+    const logs = [];
+    const routes = {
+      [runsRoute]: { workflow_runs: [run(499), run(498)] },
+      [`repos/${repository}/actions/runs/499/artifacts?name=${primary}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/498/artifacts?name=${primary}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/499/artifacts?name=${fallback}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/498/artifacts?name=${fallback}`]: {
+        artifacts: [artifact(498, { name: fallback })],
+      },
+      [compare(head)]: { status: "ahead" },
+    };
+    const found = releaseDependencies({
+      name: primary,
+      fallbacks: [fallback],
+      read: (route) => routes[route],
+      readSelection: (id) => selection(id),
+      repository,
+      runId: "500",
+      workflowSha,
+      log: (line) => logs.push(line),
+    });
+    expect(found).toEqual({ runId: "498", artifactId: "4980", fallback: true });
+    expect(logs).toEqual([`Using ${fallback} of release run 498`]);
+
+    // Once a run keeps the slim artifact, it wins over a newer run's fallback.
+    routes[`repos/${repository}/actions/runs/499/artifacts?name=${fallback}`] = {
+      artifacts: [artifact(499, { name: fallback })],
+    };
+    routes[`repos/${repository}/actions/runs/498/artifacts?name=${primary}`] = {
+      artifacts: [artifact(498, { name: primary, id: 4981 })],
+    };
+    const preferred = releaseDependencies({
+      name: primary,
+      fallbacks: [fallback],
+      read: (route) => routes[route],
+      readSelection: (id) => selection(id),
+      repository,
+      runId: "500",
+      workflowSha,
+      log: () => {},
+    });
+    expect(preferred).toEqual({ runId: "498", artifactId: "4981" });
+  });
+
+  test("unpack with allowed sibling targets extracts only the named workspace and still refuses unlisted paths", () => {
+    const root = scratch();
+    write(root, ["src-tauri/src/lib.rs", "hmux/Cargo.toml"]);
+    commitAll(root);
+    const old = new Date("2026-12-01T09:00:00Z");
+    fs.utimesSync(path.join(root, "src-tauri/src/lib.rs"), old, old);
+    unit(root, "src-tauri/target/release", `dure-app-${ID("1")}`, N("1"), [N("2"), N("3")]);
+    compiled(root, "src-tauri/target/release", `dure-app-${ID("1")}`, ["src/lib.rs"], new Date("2026-12-01T10:00:00Z"));
+    unit(root, "src-tauri/target/release", `zip-${ID("2")}`, N("2"));
+    unit(root, "hmux/target/release", `ring-${ID("3")}`, N("3"));
+    write(root, [
+      `src-tauri/target/release/deps/libdure_app-${ID("1")}.rlib`,
+      `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`,
+      `hmux/target/release/build/ring-${ID("3")}/build-script-build`,
+    ]);
+    const archive = path.join(scratch(), "dependencies.tar");
+    pack(archive, ["hmux", "src-tauri"], { root, names: () => new Set(["dure-app", "dure_app"]) });
+
+    const fresh = scratch();
+    expect(unpack(archive, ["src-tauri"], { root: fresh, settle: () => {}, allowed: ["hmux", "crates/dure-app"] })).toBe(true);
+    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`))).toBe(true);
+    expect(fs.existsSync(path.join(fresh, "hmux/target"))).toBe(false);
+
+    // Unlisted targets are still rejected whole.
+    const rejected = scratch();
+    expect(() => unpack(archive, ["src-tauri"], { root: rejected, settle: () => {}, allowed: ["crates/dure-app"] })).toThrow(
+      /^the archive holds hmux\/target\/release\/.+, outside the Cargo targets$/,
+    );
+    expect(fs.readdirSync(rejected)).toEqual([]);
+  });
 });

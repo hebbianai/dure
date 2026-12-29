@@ -10,6 +10,7 @@ import {
   RETIRED_RELEASE_RUN_JOBS,
 } from "./lib/public-release-contract.mjs";
 import { SUPPLY_JOB } from "./linux-desktop-supply.mjs";
+import { MACOS_BACKEND_JOB, MACOS_HMUX_JOB } from "./macos-release-assembly.mjs";
 import { parseForegroundPriorityCommand } from "./run-with-foreground-priority.mjs";
 
 const workflow = YAML.parse(
@@ -47,7 +48,7 @@ const DEPENDENCIES_OUT = [
 // The steps that bring a job the compiled dependencies the last release run
 // kept, and keep this one's: `gate` is the condition of the first of each,
 // `script` how the job runs release-dependencies.mjs.
-function expectDependencySteps(steps, { gate, script, artifact, workspaces, name }) {
+function expectDependencySteps(steps, { gate, script, artifact, fallback, allowFallback, workspaces, name }) {
   const named = (step) => steps.find((candidate) => candidate.name === step);
   const [find, download, unpack] = DEPENDENCIES_IN.map(named);
   const [packing, keep] = DEPENDENCIES_OUT.map(named);
@@ -59,7 +60,10 @@ function expectDependencySteps(steps, { gate, script, artifact, workspaces, name
     expect(JSON.stringify(step), `${name}: ${step.name}`).not.toContain("secrets.");
   }
   expect(find).toMatchObject({ id: "dependencies", if: gate, env: { GH_TOKEN: "${{ github.token }}" } });
-  expect(`${find.run}`.replace('"$ARTIFACT"', find.env.ARTIFACT)).toBe(`node ${script} find ${artifact}`);
+  const expectedFind = fallback
+    ? `node ${script} find ${artifact} ${fallback}`
+    : `node ${script} find ${artifact}`;
+  expect(`${find.run}`.replace('"$ARTIFACT"', find.env.ARTIFACT)).toBe(expectedFind);
   expect(download).toMatchObject({
     id: "dependencies-download",
     if: "steps.dependencies.outputs.artifact-id != ''",
@@ -71,10 +75,14 @@ function expectDependencySteps(steps, { gate, script, artifact, workspaces, name
     },
   });
   expect(download.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+  const expectedUnpack = allowFallback
+    ? `node ${script} unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" ${workspaces} \${DEPENDENCY_FALLBACK:+--allow ${allowFallback}}`
+    : `node ${script} unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" ${workspaces}`;
   expect(unpack).toMatchObject({
     if: "steps.dependencies-download.outcome == 'success'",
-    run: `node ${script} unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" ${workspaces}`,
+    ...(allowFallback ? { env: { DEPENDENCY_FALLBACK: "${{ steps.dependencies.outputs.fallback }}" } } : {}),
   });
+  expect(unpack.run.trim()).toBe(expectedUnpack);
   expect(packing).toMatchObject({
     id: "dependencies-pack",
     if: gate,
@@ -160,7 +168,7 @@ test.each([true, false])(
   },
 );
 
-test.each(["verification", "build"])(
+test.each(["verification", "macos-hmux", "macos-backend", "build"])(
   "initializes %s runner paths only after the job starts",
   (name) => {
     const job = workflow.jobs[name];
@@ -203,7 +211,9 @@ test.each(["verification", "build"])(
               `HEBBIAN_CI_RUNNER_TEMP=${runnerTemp}`,
               `DURE_GHOSTTY_VT_CACHE_ROOT=${runnerTemp}/dure-ghostty-123-2`,
             ]
-          : []),
+          : name === "macos-hmux" || name === "macos-backend"
+            ? [`DURE_GHOSTTY_VT_CACHE_ROOT=${runnerTemp}/dure-ghostty-vt`]
+            : []),
       ]);
       expect(job.steps.indexOf(initialization)).toBeLessThan(
         job.steps.findIndex((step) =>
@@ -241,7 +251,7 @@ test("release admission is manual, canonical-main-only and read-only by default"
 });
 
 test("toolchain installs keep rustup away from the runner user's profiles", () => {
-  for (const name of ["verification", "build"]) {
+  for (const name of ["verification", "macos-hmux", "macos-backend", "build"]) {
     const steps = workflow.jobs[name].steps;
     const isolate = steps.find((step) => step.name === "Isolate Cargo home");
     expect(isolate.env.HEBBIAN_CI_RUNNER_TEMP).toBe("${{ runner.temp }}");
@@ -315,10 +325,12 @@ test("the build imports the certificate from the protected helper, and removes i
     run: "sh ../scripts/manage-hosted-signing-keychain.sh prepare",
   });
   const index = (name) => steps.findIndex((step) => step.name === name);
-  // Dependency install scripts run before the identity exists. Between the
-  // import and the build runs only the protected provisioning check, which
-  // signs a throwaway probe with the identity (#1441).
-  expect(steps.indexOf(certificate)).toBeGreaterThan(index("Install pinned dependencies"));
+  // Dependency install scripts and third-party Rust pre-compilation run before
+  // the identity exists. Between the import and the build runs only the
+  // protected provisioning check, which signs a throwaway probe with the
+  // identity (#1441).
+  expect(index("Precompile frontend and desktop app")).toBeGreaterThan(index("Install pinned dependencies"));
+  expect(steps.indexOf(certificate)).toBeGreaterThan(index("Precompile frontend and desktop app"));
   expect(steps.indexOf(certificate)).toBe(index("Check the provisioning profile") - 1);
   expect(index("Check the provisioning profile")).toBe(index("Build signed and notarized beta") - 1);
   const removal = steps[index("Remove the job keychain")];
@@ -329,7 +341,7 @@ test("the build imports the certificate from the protected helper, and removes i
   });
   expect(steps.indexOf(removal)).toBeGreaterThan(index("Package the signed app into a DMG"));
   expect(steps.indexOf(removal)).toBeLessThan(steps.findIndex((step) => step.id === "assets"));
-  for (const name of ["verification", "build"]) {
+  for (const name of ["verification", "macos-hmux"]) {
     const toolchain = workflow.jobs[name].steps.find(
       (step) => step.name === "Install the Ghostty VT proof toolchain",
     );
@@ -337,7 +349,17 @@ test("the build imports the certificate from the protected helper, and removes i
       run: "rustup toolchain install 1.85.0 --profile minimal",
     });
     expect(toolchain.if, name).toBeUndefined();
-    // Tauri's beforeBuildCommand and the push gates call a bare `pnpm`.
+  }
+  expect(
+    workflow.jobs["macos-backend"].steps.find(
+      (step) => step.name === "Install the Ghostty VT proof toolchain",
+    ),
+  ).toMatchObject({
+    if: "vars.DURE_RELEASE_LINUX != 'true'",
+    run: "rustup toolchain install 1.85.0 --profile minimal",
+  });
+  for (const name of ["verification", "build"]) {
+    // Tauri's build scripts and the push gates call a bare `pnpm`.
     const jobSteps = workflow.jobs[name].steps;
     const corepack = jobSteps.find((step) => step.name === "Enable the pinned package manager");
     expect(corepack.if, name).toBeUndefined();
@@ -349,7 +371,7 @@ test("the build imports the certificate from the protected helper, and removes i
     });
     expect(jobSteps.indexOf(corepack), name).toBeLessThan(
       jobSteps.findIndex((step) =>
-        step.name === "Build signed and notarized beta" || step.run === "corepack pnpm verify:release",
+        step.name === "Precompile frontend and desktop app" || step.run === "corepack pnpm verify:release",
       ),
     );
   }
@@ -519,7 +541,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
   });
 });
 
-test.each(["build", "draft"])(
+test.each(["macos-hmux", "macos-backend", "build", "draft"])(
   "%s runs after an intentional verification skip only when its prerequisites succeed",
   (name) => {
     const job = workflow.jobs[name];
@@ -573,7 +595,16 @@ test("draft recovery knows every job a release run lists, and no other", () => {
 });
 
 test("the workflow stops at immutable draft staging and never changes the client feed", () => {
-  expect(workflow.jobs.draft.needs).toEqual(["source", "version", "build", "launch", "linux-packages", "linux-sign"]);
+  expect(workflow.jobs.draft.needs).toEqual([
+    "source",
+    "version",
+    "macos-hmux",
+    "macos-backend",
+    "build",
+    "launch",
+    "linux-packages",
+    "linux-sign",
+  ]);
   const staging = workflow.jobs.draft.steps.find(
     (step) => step.name === "Reconcile only missing draft assets",
   );
@@ -592,7 +623,7 @@ test("the workflow stops at immutable draft staging and never changes the client
 
 test("separates protected workflow helpers from the immutable selected application checkout", () => {
   const checks = (name) => workflow.jobs[name].steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
-  for (const name of ["candidate", "version", "build", "linux-manifests", "linux-sign", "draft"]) {
+  for (const name of ["candidate", "version", "macos-hmux", "macos-backend", "build", "linux-manifests", "linux-sign", "draft"]) {
     const [control, source] = checks(name);
     expect(control.with.ref).toBe("${{ github.sha }}");
     expect(control.with.path).toBeUndefined();
@@ -601,7 +632,7 @@ test("separates protected workflow helpers from the immutable selected applicati
       ? "${{ needs.source.outputs.source_sha }}" : "${{ needs.version.outputs.release_sha }}");
     expect(workflow.jobs[name].defaults.run["working-directory"]).toBe("source");
     for (const step of workflow.jobs[name].steps) {
-      if (/node .*\/(?:release-public|prepare-release-candidate|validate-release-assets|build-latest-json|bundle-release-dmg|linux-release-packages|verify-release-state|run-with-foreground-priority)\.mjs/.test(step.run ?? ""))
+      if (/node .*\/(?:release-public|prepare-release-candidate|validate-release-assets|build-latest-json|bundle-release-dmg|linux-release-packages|macos-release-assembly|verify-release-state|run-with-foreground-priority)\.mjs/.test(step.run ?? ""))
         expect(step.run).toMatch(/node \.\.\/scripts\//);
     }
   }
@@ -698,11 +729,66 @@ test("Linux packages stay off until the repository variable switches them on", (
     expect(evaluateIf(packages.if, { version }, { DURE_RELEASE_LINUX: value })).toBe(false);
   expect(evaluateIf(packages.if, { version: { result: "failure" } }, { DURE_RELEASE_LINUX: "true" })).toBe(false);
   // No macOS job waits for a Linux job through `needs`; with Linux packages on,
-  // the build's SSH lane takes the Linux supply itself (below).
-  for (const name of ["source", "candidate", "verification", "host-preflight", "version", "build"]) {
+  // build's assembly takes the Linux supply itself (below).
+  for (const name of ["source", "candidate", "verification", "host-preflight", "version", "macos-hmux", "macos-backend", "build"]) {
     const needs = [workflow.jobs[name].needs ?? []].flat();
     expect(needs.some((need) => need.startsWith("linux-")), name).toBe(false);
   }
+});
+
+test("parallel macOS workspace jobs run alongside build without signing secrets (#5257)", () => {
+  const hmux = workflow.jobs["macos-hmux"];
+  const backend = workflow.jobs["macos-backend"];
+  const build = workflow.jobs.build;
+
+  // All three start immediately after `version`; `build` does not wait in `needs`.
+  for (const [name, job] of [["macos-hmux", hmux], ["macos-backend", backend], ["build", build]]) {
+    expect(job.needs, name).toEqual(["source", "version"]);
+    expect(job["runs-on"], name).toBe("macos-15");
+    expect(job.steps[0]["working-directory"], name).toBe("${{ github.workspace }}");
+  }
+  expect("macos-hmux").toMatch(MACOS_HMUX_JOB);
+  expect("macos-backend").toMatch(MACOS_BACKEND_JOB);
+
+  // Neither helper workspace job enters the signing environment or sees any secret.
+  for (const [name, job] of [["macos-hmux", hmux], ["macos-backend", backend]]) {
+    expect(job.environment, name).toBeUndefined();
+    expect(JSON.stringify(job), name).not.toMatch(/secrets\.|TAURI_SIGNING|APPLE_/);
+    expect(job.permissions, name).toEqual({ contents: "read", actions: "read" });
+  }
+
+  const hmuxUpload = hmux.steps.find((step) => step.with?.name === "macos-hmux-${{ needs.version.outputs.tag }}");
+  const backendUpload = backend.steps.find((step) => step.with?.name === "macos-backend-${{ needs.version.outputs.tag }}");
+  expect(hmuxUpload?.with).toMatchObject({ path: "${{ runner.temp }}/macos-hmux.tar.gz", overwrite: true });
+  expect(backendUpload?.with).toMatchObject({ path: "${{ runner.temp }}/macos-backend.tar.gz", overwrite: true });
+
+  // `build` pre-compiles src-tauri before importing the signing certificate,
+  // then stages and signs the prebuilt binaries inside the protected step.
+  const precompile = build.steps.find((step) => step.name === "Precompile frontend and desktop app");
+  expect(precompile).toBeDefined();
+  expect(JSON.stringify(precompile)).not.toContain("secrets.");
+  expect(precompile.run).toContain("node scripts/stage-mobile-runtime.mjs");
+  expect(precompile.run).toContain("corepack pnpm typecheck");
+  expect(precompile.run).toContain("corepack pnpm build:frontend");
+  expect(precompile.run).toContain("--no-bundle");
+  expect(precompile.run).toContain('"beforeBuildCommand":""');
+
+  const signedBuild = build.steps.find((step) => step.name === "Build signed and notarized beta");
+  expect(signedBuild.env).toMatchObject({
+    DURE_MACOS_HMUX_ARTIFACT: "macos-hmux-${{ needs.version.outputs.tag }}",
+    DURE_MACOS_BACKEND_ARTIFACT: "macos-backend-${{ needs.version.outputs.tag }}",
+    DURE_MACOS_ASSEMBLY_DIR: "${{ runner.temp }}/macos-assembly",
+    GH_TOKEN: "${{ github.token }}",
+  });
+  const stageIndex = signedBuild.run.indexOf("node ../scripts/macos-release-assembly.mjs stage");
+  const unsetTokenIndex = signedBuild.run.indexOf("unset GH_TOKEN");
+  const rebuildFrontendIndex = signedBuild.run.indexOf("corepack pnpm build:frontend");
+  const tauriBuildIndex = signedBuild.run.indexOf("corepack pnpm tauri build");
+  expect(stageIndex).toBeGreaterThan(-1);
+  expect(unsetTokenIndex).toBeGreaterThan(stageIndex);
+  expect(rebuildFrontendIndex).toBeGreaterThan(unsetTokenIndex);
+  expect(tauriBuildIndex).toBeGreaterThan(rebuildFrontendIndex);
+  expect(signedBuild.run).toContain('"beforeBuildCommand":""');
 });
 
 test("a release with Linux packages ships one build of the Linux SSH host programs in both apps", () => {
@@ -712,14 +798,15 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
   expect(linuxWorkflow.env.ARTIFACT_PREFIX).toMatch(/^\$\{\{ inputs\.artifact-prefix \|\| /);
   const upload = linuxWorkflow.jobs.supply.steps.find((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-supply");
   expect(upload.with.path).toBe("${{ runner.temp }}/linux-supply.tar.gz");
-  // The macOS build names exactly that artifact, and reads it with a token,
-  // only when this run builds the Linux packages; otherwise it builds them.
+  // The macOS build names that artifact when this run builds the Linux
+  // packages, and always carries its read-only token to take macos-hmux,
+  // macos-backend, and optional linux-supply from this run.
   const build = workflow.jobs.build;
   const step = build.steps.find((entry) => entry.name === "Build signed and notarized beta");
   expect(step.env).toMatchObject({
     DURE_LINUX_SUPPLY_ARTIFACT: `\${{ ${linuxOn} && format('${prefix.replace("${{ needs.version.outputs.tag }}", "{0}")}-supply', needs.version.outputs.tag) || '' }}`,
     DURE_LINUX_SUPPLY_DIR: "${{ runner.temp }}/linux-supply",
-    GH_TOKEN: `\${{ ${linuxOn} && github.token || '' }}`,
+    GH_TOKEN: "${{ github.token }}",
   });
   expect(build.permissions).toEqual({ contents: "read", actions: "read" });
   expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toBe(
@@ -771,22 +858,53 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
 
 test("compiled dependencies pass from one release run of main to the next, never through a cache", () => {
   expect(workflow.jobs.source.outputs.release_of_main).toBe(RELEASE_OF_MAIN);
-  const build = workflow.jobs.build;
-  expect(build.permissions).toEqual({ contents: "read", actions: "read" });
-  expectDependencySteps(build.steps, {
-    name: "build",
-    gate: "needs.source.outputs.release_of_main == 'true'",
-    script: "../scripts/release-dependencies.mjs",
-    artifact: "release-dependencies-macos",
-    workspaces: "hmux crates/dure-app src-tauri",
-  });
-  const index = (name) => build.steps.findIndex((step) => step.name === name);
-  for (const setup of ["Isolate Cargo home", "Install the Ghostty VT proof toolchain"])
-    expect(index(DEPENDENCIES_IN[0]), setup).toBeGreaterThan(index(setup));
-  expect(index(DEPENDENCIES_IN[2])).toBeLessThan(index("Build signed and notarized beta"));
-  expect(index(DEPENDENCIES_OUT[0])).toBeGreaterThan(
-    build.steps.findIndex((step) => step.with?.name === "release-assets-${{ needs.version.outputs.tag }}"),
-  );
+  for (const [name, artifact, workspaces, allowFallback, compileStep, uploadName] of [
+    [
+      "macos-hmux",
+      "release-dependencies-macos-hmux",
+      "hmux",
+      "crates/dure-app src-tauri",
+      "Build macOS Hmux sidecars and SSH host runtime",
+      "macos-hmux-${{ needs.version.outputs.tag }}",
+    ],
+    [
+      "macos-backend",
+      "release-dependencies-macos-backend",
+      "crates/dure-app",
+      "hmux src-tauri",
+      "Build macOS backend and dictation helper",
+      "macos-backend-${{ needs.version.outputs.tag }}",
+    ],
+    [
+      "build",
+      "release-dependencies-macos-app",
+      "src-tauri",
+      "hmux crates/dure-app",
+      "Precompile frontend and desktop app",
+      "release-assets-${{ needs.version.outputs.tag }}",
+    ],
+  ]) {
+    const job = workflow.jobs[name];
+    expect(job.permissions, name).toEqual({ contents: "read", actions: "read" });
+    expectDependencySteps(job.steps, {
+      name,
+      gate: "needs.source.outputs.release_of_main == 'true'",
+      script: "../scripts/release-dependencies.mjs",
+      artifact,
+      fallback: "release-dependencies-macos",
+      allowFallback,
+      workspaces,
+    });
+    const index = (stepName) => job.steps.findIndex((step) => step.name === stepName);
+    expect(index(DEPENDENCIES_IN[0]), name).toBeGreaterThan(index("Isolate Cargo home"));
+    if (name === "macos-hmux") {
+      expect(index(DEPENDENCIES_IN[0]), name).toBeGreaterThan(index("Install the Ghostty VT proof toolchain"));
+    }
+    expect(index(DEPENDENCIES_IN[2]), name).toBeLessThan(index(compileStep));
+    expect(index(DEPENDENCIES_OUT[0]), name).toBeGreaterThan(
+      job.steps.findIndex((step) => step.with?.name === uploadName),
+    );
+  }
   // The Linux builds of a release do the same, each under a name of its own;
   // the nightly and pull request builds don't.
   expect(linuxWorkflow.on.workflow_call.inputs["release-dependencies"]).toMatchObject({ default: false, type: "boolean" });
@@ -947,9 +1065,24 @@ test("linux-sign downloads exactly both packages in parallel, bounded, with one 
 test("the draft carries Linux only after it was signed, and is unchanged with Linux off", () => {
   const draft = workflow.jobs.draft;
   const ok = { result: "success" }, skipped = { result: "skipped" };
-  const macos = { source: ok, version: ok, build: { ...ok, outputs: { entitled: "true" } }, launch: ok };
+  const macos = {
+    source: ok,
+    version: ok,
+    "macos-hmux": ok,
+    "macos-backend": ok,
+    build: { ...ok, outputs: { entitled: "true" } },
+    launch: ok,
+  };
   expect(evaluateIf(draft.if, { ...macos, "linux-packages": skipped, "linux-sign": skipped })).toBe(true);
   expect(evaluateIf(draft.if, { ...macos, "linux-packages": ok, "linux-sign": ok })).toBe(true);
+  for (const job of ["macos-hmux", "macos-backend"]) {
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      expect(
+        evaluateIf(draft.if, { ...macos, [job]: { result }, "linux-packages": skipped, "linux-sign": skipped }),
+        `${job}=${result}`,
+      ).toBe(false);
+    }
+  }
   for (const [packages, signing] of [["failure", "skipped"], ["success", "failure"], ["success", "skipped"], ["cancelled", "skipped"]])
     expect(evaluateIf(draft.if, { ...macos, "linux-packages": { result: packages }, "linux-sign": { result: signing } })).toBe(false);
   const download = draft.steps.find((step) => step.with?.name === "release-linux-assets-${{ needs.version.outputs.tag }}");
@@ -1117,7 +1250,8 @@ test("an entitled build's draft waits for its app to start; an unentitled one on
   const draft = workflow.jobs.draft;
   const ok = { result: "success" }, skipped = { result: "skipped" };
   const needs = (entitled, launched) => ({
-    source: ok, version: ok, build: { ...ok, outputs: { entitled } }, launch: { result: launched },
+    source: ok, version: ok, "macos-hmux": ok, "macos-backend": ok,
+    build: { ...ok, outputs: { entitled } }, launch: { result: launched },
     "linux-packages": skipped, "linux-sign": skipped,
   });
   for (const launched of ["failure", "cancelled", "skipped"])
