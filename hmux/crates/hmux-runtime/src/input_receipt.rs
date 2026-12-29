@@ -22,8 +22,11 @@ pub(crate) fn classic_outcome(
         }
         InputTransactionOutcome::NotWritten(reason) => (InputReceiptState::Refused, Some(reason)),
         InputTransactionOutcome::Failed(reason) => (InputReceiptState::Failed, Some(reason)),
-        // Classic input is bytes for the PTY and never carries answers.
-        InputTransactionOutcome::HandedOver | InputTransactionOutcome::AnswersRefused(_) => (
+        // Classic input is bytes for the PTY and never carries answers or
+        // limit-menu dismisses.
+        InputTransactionOutcome::HandedOver
+        | InputTransactionOutcome::AnswersRefused(_)
+        | InputTransactionOutcome::LimitMenuRefused(_) => (
             InputReceiptState::Refused,
             Some(OperationReceiptReason::AttentionChanged),
         ),
@@ -51,6 +54,9 @@ pub(crate) fn of_outcome(
         },
         InputTransactionOutcome::AnswersRefused(refusal) => {
             refused(record_id, answers_refused(refusal), None)
+        }
+        InputTransactionOutcome::LimitMenuRefused(_) => {
+            refused(record_id, InputRefusalReason::AgentRuntimeChanged, None)
         }
     }
 }

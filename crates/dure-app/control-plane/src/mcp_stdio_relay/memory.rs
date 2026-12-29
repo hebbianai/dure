@@ -20,15 +20,15 @@ use tokio::{
 const WORKER_SHA256: &str = include_str!("../../../../../cli/lib/mcp-memory-worker.sha256");
 const MAX_PENDING: usize = 1024;
 
-struct Options {
-    node: PathBuf,
-    worker: PathBuf,
-    memory_file: PathBuf,
-    idle: Duration,
+pub(crate) struct Options {
+    pub(crate) node: PathBuf,
+    pub(crate) worker: PathBuf,
+    pub(crate) memory_file: PathBuf,
+    pub(crate) idle: Duration,
 }
 
 impl Options {
-    fn parse(mut arguments: impl Iterator<Item = String>) -> io::Result<Self> {
+    pub(crate) fn parse(mut arguments: impl Iterator<Item = String>) -> io::Result<Self> {
         let (mut node, mut worker, mut memory_file, mut idle_ms) = (None, None, None, None);
         while let Some(key) = arguments.next() {
             let value = arguments
@@ -66,7 +66,7 @@ impl Options {
         Ok(options)
     }
 
-    fn spawn(&self) -> io::Result<Worker> {
+    pub(crate) fn spawn(&self) -> io::Result<Worker> {
         // Do not infer persistence from a server name or tools schema. A new
         // implementation needs a reviewed restart contract, not an opt-in hash.
         let mut source = Vec::new();
@@ -86,7 +86,7 @@ impl Options {
     }
 }
 
-enum Request {
+pub(crate) enum Request {
     Initialize(Value),
     Subscribe(String),
     Unsubscribe(String),
@@ -94,12 +94,12 @@ enum Request {
 }
 
 #[derive(Default)]
-struct State {
-    pending: HashMap<String, Request>,
-    subscriptions: HashSet<String>,
-    initialization: Option<(Value, Value)>,
-    initialized: bool,
-    pinned: bool,
+pub(crate) struct State {
+    pub(crate) pending: HashMap<String, Request>,
+    pub(crate) subscriptions: HashSet<String>,
+    pub(crate) initialization: Option<(Value, Value)>,
+    pub(crate) initialized: bool,
+    pub(crate) pinned: bool,
 }
 
 fn id_key(message: &Value) -> io::Result<String> {
@@ -111,11 +111,11 @@ fn id_key(message: &Value) -> io::Result<String> {
 }
 
 impl State {
-    fn can_retire(&self) -> bool {
+    pub(crate) fn can_retire(&self) -> bool {
         self.initialized && !self.pinned && self.pending.is_empty() && self.subscriptions.is_empty()
     }
 
-    fn request(&mut self, message: &Value) -> io::Result<()> {
+    pub(crate) fn request(&mut self, message: &Value) -> io::Result<()> {
         let id = id_key(message)?;
         if self.pending.contains_key(&id) || self.pending.len() >= MAX_PENDING {
             return Err(invalid(
@@ -165,7 +165,7 @@ impl State {
         Ok(())
     }
 
-    fn response(&mut self, message: &Value) -> io::Result<()> {
+    pub(crate) fn response(&mut self, message: &Value) -> io::Result<()> {
         if message["jsonrpc"] != "2.0"
             || !((message.get("result").is_some() && message.get("error").is_none())
                 || (message.get("result").is_none()
@@ -208,7 +208,7 @@ impl State {
         Ok(())
     }
 
-    fn notification(&mut self, message: &Value, from_client: bool) {
+    pub(crate) fn notification(&mut self, message: &Value, from_client: bool) {
         match (from_client, message["method"].as_str()) {
             (true, Some("notifications/initialized")) if self.initialization.is_some() => {
                 self.initialized = true
@@ -345,6 +345,3 @@ pub async fn run_from_arguments(arguments: impl Iterator<Item = String>) -> io::
     let cleanup = relay.retire().await;
     result.and(cleanup)
 }
-
-#[cfg(test)]
-mod tests;

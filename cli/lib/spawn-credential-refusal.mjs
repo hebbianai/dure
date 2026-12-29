@@ -69,25 +69,31 @@ export function blockedAccountCommands({ providerId, accountId, backendId }) {
   return {
     list: dureCommandLine(["accounts", "list", provider, ...backendArgs]),
     separateSignIn,
-    forget: dureCommandLine(["accounts", "forget", provider, "--account", accountId, ...backendArgs]),
+    ...(isDureDomainIdV1(accountId)
+      ? { forget: dureCommandLine(["accounts", "forget", provider, "--account", accountId, ...backendArgs]) }
+      : {}),
   };
 }
 
-/** Guidance for an account folder blocked by its own conflicting entries when
- * the request names the registered account (`accountId`), provider, backend,
- * and any backend-suggested alternative (#5218). */
+/** Guidance for an account folder blocked by its own conflicting entries.
+ * Names the affected account and offers `accounts forget` only when the
+ * refused account is known (`accountId` from the backend or an explicit
+ * `--account` pick); otherwise points to `dure accounts list` (#5218). */
 function occupiedAccountGuidance({ code, message, accountId, providerId, backendId, alternative }) {
   const sentence = accountFolderSentence({ code, message });
-  const conflict = sentence
-    ? `Account ${accountId} cannot be used. ${sentence}`
-    : `Account ${accountId} cannot be used. The account folder has its own files, folders or links where Dure shares provider state. Registering the same folder again won't clear the conflict. Leave it intact if a session uses it.`;
+  const fallback = "The account folder has its own files, folders or links where Dure shares provider state. " +
+    "Registering the same folder again won't clear the conflict. Leave it intact if a session uses it.";
+  const prefix = accountId ? `Account ${accountId} cannot be used. ` : "";
+  const conflict = `${prefix}${sentence ?? fallback}`;
   const commands = blockedAccountCommands({ providerId, accountId, backendId });
   const otherStep = alternative
     ? `Use another account: start a new Run with --account ${quoteArgument(alternative)} (omit --idempotency-key or use a new key).`
     : `List accounts: ${commands.list}, then start a new Run with --account <other-account> (omit --idempotency-key or use a new key).`;
   const addStep = `Sign in separately: ${commands.separateSignIn}`;
-  const forgetStep = `To stop Dure from picking ${accountId} while leaving its folder intact: ${commands.forget}`;
-  return [conflict, otherStep, addStep, forgetStep].join("\n");
+  const forgetStep = accountId && commands.forget
+    ? `To stop Dure from picking ${accountId} while leaving its folder intact: ${commands.forget}`
+    : undefined;
+  return [conflict, otherStep, addStep, forgetStep].filter(Boolean).join("\n");
 }
 
 /** Only reviewed codes select advice. The remote `message` stays private,
@@ -96,16 +102,17 @@ function occupiedAccountGuidance({ code, message, accountId, providerId, backend
 export function accountRefusal(code, message, { accountId, providerId, backendId, alternative } = {}) {
   if (!Object.hasOwn(ACCOUNT_REFUSALS, code)) return undefined;
   const validAccount = isDureDomainIdV1(accountId) ? accountId : undefined;
-  if (OWN_ENTRY_CHECKS.includes(code) && validAccount) {
+  const validProvider = isDureDomainIdV1(providerId) ? providerId : undefined;
+  if (OWN_ENTRY_CHECKS.includes(code) && (validAccount || validProvider)) {
     const validAlternative = isDureDomainIdV1(alternative) ? alternative : undefined;
     return {
       [reviewedAccountRefusal]: true,
-      accountId: validAccount,
+      ...(validAccount ? { accountId: validAccount } : {}),
       message: occupiedAccountGuidance({
         code,
         message,
         accountId: validAccount,
-        providerId,
+        providerId: validProvider,
         backendId,
         alternative: validAlternative,
       }),

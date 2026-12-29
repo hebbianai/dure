@@ -29,9 +29,10 @@ function dismissNotice(agent: Agent): void {
 	if (storage) writePresentationItem(storage, key, agent.sessionId);
 }
 
-/** The notice `agent`'s session missed. The word to continue a stopped turn
- * stands only until the session has worked: whoever wrote to it told it. */
-export function missedNotice(
+/** What `agent`'s last move left to say on its current session, until its
+ * person closed it. The word to continue a stopped turn stands only until the
+ * session has worked: whoever wrote to it told it. */
+function standingNotice(
 	{ sessionScheduleNotices, sessionAgentRuntimeState }: NoticeState,
 	dismissed: Readonly<Record<string, string>>,
 	agent: Agent,
@@ -52,6 +53,12 @@ export function missedNotice(
 	const quiet = now?.terminalEpoch === binding.stopFence.terminalEpoch &&
 		now.activity !== "working" && now.attention !== "error" && (now.turnCompletedCount ?? "0") === "0";
 	return quiet ? notice : undefined;
+}
+
+/** The notice `agent`'s session missed. */
+export function missedNotice(...of: Parameters<typeof standingNotice>) {
+	const notice = standingNotice(...of);
+	return notice?.state === "moved" ? undefined : notice;
 }
 
 /** Whether the word to continue surely didn't arrive, as the phone's line
@@ -77,21 +84,41 @@ function endToldNotices(state: Pick<StoreState, "agents"> & NoticeState): void {
 
 export const watchToldNotices = () => useStore.subscribe(endToldNotices);
 
-export function useScheduleNotice(agent: Agent | undefined, name: string) {
+function useMoveNotice(agent: Agent | undefined) {
 	const profile = agent && managedBackendProfileId(agent);
 	const dismissed = useDismissedNotices();
-	const notice = useStore((state) => agent && missedNotice(state, dismissed, agent));
+	const notice = useStore((state) => agent && standingNotice(state, dismissed, agent));
 	const binding = agent?.runtimeBinding;
 	if (!agent || !profile || !notice || binding?.runtime !== "hmux_managed_v1" || !binding.stopFence) return undefined;
 
-	const expectedTerminalEpoch = binding.stopFence.terminalEpoch;
+	return {
+		profile,
+		notice,
+		expectedTerminalEpoch: binding.stopFence.terminalEpoch,
+		dismiss: () => dismissNotice(agent),
+	};
+}
+
+/** Its new session wasn't told something it needs. */
+export function useScheduleNotice(agent: Agent | undefined, name: string) {
+	const shown = useMoveNotice(agent);
+	if (!agent || !shown || shown.notice.state === "moved") return undefined;
+	const { profile, notice, expectedTerminalEpoch, dismiss } = shown;
 	return {
 		owner: notice.ownerKey,
 		message: t(NOTICE_TEXT[notice.turn ? "turn" : notice.handover ? "handover" : "schedule"][notice.state], { name }),
-		dismiss: () => dismissNotice(agent),
+		dismiss,
 		retry: () => sendNativeAgentPrompt(
 			{ agentId: agent.id, backendProfileId: profile, expectedTerminalEpoch },
 			{ retryScheduleNoticeRevision: notice.revision, selectionRevision: notice.selectionRevision, routeAuthority: notice.routeAuthority },
 		),
 	};
+}
+
+/** It goes on with another provider, and its new session knows with what. */
+export function useProviderMoveNotice(agent: Agent | undefined) {
+	const shown = useMoveNotice(agent);
+	return shown?.notice.state === "moved"
+		? { profile: shown.profile, move: shown.notice, dismiss: shown.dismiss }
+		: undefined;
 }

@@ -43,16 +43,17 @@ function expectation(state, expected) {
   }[state];
 }
 
-/** Dure's sentence leads in the danger colour; Claude's own words sit muted
- * and selectable beneath it, shown once; under them, only the actions the
- * cause justifies, as quiet buttons no larger than the body text. The
- * composer repeats none of it. */
+/** Dure's sentence leads in the foreground with the danger colour on its
+ * leading icon; Claude's own words sit muted and selectable beneath it, shown
+ * once; under them, only the actions the cause justifies, as quiet buttons no
+ * larger than the body text. The composer repeats none of it. */
 function verify(phase, facts) {
   const [state] = STATES.filter((name) => phase.startsWith(`${name}-`));
   const want = expectation(state, facts.expected);
   assert.equal(facts.dark, phase.endsWith("-dark"), `${phase}: wrong theme`);
   assert.equal(facts.sentence, want.sentence, `${phase}: wrong sentence`);
-  assert.equal(facts.sentenceColor, facts.tokens.destructive, `${phase}: the sentence is not the danger colour`);
+  assert.equal(facts.sentenceColor, facts.tokens.foreground, `${phase}: the sentence is not foreground`);
+  assert.equal(facts.iconColor, facts.tokens.destructive, `${phase}: the icon is not the danger colour`);
   assert.equal(facts.detail, want.detail, `${phase}: wrong words beneath the sentence`);
   if (want.detail !== null) {
     assert.notEqual(facts.detailColor, facts.tokens.destructive, `${phase}: Claude's words are not muted`);

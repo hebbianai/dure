@@ -4,11 +4,13 @@ mod before_first_report;
 mod brief_submit;
 mod causal_reports;
 mod choice_keys;
+mod cli_editors;
 mod controller_input;
 mod dialog_answer;
 mod dismissed_prompt;
 mod draft_guard_scope;
 mod draft_resolution;
+mod drawn_turn;
 mod dropped_prompt;
 mod emptied_line;
 mod gemini;
@@ -25,6 +27,7 @@ mod person_enter;
 mod shown_prompt;
 mod start_hold;
 mod start_question;
+mod startup_editors;
 mod startup_gate;
 mod turn_failure;
 mod turnless_submit;
@@ -2106,6 +2109,12 @@ fn a_launcher_does_not_give_a_menu_the_keys_at_a_framed_prompt() {
         .unwrap();
     assert_eq!(replay.prepare_agent_prompt(&target), None);
     replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap();
+    // This four-row Pi fixture has no status strip. The unknown layout
+    // gets its normal grace once the reported dialog closes.
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    replay
+        .expire_agent_runtime_state(Instant::now() + Duration::from_secs(3))
+        .unwrap();
     assert!(replay.prepare_agent_prompt(&target).is_some());
     replay.record_controller_input();
     assert_eq!(
@@ -2124,7 +2133,8 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
         (Pi, "", 2),
         (Opencode, "┃  Ask anything", 4),
         (Claude, "❯ ", 3),
-        (Codex, "› \x1b[2mAsk anything\x1b[0m", 3),
+        (Codex, "\x1b[1m›\x1b[22m \x1b[2mAsk anything\x1b[0m", 3),
+        (Codex, "\x1b[1m»\x1b[22m \x1b[2mAsk anything\x1b[0m", 3),
     ] {
         for resumed in [false, true] {
             let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -2160,14 +2170,27 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
             replay.ingest_output(b"\x1b[?2026h\x1b[?25h").unwrap();
             assert_eq!(replay.prepare_agent_prompt(&target), None);
             replay.ingest_output(b"\x1b[?2026l").unwrap();
+            if agent == Pi {
+                assert_eq!(replay.prepare_agent_prompt(&target), None);
+                replay
+                    .expire_agent_runtime_state(Instant::now() + Duration::from_secs(3))
+                    .unwrap();
+            }
             assert_eq!(
                 replay.agent_prompt_admission(&target),
                 AgentPromptAdmission::Eligible,
                 "{agent:?} resumed={resumed}"
             );
-            replay
-                .ingest_output(b"\x1b[H\x1b[2JSign in\r\n>  Allow?\x1b[2;3H")
-                .unwrap();
+            if agent == Pi {
+                replay.resize(15, 40).unwrap();
+                replay
+                    .ingest_output(startup_editors::recorded("pi-40").as_bytes())
+                    .unwrap();
+            } else {
+                replay
+                    .ingest_output(b"\x1b[H\x1b[2JSign in\r\n>  Allow?\x1b[2;3H")
+                    .unwrap();
+            }
             assert_eq!(replay.prepare_agent_prompt(&target), None);
         }
     }
@@ -3427,4 +3450,5 @@ mod agent_progress;
 mod open_menu;
 mod open_review;
 mod program_status;
+mod startup_dialog;
 mod terminal_dialog;

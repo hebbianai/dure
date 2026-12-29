@@ -1,8 +1,11 @@
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { presentTurnFailure, TURN_FAILURE_REASONS } from "@/lib/agents/chat/turnFailureReason";
 import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
 import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createAgentChatPage } from "./agentChatScreen";
+import type { AgentLoadNotice } from "./agentLoadWire";
 import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -22,7 +25,7 @@ import { ko } from "./locales/ko";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
-import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
+import type { AgentChatActionAnswer, AgentChatTimelineAnswer, HubProbeSession, WatchNotice } from "./ipc";
 
 const flush = (): Promise<unknown> =>
   vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((resolve) => setTimeout(resolve, 0));
@@ -109,6 +112,178 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("handover in the agent's own Chat", () => {
+  const load = { hubId: "hub", target: { agentId: "a", boxId: "box" } };
+  const offer = { can_handover: true, can_compact: true, line: { episode: "long", held_up_seconds: 5400 } };
+  const writing = { ...offer, handover: { episode: "job", state: "writing" } } as const;
+
+  it("shows the compaction row only when the Chat status is not saying it", async () => {
+    let compacting = true;
+    const { container } = open({
+      load, works: () => compacting ? { compactingSinceMs: 1 } : undefined,
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: { ...offer, handover: { state: "compacting", episode: "summary" } } });
+        return () => {};
+      },
+    });
+    const line = t("common.compactingConversation");
+    expect(container.querySelector(".agent-load")?.textContent).toBe(line);
+    await flush();
+    expect(container.querySelector(".chat__status")?.textContent).toContain(line);
+    expect(container.querySelector(".agent-load:not([hidden])")).toBeNull();
+    compacting = false;
+    controller?.listed();
+    expect(container.querySelector(".agent-load:not([hidden])")?.textContent).toBe(line);
+  });
+
+  it("shows the offer last, yields to a question and keeps progress beside it", async () => {
+    let read: ((notice: AgentLoadNotice) => void) | undefined;
+    let changed = () => {};
+    let page = timeline();
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        read = onLoad;
+        changed = () => notice("changed");
+        return () => {};
+      },
+    });
+    await flush();
+    const row = () => container.querySelector(".agent-load:not([hidden])");
+    read?.({ agent_load_v1: false, agent_load: offer });
+    expect(row()).toBeNull();
+    read?.({ agent_load_v1: true, agent_load: offer });
+    expect(row()?.textContent?.replaceAll("\u00a0", " ")).toContain("1 h 30 min");
+    expect(row()?.nextElementSibling).toBe(container.querySelector(".chat__note"));
+    page = timeline({ pending: [{ kind: "question", request_id: "which", questions: [] }] });
+    changed();
+    await flush();
+    expect(row()).toBeNull();
+    read?.({ agent_load_v1: true, agent_load: writing });
+    expect(row()?.textContent).toBe("Writing a handover…");
+    controller?.setVisible(false);
+    read?.({ agent_load_v1: true, agent_load: offer });
+    expect(row()).toBeNull();
+  });
+
+  it.each(["clear", "uncertain"])("replaces the Chat page once after starting ends with %s", async (end) => {
+    let report!: (notice: AgentLoadNotice) => void;
+    let change!: () => void;
+    const fresh = vi.fn(async () => [
+      { ready: true, box_id: "box", session_id: "a", agent_chat: true } as HubProbeSession,
+    ]);
+    let finish!: (page: AgentChatTimelineAnswer) => void;
+    const fetch = vi.fn<AgentChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(answer(timeline()))
+      .mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { container } = open({
+      load: { ...load, fresh }, fetch,
+      watch: async (notice, onLoad) => {
+        report = onLoad;
+        change = () => notice("changed");
+        return () => {};
+      },
+    });
+    await flush();
+    report({ agent_load_v1: true, agent_load: writing });
+    report({ agent_load_v1: true, agent_load: { ...offer, handover: { state: "starting", episode: "job" } } });
+    change();
+    await flush();
+    expect(fresh).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Fix the build");
+    report({ agent_load_v1: true, agent_load: end === "clear" ? null :
+      { ...offer, handover: { state: "uncertain", episode: "job" } } });
+    change();
+    await flush();
+    controller?.listed();
+    expect(fresh).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Fix the build");
+    finish(answer(timeline({ items: [{ kind: "message", sequence: 10, role: "agent", text: "New start" }],
+      latest: 10, older: 10, history_complete: false })));
+    await flush();
+    expect(container.textContent).toContain("New start");
+    expect(container.textContent).not.toContain("Fix the build");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts the Chat queue, held rows and unmatched phone receipts once in a handover", async () => {
+    let report!: (notice: AgentLoadNotice) => void;
+    let change!: () => void;
+    let page = timeline();
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        report = onLoad;
+        change = () => notice("changed");
+        return () => {};
+      },
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await flush();
+    report({ agent_load_v1: true, agent_load: writing });
+    send(container, "From this phone");
+    await flush();
+    for (const queued of [[], [{ preview: "From this phone" }]]) {
+      page = timeline({ items: [{ kind: "message", sequence: 4, role: "user", held: true, text: "Earlier" }],
+        queued: [{ preview: "Another message" }, ...queued] });
+      change();
+      await flush();
+      expect(container.querySelector(".agent-load p")?.textContent)
+        .toBe("Writing a handover… 3 messages are waiting for this agent.");
+      expect(container.textContent?.match(/Waiting for the handover/g)).toHaveLength(3);
+      expect(container.textContent?.match(/From this phone/g)).toHaveLength(1);
+      expect(container.textContent).not.toContain("1 message is waiting");
+    }
+    report({ agent_load_v1: true, agent_load: null });
+    expect(container.textContent).not.toContain("messages are waiting");
+    expect(container.textContent).not.toContain("Waiting for the handover");
+    expect(container.textContent).toContain(t("agentChat.queued"));
+  });
+
+  it("shows a held send once before and after it reaches the Chat queue", async () => {
+    let page = timeline();
+    let changed = () => {};
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        onLoad?.({ agent_load_v1: true, agent_load: writing });
+        changed = () => notice("changed");
+        return () => {};
+      },
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await flush();
+    send(container, "Check this later");
+    await flush();
+    for (const queued of [[], [{ preview: "Check this later" }]]) {
+      page = timeline({ queued });
+      changed();
+      await flush();
+      expect(container.textContent?.match(/Check this later/g)).toHaveLength(1);
+      expect(container.textContent?.match(/1 message is waiting for this agent\./g)).toHaveLength(1);
+      expect(container.textContent).not.toContain(t("agentChat.sent.queued"));
+      expect(container.querySelector(".chat__outgoing button")).toBeNull();
+    }
+    page = timeline({ items: [{ kind: "message", sequence: 5, role: "user", held: true, text: "Check this later" }] });
+    changed();
+    await flush();
+    expect(container.textContent?.match(/Check this later/g)).toHaveLength(1);
+    expect(container.textContent?.match(/1 message is waiting for this agent\./g)).toHaveLength(1);
+    // Its sender deletes it while the agent still hands over.
+    page = timeline({ items: [
+      { kind: "message", sequence: 5, role: "user", held: true, text: "Check this later", client_message_id: "later" },
+      { kind: "message_deleted", sequence: 6, client_message_id: "later" },
+    ] });
+    changed();
+    await flush();
+    expect(container.textContent).toContain(t("talk.deleted"));
+    expect(container.textContent).not.toContain("Check this later");
+    expect(container.querySelector(".agent-load p")?.textContent).toBe("Writing a handover…");
+  });
+});
+
 describe("the chat of an agent that ended, for reading only (#4607)", () => {
   it("shows the conversation with its closing line and nothing that asks the agent for anything", async () => {
     const closed = document.createElement("p");
@@ -191,6 +366,136 @@ describe("the chat of a chat-owned agent", () => {
     controller?.listed();
     expect(caption()).toBe(t("agentChat.queued"));
     expect(status()).toContain(t("chat.status.working"));
+  });
+
+  function openScreen(overrides: Partial<AgentChatViewOptions>, machine = "MacBook Pro", work?: () => void) {
+    const { options } = open(overrides);
+    const screen = renderAgentChatScreen({ title: "Ada", machine }, {
+      back: vi.fn(), work, chat: (body) => controller!.mount(body),
+    });
+    document.body.append(screen);
+    return { container: screen, options };
+  }
+
+  it.each([undefined, 79, 80, 100])("shows context in the header from 80% with a right action at %s", async (used) => {
+    const work = vi.fn();
+    const { container } = openScreen({
+      fetch: async () => answer(timeline(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } })),
+    }, "MacBook Pro", work);
+    await flush();
+    const place = container.querySelector(".agent-chat-screen__machine")!;
+    expect(place.textContent).toBe(used && used >= 80 ? `MacBook Pro · Context: ${used}% used` : "MacBook Pro");
+    expect(place.childElementCount).toBe(used && used >= 80 ? 1 : 0);
+    expect(place.querySelector("button, a")).toBeNull();
+    expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+    container.querySelector<HTMLButtonElement>(".session__icons button")!.click();
+    expect(work).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a long computer name and the whole warning when the header mounts again", async () => {
+    const machine = "MacBook Pro in the studio";
+    const { container } = openScreen({
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })),
+    }, machine);
+    await flush();
+    const another = renderAgentChatScreen({ title: "Ada", machine }, { back: vi.fn(), chat: (body) => controller!.mount(body) });
+    expect(another.querySelector(".agent-chat-screen__machine")?.textContent).toBe(`${machine} · Context: 85% used`);
+    expect(container.querySelector(".session__chat")?.childElementCount).toBe(0);
+  });
+
+  it("keeps the header with its warning when the page is shown again, and moves the warning to a new one", async () => {
+    open({ fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })) });
+    const page = createAgentChatPage((body) => controller!.mount(body));
+    const show = (machine: string) => page.show({ title: "Ada", machine }, { back: vi.fn() });
+    const screen = show("MacBook Pro");
+    document.body.append(screen);
+    await flush();
+    const header = screen.querySelector("header");
+    const place = () => screen.querySelector(".agent-chat-screen__machine")?.textContent;
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("MacBook Pro");
+    expect(screen.querySelector("header")).toBe(header);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("Studio");
+    expect(screen.querySelectorAll("header")).toHaveLength(1);
+    expect(place()).toBe("Studio · Context: 85% used");
+  });
+
+  it("keeps the same field, Send and draft when the header shows context", async () => {
+    vi.useFakeTimers();
+    const styles = document.body.appendChild(document.createElement("style"));
+    styles.textContent = ["chatView.css", "agentChatView.css"]
+      .map((name) => readFileSync(join(import.meta.dirname, name), "utf8")).join("\n");
+    let used = 124000;
+    const { container, options } = openScreen({
+      idlePollMs: 100,
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: used, capacity_tokens: 200000 } })),
+    });
+    await flush();
+    const place = () => container.querySelector(".agent-chat-screen__machine")?.textContent;
+    const input = container.querySelector("textarea")!;
+    const draft = "Look at this:\nline two\nline three";
+    input.value = draft;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+    input.setSelectionRange(4, 8);
+    const sizes = () => [input, container.querySelector(".chat__send")!].map((node) => {
+      const { flex, width, height, minWidth, minHeight, maxHeight } = getComputedStyle(node);
+      return { flex, width, height, minWidth, minHeight, maxHeight };
+    });
+    const before = sizes();
+    expect(place()).toBe("MacBook Pro");
+    used = 170000;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    expect(sizes()).toEqual(before);
+    expect(before[1]).toMatchObject({ width: "32px", height: "32px" });
+    expect(options.act).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([4, 8]);
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: draft });
+    used = 24000;
+    await vi.advanceTimersByTimeAsync(150);
+    expect(place()).toBe("MacBook Pro");
+    expect(container.querySelector(".toast")).toBeNull();
+  });
+
+  it("keeps context and Stop usable through a dropped read, then clears the header on fallback", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ turn: { turn_id: "turn-7" }, context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container, options } = openScreen({ activePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection"))
+      .mockRejectedValueOnce({ code: "agent_chat_desktop_outdated", message: "old" }) });
+    await flush();
+    const place = container.querySelector(".agent-chat-screen__machine")!;
+    const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop")!;
+    expect(stop.hidden).toBe(false);
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+    expect(stop.hidden).toBe(false);
+    stop.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.textContent).toBe("MacBook Pro");
+  });
+
+  it("clears header context when the next answer has no reading or requires fallback", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container } = openScreen({ idlePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockResolvedValueOnce(answer(timeline()))
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce({ code: "conversation_version_unsupported", message: "new" }) });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      const place = container.querySelector(".agent-chat-screen__machine")!;
+      expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(place.textContent).toBe("MacBook Pro");
+      await vi.advanceTimersByTimeAsync(100);
+    }
   });
 
   it("draws messages and a tool by name and state", async () => {
@@ -1734,6 +2039,37 @@ describe("the chat of a chat-owned agent", () => {
       ...overrides,
     });
 
+  it.each(["en", "ko"] as const)("hides an unknown reason on the agent's screen in %s", async (language) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    try {
+      const page = timeline({
+        items: [{ kind: "status", sequence: 3, state: "turn_failed", reason: "future_internal_token" }],
+        latest_failure: { sequence: 3 },
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      expect(container.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(language === "en" ? "Turn failed" : "응답 실패");
+      expect(container.textContent).not.toContain("future_internal_token");
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
+  it.each([
+    [undefined, "agents.chat.lifecycle.turn_failed"],
+    [presentTurnFailure("context_window_exceeded"), "agents.chat.turnFailure.contextWindowExceeded"],
+  ] as const)("shows a current failure outside the loaded page without inventing a retry (%j)", async (listed, key) => {
+    const page = timeline({
+      items: [{ kind: "tool", sequence: 5, name: "Bash", state: "completed" }],
+      latest_failure: { sequence: 4, user_input: "Fix the build" },
+      history_complete: false, older: 5, latest: 5,
+    });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)), turnFailure: () => listed });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(t(key));
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+  });
+
   it("leads a failed turn with Dure's sentence, the provider's words beneath, and sends it again", async () => {
     const { container, options } = open({ fetch: vi.fn(async () => answer(overloaded())) });
     await flush();
@@ -1773,6 +2109,84 @@ describe("the chat of a chat-owned agent", () => {
       latest_failure: { sequence: 5, user_input: "Go on" },
       ...overrides,
     });
+
+  it.each(["usage_limit", "rate_limit", "authentication_failed"])("offers Switch account only on a standing %s with a route", async (reason) => {
+    let available = true;
+    const change = vi.fn();
+    const page = limited({
+      items: [1, 5].map((sequence) => ({ kind: "status" as const, sequence, state: "turn_failed", reason })),
+    });
+    const { container, options } = open({
+      fetch: vi.fn(async () => answer(page)),
+      switchAccount: () => available ? change : undefined,
+    });
+    await flush();
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons().map((button) => button.textContent)).toEqual([t("account.action")]);
+    expect(container.querySelector(".agent-chat__failure--quiet button")).toBeNull();
+    buttons()[0].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(options.act).not.toHaveBeenCalled();
+    available = false;
+    controller?.listed();
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it("offers nothing for an off-page failure while the agent hands over", async () => {
+    let report: ((notice: AgentLoadNotice) => void) | undefined;
+    const { container } = open({
+      load: { hubId: "hub", target: { agentId: "a", boxId: "box" } },
+      fetch: vi.fn(async () => answer(limited({ items: [], older: 6, history_complete: false }))),
+      turnFailure: () => presentTurnFailure("usage_limit"),
+      switchAccount: () => vi.fn(),
+      onRemove: vi.fn(),
+      watch: async (_, onLoad) => {
+        report = onLoad;
+        return () => {};
+      },
+    });
+    await flush();
+    const buttons = () => container.querySelectorAll(".agent-chat__failure button").length;
+    const load = { can_handover: true, can_compact: true };
+    report?.({ agent_load_v1: true, agent_load: { ...load, handover: { episode: "job", state: "writing" } } });
+    expect(container.querySelector(".agent-chat__failure")).not.toBeNull();
+    expect(buttons()).toBe(0);
+    report?.({ agent_load_v1: true, agent_load: { ...load, handover: { episode: "job", state: "failed", reason: "empty" } } });
+    expect(buttons()).toBe(2);
+  });
+
+  it("offers account switching and removal for an off-page limit, without a retry", async () => {
+    const change = vi.fn();
+    const remove = vi.fn();
+    const { container } = open({
+      fetch: vi.fn(async () => answer(limited({ items: [], older: 6, history_complete: false }))),
+      turnFailure: () => presentTurnFailure("usage_limit"),
+      switchAccount: () => change,
+      onRemove: remove,
+    });
+    await flush();
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([t("account.action"), t("agentRemove.action")]);
+    buttons[0].click();
+    buttons[1].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    presentTurnFailure("provider_error", { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null }),
+  ])("shows an off-page failure's automatic repair with catalog cause %j", async (listed) => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(overloaded({ items: [], older: 5, history_complete: false }))),
+      turnFailure: () => listed,
+      repairs: () => ({ goesOn: { words: "Goes on soon" } }),
+      onRemove: vi.fn(),
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure [role=status]")?.textContent).toBe("Goes on soon");
+    expect(container.querySelector(".agent-chat__failure button")).toBeNull();
+  });
 
   it("says when the limit that stopped the last turn resets, only while that is ahead (#4588)", async () => {
     const resetsAtMs = Date.now() + 26 * 3_600_000;
@@ -2259,8 +2673,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     const alerts = readFileSync(join(import.meta.dirname, "../src-tauri/src/alert_content.rs"), "utf8");
     expect(/DELIVERY_UNCONFIRMED_CODE: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(CODE);
     expect(/DELIVERY_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(WRITTEN);
-    const reasonsSource = readFileSync(join(import.meta.dirname, "../../src/lib/agents/chat/turnFailureReason.ts"), "utf8");
-    const reasons = [...(/const REASONS:[^[]+\[([^\]]+)\]/.exec(reasonsSource)?.[1] ?? "").matchAll(/"([^"]+)"/gu)].map((m) => m[1]);
+    const reasons = TURN_FAILURE_REASONS;
     expect(reasons.length).toBeGreaterThan(0);
     for (const code of [...reasons, "provider_assistant_error", "codex_app_server_error"]) {
       expect(alerts).toContain(`"${code}"`);
@@ -2652,6 +3065,163 @@ describe("a chat the computer tells of changes", () => {
     const { options } = open();
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a message its sender deleted (#5097)", () => {
+  type Items = AgentChatTimeline["items"];
+  const said: Items[number] = { kind: "message", sequence: 3, role: "user", text: "Also run lint", client_message_id: "steered" };
+  /** The message as its computer sends it once it was deleted: without its words. */
+  const gone: Items[number] = { ...said, text: "" };
+  /** The row that says so, where the delete happened. */
+  const deleted: Items[number] = { kind: "message_deleted", sequence: 8, client_message_id: "steered" };
+  /** The same right after the message, as its computer sends it with one without words. */
+  const inPlace: Items[number] = { ...deleted, sequence: 3 };
+  const fixed: Items[number] = { kind: "message", sequence: 7, role: "agent", text: "Fixed." };
+  const conversation = (message: Items[number], ...more: Items): Items => [
+    { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "first" },
+    { kind: "tool", sequence: 2, name: "Bash", state: "completed" },
+    message,
+    { kind: "tool", sequence: 4, name: "Read", state: "completed" },
+    fixed,
+    ...more,
+  ];
+  const unconfirmed: Items[number] = {
+    kind: "error",
+    sequence: 6,
+    code: "agent_conversation_turn_unconfirmed",
+    message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+    client_message_id: "steered",
+  };
+  const sequenceOf = (item: Items[number]) => (item.kind === "unknown" ? 0 : item.sequence);
+  const read = (container: HTMLElement) =>
+    [...(container.querySelector('[role="log"]')?.children ?? [])].map((row) =>
+      row.classList.contains("chat__tools") ? runLine(row) : (row.textContent ?? ""),
+    );
+  const openOn = async (value: AgentChatTimeline) => {
+    const { container } = open({ fetch: vi.fn(async () => answer(value)) });
+    await vi.waitFor(() => expect(read(container)).not.toEqual([]));
+    return container;
+  };
+
+  afterEach(() => saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES));
+
+  it.each([
+    ["en", "This message was deleted."],
+    ["ko", "삭제된 메시지입니다."],
+  ] as const)("reads as deleted in its place, as the person's, with nothing under it (%s)", async (language, words) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    const container = await openOn(timeline({ items: conversation(gone, deleted), latest: 8 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", words, "Read", "Fixed."]);
+    const [, row] = container.querySelectorAll(".chat__row--user");
+    expect(row.textContent).toBe(words);
+  });
+
+  it("reads as deleted by the row right after it, where the delete stands on an earlier page", async () => {
+    // A cloud's agent was handed the message before its row was written, so
+    // the delete's own row stands before the message.
+    const container = await openOn(timeline({ items: [gone, inPlace, fixed], latest: 7, older: 3, history_complete: false }));
+    expect(read(container)).toEqual([t("talk.deleted"), "Fixed."]);
+  });
+
+  it("is not a conversation by the row alone", async () => {
+    const { container } = open({ fetch: vi.fn(async () => answer(timeline({ items: [deleted], latest: 8 }))) });
+    await vi.waitFor(() => expect(container.textContent).toContain(t("chat.empty")));
+  });
+
+  it("is no row where the delete happened, also between two tool calls", async () => {
+    const container = await openOn(timeline({
+      items: [
+        gone,
+        { kind: "tool", sequence: 4, name: "Read", state: "completed" },
+        { ...deleted, sequence: 5 },
+        { kind: "tool", sequence: 6, name: "Grep", state: "completed" },
+        fixed,
+      ],
+      latest: 7,
+    }));
+    expect(container.querySelectorAll('[role="log"] > *')).toHaveLength(3);
+    expect(container.querySelectorAll(".chat__tools")).toHaveLength(1);
+  });
+
+  it("draws nothing for a message without words that no row says was deleted, as before", async () => {
+    const container = await openOn(timeline({ items: conversation(gone), latest: 7 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", "Read", "Fixed."]);
+  });
+
+  it("reads as deleted where the chat had read its words, once a newer page says so", async () => {
+    const { watch, notify } = watchable();
+    let page = timeline({ items: conversation(said), latest: 7 });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)), watch });
+    await vi.waitFor(() => expect(read(container)).toEqual(["Fix the build", "Bash", "Also run lint", "Read", "Fixed."]));
+    // The newest page no longer reaches back to the message.
+    page = timeline({ items: [fixed, deleted], latest: 8, older: 7, history_complete: false });
+    notify[0]?.("changed");
+    await vi.waitFor(() =>
+      expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]));
+  });
+
+  it("no longer says that its delivery could not be confirmed, under it or as a row", async () => {
+    const line = t("ipc.agentConversation.deliveryUnconfirmed");
+    // Rows the chat read before the delete: the message with its words, which
+    // the agent had not taken up, and what the computer had written about it.
+    const before = conversation({ ...said, held: true }, unconfirmed, deleted).sort((a, b) => sequenceOf(a) - sequenceOf(b));
+    const container = await openOn(timeline({ items: before, latest: 8 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]);
+    expect(container.textContent).not.toContain(line);
+    const [, row] = container.querySelectorAll(".chat__row--user");
+    // The sentence is quieter than words the person wrote, as on the desktop.
+    expect([...container.querySelectorAll(".chat__row--deleted")]).toEqual([row]);
+    expect(row.querySelector(".chat__meta")).toBeNull();
+    expect(row.classList.contains("chat__row--queued")).toBe(false);
+    expect(container.querySelector(".chat__row--queued")).toBeNull();
+    controller?.dispose();
+    // The same where the message is on an earlier page.
+    const alone = await openOn(timeline({ items: [unconfirmed, fixed, deleted], latest: 8, older: 6, history_complete: false }));
+    expect(read(alone)).toEqual(["Fixed."]);
+    expect(alone.querySelector(".agent-chat__status-row")).toBeNull();
+  });
+
+  it("offers no Send again for it, where the chat still holds what was not confirmed (#5076)", async () => {
+    const again = t("team.notDelivered.sendAgain");
+    const line = t("ipc.agentConversation.deliveryUnconfirmed");
+    // A guard. Only a message from Work can be deleted today, and the phone
+    // offers none of those (`isWorkInputId`). The rule it shares with the
+    // desktop holds for any message that a row names as deleted, so this one
+    // has a plain ID: a turn that failed because nobody confirmed its
+    // message, as the chat read it before the delete.
+    const turn: Items = [
+      { ...said, sequence: 4 },
+      { ...unconfirmed, sequence: 5 },
+      { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+    ];
+    const before = await openOn(timeline({ items: turn, latest: 6, latest_failure: { sequence: 6, user_input: "Also run lint" } }));
+    expect(read(before)).toEqual(["Also run lint", line + again]);
+    controller?.dispose();
+    const after = await openOn(timeline({
+      items: [...turn, { ...deleted, sequence: 7 }],
+      latest: 7,
+      latest_failure: { sequence: 6, user_input: null },
+    }));
+    expect(read(after)).toEqual([t("talk.deleted"), line]);
+    expect(after.querySelector(".talk__again")).toBeNull();
+  });
+
+  it("leaves a turn that failed because nobody confirmed it saying so (#4817)", async () => {
+    const container = await openOn(timeline({
+      items: [
+        { ...gone, sequence: 4 },
+        { kind: "message_deleted", sequence: 5, client_message_id: "steered", unconfirmed: true },
+        { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+        { ...deleted, sequence: 7 },
+      ],
+      latest: 7,
+      latest_failure: { sequence: 6, user_input: null },
+    }));
+    expect(read(container)).toEqual([t("talk.deleted"), t("ipc.agentConversation.deliveryUnconfirmed")]);
+    const row = container.querySelector(".agent-chat__failure");
+    expect(row?.classList.contains("agent-chat__failure--unconfirmed")).toBe(true);
+    expect(row?.querySelector("button")).toBeNull();
   });
 });
 

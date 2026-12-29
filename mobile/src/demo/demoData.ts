@@ -50,6 +50,9 @@ export interface DemoSession {
   readonly notificationsMuted?: true;
   /** Kept on its account from the phone's row menu, likewise. */
   readonly recoveryPinned?: true;
+  /** Following its pull request from the phone's row menu, likewise. */
+  readonly followPullRequest?: true;
+  readonly pullRequest?: SessionPresentation["pullRequest"];
 }
 
 export interface DemoHub {
@@ -113,6 +116,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     desktop: "Main",
     project: "Dure",
     branch: "agent/mobile-folder",
+    pullRequest: { number: 42, url: "https://github.com/example/dure/pull/42", state: "open", checksFailed: true },
     provider: "claude-code",
     kind: "agent",
     lifecycle: "running",
@@ -276,10 +280,21 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       // An agent row names its agent and the settings a computer applies, and
       // may be removed, so the row menu offers each one as a real computer's would.
       ...(session.kind === "agent"
-        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS, removable: true }
+        ? {
+            agentId: session.id,
+            agentSettings: HUB_AGENT_SETTING_KINDS.filter(
+              (kind) =>
+                kind !== "follow_pull_request" ||
+                session.followPullRequest === true ||
+                (Boolean(session.branch) && session.branch !== "main" && session.branch !== "(detached)"),
+            ),
+            removable: true,
+          }
         : {}),
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
       ...(session.recoveryPinned ? { recoveryPinned: true } : {}),
+      ...(session.followPullRequest ? { followPullRequest: true } : {}),
+      ...(session.pullRequest ? { pullRequest: session.pullRequest } : {}),
     },
   };
 }

@@ -205,6 +205,7 @@ export async function runBackendPreviousCommand(opts, context) {
 /** `dure backend end-previous --process TOKEN`: ends exactly that process. */
 export async function runBackendEndPreviousCommand(opts, context) {
   const [, flag, token] = opts.rest;
+  if (flag === "--process" && token === undefined) context.fail("--process needs the token from dure backend previous.");
   if (opts.rest.length !== 3 || flag !== "--process" || !PROCESS.test(token) || opts.backendSpecified) {
     context.fail(`Usage: ${commandUsage(BACKEND_COMMANDS, "end-previous")}`);
   }

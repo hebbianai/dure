@@ -33,10 +33,7 @@ impl BrowserService {
             workspace_id: BrowserWorkspaceId::new(workspace_id.as_str())
                 .expect("validated workspace identity"),
         };
-        let directory = self
-            .root
-            .address_for(self.root.durable())
-            .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))?;
+        let directory = self.storage_directory()?;
         let runtime = Arc::new(BrowserRuntime::new(identity.clone(), &directory, || {
             crate::backend_log::record(crate::backend_log::event::browser_not_closed(
                 crate::backend_log::event::BrowserMoment::Start,

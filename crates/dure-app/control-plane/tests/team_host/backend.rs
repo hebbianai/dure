@@ -1,9 +1,11 @@
 //! The real backend, as one process in a home of its own.
 
+#[path = "../support/blocking_stream.rs"]
+pub mod blocking_stream;
+
+use blocking_stream::BlockingStream;
 use std::fs;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,13 +29,9 @@ impl Backend {
     /// Starts one on a new home. It may register the team's link.
     pub fn start() -> Self {
         // Short, because the backend's socket is below it.
-        let root = tempfile::Builder::new()
-            .prefix("dure-team-host-")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let root = crate::fixture_files::private_tempdir("dure-team-host-");
         for directory in [home(root.path()), discovery(root.path())] {
-            fs::create_dir(&directory).unwrap();
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            dure_private_files::create_private_directory(&directory).unwrap();
         }
         write_fixture_executable(root.path().join("hmux"), b"#!/bin/sh\nexit 1\n");
         let child = serve(root.path(), None, true);
@@ -80,7 +78,7 @@ impl Backend {
             "body": body
         });
         let socket = descriptor["socketPath"].as_str().unwrap();
-        let mut stream = UnixStream::connect(socket).map_err(|error| error.to_string())?;
+        let mut stream = BlockingStream::connect(socket).map_err(|error| error.to_string())?;
         stream
             .write_all(format!("{request}\n").as_bytes())
             .map_err(|error| error.to_string())?;
@@ -122,8 +120,13 @@ impl Backend {
     /// yet, so its process ID is still its own.
     fn stop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
-            // SAFETY: as above.
-            unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+            #[cfg(windows)]
+            let _ = self.child.kill();
+            #[cfg(unix)]
+            // SAFETY: This child has not been reaped, so its PID is still its own.
+            unsafe {
+                libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM)
+            };
             let deadline = Instant::now() + IN_TIME;
             while matches!(self.child.try_wait(), Ok(None)) {
                 if Instant::now() >= deadline {
@@ -184,11 +187,16 @@ fn serve(root: &Path, expected_generation: Option<&str>, team_link: bool) -> Chi
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .env("DURE_HOME", home(root))
         .env("HMUX_DISCOVERY_ROOT", discovery(root))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
+    // On Windows a backend in a job or without a console starts itself once
+    // more and leaves. This one is to stay the child that this test started.
+    #[cfg(windows)]
+    command.env("HMUX_USER_SCOPE_RERUN", "");
     if let Some(generation) = expected_generation {
         command.args(["--expected-generation", generation]);
     }

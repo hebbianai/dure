@@ -24,9 +24,11 @@ import { needsYouKey, rowRequestKey } from "./workWaits";
 /** Pending requests read for waiting chat-owned agents, keyed by `HomeRow.row.key`. */
 type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
 
-/** What chat-owned agents in error stopped on, keyed by `HomeRow.row.key`:
- * null for one whose timeline can't be read or says none. */
-type HomeChatFailures = Readonly<Record<string, AgentChatLastFailure | null>>;
+/** The outcome of reading a failed chat-owned agent's timeline: a standing
+ * failure, `"running"` once a new turn is under way, or `null` when no failure
+ * stands (or the read failed). */
+type HomeChatFailure = AgentChatLastFailure | "running" | null;
+type HomeChatFailures = Readonly<Record<string, HomeChatFailure>>;
 
 /** Latest answers to chat-owned agent requests, keyed by `needsYouKey`. */
 type HomeChatAnswers = Readonly<Record<string, ChatRequestAnswer>>;
@@ -77,7 +79,7 @@ interface Entry {
 	settled?: string;
 	pending: readonly AgentChatPending[];
 	/** For an agent in error; absent until its timeline was read. */
-	failure?: AgentChatLastFailure | null;
+	failure?: HomeChatFailure;
 	reading: boolean;
 	/** A fresh read was requested while one was already in flight. */
 	again: boolean;
@@ -121,7 +123,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 	};
 
 	const failures = (): HomeChatFailures => {
-		const out: Record<string, AgentChatLastFailure | null> = {};
+		const out: Record<string, HomeChatFailure> = {};
 		for (const [key, { card, failure }] of entries) {
 			if (card.status.kind === "error" && failure !== undefined) out[key] = failure;
 		}
@@ -129,7 +131,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 	};
 
 	/** Keeps what a read said the agent in error stopped on. */
-	const keepFailure = (entry: Entry, failure: AgentChatLastFailure | null | undefined): void => {
+	const keepFailure = (entry: Entry, failure: HomeChatFailure | undefined): void => {
 		if (JSON.stringify(entry.failure) === JSON.stringify(failure)) return;
 		entry.failure = failure;
 		port.changed();
@@ -158,8 +160,8 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 					if (said) entry.settled = asked;
 					// A turn runs there again, which the next listing says. One read
 					// already stays while its computer is slow to answer.
-					if (said?.turn) keepFailure(entry, undefined);
-					else keepFailure(entry, (said ? lastTurnFailure(said) : entry.failure) ?? null);
+					if (said?.turn) keepFailure(entry, "running");
+					else keepFailure(entry, (said ? lastTurnFailure(said, entry.card.view.turnFailure) : entry.failure) ?? null);
 				}
 				if (failed) {
 					if (result.outcome === "refused" && !RETRYABLE_REFUSALS.has(result.code ?? "")) entry.settled = asked;
@@ -239,8 +241,8 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 
 		async retry(card) {
 			const { source } = card.view.row;
-			const [recovery] = card.failure?.recoveries ?? [];
-			if (source.kind !== "hub" || recovery?.kind !== "retry") return false;
+			const recovery = card.failure?.recoveries.find((action) => action.kind === "retry");
+			if (source.kind !== "hub" || !recovery) return false;
 			const key = needsYouKey(card);
 			if (!canRetry(answers[key])) return false;
 			const settle = (next: Omit<ChatRequestAnswer, "requestId">) => {

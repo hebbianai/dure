@@ -400,7 +400,8 @@ async fn existing_checkout_crosses_preview_wire_and_replays_without_recapturing_
     assert_eq!(
         preview_agent_spawn(&state, &authority, &changed)
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code,
         "agent_spawn_idempotency_conflict"
     );
 }
@@ -673,6 +674,10 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
         .await;
         assert_eq!(blocked.code, "credential_overlay_wrong_type");
         assert_eq!(blocked.disposition, BackendFailureDispositionV1::Terminal);
+        assert_eq!(
+            blocked.details,
+            Some(json!({ "accountId": registered.reference_id }))
+        );
         assert!(blocked.message.contains("sessions"));
         assert!(!blocked.message.contains(root.path().to_str().unwrap()));
         assert!(
@@ -716,6 +721,11 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
         .await
         .unwrap_err();
         assert_eq!(refused.code, "credential_overlay_wrong_type");
+        assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+        assert_eq!(
+            refused.details,
+            Some(json!({ "accountId": registered.reference_id }))
+        );
         assert!(refused.message.contains("sessions"));
         assert!(!refused.message.contains(root.path().to_str().unwrap()));
         assert_eq!(

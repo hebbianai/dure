@@ -1,4 +1,5 @@
 import "../src/styles.css";
+import "./device.css";
 import {
 	renderHomeScreen,
 	type CensusActions,
@@ -16,7 +17,7 @@ import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
 import { routesForRow } from "../src/allSessions";
-import { agentSettingActions, agentSettingMenuItem } from "../src/agentSettings";
+import { agentSettingMenuItems } from "../src/agentSettings";
 import iconArrowUpRight from "../src/assets/icon-arrow-up-right.svg";
 import iconInfo from "../src/assets/icon-info.svg";
 import iconKey from "../src/assets/icon-key.svg";
@@ -61,7 +62,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&keys=one|twice|both|unnamed|long|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
-// `&folders=one|long|own|gone|two|schedule|problem` has an agent wait to start in a
+// `&folders=one|long|own|gone|two|move|schedule|problem` has an agent wait to start in a
 // folder nobody trusted yet (#3460).
 // `&talks=one|few|many|old` has agents that said something to the person
 // (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
@@ -75,8 +76,14 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&quiet=one|two` pairs only computers that have not answered for days (#2537).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 await applyQaStore(query);
-watchTextSize();
+if (query.get("text") === "largest") {
+	document.documentElement.style.fontSize = "53px";
+	document.documentElement.dataset.textSize = "accessibility";
+} else {
+	watchTextSize();
+}
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const served = asServed(
@@ -199,6 +206,7 @@ const folderQuestions = folderScene
 			"server-gone": [folder({ account_gone: true, server: { id: "ssh-1", name: "build-box" } })],
 			gone: [folder({ account_gone: true })],
 			two: [folder(), ownFolder],
+			move: [folder({ provider_id: "codex", provider_name: "Codex", account: "codex-work", agent_name: "improve-the-sign-in", asked_by: undefined, moves: true })],
 			schedule: [folder({ agent_name: "scheduled-4f2a", asked_by: undefined, schedule: "Nightly review" })],
 		}[folderScene] ?? [folder()])
 	: [];
@@ -261,6 +269,35 @@ if (quiet !== null) {
 	};
 }
 model = withChatDiff(model, query);
+const menu = query.get("menu");
+const follow = query.get("follow");
+if (menu && (follow === "on" || follow === "off")) {
+	model = {
+		...model,
+		hubs: model.hubs.map((hub) => ({
+			...hub,
+			sessions: hub.sessions.map((session) => {
+				if (session.session_id !== menu) return session;
+				const { followPullRequest: _ignored, ...rest } = session.presentation ?? {};
+				return {
+					...session,
+					presentation: {
+						...rest,
+						agentId: rest.agentId ?? `qa-agent-${menu}`,
+						agentSettings: [
+							...(rest.agentSettings ?? ["recovery_pinned", "notifications_muted"]),
+							"follow_pull_request",
+						],
+						...(follow === "on" ? { followPullRequest: true as const } : {}),
+						...(query.get("pr") === "failed" ? {
+							pullRequest: { number: 42, url: "https://github.com/example/dure/pull/42", state: "open", checksFailed: true },
+						} : {}),
+					},
+				};
+			}),
+		})),
+	};
+}
 const root = document.getElementById("home-qa")!;
 function draw(): void {
 	root.replaceChildren(renderHomeScreen(model, actions));
@@ -335,13 +372,12 @@ if (at)
 
 /** The long-press menu over one row, with the items `app.ts` builds for an
  * agent: open, switch account, its settings, then its info. */
-const menu = query.get("menu");
 const held = menu && root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(menu)}"]`);
 if (menu && held) {
 	const rect = held.getBoundingClientRect();
 	const item = (id: string, label: string, icon: string): RowMenuItem => ({ id, label, icon, run: () => {} });
 	const row = homeRows(model).rows.find(({ row }) => row.sessionId === menu)?.row;
-	const settings = agentSettingActions(row ? routesForRow(model, row.key) : []).map((action) => agentSettingMenuItem(action, () => {}));
+	const settings = agentSettingMenuItems(row ? routesForRow(model, row.key) : [], { close() {}, change() {}, open() {} });
 	document.body.append(
 		renderSessionRowMenu(
 			{

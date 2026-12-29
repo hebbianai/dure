@@ -102,6 +102,28 @@ fn spawn_failure_is_classified() {
 }
 
 #[test]
+fn a_program_missing_at_its_path_is_told_from_one_that_would_not_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let failure = |command: &CommandSpec| run(command, Duration::from_secs(1), 16).unwrap_err();
+    for missing in ["program", "folder/program"] {
+        assert_eq!(
+            failure(&CommandSpec::new(folder.path().join(missing))),
+            CommandFailure::ProgramNotFound,
+            "{missing}"
+        );
+    }
+    let unusable = folder.path().join("unusable");
+    std::fs::write(&unusable, "no program").unwrap();
+    assert_eq!(failure(&CommandSpec::new(&unusable)), CommandFailure::Spawn);
+    #[cfg(windows)]
+    {
+        let mut command = fixture();
+        command.current_dir(folder.path().join("missing"));
+        assert_eq!(failure(&command), CommandFailure::Spawn);
+    }
+}
+
+#[test]
 fn output_at_the_exact_limit_is_not_oversized() {
     let mut command = fixture();
     command.args(["write", "10"]);

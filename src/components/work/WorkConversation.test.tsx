@@ -51,6 +51,14 @@ vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: () => mocks.chatSession(),
 }));
 
+vi.mock("@/lib/ipc/geminiExtension", () => ({
+	geminiExtensions: async () => ({
+		authority: testDureBackendRouteAuthority("local", "one"),
+		source: "/dure/gemini-extensions/dure-lifecycle-v2",
+		homes: [{ key: "a".repeat(64), directory: null, home: "/home/me", dismissed: false }],
+	}),
+}));
+
 vi.mock("@/lib/ipc/dureAgentNativeInput", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureAgentNativeInput")>()),
 	sendNativeAgentPrompt: (...args: unknown[]) =>
@@ -254,6 +262,22 @@ describe("WorkConversation", () => {
 		cleanup();
 		useComposerDrafts.setState(useComposerDrafts.getInitialState());
 		vi.restoreAllMocks();
+	});
+
+	it("shows one inline Gemini offer in Work and opens the column's setup terminal on request", async () => {
+		const open = vi.fn(async () => true);
+		const agent = { ...nativeClaude, provider: "gemini" as const };
+		render(
+			<TooltipProvider>
+				<WorkSignInPlace.Provider value={open}>
+					<WorkConversation agent={agent} forceTerminal />
+				</WorkSignInPlace.Provider>
+			</TooltipProvider>,
+		);
+		const button = await screen.findByText(t("agents.geminiExtension.install"));
+		expect(open).not.toHaveBeenCalled();
+		fireEvent.click(button);
+		expect(open).toHaveBeenCalledOnce();
 	});
 
 	describe("a resting terminal's first message", () => {

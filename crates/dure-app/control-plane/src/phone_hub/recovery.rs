@@ -20,7 +20,7 @@ use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
-use dure_hub_protocol::catalog::SessionRecoveryFault;
+use dure_hub_protocol::catalog::{HeavyTurnWait, SessionRecoveryFault};
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::{FaultOver, LimitReached, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
@@ -170,6 +170,21 @@ where
             Err(_) => HashMap::new(),
         }
     };
+    let heavy_turn_waits = state
+        .heavy_turns
+        .waiting_by_agent()
+        .into_iter()
+        .map(|(agent_id, wait)| {
+            (
+                agent_id,
+                HeavyTurnWait {
+                    program: wait.program,
+                    ahead: wait.ahead,
+                    since_ms: wait.since_ms,
+                },
+            )
+        })
+        .collect();
     Recovery {
         sign_out_moves,
         continues_at_ms,
@@ -177,6 +192,7 @@ where
         limits_reached: limits_reached(&state.native_limits, now),
         fault_waits,
         faults_over,
+        heavy_turn_waits,
         ..Recovery::default()
     }
 }
@@ -297,7 +313,7 @@ mod tests {
     /// `continues_at_ms` in place while dropping only `held` (#4643).
     #[tokio::test]
     async fn fifty_waiting_agents_keep_continues_at_when_reasons_time_out() {
-        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
         let store = &state.store;
         let provider = ProviderIdV1::new("claude").unwrap();
         let project_id = ProjectIdV1::new("phone-fifty-project-1").unwrap();
@@ -347,6 +363,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -413,6 +430,7 @@ mod tests {
                 turn_completed_count: None,
                 limit_resets_at_ms: Some(1_000_000),
                 source_credential_generation: None,
+                go_on_window: None,
             };
             store
                 .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
@@ -456,7 +474,7 @@ mod tests {
     /// nor waiting for a reset, `recovery_within` reads no login files (#4643).
     #[tokio::test]
     async fn recovery_skips_login_identity_reads_when_no_agent_is_signed_out_or_waiting() {
-        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
         let store = &state.store;
         let provider = ProviderIdV1::new("claude").unwrap();
         let project_id = ProjectIdV1::new("phone-quiet-project-1").unwrap();
@@ -515,6 +533,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )

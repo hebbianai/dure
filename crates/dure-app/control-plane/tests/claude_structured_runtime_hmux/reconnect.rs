@@ -2,11 +2,13 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum Reconnection {
+    #[cfg(unix)]
     HostCrash,
     ControllerReplacement,
     ControllerOverlap,
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, the pinned Node executable, and Claude driver dependencies"]
 async fn manager_reconnects_instead_of_reusing_receipt_after_shared_host_crash() {
@@ -26,21 +28,23 @@ async fn overlapping_controller_cannot_retire_the_live_query() {
 }
 
 async fn exercise_reconnection(mode: Reconnection) {
+    #[cfg(windows)]
+    let crash_host = false;
+    #[cfg(unix)]
     let crash_host = matches!(mode, Reconnection::HostCrash);
     let node = required_executable("DURE_NODE_BIN");
     let hmux_runtime = required_executable("DURE_HMUX_RUNTIME_BIN");
-    let relay = PathBuf::from(env!("CARGO_BIN_EXE_dure-claude-process-relay"))
-        .canonicalize()
-        .unwrap();
-    let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-conversation-host-fixture.mjs")
-        .canonicalize()
-        .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-claude-host-crash-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let relay = dunce::canonicalize(PathBuf::from(env!(
+        "CARGO_BIN_EXE_dure-claude-process-relay"
+    )))
+    .unwrap();
+    let entrypoint = dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-conversation-host-fixture.mjs"),
+    )
+    .unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-claude-host-crash-");
+
     let discovery_root = temporary.path().join("discovery");
     let host_state_root = temporary.path().join("host-state");
     let relay_state_root = temporary.path().join("relay-state");
@@ -167,6 +171,8 @@ async fn exercise_reconnection(mode: Reconnection) {
     assert!(committed_before_crash > 0);
 
     let crashed_host_process_id = shared_sdk_host_process_id(&host_state_root);
+    let original_host =
+        hmux_client::exact_local_process_generation(crashed_host_process_id).unwrap();
     if matches!(mode, Reconnection::ControllerOverlap) {
         let (_, _, candidate) = controller("backend-overlapping-controller");
         assert!(
@@ -185,11 +191,14 @@ async fn exercise_reconnection(mode: Reconnection) {
         drop(candidate);
     }
     if crash_host {
+        #[cfg(unix)]
         assert_eq!(
+            // SAFETY: This host is our own child and has not been reaped.
             unsafe { libc::kill(crashed_host_process_id as libc::pid_t, libc::SIGKILL) },
             0,
             "failed to crash the exact shared Claude SDK Host"
         );
+        #[cfg(unix)]
         wait_for_child_end(crashed_host_process_id).await;
     } else {
         drop(api);
@@ -221,7 +230,9 @@ async fn exercise_reconnection(mode: Reconnection) {
         "controller replacement must adopt; a crashed Host must be replaced"
     );
     assert_eq!(host.client_attach_count(), if crash_host { 2 } else { 1 });
+    #[cfg(unix)]
     assert_eq!(process_is_live(crashed_host_process_id), !crash_host);
+    assert_eq!(crate::fixture_process::live(&original_host), !crash_host);
     assert_eq!(
         recovered.runtime_generation,
         opened.launch.runtime_generation

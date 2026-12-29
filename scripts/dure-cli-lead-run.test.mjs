@@ -20,6 +20,7 @@ import {
   LEAD_SKILL_NAME,
   leadRunPrompt,
 } from "../cli/lib/lead-run-prompt.mjs";
+import { MERGE_STEPS, WORKER_BRIEF } from "../cli/lib/lead-worker-brief.mjs";
 import { MAX_RUN_PROMPT_BYTES } from "../cli/lib/run-prompt.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
@@ -130,39 +131,39 @@ describe("leadRunPrompt", () => {
 
 describe("dure-lead guide merge policies", () => {
   const guide = readFileSync(skillPath, "utf8");
-  const brief = guide.slice(guide.indexOf("## 7. The worker brief"));
 
   it("asks the lead to choose the policy before the first dispatch, with review winning", () => {
     expect(guide).toContain("Decide the merge policy, before the first dispatch");
     expect(guide).toContain("`Merge policy: review`");
     expect(guide).toContain("`dure run --lead --merge-policy review`");
     expect(guide).toContain("When either asks for review, review\n    wins.");
-    expect(guide).toContain(`gh label create ${LEAD_APPROVED_LABEL}`);
+    expect(guideSection(1)).toContain("dure lead labels");
+    expect(guideSection(1)).toContain("--merge-policy review");
+    expect(guideSection(1)).not.toContain("gh label create");
+    expect(guideSection(1)).not.toContain("gh api graphql");
   });
 
   it("fills the worker's merge step from the policy instead of hard-coding self-merge", () => {
-    expect(brief).toContain("If it fails for a real reason, fix it and push. <MERGE>");
-    const blocks = [...brief.matchAll(/```text\n([\s\S]*?)```/g)].map(([, body]) => body);
-    // auto variant, its merge queue variant, review variant, then the brief itself.
-    expect(blocks).toHaveLength(4);
-    const [auto, queue, review, worker] = blocks;
+    expect(WORKER_BRIEF).toContain("If it fails for a real reason, fix it and push. <MERGE>");
+    expect(Object.keys(MERGE_STEPS)).toEqual(["auto", "queue", "review"]);
+    const { auto, queue, review } = MERGE_STEPS;
     expect(auto).toContain("gh pr merge <pr> --squash --delete-branch");
     expect(queue).toContain("enqueuePullRequest");
     expect(queue).toContain("never use `gh pr merge`");
     expect(review).toContain("do not merge");
     expect(review).not.toContain("gh pr merge");
-    expect(worker).not.toContain("gh pr merge");
+    expect(WORKER_BRIEF).not.toContain("gh pr merge");
   });
 
-  it("tells the lead how to find a merge queue and the worker how to see it give a pull request back", () => {
-    expect(guide).toContain("mergeQueue(branch: $branch) { url }");
-    // A pull request the queue removed stays open with green checks of its own,
-    // so the worker's query has to ask for the queue state and the reason.
-    const query = brief.match(/`gh api graphql [^\n]*query='query[^\n]*'`/)?.[0];
-    for (const field of ["--repo <REPO>", " state ", " isInMergeQueue ", "REMOVED_FROM_MERGE_QUEUE_EVENT", "reason", "beforeCommit"]) {
-      expect(query).toContain(field);
-    }
-    expect(brief).toContain("gh run list --repo <REPO> --event merge_group --commit <oid>");
+  it("directs the lead to generate the brief and read the queue decision from JSON", () => {
+    expect(guideSection(3)).toMatch(/dure lead brief 123 .* > brief-123\.md/);
+    expect(guideSection(3)).toContain("> brief-123.md &&\ngh issue edit 123 --repo OWNER/REPO --add-label lead:claimed &&\ndure run");
+    expect(guideSection(3)).toContain("--worktree work-123-2");
+    expect(guideSection(6)).toContain("mergeQueue");
+    expect(guideSection(6)).toContain("dure lead brief");
+    expect(guideSection(6)).toContain("--json");
+    expect(guide).not.toContain("You are a worker agent");
+    expect(guideSection(7)).toMatch(/dure lead`.*stop/s);
   });
 
   it("names the approval signals and forbids the lead from approving its own way through", () => {
@@ -184,40 +185,6 @@ function guideSection(number) {
   const end = guide.indexOf(`\n## ${number + 1}. `, start);
   return guide.slice(start, end === -1 ? undefined : end);
 }
-
-describe("the lead guide's label setup", () => {
-  /** Runs the guide's label commands in `sh` against a `gh` function for which
-   *  the repository already has `lead:claimed`, and returns the calls it saw.
-   *  The calls go to descriptor 3, so the commands' own redirections can't
-   *  hide them. */
-  function runLabelSetup() {
-    const setup = [...guideSection(1).matchAll(/```sh\n([\s\S]*?)```/g)]
-      .map(([, body]) => body)
-      .find((body) => body.includes("gh label create"));
-    expect(setup, "the label setup commands in section 1").toBeDefined();
-    const fakeGh = [
-      "gh() {",
-      "  printf '%s\\n' \"$*\" >&3",
-      '  if [ "$1" = api ]; then [ "$2" = repos/OWNER/REPO/labels/lead:claimed ]; return; fi',
-      "}",
-    ].join("\n");
-    const result = spawnSync("sh", ["-c", `${fakeGh}\n${setup}`], {
-      encoding: "utf8",
-      env: scriptTestEnvironment(),
-      stdio: ["ignore", "pipe", "pipe", "pipe"],
-    });
-    expect(result.status, result.stderr).toBe(0);
-    return result.output[3].trim().split("\n");
-  }
-
-  it("creates only the labels a repository lacks, so an existing label keeps its own text", () => {
-    const calls = runLabelSetup();
-    expect(calls.filter((call) => call.startsWith("api repos/OWNER/REPO/labels/"))).toHaveLength(3);
-    const created = calls.filter((call) => call.startsWith("label create ")).map((call) => call.split(" ")[2]);
-    expect(created).toEqual(["needs:founder", LEAD_APPROVED_LABEL]);
-    expect(calls.join("\n")).not.toContain("--force");
-  });
-});
 
 describe("the lead guide closes out on the tracking issue", () => {
   it("keeps the tracking comment's id so it can be edited in place", () => {

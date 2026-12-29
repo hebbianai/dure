@@ -2,6 +2,8 @@ import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
 /** The agent rests, and still nothing took the message up. */
 export const DELIVERY_WAITING = "delivery.waiting";
+/** Antigravity's usage-limit menu is open below its prompt. */
+export const DELIVERY_LIMIT_MENU = "delivery.limit_menu";
 /** Nobody knows whether the agent received it. */
 export const DELIVERY_UNCONFIRMED = "delivery.unconfirmed";
 
@@ -28,6 +30,7 @@ const WAITING = new Set([
 	"agent.approval",
 	"agent.question",
 	DELIVERY_WAITING,
+	DELIVERY_LIMIT_MENU,
 	DELIVERY_UNCONFIRMED,
 ]);
 

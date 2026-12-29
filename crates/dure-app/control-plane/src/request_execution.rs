@@ -73,10 +73,11 @@ pub(super) fn policy_for(
                 action: ResponseDeadlineAction::CancelWithClient,
             }
         }
-        // So may removing a batch of worktrees.
+        // So may removing a batch of worktrees or a project's old conversations.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
-        | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
+        | storage_api::RECLAIM_OPERATION
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -107,6 +108,7 @@ pub(super) fn policy_for(
         | "browser.resource"
         | "dispatch.stop.apply"
         | "agent_spawn.start"
+        | crate::agent_start_queue::START_NOW_OPERATION
         | "agent_spawn.apply"
         | agent_spawn_discard::OPERATION
         | folder_questions::SETTLE
@@ -117,6 +119,7 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::pull_requests::review::READER
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
         | crate::agent_compaction::hand_off::OPERATION
@@ -339,6 +342,7 @@ mod tests {
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",
             "agent_runtime.transition",
+            crate::pull_requests::review::READER,
             crate::pull_requests::review::REVIEW,
             crate::pull_requests::review::ANSWER,
             "agent_runtime.hibernate",

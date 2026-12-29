@@ -34,8 +34,7 @@ function crateRoots(files) {
  * every Cargo.toml and Rust file to its text.
  *
  * A declaration counts for whatever platform or feature it is, and a target
- * also when its manifest turns it off. One in a file with inline modules is
- * looked up in each one's folder as well, one level deep.
+ * also when its manifest turns it off.
  */
 export function undeclaredRustFiles(files) {
   const declared = new Set();
@@ -51,14 +50,10 @@ export function undeclaredRustFiles(files) {
     declared.add(file);
     const beside = path.dirname(file);
     const text = files.get(file);
-    const modules = declaredModules(text);
-    const nested = modules.filter(({ inline }) => inline).map(({ name }) => path.join(folder, name));
-    for (const module of modules.filter(({ inline }) => !inline)) {
-      for (const [from, own] of [[beside, folder], ...nested.map((inner) => [inner, inner])]) {
-        for (const target of moduleFiles(module, from, own)) {
-          pending.push([target, module.path ? path.dirname(target) : path.join(own, module.name)]);
-        }
-      }
+    for (const module of declaredModules(text).filter(({ inline }) => !inline)) {
+      const [named, inFolder] = moduleFiles(module, beside, folder);
+      pending.push([named, module.path ? path.dirname(named) : named.slice(0, -".rs".length)]);
+      if (inFolder) pending.push([inFolder, path.dirname(inFolder)]);
     }
     for (const included of captures(text, INCLUDED_SOURCE)) {
       const target = path.join(beside, included);

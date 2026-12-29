@@ -11,11 +11,30 @@ pub(crate) fn direct_launch_agent(
     provider_program: &Path,
 ) -> Option<AgentProvider> {
     let provider = AgentProvider::from_id(provider_id)?;
-    provider_program
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.eq_ignore_ascii_case(provider.as_str()))
-        .map(|_| provider)
+    let stem = provider_program.file_stem()?.to_str()?;
+    let is_its_program = if stem.eq_ignore_ascii_case(WINDOWS_SHELL) {
+        // Only an explicit npm shim names Command Code on Windows, even when
+        // the request names the provider.
+        provider == AgentProvider::CommandCode
+            && match provider_program.extension().and_then(|ext| ext.to_str()) {
+                Some(ext) => ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1"),
+                None => !cfg!(windows),
+            }
+    } else {
+        // The name alone doesn't tell what `acli` was asked to do.
+        provider.required_argument().is_none() && is_program_of(provider, stem)
+    };
+    is_its_program.then_some(provider)
+}
+
+/// Command Code's program has the name of Windows' own shell.
+const WINDOWS_SHELL: &str = "cmd";
+
+fn is_program_of(agent: AgentProvider, name: &str) -> bool {
+    agent
+        .programs()
+        .iter()
+        .any(|program| name.eq_ignore_ascii_case(program))
 }
 
 /// A managed shell starts the named provider. Unlike a direct launch,
@@ -120,12 +139,11 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
     use hmux_runtime_contract::windows_launch;
 
     let name = windows_launch::windows_executable_name(program);
-    let executable = match agent {
-        AgentProvider::QwenCode => "qwen",
-        _ => agent.as_str(),
-    };
-    if name.eq_ignore_ascii_case(executable) {
-        return agent.opens_conversation(arguments);
+    if is_program_of(agent, name) && !name.eq_ignore_ascii_case(WINDOWS_SHELL) {
+        let does_other_work = agent
+            .required_argument()
+            .is_some_and(|required| !arguments.iter().any(|argument| argument == required));
+        return !does_other_work && agent.opens_conversation(arguments);
     }
 
     // The launcher can receive the package's script itself and select Node,
@@ -142,7 +160,11 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
     if script.starts_with('-') {
         return false;
     }
-    windows_launch::is_of_npm_package(executable, script) && agent.opens_conversation(arguments)
+    agent
+        .programs()
+        .iter()
+        .any(|program| windows_launch::is_of_npm_package(program, script))
+        && agent.opens_conversation(arguments)
 }
 
 #[cfg(test)]
@@ -204,6 +226,32 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_windows_launcher_names_every_agent_by_its_program() {
+        let launched = |agent: AgentProvider, command: &[&str]| {
+            let launcher = "dure-control-plane.exe";
+            let mut argv = windows_managed_launch_prefix(launcher, "stable", None);
+            argv.extend(command.iter().map(|word| word.to_string()));
+            windows_program(agent.as_str(), Path::new(launcher), &argv[1..]).agent
+        };
+        for &agent in AgentProvider::ALL {
+            for name in agent.programs() {
+                let program = format!(r"C:\tools\{name}.exe");
+                let mut command = vec![program.as_str()];
+                command.extend(agent.required_argument());
+                let expected = (*name != "cmd").then_some(agent);
+                assert_eq!(launched(agent, &command), expected, "{program}");
+            }
+        }
+        for (agent, command) in [
+            (AgentProvider::Cursor, &[r"C:\tools\Cursor.exe"][..]),
+            (AgentProvider::RovoDev, &[r"C:\tools\acli.exe", "jira"]),
+            (AgentProvider::MistralVibe, &[r"C:\tools\agy.exe"]),
+        ] {
+            assert_eq!(launched(agent, command), None, "{command:?}");
         }
     }
 
@@ -279,6 +327,36 @@ mod tests {
             None
         );
         assert_eq!(managed_shell_agent("antigravity", Path::new("tool")), None);
+    }
+
+    #[test]
+    fn menu_entrypoints_identify_their_own_provider_but_never_the_windows_shell() {
+        for (provider, binary) in [
+            (AgentProvider::Cline, "cline.exe"),
+            (AgentProvider::QwenCode, "qwen"),
+            (AgentProvider::Cursor, "/opt/bin/cursor-agent"),
+            (AgentProvider::Kilocode, "kilo.exe"),
+            (AgentProvider::Antigravity, "agy"),
+            (AgentProvider::Continue, "cn.cmd"),
+            (AgentProvider::CommandCode, "cmd.cmd"),
+        ] {
+            assert_eq!(
+                direct_launch_agent(provider.as_str(), Path::new(binary)),
+                Some(provider)
+            );
+        }
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd.exe")),
+            None
+        );
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd")),
+            if cfg!(windows) {
+                None
+            } else {
+                Some(AgentProvider::CommandCode)
+            }
+        );
     }
 
     #[test]

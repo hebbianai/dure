@@ -14,7 +14,7 @@ import {
 	sharingUnsupported,
 	switchFailurePasses,
 	switchMayWorkAgain,
-	terminalMoveFailure,
+	providerMoveFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import {
 	AgentSessionWindowCommandError,
@@ -492,7 +492,7 @@ describe("why a terminal agent didn't go on with Codex (#2857)", () => {
 
 	it("names the terminal that holds unsent text, and lets the press be made again", () => {
 		for (const code of ["agent_runtime_source_busy", "agent_runtime_source_retained"]) {
-			const failure = terminalMoveFailure(
+			const failure = providerMoveFailure(
 				claude,
 				"codex",
 				new DureAgentRuntimeSourceActiveError(
@@ -506,18 +506,26 @@ describe("why a terminal agent didn't go on with Codex (#2857)", () => {
 
 	it("says that the conversation can't be read, and that the agent stays where no other line does", () => {
 		const unread = refused("agent_runtime_provider_conversation_unavailable");
-		const said = () => credentialSwitchFailureDescription(terminalMoveFailure(claude, "codex", unread)?.message);
+		const said = () => credentialSwitchFailureDescription(providerMoveFailure(claude, "codex", unread)?.message);
 		const why = t("agents.move.conversationUnread", words);
 		expect(said()).toBe(`${why} ${t("agents.move.stays", words)}`);
 		useAgentAttention.setState({ recoveryWaits: { "agent-claude": Date.now() + 60_000 } });
 		expect(said()).toBe(why);
 		useAgentAttention.setState({ recoveryWaits: {} });
-		expect(switchMayWorkAgain(terminalMoveFailure(claude, "codex", unread))).toBe(false);
+		expect(switchMayWorkAgain(providerMoveFailure(claude, "codex", unread))).toBe(false);
+	});
+
+	it("says that Dure asks about the folder first, in a Chat too", () => {
+		const waiting = refused("agent_spawn_waiting_for_folder_trust");
+		for (const agent of [claude, { ...claude, runtimeBinding: undefined }])
+			expect(credentialSwitchFailureDescription(providerMoveFailure(agent, "codex", waiting)?.message)).toBe(
+				t("agents.move.asksFolder", words),
+			);
 	});
 
 	it("leaves any other failure, and a Chat's, to the switch", () => {
-		expect(terminalMoveFailure(claude, "codex", refused("backend_busy"))).toBeUndefined();
+		expect(providerMoveFailure(claude, "codex", refused("backend_busy"))).toBeUndefined();
 		const chat = { ...claude, runtimeBinding: undefined };
-		expect(terminalMoveFailure(chat, "codex", refused("agent_runtime_provider_conversation_unavailable"))).toBeUndefined();
+		expect(providerMoveFailure(chat, "codex", refused("agent_runtime_provider_conversation_unavailable"))).toBeUndefined();
 	});
 });

@@ -853,6 +853,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
         : {}),
+      ...(isDureDomainIdV1(typed.details?.accountId)
+        ? { accountId: typed.details.accountId }
+        : {}),
       ...(isDureDomainIdV1(typed.details?.alternative)
         ? { alternative: typed.details.alternative }
         : {}),
@@ -881,6 +884,8 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.limitResetsAtMs !== undefined
         ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),
+      ...(validToken(typed.details?.queueId) ? { queueId: typed.details.queueId } : {}),
+      ...(typed.details?.waitReason ? { waitReason: typed.details.waitReason } : {}),
     },
   };
 }

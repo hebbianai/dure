@@ -85,8 +85,12 @@ fn ready(provider: &str) -> TerminalReplay {
 }
 
 fn ready_at_width(provider: &str, width: u16) -> TerminalReplay {
+    ready_in_pane(provider, width, 40)
+}
+
+fn ready_in_pane(provider: &str, width: u16, height: u16) -> TerminalReplay {
     let mut replay =
-        TerminalReplay::new(fence(), 40, width, TerminalReplayLimits::default()).unwrap();
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
             provider,
@@ -273,6 +277,206 @@ fn an_incomplete_redraw_or_a_changed_line_revokes_the_claim() {
     draws(&mut replay, &single_row());
     assert!(!replay.resubmit_admitted());
     draws(&mut replay, &left(""));
+    assert!(!replay.resubmit_admitted());
+}
+
+// Gemini CLI 0.74.1 at 40x15. The prompt stays beside the first
+// visible row when the editor scrolls. Its tenth row can be just the
+// cursor on a newline inserted by the Enter that came with the paste.
+fn narrow_editor(rows: &[&str], column: usize, away: bool) -> Vec<u8> {
+    let top = 11 - rows.len();
+    let cursor = if away {
+        "\x1b[15;1H".to_owned()
+    } else {
+        format!("\x1b[11;{}H", column + 4)
+    };
+    format!(
+        "\x1b[?25l\x1b[?2026h\x1b[H\x1b[2J\x1b[{top};1H{}\r\n > {}\r\n{}\r\n workspace               sandbox\r\n ~/room                  no sandbox   …{cursor}\x1b[?2026l",
+        "▄".repeat(40),
+        rows.join("\r\n   "),
+        "▀".repeat(40),
+    )
+    .into_bytes()
+}
+
+fn narrow_paste(text: &str) -> TerminalReplay {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    replay
+        .ingest_output_at(&narrow_editor(&[HINT], 0, false), Instant::now() - LATER)
+        .unwrap();
+    assert!(!replay.input_reserved_for_person());
+    submit(&mut replay, SubmitWrite::Admitted, text);
+    replay
+}
+
+#[test]
+fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
+    let text = "0123456789abcdefghij".repeat(25);
+    let rows: Vec<_> = text
+        .as_bytes()
+        .chunks(34)
+        .map(|r| std::str::from_utf8(r).unwrap())
+        .collect();
+    for (newline, away) in [(true, false), (true, true), (false, false)] {
+        let mut visible = rows[rows.len() - 10 + usize::from(newline)..].to_vec();
+        let column = if newline {
+            visible.push(CURSOR);
+            0
+        } else {
+            visible.last().unwrap().len()
+        };
+        let frame = narrow_editor(&visible, column, away);
+        let mut replay = narrow_paste(&text);
+        let now = Instant::now();
+        replay.ingest_output_at(&frame, now).unwrap();
+        assert!(replay.editor_holds_input());
+        assert!(!replay.claim_resubmit(now + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(now + Duration::from_millis(400)));
+        assert!(replay.resubmit_admitted());
+        replay
+            .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
+            .unwrap();
+        assert!(!replay.claim_resubmit(now + LATER));
+
+        let mut replay = narrow_paste(&text);
+        draws(&mut replay, &frame);
+        replay.record_controller_key_input();
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+fn claim_next_tall_paste(replay: &mut TerminalReplay) -> bool {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    submit(replay, SubmitWrite::Admitted, &text);
+    draws(replay, &narrow_editor(&rows, 0, false));
+    replay.claim_resubmit(Instant::now() + LATER)
+}
+
+#[test]
+fn a_queued_prompt_does_not_block_the_next_scrolled_gemini_paste() {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    let source = AgentRuntimeStateSource::ProviderEvent;
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(source))
+        .unwrap();
+    draws(&mut replay, b"\x1b]7501;state=working\x07");
+    draws(&mut replay, &narrow_editor(&[HINT], 0, false));
+    submit(&mut replay, SubmitWrite::Queueable, ONE);
+    assert_eq!(
+        replay.pending_controller_input.unacknowledged_submit(),
+        Some(SubmittedInput::QueuedPrompt)
+    );
+    draws(&mut replay, b"\x1b]7501;state=idle\x07");
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(source))
+        .unwrap();
+    assert!(
+        replay
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_none()
+    );
+    assert!(claim_next_tall_paste(&mut replay));
+}
+
+#[test]
+fn only_an_acknowledged_submit_accounts_for_a_gemini_paste_that_never_drew() {
+    for late in [false, true] {
+        for acknowledged in [false, true] {
+            let mut replay = ready_in_pane("gemini", 40, 15);
+            let empty = narrow_editor(&[HINT], 0, false);
+            replay
+                .ingest_output_at(&empty, Instant::now() - LATER)
+                .unwrap();
+            replay.follow_startup_editor(Instant::now());
+            submit(&mut replay, SubmitWrite::Admitted, ONE);
+            if late {
+                replay.settle_sent_message(Instant::now() + LATER);
+            }
+            if acknowledged {
+                replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                        AgentRuntimeStateSource::ProviderEvent,
+                    ))
+                    .unwrap();
+            } else {
+                // Even a busy report followed by the same empty editor
+                // does not acknowledge this particular submit.
+                draws(&mut replay, b"\x1b]7501;state=working\x07");
+                draws(&mut replay, &empty);
+            }
+            assert_eq!(
+                replay
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_none(),
+                acknowledged
+            );
+            assert_eq!(claim_next_tall_paste(&mut replay), acknowledged);
+        }
+    }
+}
+
+#[test]
+fn a_scrolled_gemini_paste_cannot_hide_two_keys_typed_during_a_gap() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let frame = narrow_editor(&rows, 0, true);
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    draws(&mut replay, b"\x1b[H\x1b[2J");
+    for key in ["a", "b"] {
+        replay.record_controller_key_input();
+        super::line_steps::types(&mut replay, key);
+    }
+    draws(&mut replay, &frame);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+
+    // The writer also checks the live draft after a successful claim.
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    super::line_steps::types(&mut replay, "ab");
+    assert!(!replay.resubmit_admitted());
+}
+
+#[test]
+fn a_gemini_suffix_requires_the_full_viewport_both_rules_and_the_end_cursor() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let full = narrow_editor(&rows, 0, false);
+    let mut truncated = rows.clone();
+    truncated[8] = &text[..23];
+    let away = String::from_utf8(narrow_editor(&rows, 0, true)).unwrap();
+    let change = |from: &str, to: &str| {
+        String::from_utf8_lossy(&full)
+            .replacen(from, to, 1)
+            .into_bytes()
+    };
+    for wrong in [
+        narrow_editor(&rows[1..], 0, false),
+        narrow_editor(&rows[..9], 24, false),
+        narrow_editor(&rows, 1, false),
+        narrow_editor(&truncated, 0, false),
+        away.replace("workspace", "something").into_bytes(),
+        change(" > x", " > y"),
+        change("▄▄", "  "),
+        change("▀▀", "  "),
+        change(" > ", "   "),
+    ] {
+        let mut replay = narrow_paste(&text);
+        draws(&mut replay, &wrong);
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &full);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    draws(&mut replay, &narrow_editor(&rows[1..], 0, false));
     assert!(!replay.resubmit_admitted());
 }
 
@@ -1003,6 +1207,12 @@ fn report_resume(replay: &mut TerminalReplay) {
 
 #[test]
 fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
+    let conversation = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "gemini".into(),
+        expected_conversation_id: "original".into(),
+        accepts_input_while_working: false,
+        limit_hold_until_unix_ms: None,
+    };
     for reported in [false, true] {
         let mut replay = silent_launch();
         seed_resume(&mut replay);
@@ -1023,14 +1233,20 @@ fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
             .ingest_output_at(resuming().as_bytes(), during)
             .unwrap();
         assert!(replay.prepare_agent_prompt(&target).is_none());
+        assert!(replay.prepare_agent_prompt(&conversation).is_none());
         let history = format!("{CLEAR_HISTORY}\x1b[?2026h{RESTORED}\r\n\x1b[?2026l");
         replay.ingest_output_at(history.as_bytes(), during).unwrap();
         assert!(replay.prepare_agent_prompt(&target).is_none());
         replay.ingest_output_at(&empty(), during).unwrap();
         replay.follow_startup_editor(during + Duration::from_millis(999));
         assert!(replay.prepare_agent_prompt(&target).is_none());
+        assert!(replay.prepare_agent_prompt(&conversation).is_none());
         replay.follow_startup_editor(during + Duration::from_secs(1));
         assert!(replay.prepare_agent_prompt(&target).is_some());
+        assert_eq!(
+            replay.prepare_agent_prompt(&conversation).is_some(),
+            reported
+        );
     }
 }
 
@@ -1495,36 +1711,6 @@ fn an_unidentified_launcher_without_hooks_cannot_publish_a_gemini_hold() {
 }
 
 #[test]
-fn a_managed_gemini_launch_cannot_hold_a_brief_until_it_can_publish_the_outcome() {
-    let mut replay =
-        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
-    replay.observe_direct_agent_launch();
-    replay
-        .observe_agent_identity(AgentIdentityObservation::managed_launch(
-            AgentProvider::Gemini,
-        ))
-        .unwrap();
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-            AgentRuntimeStateSource::ProcessLifecycle,
-        ))
-        .unwrap();
-    let key = AgentPromptKey::of(ONE.as_bytes());
-    assert!(replay.has_agent_runtime_state());
-    assert!(replay.agent_runtime_state().is_none());
-    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Unavailable);
-    assert!(!replay.fresh_prompt_on_its_way(Instant::now()));
-
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-            AgentRuntimeStateSource::ProviderEvent,
-        ))
-        .unwrap();
-    assert!(replay.agent_runtime_state().is_some());
-    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Started);
-}
-
-#[test]
 fn a_new_gemini_launch_without_runtime_state_cannot_hold_a_brief() {
     let mut replay = expected_launch();
     let key = AgentPromptKey::of(ONE.as_bytes());
@@ -1700,6 +1886,96 @@ fn the_editor_that_flashes_before_folder_trust_is_not_a_start() {
             AgentPromptAdmission::Pending
         );
     }
+}
+
+// Windows' console repaints the screen itself, 100 columns, and leaves the
+// cursor where it stopped or shows it in the editor.
+fn on_windows(line: &str, cursor: &str) -> Vec<u8> {
+    let (above, below) = ("▄".repeat(100), "▀".repeat(100));
+    format!(
+        "\x1b[?25l\x1b[2J\x1b[10;1H{above}\r\n{line}\x1b[K\r\n{below}\r\n \
+        workspace (/directory)        branch         sandbox           /model            quota\x1b[K\r\n \
+        ~\\a project                   main           no sandbox        Auto          12% used\x1b[K\r\n\x1b[K{cursor}"
+    )
+    .into_bytes()
+}
+
+const PARKED: &str = "\x1b[100C";
+const WINDOWS_HINT: &str = " >   Type your message or @path/to/file";
+
+/// The launcher names Gemini at once, and the Host publishes no state before
+/// a report that never comes there.
+#[test]
+fn a_windows_resume_that_takes_long_keeps_its_brief_until_the_editor_is_there() {
+    let mut replay =
+        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Gemini,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    seed_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    // The editor stands there for a moment before the history loads.
+    replay
+        .ingest_output_at(&on_windows(WINDOWS_HINT, PARKED), start)
+        .unwrap();
+    replay
+        .ingest_output_at(b"\x1b[?25l\x1b[2J\x1b[3;1H Resuming session...", start)
+        .unwrap();
+    assert_eq!(
+        replay.hold_fresh_prompt_at(AgentPromptKey::of(ONE.as_bytes()), start - LATER * 2),
+        FreshPromptHold::Started
+    );
+    replay.follow_startup_editor(start + LATER);
+    assert!(replay.agent_runtime_state().is_none());
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    assert!(!replay.fresh_prompt_attempt_over(&target));
+
+    let back = start + LATER;
+    replay
+        .ingest_output_at(&on_windows(WINDOWS_HINT, PARKED), back)
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.follow_startup_editor(back + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    submit(&mut replay, SubmitWrite::Brief, ONE);
+    draws(&mut replay, &on_windows(&format!(" > {ONE}"), PARKED));
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused
+    );
+}
+
+#[test]
+fn the_editor_above_the_footer_is_read_wherever_windows_leaves_the_cursor() {
+    for (at_empty, at_text) in [
+        (PARKED, PARKED),
+        ("\x1b[11;4H\x1b[?25h", "\x1b[11;20H\x1b[?25h"),
+    ] {
+        let mut replay = ready("gemini");
+        draws(&mut replay, &on_windows(WINDOWS_HINT, at_empty));
+        assert!(replay.at_available_gemini_editor(), "{at_empty:?}");
+        submit(&mut replay, SubmitWrite::Admitted, ONE);
+        draws(&mut replay, &on_windows(&format!(" > {ONE}"), at_text));
+        assert!(!replay.at_available_gemini_editor());
+        assert!(replay.claim_resubmit(Instant::now() + LATER), "{at_text:?}");
+    }
+    // A shell's cursor below what Gemini left on the screen.
+    let mut replay = ready("gemini");
+    draws(
+        &mut replay,
+        &on_windows(WINDOWS_HINT, "\x1b[15;3H\x1b[?25h"),
+    );
+    assert!(!replay.at_available_gemini_editor());
 }
 
 #[test]

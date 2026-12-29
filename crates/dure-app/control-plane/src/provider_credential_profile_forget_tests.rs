@@ -44,7 +44,7 @@ struct Home {
 impl Home {
     async fn with(folders: &[&str]) -> Self {
         let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().canonicalize().unwrap();
+        let path = dunce::canonicalize(temporary.path()).unwrap();
         owner_directory_at(&path.join("accounts"));
         for folder in folders {
             owner_directory_at(&path.join("accounts").join(folder));
@@ -441,6 +441,8 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
         continue_after_reset: false,
         groups: Vec::new(),
         go_on_with: Vec::new(),
+        terminals_go_on_with: Vec::new(),
+        terminals_go_on_since_ms: None,
         activated_at_ms: Some(1),
         updated_at_ms: 1,
     };
@@ -497,6 +499,8 @@ async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
         activated_at_ms: Some(1),
         updated_at_ms: 1,
         go_on_with: Vec::new(),
+        terminals_go_on_with: Vec::new(),
+        terminals_go_on_since_ms: None,
     };
 
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(home.store.database_path());

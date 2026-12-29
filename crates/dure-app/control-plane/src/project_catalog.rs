@@ -1,4 +1,5 @@
 use dure_private_files::{Entry, FileId};
+use dure_provider_profile::shared_project::{SHARED_ROOT, SharedProject};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -10,10 +11,10 @@ use sha2::{Digest, Sha256};
 use crate::owner_write_access::{AccountDirectory, SystemAccounts, writable_only_by_owner};
 use crate::reread::{self, ReadFailure};
 
-const CATALOG_SCHEMA_VERSION: u16 = 2;
+pub(crate) const CATALOG_SCHEMA_VERSION: u16 = 2;
 const LEGACY_CATALOG_SCHEMA_VERSION: u16 = 1;
 const CATALOG_KIND: &str = "dure.backend_projects";
-const MAX_CATALOG_BYTES: u64 = 128 * 1024;
+pub(crate) const MAX_CATALOG_BYTES: u64 = 128 * 1024;
 const MAX_GIT_POINTER_BYTES: u64 = 4 * 1024;
 const MAX_PROJECTS: usize = 128;
 const MAX_PROJECT_ID_BYTES: usize = 64;
@@ -21,7 +22,7 @@ const MAX_DISPLAY_NAME_BYTES: usize = 256;
 const MAX_PATH_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileSnapshot {
+pub(crate) struct FileSnapshot {
     id: FileId,
     size: u64,
     written: (i64, i64),
@@ -29,7 +30,7 @@ struct FileSnapshot {
 }
 
 impl FileSnapshot {
-    fn from(entry: &Entry) -> Self {
+    pub(crate) fn from(entry: &Entry) -> Self {
         Self {
             id: entry.id(),
             size: entry.metadata().len(),
@@ -41,7 +42,7 @@ impl FileSnapshot {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectCatalogSource {
+pub(crate) struct ProjectCatalogSource {
     schema_version: u16,
     kind: String,
     projects: Vec<ProjectSource>,
@@ -49,14 +50,14 @@ struct ProjectCatalogSource {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectSource {
-    id: String,
-    display_name: String,
-    root: String,
+pub(crate) struct ProjectSource {
+    pub(crate) id: String,
+    pub(crate) display_name: String,
+    pub(crate) root: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    root_id: Option<String>,
+    pub(crate) root_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    repository_id: Option<String>,
+    pub(crate) repository_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -69,28 +70,38 @@ pub(crate) struct ProjectProjection {
 }
 
 #[derive(Clone, Debug)]
-struct ProjectEntry {
-    projection: ProjectProjection,
+pub(crate) struct ProjectEntry {
+    pub(crate) projection: ProjectProjection,
     root: PathBuf,
+    shared_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectAuthority {
     projection: ProjectProjection,
     root: PathBuf,
+    shared_home: Option<PathBuf>,
 }
 
 impl ProjectAuthority {
     /// An execution directory with the existing folder authority checks,
     /// without adding it to the registered-project catalog.
-    pub(crate) fn for_folder(id: String, name: String, root: String) -> Result<Self, &'static str> {
-        let entry = project_entry(ProjectSource {
-            id,
-            display_name: name,
-            root,
-            root_id: None,
-            repository_id: None,
-        })?;
+    pub(crate) fn for_folder(
+        id: String,
+        name: String,
+        root: String,
+        home: &Path,
+    ) -> Result<Self, &'static str> {
+        let entry = project_entry(
+            ProjectSource {
+                id,
+                display_name: name,
+                root,
+                root_id: None,
+                repository_id: None,
+            },
+            windows_home(home),
+        )?;
         Ok(Self::from(&entry))
     }
 
@@ -109,6 +120,7 @@ impl ProjectAuthority {
                 display_name: name,
             },
             root,
+            shared_home: None,
         }
     }
 
@@ -123,7 +135,7 @@ impl ProjectAuthority {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectCatalog {
-    projects: Vec<ProjectEntry>,
+    pub(crate) projects: Vec<ProjectEntry>,
 }
 
 impl ProjectCatalog {
@@ -166,6 +178,7 @@ impl From<&ProjectEntry> for ProjectAuthority {
         Self {
             projection: entry.projection.clone(),
             root: entry.root.clone(),
+            shared_home: entry.shared_home.clone(),
         }
     }
 }
@@ -277,7 +290,7 @@ fn read_bounded_file_snapshot_with_hook(
     Ok((source, snapshot))
 }
 
-fn read_bounded_file_with_hook(
+pub(crate) fn read_bounded_file_with_hook(
     path: &Path,
     maximum_bytes: u64,
     owner_only: bool,
@@ -297,7 +310,12 @@ fn read_bounded_file(
 }
 
 fn owner_directory(entry: &Entry) -> bool {
-    entry.metadata().is_dir() && !entry.is_link() && entry.is_this_accounts()
+    check_directory(
+        entry.metadata().is_dir(),
+        entry.is_link(),
+        entry.is_this_accounts(),
+    )
+    .is_ok()
 }
 
 /// Whether `folder` is the user's own and nobody else can write to it.
@@ -305,31 +323,91 @@ pub(crate) fn only_the_user_writes(folder: &Path, accounts: &impl AccountDirecto
     owner_directory_snapshot_in(folder, accounts).is_ok()
 }
 
-fn owner_directory_snapshot(path: &Path) -> Result<FileSnapshot, &'static str> {
-    owner_directory_snapshot_in(path, &SystemAccounts)
+// Agent-owned folders and the strict provider checks never receive a home.
+pub(crate) fn windows_home(home: &Path) -> Option<&Path> {
+    cfg!(windows).then_some(home)
 }
 
-fn owner_directory_snapshot_in(
+fn project_snapshot(path: &Path, home: Option<&Path>) -> Result<FileSnapshot, &'static str> {
+    project_snapshot_in(path, home, |entry| {
+        writable_only_by_owner(entry, &SystemAccounts)
+    })
+}
+
+pub(crate) fn owner_directory_snapshot_in(
     path: &Path,
     accounts: &impl AccountDirectory,
 ) -> Result<FileSnapshot, &'static str> {
-    let metadata = Entry::at(path).map_err(|_| "backend_project_root_unavailable")?;
-    if !owner_directory(&metadata) {
+    project_snapshot_in(path, None, |entry| writable_only_by_owner(entry, accounts))
+}
+
+pub(crate) fn check_directory(
+    directory: bool,
+    link: bool,
+    owned: bool,
+) -> Result<(), &'static str> {
+    (directory && !link && owned)
+        .then_some(())
+        .ok_or("backend_project_root_unsafe")
+}
+
+pub(crate) fn project_snapshot_in(
+    path: &Path,
+    home: Option<&Path>,
+    owner_writes_alone: impl FnOnce(&Entry) -> bool,
+) -> Result<FileSnapshot, &'static str> {
+    let entry = Entry::at(path).map_err(|_| "backend_project_root_unavailable")?;
+    if !owner_directory(&entry) {
         return Err("backend_project_root_unsafe");
     }
-    if !writable_only_by_owner(&metadata, accounts) {
-        return Err("backend_project_root_writable_by_others");
+    if !owner_writes_alone(&entry) {
+        let home = home.ok_or(SHARED_ROOT)?;
+        // First, because Claude keeps its worktrees in the project's `.claude`,
+        // a name that is refused for a project of its own.
+        if approved_repository(home, path).is_none() {
+            let project = SharedProject::observe(home, path)?;
+            if project.id() != entry.id() {
+                return Err("backend_project_root_changed");
+            }
+            if !project.allowed(home) {
+                return Err(SHARED_ROOT);
+            }
+        }
     }
-    Ok(FileSnapshot::from(&metadata))
+    Ok(FileSnapshot::from(&entry))
+}
+
+/// A worktree must be inside this project and its Git record must point
+/// back to it. Neither a path prefix nor a .git pointer alone is enough.
+/// The accepted project is neither in Dure's folder nor around it, nor in a
+/// folder with sign-ins, so what lies inside it isn't either.
+fn approved_repository(home: &Path, tree: &Path) -> Option<PathBuf> {
+    let root = dure_git_checkout::linked_worktree_repository(tree)?;
+    (tree.starts_with(&root)
+        && tree != root
+        && SharedProject::observe(home, &root).ok()?.allowed(home))
+    .then_some(root)
 }
 
 fn stable_directory_identity(
     path: &Path,
+    project: &Path,
+    home: Option<&Path>,
     code: &'static str,
 ) -> Result<FileSnapshot, &'static str> {
     let before = Entry::at(path).map_err(|_| code)?;
-    if !owner_directory(&before) || !writable_only_by_owner(&before, &SystemAccounts) {
+    if !owner_directory(&before) {
         return Err(code);
+    }
+    // The catalog may identify this project's own .git, never an arbitrary
+    // destination named by a shared pointer. Provider trust stays strict.
+    if !writable_only_by_owner(&before, &SystemAccounts) {
+        let home = home.ok_or(code)?;
+        if path != project.join(".git")
+            || !SharedProject::observe(home, project).is_ok_and(|root| root.allowed(home))
+        {
+            return Err(code);
+        }
     }
     let canonical = dunce::canonicalize(path).map_err(|_| code)?;
     let after = Entry::at(&canonical).map_err(|_| code)?;
@@ -435,16 +513,24 @@ pub(crate) fn repository_folder(root: &Path) -> Option<PathBuf> {
     common.parent().map(Path::to_path_buf)
 }
 
-fn observed_repository_id(root: &Path) -> Option<String> {
-    let directory = git_directory(root).ok()?;
+pub(crate) fn observed_repository_id(root: &Path, home: Option<&Path>) -> Option<String> {
+    let main = home.and_then(|home| approved_repository(home, root));
+    let project = main.as_deref().unwrap_or(root);
+    let directory = git_directory(project).ok()?;
     let common = common_git_directory(&directory).ok()?;
-    let snapshot =
-        stable_directory_identity(&common, "backend_project_repository_unavailable").ok()?;
+    let snapshot = stable_directory_identity(
+        &common,
+        project,
+        home,
+        "backend_project_repository_unavailable",
+    )
+    .ok()?;
     Some(identity("repo", snapshot))
 }
 
-fn project_entry_with_hook(
+pub(crate) fn project_entry_with_hook(
     source: ProjectSource,
+    home: Option<&Path>,
     before_root_recheck: impl FnOnce(),
 ) -> Result<ProjectEntry, &'static str> {
     if !valid_project_id(&source.id)
@@ -457,20 +543,20 @@ fn project_entry_with_hook(
     if !root.is_absolute() {
         return Err("backend_projects_catalog_invalid");
     }
-    let root_before = owner_directory_snapshot(&root)?;
+    let root_before = project_snapshot(&root, home)?;
     if dunce::canonicalize(&root).map_err(|_| "backend_project_root_unavailable")? != root {
         return Err("backend_project_root_unsafe");
     }
-    let repository_before = observed_repository_id(&root);
+    let repository_before = observed_repository_id(&root, home);
     before_root_recheck();
-    let root_after = owner_directory_snapshot(&root).map_err(|_| "backend_project_root_changed")?;
+    let root_after = project_snapshot(&root, home).map_err(|_| "backend_project_root_changed")?;
     if root_before.id != root_after.id {
         return Err("backend_project_root_changed");
     }
     if dunce::canonicalize(&root).map_err(|_| "backend_project_root_changed")? != root {
         return Err("backend_project_root_changed");
     }
-    let repository_after = observed_repository_id(&root);
+    let repository_after = observed_repository_id(&root, home);
     if repository_before != repository_after {
         return Err("backend_project_repository_changed");
     }
@@ -497,11 +583,18 @@ fn project_entry_with_hook(
     {
         return Err("backend_project_repository_changed");
     }
-    Ok(ProjectEntry { projection, root })
+    Ok(ProjectEntry {
+        projection,
+        root,
+        shared_home: home.map(Path::to_owned),
+    })
 }
 
-fn project_entry(source: ProjectSource) -> Result<ProjectEntry, &'static str> {
-    project_entry_with_hook(source, || {})
+pub(crate) fn project_entry(
+    source: ProjectSource,
+    home: Option<&Path>,
+) -> Result<ProjectEntry, &'static str> {
+    project_entry_with_hook(source, home, || {})
 }
 
 /// Builds a catalog entry from its persisted form without touching the
@@ -511,7 +604,10 @@ fn project_entry(source: ProjectSource) -> Result<ProjectEntry, &'static str> {
 /// re-derive or re-compare them. Filesystem safety is enforced where the
 /// root is actually used — `validate_project_root` — and pins converge on
 /// the next registration replay.
-fn project_entry_stored(source: ProjectSource) -> Result<ProjectEntry, &'static str> {
+fn project_entry_stored(
+    source: ProjectSource,
+    home: Option<&Path>,
+) -> Result<ProjectEntry, &'static str> {
     if !valid_project_id(&source.id)
         || !valid_project_display_name(&source.display_name)
         || !safe_text(&source.root, MAX_PATH_BYTES)
@@ -526,6 +622,7 @@ fn project_entry_stored(source: ProjectSource) -> Result<ProjectEntry, &'static 
         return Err("backend_projects_catalog_invalid");
     };
     Ok(ProjectEntry {
+        shared_home: home.map(Path::to_owned),
         projection: ProjectProjection {
             id: source.id,
             display_name: source.display_name,
@@ -537,18 +634,22 @@ fn project_entry_stored(source: ProjectSource) -> Result<ProjectEntry, &'static 
 }
 
 /// Point-of-use safety check for a resolved project root: it must still be
-/// an owner-held, non-symlinked directory that only its owner can write
+/// an owner-held, non-symlinked directory with any shared access approved
 /// (see `owner_write_access`) and whose path is canonical. Run this
 /// at destructive boundaries (agent spawn) instead of at catalog load, so a
 /// single broken entry cannot take every other project down with it.
 pub(crate) fn validate_project_root(project: &ProjectAuthority) -> Result<(), &'static str> {
-    owner_directory_snapshot(&project.root)?;
+    checked_project_snapshot(project).map(|_| ())
+}
+
+fn checked_project_snapshot(project: &ProjectAuthority) -> Result<FileSnapshot, &'static str> {
+    let snapshot = project_snapshot(&project.root, project.shared_home.as_deref())?;
     if dunce::canonicalize(&project.root).map_err(|_| "backend_project_root_unavailable")?
         != project.root
     {
         return Err("backend_project_root_unsafe");
     }
-    Ok(())
+    Ok(snapshot)
 }
 
 /// Fence a reviewed move against replacing the directory at the registered path.
@@ -556,11 +657,13 @@ pub(crate) fn validate_project_root(project: &ProjectAuthority) -> Result<(), &'
 pub(crate) fn observed_project_root_identity(
     project: &ProjectAuthority,
 ) -> Result<String, &'static str> {
-    validate_project_root(project)?;
-    Ok(identity("root", owner_directory_snapshot(&project.root)?))
+    Ok(identity("root", checked_project_snapshot(project)?))
 }
 
-fn project_catalog(source: ProjectCatalogSource) -> Result<ProjectCatalog, &'static str> {
+pub(crate) fn project_catalog(
+    source: ProjectCatalogSource,
+    home: Option<&Path>,
+) -> Result<ProjectCatalog, &'static str> {
     if ![LEGACY_CATALOG_SCHEMA_VERSION, CATALOG_SCHEMA_VERSION].contains(&source.schema_version)
         || source.kind != CATALOG_KIND
         || source.projects.len() > MAX_PROJECTS
@@ -594,8 +697,13 @@ fn project_catalog(source: ProjectCatalogSource) -> Result<ProjectCatalog, &'sta
         // parsing. Legacy v1 entries have no pins yet, so their projection is
         // still derived from the filesystem until registration migrates them.
         let project = match source.schema_version {
-            CATALOG_SCHEMA_VERSION => project_entry_stored(project_source)?,
-            _ => project_entry(project_source)?,
+            CATALOG_SCHEMA_VERSION => project_entry_stored(project_source, home)?,
+            // A legacy entry can fail while adding a different folder.
+            // Never let its refusal invite an answer for the selected one.
+            _ => project_entry(project_source, home).map_err(|code| match code {
+                SHARED_ROOT if home.is_some() => "backend_projects_catalog_unsafe",
+                _ => code,
+            })?,
         };
         if !ids.insert(project.projection.id.clone()) || !roots.insert(project.root.clone()) {
             return Err("backend_projects_catalog_duplicate");
@@ -606,15 +714,17 @@ fn project_catalog(source: ProjectCatalogSource) -> Result<ProjectCatalog, &'sta
     Ok(ProjectCatalog { projects })
 }
 
-fn parse_project_catalog_with_schema(source: &[u8]) -> Result<(ProjectCatalog, u16), &'static str> {
+fn parse_project_catalog_with_schema(
+    source: &[u8],
+    path: &Path,
+) -> Result<(ProjectCatalog, u16), &'static str> {
     let source: ProjectCatalogSource =
         serde_json::from_slice(source).map_err(|_| "backend_projects_catalog_invalid")?;
     let schema_version = source.schema_version;
-    Ok((project_catalog(source)?, schema_version))
-}
-
-fn parse_project_catalog(source: &[u8]) -> Result<ProjectCatalog, &'static str> {
-    parse_project_catalog_with_schema(source).map(|(catalog, _)| catalog)
+    Ok((
+        project_catalog(source, path.parent().and_then(windows_home))?,
+        schema_version,
+    ))
 }
 
 #[cfg(test)]
@@ -632,7 +742,9 @@ pub(crate) fn read_project_catalog(path: &Path) -> Result<ProjectCatalog, ReadFa
     match read_bounded_file_snapshot_with_hook(path, MAX_CATALOG_BYTES, true, || {
         reread::seam::between_looks_blocking(subject)
     }) {
-        Ok((source, _)) => parse_project_catalog(&source).map_err(ReadFailure::Refused),
+        Ok((source, _)) => parse_project_catalog_with_schema(&source, path)
+            .map(|(catalog, _)| catalog)
+            .map_err(ReadFailure::Refused),
         Err(ReadFailure::Refused("backend_projects_catalog_missing")) => Ok(ProjectCatalog {
             projects: Vec::new(),
         }),
@@ -673,7 +785,7 @@ fn load_project_catalog_for_registration(
 ) -> Result<(ProjectCatalog, CatalogSnapshot, bool), &'static str> {
     match read_bounded_file_snapshot_with_hook(path, MAX_CATALOG_BYTES, true, || {}) {
         Ok((source, snapshot)) => {
-            let (catalog, schema_version) = parse_project_catalog_with_schema(&source)?;
+            let (catalog, schema_version) = parse_project_catalog_with_schema(&source, path)?;
             Ok((
                 catalog,
                 CatalogSnapshot::Present(snapshot),
@@ -789,7 +901,7 @@ fn publish_project_catalog(
     result
 }
 
-fn register_project_with_hook(
+pub(crate) fn register_project_with_hook(
     path: &Path,
     id: String,
     display_name: String,
@@ -803,7 +915,8 @@ fn register_project_with_hook(
         root_id: None,
         repository_id: None,
     };
-    let requested = project_entry(requested_source.clone()).map_err(|code| {
+    let home = path.parent().and_then(windows_home);
+    let requested = project_entry(requested_source.clone(), home).map_err(|code| {
         if code == "backend_projects_catalog_invalid" {
             "backend_project_registration_invalid"
         } else {
@@ -874,7 +987,7 @@ fn register_project_with_hook(
     // The publish decision was made from the identity observed at the top of
     // this registration; re-observe the requested root right before writing
     // so a root or repository swapped mid-registration cannot be pinned.
-    let reobserved = project_entry(requested_source)?;
+    let reobserved = project_entry(requested_source, home)?;
     if reobserved.root != requested.root
         || reobserved.projection.root_id != requested.projection.root_id
     {
@@ -883,11 +996,14 @@ fn register_project_with_hook(
     if reobserved.projection.repository_id != requested.projection.repository_id {
         return Err("backend_project_repository_changed");
     }
-    let desired = project_catalog(ProjectCatalogSource {
-        schema_version: CATALOG_SCHEMA_VERSION,
-        kind: CATALOG_KIND.into(),
-        projects: desired_sources,
-    })?;
+    let desired = project_catalog(
+        ProjectCatalogSource {
+            schema_version: CATALOG_SCHEMA_VERSION,
+            kind: CATALOG_KIND.into(),
+            projects: desired_sources,
+        },
+        home,
+    )?;
     let validated = desired
         .projects
         .iter()
@@ -917,872 +1033,4 @@ pub(crate) fn register_project(
     root: String,
 ) -> Result<ProjectProjection, &'static str> {
     register_project_with_hook(path, id, display_name, root, || {})
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-
-    use serde_json::json;
-    use tempfile::tempdir;
-
-    use super::*;
-    #[cfg(unix)]
-    use crate::owner_write_access::tests::Accounts;
-
-    fn owner_file(path: &Path, source: &[u8]) {
-        #[cfg(windows)]
-        crate::private_record::write_bytes(path, source).unwrap();
-        #[cfg(unix)]
-        {
-            fs::write(path, source).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-
-    fn repository(root: &Path, id: &str) -> PathBuf {
-        let path = root.join(id);
-        fs::create_dir(&path).unwrap();
-        fs::create_dir(path.join(".git")).unwrap();
-        dunce::canonicalize(&path).unwrap()
-    }
-
-    fn catalog(projects: serde_json::Value) -> Vec<u8> {
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "kind": "dure.backend_projects",
-            "projects": projects,
-        }))
-        .unwrap()
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_folder_others_may_change_is_trusted_only_where_nobody_else_can_sign_in() {
-        struct Others(bool);
-        impl crate::owner_write_access::AccountDirectory for Others {
-            fn another_can_sign_in(&self) -> bool {
-                self.0
-            }
-        }
-        let root = tempdir().unwrap();
-        let path = root.path().join("project");
-        dure_private_files::create_private_directory(&path).unwrap();
-        assert!(only_the_user_writes(&path, &Others(true)));
-        // Everyone, by the number that is the same in every language.
-        let granted = std::process::Command::new("icacls")
-            .arg(&path)
-            .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
-            .output()
-            .unwrap();
-        assert!(granted.status.success());
-        assert!(only_the_user_writes(&path, &Others(false)));
-        assert!(!only_the_user_writes(&path, &Others(true)));
-    }
-
-    #[test]
-    fn loads_sorted_projects_without_project_paths_in_the_projection() {
-        let fixture = tempdir().unwrap();
-        let first = repository(fixture.path(), "first");
-        let second = repository(fixture.path(), "second");
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(
-            &path,
-            &catalog(json!([
-                { "id": "second", "displayName": "Second", "root": second },
-                { "id": "first", "displayName": "First", "root": first },
-            ])),
-        );
-
-        let loaded = load_project_catalog(&path).unwrap();
-        assert_eq!(
-            loaded
-                .projections()
-                .iter()
-                .map(|project| project.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["first", "second"]
-        );
-        let output = serde_json::to_string(&loaded.projections()).unwrap();
-        assert!(!output.contains(first.to_str().unwrap()));
-    }
-
-    #[test]
-    fn resolves_a_path_to_the_nearest_catalog_project() {
-        let fixture = tempdir().unwrap();
-        let parent = repository(fixture.path(), "parent");
-        let nested = repository(&parent, "nested");
-        let parent_directory = parent.join("parent-directory");
-        let nested_directory = nested.join("nested-directory");
-        fs::create_dir(&parent_directory).unwrap();
-        fs::create_dir(&nested_directory).unwrap();
-        let unrelated = fixture.path().join("unrelated");
-        fs::create_dir(&unrelated).unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(
-            &path,
-            &catalog(json!([
-                { "id": "parent", "displayName": "Parent", "root": parent },
-                { "id": "nested", "displayName": "Nested", "root": nested },
-            ])),
-        );
-
-        let loaded = load_project_catalog(&path).unwrap();
-        assert_eq!(
-            loaded
-                .project_for_path(parent_directory.to_str().unwrap())
-                .unwrap()
-                .projection()
-                .id,
-            "parent"
-        );
-        assert_eq!(
-            loaded
-                .project_for_path(nested_directory.to_str().unwrap())
-                .unwrap()
-                .projection()
-                .id,
-            "nested"
-        );
-        assert!(
-            loaded
-                .project_for_path(unrelated.to_str().unwrap())
-                .is_none()
-        );
-        assert!(loaded.project_for_path("relative/path").is_none());
-    }
-
-    #[test]
-    fn accepts_a_linked_worktree_pointer_and_uses_the_common_repository_identity() {
-        let fixture = tempdir().unwrap();
-        let common = fixture.path().join("common.git");
-        let worktree_git = common.join("worktrees/linked");
-        let project = fixture.path().join("linked");
-        fs::create_dir_all(&worktree_git).unwrap();
-        fs::create_dir(&project).unwrap();
-        owner_file(
-            &project.join(".git"),
-            format!("gitdir: {}\n", worktree_git.display()).as_bytes(),
-        );
-        owner_file(&worktree_git.join("commondir"), b"../..\n");
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(
-            &path,
-            &catalog(json!([
-                { "id": "linked", "displayName": "Linked", "root": dunce::canonicalize(&project).unwrap() },
-            ])),
-        );
-
-        let loaded = load_project_catalog(&path).unwrap();
-        assert!(
-            loaded
-                .project("linked")
-                .unwrap()
-                .projection()
-                .repository_id
-                .starts_with("repo_")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reads_a_missing_catalog_as_empty_and_rejects_unsafe_symlinked_and_oversized_catalogs() {
-        let fixture = tempdir().unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        assert!(load_project_catalog(&path).unwrap().projects.is_empty());
-        owner_file(&path, &catalog(json!([])));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            load_project_catalog(&path).unwrap_err(),
-            "backend_projects_catalog_unsafe"
-        );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let link = fixture.path().join("link.json");
-        symlink(&path, &link).unwrap();
-        assert_eq!(
-            load_project_catalog(&link).unwrap_err(),
-            "backend_projects_catalog_unsafe"
-        );
-        owner_file(
-            &fixture.path().join("large.json"),
-            &vec![b'x'; MAX_CATALOG_BYTES as usize + 1],
-        );
-        assert_eq!(
-            load_project_catalog(&fixture.path().join("large.json")).unwrap_err(),
-            "backend_projects_catalog_too_large"
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_fields_duplicate_ids_and_duplicate_roots() {
-        let fixture = tempdir().unwrap();
-        let root = repository(fixture.path(), "repo");
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(
-            &path,
-            &catalog(json!([
-                { "id": "same", "displayName": "One", "root": root },
-                { "id": "same", "displayName": "Two", "root": root },
-            ])),
-        );
-        assert_eq!(
-            load_project_catalog(&path).unwrap_err(),
-            "backend_projects_catalog_duplicate"
-        );
-        owner_file(
-            &path,
-            &serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "kind": "dure.backend_projects",
-                "projects": [],
-                "token": "forbidden",
-            }))
-            .unwrap(),
-        );
-        assert_eq!(
-            load_project_catalog(&path).unwrap_err(),
-            "backend_projects_catalog_invalid"
-        );
-    }
-
-    #[test]
-    fn detects_catalog_and_root_replacement_at_the_authority_boundary() {
-        let fixture = tempdir().unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(&path, &catalog(json!([])));
-        let replacement = fixture.path().join("replacement.json");
-        owner_file(&replacement, &catalog(json!([])));
-        assert_eq!(
-            read_bounded_file_with_hook(&path, MAX_CATALOG_BYTES, true, || {
-                fs::rename(&replacement, &path).unwrap();
-            })
-            .unwrap_err(),
-            "backend_projects_catalog_changed"
-        );
-
-        let root = repository(fixture.path(), "root");
-        let replacement_root = repository(fixture.path(), "replacement-root");
-        let source = ProjectSource {
-            id: "root".into(),
-            display_name: "Root".into(),
-            root: root.to_string_lossy().into_owned(),
-            root_id: None,
-            repository_id: None,
-        };
-        assert_eq!(
-            project_entry_with_hook(source, || {
-                fs::rename(&root, fixture.path().join("retired-root")).unwrap();
-                fs::rename(&replacement_root, &root).unwrap();
-            })
-            .unwrap_err(),
-            "backend_project_root_changed"
-        );
-
-        let repository_root = repository(fixture.path(), "repository-root");
-        let replacement_repository = repository(fixture.path(), "replacement-repository");
-        let source = ProjectSource {
-            id: "repository".into(),
-            display_name: "Repository".into(),
-            root: repository_root.to_string_lossy().into_owned(),
-            root_id: None,
-            repository_id: None,
-        };
-        assert_eq!(
-            project_entry_with_hook(source, || {
-                fs::rename(
-                    repository_root.join(".git"),
-                    repository_root.join(".git-retired"),
-                )
-                .unwrap();
-                fs::rename(
-                    replacement_repository.join(".git"),
-                    repository_root.join(".git"),
-                )
-                .unwrap();
-            })
-            .unwrap_err(),
-            "backend_project_repository_changed"
-        );
-    }
-
-    #[test]
-    fn registers_plain_folders_without_git_metadata() {
-        assert_folder_registration_without_git(|_| {});
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn registers_folders_with_unreadable_git_metadata() {
-        assert_folder_registration_without_git(|root| {
-            fs::create_dir(root.join("metadata")).unwrap();
-            owner_file(&root.join(".git"), b"gitdir: metadata\n");
-            fs::set_permissions(root.join(".git"), fs::Permissions::from_mode(0o000)).unwrap();
-            assert_eq!(
-                fs::read(root.join(".git")).unwrap_err().kind(),
-                std::io::ErrorKind::PermissionDenied,
-            );
-        });
-    }
-
-    #[test]
-    fn registers_folders_with_invalid_git_metadata() {
-        assert_folder_registration_without_git(|root| {
-            owner_file(&root.join(".git"), b"invalid pointer\n");
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_invalid_folder_roots_without_git() {
-        let fixture = tempdir().unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        let folder = fixture.path().join("folder");
-        let file = fixture.path().join("file");
-        let link = fixture.path().join("link");
-        fs::create_dir(&folder).unwrap();
-        fs::write(&file, b"not a directory").unwrap();
-        symlink(&folder, &link).unwrap();
-        for (root, code) in [
-            (
-                fixture.path().join("missing"),
-                "backend_project_root_unavailable",
-            ),
-            (file, "backend_project_root_unsafe"),
-            (link, "backend_project_root_unsafe"),
-        ] {
-            assert_eq!(
-                register_project(
-                    &path,
-                    "folder".into(),
-                    "Folder".into(),
-                    root.to_string_lossy().into_owned()
-                )
-                .unwrap_err(),
-                code,
-            );
-            assert!(!path.exists());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn accepts_group_write_only_from_the_owners_private_group() {
-        let fixture = tempdir().unwrap();
-        let root = fixture.path().join("folder");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
-        let metadata = fs::metadata(&root).unwrap();
-        let (uid, gid) = (metadata.uid(), metadata.gid());
-        let private = Accounts::private_group(uid, gid);
-        assert_eq!(
-            owner_directory_snapshot_in(&root, &private).unwrap(),
-            FileSnapshot::from(&Entry::at(&root).unwrap()),
-        );
-        assert_eq!(
-            owner_directory_snapshot_in(&root, &Accounts::shared_group(uid, gid)).unwrap_err(),
-            "backend_project_root_writable_by_others",
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_a_folder_of_another_user() {
-        let root = Path::new("/");
-        let owner = fs::metadata(root).unwrap();
-        let accounts = Accounts::private_group(owner.uid(), owner.gid());
-        // Only a run as its owner may take it for its own.
-        let own = owner.uid() == unsafe { libc::geteuid() };
-        assert_eq!(only_the_user_writes(root, &accounts), own);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_folders_other_users_can_write() {
-        let fixture = tempdir().unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        let root = fixture.path().join("folder");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(
-            register_project(
-                &path,
-                "folder".into(),
-                "Folder".into(),
-                dunce::canonicalize(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_root_writable_by_others",
-        );
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn refuses_git_changes_during_folder_registration() {
-        let fixture = tempdir().unwrap();
-        let root = fixture.path().join("folder");
-        fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(&root).unwrap();
-        let path = fixture.path().join("backend-projects.json");
-        assert_eq!(
-            register_project_with_hook(
-                &path,
-                "folder".into(),
-                "Folder".into(),
-                root.to_string_lossy().into_owned(),
-                || fs::create_dir(root.join(".git")).unwrap(),
-            )
-            .unwrap_err(),
-            "backend_project_repository_changed",
-        );
-        assert!(!path.exists());
-    }
-
-    fn assert_folder_registration_without_git(prepare: impl FnOnce(&Path)) {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = fixture.path().join("folder");
-        fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(&root).unwrap();
-        prepare(&root);
-        let path = fixture.path().join("backend-projects.json");
-        let register = || {
-            register_project(
-                &path,
-                "folder".into(),
-                "Folder".into(),
-                root.to_string_lossy().into_owned(),
-            )
-        };
-        let registered = register().unwrap();
-        let loaded = load_project_catalog(&path).unwrap();
-        let project = loaded.project_for_path(root.to_str().unwrap()).unwrap();
-        assert_eq!(project.projection(), &registered);
-        validate_project_root(&project).unwrap();
-        let before = FileSnapshot::from(&Entry::behind(&path).unwrap());
-        assert_eq!(register().unwrap(), registered);
-        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
-
-        if root.join(".git").exists() {
-            fs::remove_file(root.join(".git")).unwrap();
-        }
-        fs::create_dir(root.join(".git")).unwrap();
-        let recovered = register().unwrap();
-        assert_eq!(recovered.root_id, registered.root_id);
-        assert_ne!(recovered.repository_id, registered.repository_id);
-        assert_eq!(register().unwrap(), recovered);
-        fs::rename(root.join(".git"), root.join("retired.git")).unwrap();
-        assert_eq!(register().unwrap(), registered);
-    }
-
-    #[test]
-    fn registers_once_and_replays_without_rewriting_the_catalog() {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = repository(fixture.path(), "root");
-        let other = repository(fixture.path(), "other");
-        let path = fixture.path().join("backend-projects.json");
-
-        let registered = register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert_eq!(
-            load_project_catalog(&path)
-                .unwrap()
-                .project("dure")
-                .unwrap()
-                .projection(),
-            &registered
-        );
-        let document: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document["schemaVersion"], CATALOG_SCHEMA_VERSION);
-        assert_eq!(document["projects"][0]["rootId"], registered.root_id);
-        assert_eq!(
-            document["projects"][0]["repositoryId"],
-            registered.repository_id
-        );
-        let before = FileSnapshot::from(&Entry::behind(&path).unwrap());
-        let replayed = register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert_eq!(replayed, registered);
-        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
-
-        assert_eq!(
-            register_project(
-                &path,
-                "dure".into(),
-                "Other".into(),
-                root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_registration_conflict"
-        );
-        assert_eq!(
-            register_project(
-                &path,
-                "other-id".into(),
-                "Other".into(),
-                root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_registration_conflict"
-        );
-        assert_eq!(
-            register_project(
-                &path,
-                "dure".into(),
-                "Dure".into(),
-                other.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_registration_conflict"
-        );
-        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
-    }
-
-    #[test]
-    fn upgrades_a_valid_legacy_catalog_to_persisted_identity_snapshots() {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let first = repository(fixture.path(), "first");
-        let second = repository(fixture.path(), "second");
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(
-            &path,
-            &catalog(json!([
-                { "id": "first", "displayName": "First", "root": first },
-            ])),
-        );
-
-        register_project(
-            &path,
-            "first".into(),
-            "First".into(),
-            first.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()["schemaVersion"],
-            CATALOG_SCHEMA_VERSION
-        );
-
-        register_project(
-            &path,
-            "second".into(),
-            "Second".into(),
-            second.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-
-        let document: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document["schemaVersion"], CATALOG_SCHEMA_VERSION);
-        for project in document["projects"].as_array().unwrap() {
-            assert!(project["rootId"].as_str().unwrap().starts_with("root_"));
-            assert!(
-                project["repositoryId"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("repo_")
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_repository_root_and_catalog_replacement_without_publication() {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = repository(fixture.path(), "root");
-        let path = fixture.path().join("backend-projects.json");
-        register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        fs::rename(root.join(".git"), root.join(".git-retired")).unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        // A repository identity that changed between registrations is a stale
-        // observation, not a mid-write swap: the catalog stays loadable and a
-        // replay converges the stored pin to the current identity.
-        let stale = load_project_catalog(&path).unwrap();
-        let replayed = register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert_ne!(
-            stale.project("dure").unwrap().projection().repository_id,
-            replayed.repository_id
-        );
-        assert_eq!(
-            load_project_catalog(&path)
-                .unwrap()
-                .project("dure")
-                .unwrap()
-                .projection()
-                .repository_id,
-            replayed.repository_id
-        );
-
-        let fresh_root = repository(fixture.path(), "fresh-root");
-        let fresh_path = fixture.path().join("fresh-projects.json");
-        assert_eq!(
-            register_project_with_hook(
-                &fresh_path,
-                "fresh".into(),
-                "Fresh".into(),
-                fresh_root.to_string_lossy().into_owned(),
-                || owner_file(&fresh_path, &catalog(json!([]))),
-            )
-            .unwrap_err(),
-            "backend_projects_catalog_changed"
-        );
-        assert_eq!(
-            load_project_catalog(&fresh_path).unwrap().projections(),
-            Vec::new()
-        );
-
-        let moving_root = repository(fixture.path(), "moving-root");
-        let replacement = repository(fixture.path(), "replacement-root");
-        let moving_path = fixture.path().join("moving-projects.json");
-        assert_eq!(
-            register_project_with_hook(
-                &moving_path,
-                "moving".into(),
-                "Moving".into(),
-                moving_root.to_string_lossy().into_owned(),
-                || {
-                    fs::rename(&moving_root, fixture.path().join("retired-moving-root")).unwrap();
-                    fs::rename(&replacement, &moving_root).unwrap();
-                },
-            )
-            .unwrap_err(),
-            "backend_project_root_changed"
-        );
-        assert!(!moving_path.exists());
-
-        let moving_repository = repository(fixture.path(), "moving-repository");
-        let repository_replacement = repository(fixture.path(), "repository-replacement");
-        let repository_path = fixture.path().join("repository-projects.json");
-        assert_eq!(
-            register_project_with_hook(
-                &repository_path,
-                "repository".into(),
-                "Repository".into(),
-                moving_repository.to_string_lossy().into_owned(),
-                || {
-                    fs::rename(
-                        moving_repository.join(".git"),
-                        moving_repository.join(".git-retired"),
-                    )
-                    .unwrap();
-                    fs::rename(
-                        repository_replacement.join(".git"),
-                        moving_repository.join(".git"),
-                    )
-                    .unwrap();
-                },
-            )
-            .unwrap_err(),
-            "backend_project_repository_changed"
-        );
-        assert!(!repository_path.exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn never_overwrites_a_malformed_or_unowned_catalog() {
-        let fixture = tempdir().unwrap();
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = repository(fixture.path(), "root");
-        let linked_root = fixture.path().join("linked-root");
-        symlink(&root, &linked_root).unwrap();
-        let linked_catalog = fixture.path().join("linked-projects.json");
-        assert_eq!(
-            register_project(
-                &linked_catalog,
-                "linked".into(),
-                "Linked".into(),
-                linked_root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_root_unsafe"
-        );
-        assert!(!linked_catalog.exists());
-
-        let path = fixture.path().join("backend-projects.json");
-        owner_file(&path, b"{");
-        let malformed = fs::read(&path).unwrap();
-        assert_eq!(
-            register_project(
-                &path,
-                "dure".into(),
-                "Dure".into(),
-                root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_projects_catalog_invalid"
-        );
-        assert_eq!(fs::read(&path).unwrap(), malformed);
-
-        owner_file(&path, &catalog(json!([])));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        let unsafe_source = fs::read(&path).unwrap();
-        assert_eq!(
-            register_project(
-                &path,
-                "dure".into(),
-                "Dure".into(),
-                root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_projects_catalog_unsafe"
-        );
-        assert_eq!(fs::read(&path).unwrap(), unsafe_source);
-    }
-
-    /// Rewrites every persisted identity pin in the catalog file to a
-    /// different valid-format value — exactly what a macOS device renumber
-    /// (reboot/remount changing `st_dev`) does to hashes derived from
-    /// device+inode while the directories themselves never moved.
-    fn drift_identity_pins(path: &Path) {
-        let mut document: serde_json::Value =
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        for project in document["projects"].as_array_mut().unwrap() {
-            project["rootId"] = json!(format!("root_{}", "d".repeat(32)));
-            project["repositoryId"] = json!(format!("repo_{}", "d".repeat(32)));
-        }
-        owner_file(path, &serde_json::to_vec(&document).unwrap());
-    }
-
-    #[test]
-    fn survives_identity_pin_drift_and_converges_pins_on_replay() {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = repository(fixture.path(), "root");
-        let path = fixture.path().join("backend-projects.json");
-        let registered = register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        drift_identity_pins(&path);
-
-        // Drifted pins are stale observations, not a root swap: the catalog
-        // must stay loadable and the project resolvable by id and by path.
-        let loaded = load_project_catalog(&path).unwrap();
-        let authority = loaded.project("dure").unwrap();
-        assert_eq!(authority.root(), root.as_path());
-        assert!(
-            loaded
-                .project_for_path(root.to_str().unwrap())
-                .is_some_and(|resolved| resolved.projection().id == "dure")
-        );
-        validate_project_root(&authority).unwrap();
-
-        // A replay of the same registration converges the pins back to the
-        // current filesystem identity instead of reporting a conflict.
-        let replayed = register_project(
-            &path,
-            "dure".into(),
-            "Dure".into(),
-            root.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert_eq!(replayed, registered);
-        let document: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document["projects"][0]["rootId"], registered.root_id);
-        assert_eq!(
-            document["projects"][0]["repositoryId"],
-            registered.repository_id
-        );
-
-        // A different root under an existing id is still a genuine conflict,
-        // even while the stored pins are stale.
-        drift_identity_pins(&path);
-        let other = repository(fixture.path(), "other");
-        assert_eq!(
-            register_project(
-                &path,
-                "dure".into(),
-                "Dure".into(),
-                other.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_registration_conflict"
-        );
-        // So is the same root under a new id: duplicate detection follows the
-        // root path, which stale pins can no longer hide.
-        assert_eq!(
-            register_project(
-                &path,
-                "other-id".into(),
-                "Other".into(),
-                root.to_string_lossy().into_owned(),
-            )
-            .unwrap_err(),
-            "backend_project_registration_conflict"
-        );
-    }
-
-    #[test]
-    fn one_broken_entry_does_not_block_the_other_projects() {
-        let fixture = tempdir().unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let kept = repository(fixture.path(), "kept");
-        let removed = repository(fixture.path(), "removed");
-        let path = fixture.path().join("backend-projects.json");
-        register_project(
-            &path,
-            "kept".into(),
-            "Kept".into(),
-            kept.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        register_project(
-            &path,
-            "removed".into(),
-            "Removed".into(),
-            removed.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        fs::remove_dir_all(&removed).unwrap();
-
-        // A vanished root (deleted worktree) breaks only its own project.
-        let loaded = load_project_catalog(&path).unwrap();
-        assert_eq!(loaded.projections().len(), 2);
-        let intact = loaded.project("kept").unwrap();
-        validate_project_root(&intact).unwrap();
-        let broken = loaded.project("removed").unwrap();
-        assert_eq!(
-            validate_project_root(&broken).unwrap_err(),
-            "backend_project_root_unavailable"
-        );
-    }
 }

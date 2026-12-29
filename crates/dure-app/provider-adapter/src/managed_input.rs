@@ -29,8 +29,10 @@ impl ManagedInput {
         arguments: &mut Vec<String>,
     ) -> Result<(), ExtensionFailureCodeV1> {
         if self == Self::Instructions {
-            empty_text_slot(arguments)?;
-            arguments.splice(..3, ["session".into()]);
+            let prefix = goose_input_prefix(arguments)?;
+            if prefix != 1 {
+                arguments.splice(..prefix, ["session".into()]);
+            }
         }
         Ok(())
     }
@@ -60,24 +62,37 @@ impl ManagedInput {
                 "dure-provider-stdin",
             ]),
             Self::Instructions => {
-                *empty_text_slot(arguments)? = "--instructions".into();
-                arguments.insert(3, "/dev/fd/3".into());
+                prepare_run(arguments, ["--instructions".into(), "/dev/fd/3".into()])?;
                 Ok(&[])
             }
         }
     }
 }
 
-// Interactive runs require one input even for an empty launch. Replace only
-// the reviewed placeholder, preserving model options and exact resume flags.
-pub(super) fn empty_text_slot(
-    arguments: &mut [String],
-) -> Result<&mut String, ExtensionFailureCodeV1> {
+// An empty --text= still sends a turn. Switch from session to run only
+// when a real first message is ready, keeping model and resume arguments.
+pub(super) fn prepare_run(
+    arguments: &mut Vec<String>,
+    input: impl IntoIterator<Item = String>,
+) -> Result<(), ExtensionFailureCodeV1> {
+    let prefix = goose_input_prefix(arguments)?;
+    arguments.splice(
+        ..prefix,
+        ["run".into(), "--interactive".into()]
+            .into_iter()
+            .chain(input),
+    );
+    Ok(())
+}
+
+fn goose_input_prefix(arguments: &[String]) -> Result<usize, ExtensionFailureCodeV1> {
     match arguments {
-        [run, interactive, slot, ..]
-            if run == "run" && interactive == "--interactive" && slot == "--text=" =>
+        [cmd, ..] if cmd == "session" => Ok(1),
+        // Accept plans prepared by older hosts, but never replace a real brief.
+        [cmd, interactive, slot, ..]
+            if cmd == "run" && interactive == "--interactive" && slot == "--text=" =>
         {
-            Ok(slot)
+            Ok(3)
         }
         _ => Err(failure("initial_prompt_launch_unsupported")),
     }
@@ -147,6 +162,30 @@ mod tests {
                 "--resume",
                 "--session-id",
                 "thread-42"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_hosts_empty_text_slot_still_accepts_private_input() {
+        let mut arguments = ["run", "--interactive", "--text=", "--model", "fixture"]
+            .map(String::from)
+            .to_vec();
+        let mut catalog = arguments.clone();
+        ManagedInput::Instructions
+            .catalog_arguments(&mut catalog)
+            .unwrap();
+        assert_eq!(catalog, ["session", "--model", "fixture"]);
+        ManagedInput::Instructions.prepare(&mut arguments).unwrap();
+        assert_eq!(
+            arguments,
+            [
+                "run",
+                "--interactive",
+                "--instructions",
+                "/dev/fd/3",
+                "--model",
+                "fixture"
             ]
         );
     }

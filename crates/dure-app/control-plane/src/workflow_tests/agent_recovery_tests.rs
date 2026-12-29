@@ -413,6 +413,7 @@ async fn recovery_pool_fixture_on(
                     Vec::new()
                 },
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -1600,6 +1601,40 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
     .await;
     assert_eq!(latest["result"]["policy"], changed["result"]["policy"]);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+/// The accounts of other providers an agent goes on with are answered beside
+/// the policy, in both answers: a released app refuses a policy with a key it
+/// doesn't know (#2857).
+#[tokio::test]
+async fn the_policy_keeps_the_shape_released_apps_read() {
+    let (_root, state, _, _) = recovery_fixture(false).await;
+    let elsewhere = json!([{ "name": "Work", "profile": { "schemaVersion": 1,
+        "providerId": "claude", "referenceId": "work", "credentialGeneration": "generation-1" } }]);
+    let put = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.put",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex", "expectedRevision": 1,
+            "idempotencyKey": "terminals-too", "enabled": false, "accounts": [],
+            "goOnWith": elsewhere, "terminalsGoOnWith": elsewhere }),
+    )
+    .await;
+    let get = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex" }),
+    )
+    .await;
+    for answer in [&put["result"], &get["result"]] {
+        assert_eq!(answer["goOnWith"], elsewhere, "{answer}");
+        assert_eq!(answer["terminalsGoOnWith"], elsewhere);
+        assert_eq!(answer["policy"]["revision"], 2);
+        for key in ["goOnWith", "terminalsGoOnWith", "terminalsGoOnSinceMs"] {
+            assert!(answer["policy"].get(key).is_none(), "{key}");
+        }
+    }
 }
 
 /// An app publishes its whole selection, and `provider_recovery.get` serves
@@ -3142,6 +3177,7 @@ async fn a_turn_claude_began_after_the_limit(
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3950,6 +3986,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                             accounts: vec!["default".into(), "other".into()],
                         }],
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     policy.updated_at_ms,
                 )
@@ -4254,6 +4291,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                                 continue_after_reset: false,
                                 groups,
                                 go_on_with: None,
+                                terminals_go_on_with: None,
                             },
                             policy.updated_at_ms,
                         )
@@ -4548,6 +4586,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -4730,6 +4769,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             chat_policy.updated_at_ms,
         )
@@ -5077,6 +5117,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                     continue_after_reset: false,
                     groups: vec![],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5261,6 +5302,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5329,6 +5371,7 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
                     continue_after_reset: false,
                     groups: vec![],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5406,7 +5449,8 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
     );
 
     // 3. Fixed selection keeps `work`, refuses with the occupied-folder check
-    // and names `home` as `details.alternative` without recording a Run.
+    // and names both `details.accountId` (`work`) and `details.alternative`
+    // (`home`) without recording a Run.
     let fixed_err = dispatch(&state, &start_wire("fixed-blocked", "work", "fixed"))
         .await
         .unwrap_err();
@@ -5417,7 +5461,10 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
         "{}",
         fixed_err.message
     );
-    assert_eq!(fixed_err.details, Some(json!({"alternative": "home"})));
+    assert_eq!(
+        fixed_err.details,
+        Some(json!({"accountId": "work", "alternative": "home"}))
+    );
     assert!(
         state
             .store
@@ -5427,7 +5474,8 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
             .is_none()
     );
 
-    // Legacy `agent_spawn.preview` also preserves `details.alternative`.
+    // Legacy `agent_spawn.preview` also preserves `details.accountId` and
+    // `details.alternative`.
     let mut legacy_wire = orchestration_backend_request(&state, "preview", "", Value::Null);
     legacy_wire.operation = "agent_spawn.preview".into();
     legacy_wire.expected.required_capabilities = vec!["agent_spawn.preview.v2".into()];
@@ -5438,7 +5486,10 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
     });
     let legacy_err = dispatch(&state, &legacy_wire).await.unwrap_err();
     assert_eq!(legacy_err.code, "credential_overlay_wrong_type");
-    assert_eq!(legacy_err.details, Some(json!({"alternative": "home"})));
+    assert_eq!(
+        legacy_err.details,
+        Some(json!({"accountId": "work", "alternative": "home"}))
+    );
 
     // 4. Another clean folder signed in to the SAME provider account (`same`)
     // is eligible when `work` is only folder-blocked (not at a usage limit),
@@ -5466,7 +5517,7 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
     .await
     .unwrap_err();
     assert_eq!(same_at_limit.code, "credential_overlay_wrong_type");
-    assert_eq!(same_at_limit.details, None);
+    assert_eq!(same_at_limit.details, Some(json!({"accountId": "work"})));
 
     // 5. Organization boundary is preserved: automatic selection never crosses
     // from personal `work` to company `corp`, and refusal names no alternative.
@@ -5476,7 +5527,7 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
         .await
         .unwrap_err();
     assert_eq!(cross_org.code, "credential_overlay_wrong_type");
-    assert_eq!(cross_org.details, None);
+    assert_eq!(cross_org.details, Some(json!({"accountId": "work"})));
     assert!(
         state
             .store
@@ -5493,11 +5544,83 @@ async fn a_new_agent_with_automatic_account_choice_skips_an_occupied_account_fol
         .await
         .unwrap_err();
     assert_eq!(alone.code, "credential_overlay_wrong_type");
-    assert_eq!(alone.details, None);
+    assert_eq!(alone.details, Some(json!({"accountId": "work"})));
     assert!(
         state
             .store
             .agent_spawn_receipt_by_idempotency_key("auto-alone")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 7. When a previously planned key chose `home` (B) while the caller's
+    // request named `work` (A), and `home`'s folder later becomes occupied
+    // before launch, preview replay keeps the plan on `home` and starting or
+    // applying the key refuses with `details.accountId == "home"` (the plan's
+    // account, never `"work"`) without creating a workspace.
+    let home_dir_profile = home_dir.join("accounts/codex-home");
+    fs::create_dir_all(home_dir_profile.join("sessions/own")).unwrap();
+    let replayed_preview = dispatch(&state, &start_wire("auto-unread-work", "work", "automatic"))
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed_preview["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+    assert_eq!(
+        replayed_preview["accountNotice"],
+        json!({"reason": "planned"})
+    );
+    let mut apply_start = orchestration_backend_request(&state, "start", "", Value::Null);
+    apply_start.operation = crate::agent_start::OPERATION.into();
+    apply_start.expected.required_capabilities = vec![crate::agent_start::CAPABILITY.into()];
+    apply_start.body = json!({
+        "schemaVersion": 1, "idempotencyKey": "auto-unread-work", "note": "Describe the changes",
+        "providerId": "codex", "place": {"kind": "project", "projectId": "child-result-project"},
+        "worktree": {"kind": "project_root"}, "prepareOnly": false,
+        "executionProfile": login("home")
+    });
+    let replayed_err = dispatch(&state, &apply_start).await.unwrap_err();
+    assert_eq!(replayed_err.code, "credential_overlay_wrong_type");
+    assert_eq!(
+        replayed_err.disposition,
+        BackendFailureDispositionV1::Terminal
+    );
+    assert!(
+        replayed_err.message.contains("sessions"),
+        "{}",
+        replayed_err.message
+    );
+    assert_eq!(replayed_err.details, Some(json!({"accountId": "home"})));
+    // Starting the same key from a phone request (which names no account) also
+    // adopts the planned `home` profile and refuses with `details.accountId == "home"`.
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.backend_generation.clone(),
+    };
+    let phone_body = json!({
+        "schemaVersion": 1, "idempotencyKey": "auto-unread-work", "note": "Describe the changes",
+        "providerId": "codex", "place": {"kind": "project", "projectId": "child-result-project"},
+        "worktree": {"kind": "project_root"}, "prepareOnly": false
+    });
+    let phone_err = crate::agent_start::start(
+        &state,
+        &authority,
+        crate::agent_start::Source::Phone,
+        &phone_body,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(phone_err.code, "credential_overlay_wrong_type");
+    assert_eq!(phone_err.disposition, BackendFailureDispositionV1::Terminal);
+    assert_eq!(phone_err.details, Some(json!({"accountId": "home"})));
+    let planned_workspace_id =
+        WorkspaceIdV1::new(skipped["receipt"]["plan"]["workspaceId"].as_str().unwrap()).unwrap();
+    assert!(
+        state
+            .store
+            .workspace(&planned_workspace_id)
             .await
             .unwrap()
             .is_none()
@@ -5560,6 +5683,7 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
                     continue_after_reset: false,
                     groups,
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5631,7 +5755,7 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
     assert_eq!(fixed_wrong_target.code, "credential_overlay_wrong_target");
     assert_eq!(
         fixed_wrong_target.details,
-        Some(json!({"alternative": "home"}))
+        Some(json!({"accountId": "work", "alternative": "home"}))
     );
 
     // 2. Single-pass `require_week`: skip a 5h-only candidate (`short`) to
@@ -5666,7 +5790,7 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
     assert_eq!(short_fallback.code, "credential_overlay_wrong_target");
     assert_eq!(
         short_fallback.details,
-        Some(json!({"alternative": "short"}))
+        Some(json!({"accountId": "work", "alternative": "short"}))
     );
 
     // 3. Recovery groups bound automatic skip: grouping `work` with `corp`
@@ -5704,7 +5828,7 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
         .await
         .unwrap_err();
     assert_eq!(same_signed_out.code, "credential_overlay_wrong_target");
-    assert_eq!(same_signed_out.details, None);
+    assert_eq!(same_signed_out.details, Some(json!({"accountId": "work"})));
 
     // 5. SQLite-recorded exhaustion on `work` (with no JSON snapshot for `work`)
     // disables `allow_own` so neither automatic selection nor fixed refusal
@@ -5726,7 +5850,10 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
     .await
     .unwrap_err();
     assert_eq!(store_exhausted_auto.code, "credential_overlay_wrong_target");
-    assert_eq!(store_exhausted_auto.details, None);
+    assert_eq!(
+        store_exhausted_auto.details,
+        Some(json!({"accountId": "work"}))
+    );
     let store_exhausted_fixed = dispatch(
         &state,
         &start_wire("store-exhausted-fixed", "work", "fixed"),
@@ -5737,7 +5864,10 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
         store_exhausted_fixed.code,
         "credential_overlay_wrong_target"
     );
-    assert_eq!(store_exhausted_fixed.details, None);
+    assert_eq!(
+        store_exhausted_fixed.details,
+        Some(json!({"accountId": "work"}))
+    );
 }
 
 #[tokio::test]
@@ -5783,6 +5913,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -6168,6 +6299,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
                     accounts: vec!["default".into(), "home".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -6241,7 +6373,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     let candidate = account.join(".claude.json");
     let before = fs::read(&candidate).unwrap();
     let alternative =
-        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder, false);
     trust(&home.join(".claude.json"));
     assert_eq!(alternative().await, None);
     assert_eq!(fs::read(&candidate).unwrap(), before);
@@ -6321,7 +6453,8 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
         serde_json::from_value::<dure_app::AgentSpawnPreviewIntentV1>(request).unwrap()
     };
     let own = request(None);
-    let usual = crate::agent_spawn_preview::alternative(&state, &own, None, now, &folder).await;
+    let usual =
+        crate::agent_spawn_preview::alternative(&state, &own, None, now, &folder, false).await;
     assert_eq!(usual.unwrap().reference_id(), Some("used"));
     let chosen =
         crate::agent_spawn_preview::for_cloud(&state, &own, now, &folder, false, 15.0).await;
@@ -7086,6 +7219,7 @@ async fn first_setup_excludes_even_the_login_with_the_most_room() {
             Some("gemini-3-pro"),
             now,
             _root.path(),
+            false,
         )
         .await
         .unwrap();

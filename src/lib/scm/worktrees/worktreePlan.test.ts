@@ -3,6 +3,7 @@ import {
   agentNamedWorktree,
   defaultBaseRef,
   defaultBranchName,
+  defaultWorktreePath,
   planFromDialog,
   planNamedAgentWorktree,
   planWorktree,
@@ -436,5 +437,56 @@ describe("planFromDialog", () => {
     expect(view.banner?.kind).toBe("path-taken");
     expect(view.banner?.severity).toBe("error");
     expect(view.canStart).toBe(false);
+  });
+
+  it("preserves Windows drive and UNC roots in defaultWorktreePath and worktree matching (#5195)", () => {
+    expect(defaultWorktreePath("C:\\Users\\Dev\\Repo", "win-fix")).toBe(
+      "C:/Users/Dev/Repo/.worktrees/win-fix",
+    );
+    expect(defaultWorktreePath("\\\\?\\C:\\Users\\Dev\\Repo\\", "win-fix")).toBe(
+      "C:/Users/Dev/Repo/.worktrees/win-fix",
+    );
+    expect(defaultWorktreePath("C:\\", "win-fix")).toBe("C:/.worktrees/win-fix");
+    expect(defaultWorktreePath("C:/", "win-fix")).toBe("C:/.worktrees/win-fix");
+    expect(defaultWorktreePath("\\\\server\\share\\repo", "win-fix")).toBe(
+      "\\\\server\\share\\repo\\.worktrees\\win-fix",
+    );
+    expect(defaultWorktreePath("//server/share/repo", "win-fix")).toBe(
+      "\\\\server\\share\\repo\\.worktrees\\win-fix",
+    );
+    expect(defaultWorktreePath("\\\\?\\UNC\\server\\share\\repo\\", "win-fix")).toBe(
+      "\\\\server\\share\\repo\\.worktrees\\win-fix",
+    );
+    expect(defaultWorktreePath("/repo/odd\\name", "posix-fix")).toBe(
+      "/repo/odd\\name/.worktrees/posix-fix",
+    );
+    expect(
+      planWorktree(
+        input({
+          repoPath: "C:\\Users\\Dev\\Repo",
+          branch: "agent/win-fix",
+          mode: "new-branch",
+          worktrees: [
+            { path: "c:\\users\\dev\\repo\\.worktrees\\win-fix", branch: "other/branch", isMain: false },
+          ],
+        }),
+      ).blocker,
+    ).toEqual({
+      kind: "existing-worktree-requires-explicit-selection",
+      path: "c:\\users\\dev\\repo\\.worktrees\\win-fix",
+    });
+    expect(
+      planNamedAgentWorktree({
+        repoPath: "C:\\Users\\Dev\\Repo",
+        agentName: "win-fix",
+        branches: [],
+        worktrees: [
+          { path: "c:\\users\\dev\\repo\\.worktrees\\win-fix", branch: "agent/win-fix", isMain: false },
+        ],
+      }),
+    ).toMatchObject({
+      action: "adopt-worktree",
+      worktreePath: "c:\\users\\dev\\repo\\.worktrees\\win-fix",
+    });
   });
 });

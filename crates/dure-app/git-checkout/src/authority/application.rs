@@ -5,7 +5,12 @@ pub fn apply_git_checkout_use(
 ) -> Result<GitCheckoutUseReceiptV1, GitCheckoutUseError> {
     let request = prepare_request(request)?;
     let loaded = read_state(&request.authority)?;
-    apply_loaded_request(request, loaded)
+    let authority = request.authority.clone();
+    let receipt = apply_loaded_request(request, loaded)?;
+    if receipt.phase == GitCheckoutUsePhaseV1::Removed {
+        creation::retire_execution_lease(&authority);
+    }
+    Ok(receipt)
 }
 
 pub(super) fn apply_loaded_request(

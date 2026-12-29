@@ -5,7 +5,7 @@
 // build does not know still says something true.
 import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { DELIVERY_LIMIT_MENU, DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -34,6 +34,7 @@ const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
 	[DELIVERY_WAITING, "team.notDelivered.waiting"],
+	[DELIVERY_LIMIT_MENU, "team.notDelivered.limitMenu"],
 	[DELIVERY_UNCONFIRMED, "team.notDelivered.unconfirmed"],
 	// A first prompt its agent never got, by what the agent's Host says (#4363).
 	["delivery.person_prompt", "team.notDelivered.personPrompt"],
@@ -154,6 +155,23 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	// A file on its way to either.
 	["hosting.upload_busy", "team.notice.uploadBusy"],
 	["hosting.upload_lost", "team.notice.uploadLost"],
+	// Work writes to the terminal itself when no backend runs the agent.
+	["terminal.draft", "agents.nativeChat.error.terminalDraft"],
+	["terminal.attention_pending", "agents.nativeChat.error.attentionPending"],
+	["terminal.changed", "agents.nativeChat.error.changed"],
+	["terminal.ended", "work.conversation.terminalEnded"],
+	["terminal.conversation_unknown", "agents.update.state.conversationUnknown"],
+	["terminal.folder", "agents.chat.restoreFolder"],
+	["terminal.host", "common.hostNotFound"],
+	["terminal.unreachable", "workspace.healthReason.serverUnreached"],
+	["terminal.end_unconfirmed", "terminal.recovery.sessionEndUnconfirmed"],
+	["terminal.resume_failed", "work.side.about.resumeFailed"],
+	["terminal.busy", "terminal.recovery.resumeBusy"],
+	["terminal.held", "terminal.recovery.heldElsewhere"],
+	["terminal.menu", "work.conversation.terminalMenu"],
+	["terminal.refused", "agents.nativeChat.error.refused"],
+	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],
+	["terminal.too_long", "work.conversation.terminalTooLong"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
 	["hosting.agent_unknown", "team.notice.agentUnknown"],
@@ -193,6 +211,7 @@ export function noticeKey(reason: string, profile?: string): string {
 
 /** Inline notices and timeline toasts give the same directions. */
 export function noticeText(notice: TeamNotice, personalPage: "workspaces" | "appearance" | undefined): string {
+	if (notice.reason === "terminal.resume_failed" && notice.startDetail) return notice.startDetail;
 	const key = noticeKey(notice.reason, notice.profile);
 	switch (key) {
 		case "team.notice.personalOff":

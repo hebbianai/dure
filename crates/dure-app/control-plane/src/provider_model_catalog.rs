@@ -478,7 +478,7 @@ mod tests {
     use super::*;
 
     async fn fixture(provider: &str, program: &str) -> Result<Vec<Value>, &'static str> {
-        let mut child = Command::new("/bin/sh")
+        let mut child = Command::new(crate::fixture_programs::shell())
             .args(["-c", program])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -692,7 +692,10 @@ exit 9
 "#,
                 log = log.display(),
             );
-            crate::fixture_executable::write_fixture_executable(bin.join(name), &script);
+            crate::fixture_executable::write_fixture_executable(
+                bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+                &script,
+            );
         }
 
         let runtimes = StructuredProviderRuntimeRegistry::default();
@@ -702,7 +705,7 @@ exit 9
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let path = std::env::join_paths([&bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let missing = read_in(
             request("grok"),
             &runtimes,

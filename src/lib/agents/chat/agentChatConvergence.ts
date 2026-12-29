@@ -5,6 +5,10 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import {
+	needsResetForDeletedMessage,
+	reconcileDeletedMessageRow,
+} from "@/lib/agents/chat/deletedMessage";
+import {
 	needsResetForConfirmedDelivery,
 	reconcileSettledDeliveryRow,
 	settleConfirmedDeliveries,
@@ -97,7 +101,9 @@ function agreedRow(
 	right: AgentTimelineRowV1,
 ): AgentTimelineRowV1 | undefined {
 	if (sameAsSent(left, right)) return left;
-	const settled = reconcileSettledDeliveryRow(left, right, sameAsSent);
+	const settled =
+		reconcileSettledDeliveryRow(left, right, sameAsSent) ??
+		reconcileDeletedMessageRow(left, right);
 	if (settled) return settled;
 	const cleared = withoutRunningInput(left);
 	if (!sameAsSent(cleared, withoutRunningInput(right))) return undefined;
@@ -216,7 +222,10 @@ export function convergeAgentChatDelta(
 		throw new Error("agent_chat_delta_cursor_invalid");
 	}
 
-	if (needsResetForConfirmedDelivery(current.rows, delta.rows)) {
+	if (
+		needsResetForConfirmedDelivery(current.rows, delta.rows) ||
+		needsResetForDeletedMessage(current.rows, delta.rows)
+	) {
 		throw new Error("agent_chat_timeline_reset_required");
 	}
 	const baseRows = settleConfirmedDeliveries(current.rows, delta.rows);

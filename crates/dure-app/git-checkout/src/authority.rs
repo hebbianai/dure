@@ -43,7 +43,10 @@ mod removal;
 mod state;
 use git_ref::*;
 use reducer::*;
-pub(crate) use registration::{ReclaimMembership, ReclaimSnapshot, reclaim_membership};
+pub(crate) use registration::{
+    ReclaimMembership, ReclaimSnapshot, authority_ref_path, authority_state_revision,
+    reclaim_membership,
+};
 pub use registration::{
     capture_git_checkout_registration, claim_git_checkout_registration, read_git_checkout_claims,
     release_git_checkout_registration,
@@ -612,6 +615,9 @@ fn remove_git_checkout_with_permit_using(
         &authority,
         &request.instance,
     )?;
+    if result.is_ok() {
+        creation::retire_execution_lease(&authority);
+    }
     result
 }
 

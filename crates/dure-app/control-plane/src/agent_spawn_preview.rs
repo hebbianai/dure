@@ -1,9 +1,10 @@
 mod account;
 mod provider;
-#[cfg(test)]
-pub(crate) use account::alternative;
-pub(crate) use account::{Need, candidate, for_cloud};
-pub(crate) use provider::{lookup, suggest};
+pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
+pub(crate) use provider::{
+    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
+    lookup, suggest,
+};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
@@ -20,6 +21,11 @@ struct AgentSpawnPreviewBody {
     idempotency_key: String,
     #[serde(default)]
     include_presentation_project: bool,
+    /// Adds `startFolder` (the subfolder inside the checkout recorded at
+    /// preview, or null when starting at the root) for clients that advertise
+    /// `agent_spawn.start_folder.v1`.
+    #[serde(default)]
+    include_start_folder: bool,
     #[serde(default)]
     project_id: Option<ProjectIdV1>,
     #[serde(default)]
@@ -86,50 +92,12 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
-enum PreviewError {
-    Raw(String),
-    Final(BackendDispatchError),
-}
-
-impl PreviewError {
-    fn into_message(self) -> String {
-        match self {
-            Self::Raw(message) => message,
-            Self::Final(error) => error.message,
-        }
-    }
-}
-
-impl From<String> for PreviewError {
-    fn from(message: String) -> Self {
-        Self::Raw(message)
-    }
-}
-
-impl From<&str> for PreviewError {
-    fn from(message: &str) -> Self {
-        Self::Raw(message.to_owned())
-    }
-}
-
-impl From<BackendDispatchError> for PreviewError {
-    fn from(error: BackendDispatchError) -> Self {
-        if error.details.is_some() {
-            Self::Final(error)
-        } else {
-            Self::Raw(error.message)
-        }
-    }
-}
-
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-) -> Result<Value, String> {
-    preview_agent_spawn_raw(state, authority, body, None)
-        .await
-        .map_err(PreviewError::into_message)
+) -> Result<Value, BackendDispatchError> {
+    preview_agent_spawn_at(state, authority, body, None).await
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -142,25 +110,6 @@ pub(crate) async fn preview_agent_spawn_at(
         bool,
     )>,
 ) -> Result<Value, BackendDispatchError> {
-    match preview_agent_spawn_raw(state, authority, body, resolved).await {
-        Ok(planned) => Ok(planned),
-        Err(PreviewError::Final(error)) => Err(error),
-        Err(PreviewError::Raw(code)) => {
-            Err(crate::agent_spawn_preview_failure(state, body, code).await)
-        }
-    }
-}
-
-async fn preview_agent_spawn_raw(
-    state: &ServiceState,
-    authority: &BackendRequestAuthority,
-    body: &Value,
-    resolved: Option<(
-        &project_catalog::ProjectAuthority,
-        agent_spawn_api::StartIdentity<'_>,
-        bool,
-    )>,
-) -> Result<Value, PreviewError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     let names_account = incoming.execution_profile.is_some();
@@ -180,6 +129,7 @@ async fn preview_agent_spawn_raw(
             .is_some_and(|path| !valid_project_path(path))
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
+        || (incoming.include_start_folder && resolved.is_some())
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -399,42 +349,67 @@ async fn preview_agent_spawn_raw(
                 Some(failure)
             }
             Err(failure) => {
-                return Err(PreviewError::Final(
-                    Box::pin(occupied_spawn_refusal(
-                        state,
-                        &request,
-                        project.root(),
-                        failure,
-                    ))
-                    .await,
-                ));
+                return Err(Box::pin(occupied_spawn_refusal(
+                    state,
+                    &request,
+                    project.root(),
+                    failure,
+                ))
+                .await);
             }
         }
     } else {
         None
     };
     let original_profile = request.execution_profile.clone();
-    let (account_notice, fallback_alternative) = match incoming.account_choice {
-        Some(choice) => match account::choose(
-            state,
-            &mut request,
-            names_account,
-            choice,
-            source_blocked_failure.is_some(),
-            existing.as_ref(),
-            project.root(),
+    let (account_notice, fallback_alternative) = if cloud
+        && existing.is_none()
+        && request.provider_id.as_str() == "codex"
+        && let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable")?
+        && state
+            .store
+            .codex_cloud_task_limited(&request.execution_profile, now)
+            .await
+            .map_err(agent_spawn_support::store_error)?
+    {
+        (
+            Some(
+                account::after_task_limit(
+                    state,
+                    &mut request,
+                    incoming.account_choice,
+                    now,
+                    project.root(),
+                )
+                .await?,
+            ),
+            None,
         )
-        .await
-        {
-            account::Chosen::Notice(notice) => (Some(notice), None),
-            account::Chosen::Unchanged { alternative } => (None, alternative),
-        },
-        None => (None, None),
+    } else {
+        match incoming.account_choice {
+            Some(choice) => match account::choose(
+                state,
+                &mut request,
+                names_account,
+                choice,
+                source_blocked_failure.is_some(),
+                existing.as_ref(),
+                project.root(),
+            )
+            .await
+            {
+                account::Chosen::Notice(notice) => (Some(notice), None),
+                account::Chosen::Unchanged { alternative } => (None, alternative),
+            },
+            None => (None, None),
+        }
     };
     if let Some(failure) = source_blocked_failure {
         if request.execution_profile == original_profile {
-            return Err(PreviewError::Final(
-                occupied_spawn_refusal_with_alternative(failure, fallback_alternative),
+            return Err(occupied_spawn_refusal_with_alternative(
+                &original_profile,
+                failure,
+                fallback_alternative,
             ));
         }
         // `choose` switched off the occupied source folder. Verify the chosen
@@ -448,8 +423,10 @@ async fn preview_agent_spawn_raw(
             .is_err()
             || confirm_chat_login(state, &request).await.is_err()
         {
-            return Err(PreviewError::Final(
-                occupied_spawn_refusal_with_alternative(failure, None),
+            return Err(occupied_spawn_refusal_with_alternative(
+                &original_profile,
+                failure,
+                None,
             ));
         }
     }
@@ -464,6 +441,11 @@ async fn preview_agent_spawn_raw(
     {
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
+    let start_folder = if !cloud && existing.is_none() && resolved.is_none() {
+        conversation_folder::for_start(state, &request, project.root()).await
+    } else {
+        None
+    };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, start, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -488,7 +470,7 @@ async fn preview_agent_spawn_raw(
         )
         .await?
     } else {
-        agent_spawn_api::preview(
+        agent_spawn_api::preview_with_start_folder(
             &state.store,
             state.agent_providers.as_ref(),
             &authority.backend_id,
@@ -496,6 +478,7 @@ async fn preview_agent_spawn_raw(
             project.projection().clone(),
             request,
             recorded_at_ms,
+            start_folder.as_deref(),
         )
         .await?
     };
@@ -513,6 +496,17 @@ async fn preview_agent_spawn_raw(
             &receipt.plan.request.execution_profile,
         );
     }
+    let persisted_start_folder = if incoming.include_start_folder {
+        Some(
+            state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+        )
+    } else {
+        None
+    };
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
     if let Some(notice) = provider_notice {
         response["providerNotice"] = notice;
@@ -522,6 +516,9 @@ async fn preview_agent_spawn_raw(
     }
     if let Some(project) = presentation_project {
         response["presentationProject"] = project;
+    }
+    if let Some(folder) = persisted_start_folder {
+        response["startFolder"] = json!(folder);
     }
     Ok(response)
 }
@@ -567,9 +564,10 @@ async fn confirm_chat_login(
         })
 }
 
-/// Converts a launch-link failure into a terminal refusal, attaching an
-/// eligible signed-in alternative (`details.alternative`) when the account
-/// folder holds conflicting own entries (#3530, #5218).
+/// Converts a launch-link failure into a terminal refusal, attaching the
+/// refused registered account (`details.accountId`) and an eligible signed-in
+/// alternative (`details.alternative`) when the account folder holds
+/// conflicting own entries (#3530, #5218).
 async fn occupied_spawn_refusal(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
@@ -583,16 +581,26 @@ async fn occupied_spawn_refusal(
     } else {
         None
     };
-    occupied_spawn_refusal_with_alternative(failure, alternative)
+    occupied_spawn_refusal_with_alternative(&request.execution_profile, failure, alternative)
 }
 
-fn occupied_spawn_refusal_with_alternative(
+pub(crate) fn occupied_spawn_refusal_with_alternative(
+    execution_profile: &AgentExecutionProfileV1,
     failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
     alternative: Option<String>,
 ) -> BackendDispatchError {
     let mut refused = account_refusal(agent_spawn_apply::spawn_preparation_error(&failure));
+    let mut details = serde_json::Map::new();
+    if crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref())
+        && let Some(account_id) = execution_profile.reference_id()
+    {
+        details.insert("accountId".into(), json!(account_id));
+    }
     if let Some(alternative) = alternative {
-        refused = refused.with_details(json!({ "alternative": alternative }));
+        details.insert("alternative".into(), json!(alternative));
+    }
+    if !details.is_empty() {
+        refused = refused.with_details(Value::Object(details));
     }
     refused
 }

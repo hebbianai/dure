@@ -34,7 +34,7 @@ async fn explicit_checkout_destination_is_created_and_resolved_under_its_origina
     }
     let acquirer = GitWorkspaceAcquirer::default();
     let created = acquirer.acquire(request.clone()).await.unwrap();
-    let canonical_destination = destination.canonicalize().unwrap();
+    let canonical_destination = dunce::canonicalize(&destination).unwrap();
     assert_eq!(created.root, canonical_destination);
     assert!(destination.join(".git").is_file());
     assert!(!root.path().join(".worktrees/feature-x").exists());

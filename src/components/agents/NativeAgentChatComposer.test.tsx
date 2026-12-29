@@ -21,6 +21,8 @@ import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer"
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import { stubSmallPictureDrawing } from "@/test/smallPictureStub";
+import { pastedFile, pastedPicture } from "@/test/webkitPaste";
 import { NativeAgentChatComposer } from "./NativeAgentChatComposer";
 
 vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
@@ -402,5 +404,74 @@ describe("matched limit dialog reason", () => {
 		expect(
 			screen.queryByText(t("agents.chat.turnFailure.usageLimit")),
 		).toBeNull();
+	});
+});
+
+describe("composer image thumbnails", () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it("renders pasted images as small thumbnails and keeps non-image attachments as chips", async () => {
+		const stub = stubSmallPictureDrawing();
+		try {
+			const agent = managedAgentFixture({ id: "agent-thumb-5177" });
+			const chat = {
+				ownerKey: "owner-thumb",
+				pending: [],
+				livePending: [],
+				setPending: vi.fn(),
+				setSendError: vi.fn(),
+				sending: false,
+				setSending: vi.fn(),
+				setRequestAnswer: vi.fn(),
+			} as Partial<NativeAgentChatState> as NativeAgentChatState;
+
+			render(
+				<NativeAgentChatComposer
+					agent={agent}
+					runtime={{
+						terminalEpoch: "epoch-one",
+						revision: "1",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "none",
+						turnCompletedCount: "1",
+					}}
+					state="waiting"
+					chat={chat}
+				/>,
+			);
+
+			const textbox = screen.getByRole("textbox");
+			fireEvent.paste(textbox, pastedPicture());
+			fireEvent.drop(textbox, {
+				dataTransfer: {
+					types: ["Files"],
+					files: [pastedFile("build.log", "text/plain", [0x6f, 0x6b])],
+				},
+			});
+
+			const picture = await screen.findByRole("img", { name: "image.png" });
+			const pictureSlot = picture.closest('[data-slot="attachment-picture"]');
+			expect(pictureSlot).not.toBeNull();
+			expect(picture.getAttribute("title")).toBe("image.png");
+			expect(
+				document.querySelectorAll('[data-slot="attachment-chip"]'),
+			).toHaveLength(1);
+			expect(screen.getByText("build.log")).toBeTruthy();
+
+			fireEvent.click(
+				within(pictureSlot as HTMLElement).getByRole("button", {
+					name: t("agents.chat.attachmentRemove"),
+				}),
+			);
+			expect(screen.queryByRole("img", { name: "image.png" })).toBeNull();
+			expect(screen.getByText("build.log")).toBeTruthy();
+		} finally {
+			stub.restore();
+		}
 	});
 });

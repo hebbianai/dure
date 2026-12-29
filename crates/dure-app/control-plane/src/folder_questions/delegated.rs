@@ -25,6 +25,8 @@ use crate::{BackendDispatchError, ServiceState, now_ms, workflow_store_error};
 pub(super) enum Waiting {
     Start,
     Delegation(Delegation),
+    /// An Agent's move to another provider (`moves`).
+    Move(AgentIdV1),
     /// Of a later Dure. It is left as it is.
     Unknown,
 }
@@ -42,6 +44,9 @@ impl Waiting {
         let id = operation_id.as_str();
         if id.starts_with("spawn-") {
             return Self::Start;
+        }
+        if let Some(agent) = super::moves::agent_of(operation_id) {
+            return Self::Move(agent);
         }
         Delegation::of(id).map_or(Self::Unknown, Self::Delegation)
     }

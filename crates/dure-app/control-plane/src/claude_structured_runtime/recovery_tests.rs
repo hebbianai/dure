@@ -65,7 +65,7 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
             .await
@@ -157,7 +157,7 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         .binding;
     assert!(completed.history_complete);
 
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root.path());
     let host = Arc::new(
         ClaudeConversationHost::new(
             ClaudeSdkHostSupervisorConfiguration::new(
@@ -285,7 +285,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
             .await
@@ -347,7 +347,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
     };
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     conversation_service.create(&binding).await.unwrap();
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root.path());
     let configuration = ClaudeStructuredRuntimeConfiguration {
         backend_generation: "backend-attached-finalize".into(),
         hmux_runtime: executable.clone(),
@@ -538,9 +538,8 @@ fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
 /// installed under `runtime_root`.
 #[cfg(unix)]
 fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
+    let node =
+        dunce::canonicalize(PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())).unwrap();
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let driver = manifest_root.join("provider-drivers/claude");
     let fixtures = manifest_root.join("tests/fixtures");
@@ -558,10 +557,7 @@ fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
         "runtime adoption failed: {}",
         String::from_utf8_lossy(&install.stderr)
     );
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
+    let entrypoint = dunce::canonicalize(driver.join("shared-sdk-host-entrypoint.mjs")).unwrap();
     (node, entrypoint)
 }
 
@@ -608,7 +604,7 @@ async fn refused_hmux_fixture_with(
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
             .await
@@ -1091,12 +1087,14 @@ async fn failed_published_target_parks_until_the_next_resume() {
 
 #[cfg(unix)]
 async fn failed_published_target_parks_until(start: ExplicitStart) {
-    let hmux_runtime = PathBuf::from(std::env::var_os("DURE_HMUX_RUNTIME_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
-    let relay = PathBuf::from(std::env::var_os("DURE_CLAUDE_PROCESS_RELAY_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
+    let hmux_runtime = dunce::canonicalize(PathBuf::from(
+        std::env::var_os("DURE_HMUX_RUNTIME_BIN").unwrap(),
+    ))
+    .unwrap();
+    let relay = dunce::canonicalize(PathBuf::from(
+        std::env::var_os("DURE_CLAUDE_PROCESS_RELAY_BIN").unwrap(),
+    ))
+    .unwrap();
     let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
@@ -1115,7 +1113,7 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
@@ -1695,7 +1693,7 @@ async fn dead_attached_query_retires_by_absence_proof() {
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
@@ -1871,7 +1869,7 @@ async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_c
     ] {
         dure_private_files::create_private_directory(directory).unwrap();
     }
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(&workspace).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
             .await
@@ -1934,7 +1932,7 @@ async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_c
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     conversation_service.create(&binding).await.unwrap();
 
-    let executable = std::env::current_exe().unwrap();
+    let executable = crate::fixture_programs::never_started(root.path());
     let host = Arc::new(
         ClaudeConversationHost::new(
             ClaudeSdkHostSupervisorConfiguration::new(

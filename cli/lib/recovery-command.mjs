@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -18,6 +19,7 @@ const RECOVERY_HELP = `dure recovery — automatic account recovery on the ownin
   dure recovery put PROVIDER --enabled true|false --accounts JSON
                             --expected-revision N [--continue-after-reset true|false]
                             [--groups JSON] [--go-on-with JSON]
+                            [--terminals-go-on-with JSON]
                             [--idempotency-key KEY] [--backend ID]
   dure recovery status AGENT [--backend ID]
   dure recovery waits [--backend ID]
@@ -134,6 +136,13 @@ Set it only when the person asked for it: from then on conversations go to the
 other provider without a question. An account in a recovery group goes to no
 other provider by itself. get --json lists them as goOnWith; a put that leaves
 the option out keeps them, and [] takes them back.
+--terminals-go-on-with JSON is the same for terminal agents (Claude to Codex),
+allowed apart from Chat agents and listed as terminalsGoOnWith: also set it only
+when the person asked for it. It moves an agent that stops at a usage limit from
+then on, never one that stopped earlier. While text the person has not sent
+stands in its terminal, the move waits: status then shows held "unsent_text". A
+put with --go-on-with alone also takes the accounts it removes there from
+--terminals-go-on-with, so --go-on-with '[]' takes both back.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
 A terminal or Chat agent whose sign-in expired moves to the next allowed
@@ -186,7 +195,7 @@ export function parseRecoveryCommand(args) {
     "--backend",
     ...(action === "put"
       ? ["--enabled", "--accounts", "--expected-revision", "--idempotency-key",
-        "--continue-after-reset", "--groups", "--go-on-with"]
+        "--continue-after-reset", "--groups", "--go-on-with", "--terminals-go-on-with"]
       : []),
     ...(action === "observe" ? ["--observations"] : []),
   ];
@@ -197,8 +206,8 @@ export function parseRecoveryCommand(args) {
       index -= 1;
       continue;
     }
-    if (!allowed.includes(flag) || Object.hasOwn(options, flag) ||
-        rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
+    if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(RECOVERY_HELP);
+    if (rest[index + 1] === undefined) throw new Error(missingOptionValue(flag));
     const value = rest[index + 1];
     options[flag] = flag === "--idempotency-key" ? checkedIdempotencyKey(value.startsWith("--") ? "" : value) : value;
   }
@@ -212,8 +221,9 @@ export function parseRecoveryCommand(args) {
         !Number.isSafeInteger(revision)) throw new Error(RECOVERY_HELP);
     const accounts = JSON.parse(options["--accounts"] ?? "null");
     const groups = JSON.parse(options["--groups"] ?? "[]");
-    const goOnWith = options["--go-on-with"] === undefined ? [] : JSON.parse(options["--go-on-with"]);
-    if (!Array.isArray(accounts) || !Array.isArray(groups) || !Array.isArray(goOnWith)) throw new Error(RECOVERY_HELP);
+    const goOnWith = JSON.parse(options["--go-on-with"] ?? "[]");
+    const terminalsGoOnWith = JSON.parse(options["--terminals-go-on-with"] ?? "[]");
+    if (![accounts, groups, goOnWith, terminalsGoOnWith].every(Array.isArray)) throw new Error(RECOVERY_HELP);
     body = {
       schemaVersion: 1, providerId: target, expectedRevision: revision,
       idempotencyKey: options["--idempotency-key"] ?? `recovery-${randomUUID()}`,
@@ -222,6 +232,7 @@ export function parseRecoveryCommand(args) {
       ...(options["--continue-after-reset"] === "true" ? { continueAfterReset: true } : {}),
       ...(groups.length ? { groups } : {}),
       ...(options["--go-on-with"] === undefined ? {} : { goOnWith }),
+      ...(options["--terminals-go-on-with"] === undefined ? {} : { terminalsGoOnWith }),
     };
   } else if (action === "observe") {
     const observations = JSON.parse(options["--observations"] ?? "null");
@@ -241,7 +252,8 @@ export function parseRecoveryCommand(args) {
       : ["account_recovery.v1",
         ...(body?.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
         ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : []),
-        ...(body?.goOnWith ? ["account_recovery.go_on_with.v1"] : [])],
+        ...(body?.goOnWith ? ["account_recovery.go_on_with.v1"] : []),
+        ...(body?.terminalsGoOnWith ? ["account_recovery.terminals_go_on_with.v1"] : [])],
   };
 }
 

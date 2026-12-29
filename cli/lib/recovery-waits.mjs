@@ -44,6 +44,17 @@ function parseLimitsReached(value) {
       : []);
 }
 
+/** Open Antigravity usage-limit menus whose reset time the backend knows
+ * (`agent_recovery.waits`'s `limitMenus`), even when no error attention fired. */
+function parseLimitMenus(value) {
+  return (Array.isArray(value) ? value : []).flatMap((entry) =>
+    text(entry?.terminalEpoch) &&
+    Number.isSafeInteger(entry.sinceUnixMs) && entry.sinceUnixMs > 0 &&
+    Number.isSafeInteger(entry.resetsAtMs) && entry.resetsAtMs > 0
+      ? [{ terminalEpoch: entry.terminalEpoch, sinceUnixMs: entry.sinceUnixMs, resetsAtMs: entry.resetsAtMs }]
+      : []);
+}
+
 /** One backend's waits and the limits nothing continues ({waits, limits}), or null when it cannot say: no backend, a profile
  * that does not declare the list (a backend that predates it is refused
  * before any request), or a request or response that failed. */
@@ -66,10 +77,47 @@ export async function readRecoveryWaits(backend, {
       ...(signal ? { signal } : {}),
     });
     const waits = parseRecoveryWaits(response?.result?.waits);
-    return waits && { waits, limits: parseLimitsReached(response.result.limitsReached) };
+    return waits && {
+      waits,
+      limits: parseLimitsReached(response.result.limitsReached),
+      waitedLimits: parseLimitsReached(response.result.waitedLimits),
+      limitMenus: parseLimitMenus(response.result.limitMenus),
+    };
   } catch {
     return null;
   }
+}
+
+/** When the usage limit stopping `session` resets, from `session`'s own
+ * attached fields or an `agent_recovery.waits` answer (`limitMenus`, `limits`,
+ * or `waitedLimits`), or null when unknown. Never reads `waits` (`resumeAtMs`),
+ * which includes passing-fault retries and recovery jitter. */
+export function sessionLimitResetMs(session, answer = null) {
+  if (!session) return null;
+  const shown = session.runtime?.agentRuntimeState;
+  const epoch = shown?.terminalEpoch ?? session.runtime?.generation?.terminalEpoch;
+  const since = shown?.limitMenuSinceMs;
+  if (epoch && answer?.limitMenus?.length) {
+    if (since != null) {
+      const exact = answer.limitMenus.find((entry) => entry.terminalEpoch === epoch && entry.sinceUnixMs === since);
+      if (exact) return exact.resetsAtMs;
+    } else {
+      const byEpoch = answer.limitMenus.filter((entry) => entry.terminalEpoch === epoch);
+      if (byEpoch.length === 1) return byEpoch[0].resetsAtMs;
+    }
+  }
+  const attached = session.limitStop?.resetsAtMs;
+  if (Number.isSafeInteger(attached) && attached > 0) return attached;
+  const fromLimits = sessionLimitStop(session, answer?.limits)?.resetsAtMs;
+  if (Number.isSafeInteger(fromLimits) && fromLimits > 0) return fromLimits;
+  const fromWaited = sessionLimitStop(session, answer?.waitedLimits)?.resetsAtMs;
+  if (Number.isSafeInteger(fromWaited) && fromWaited > 0) return fromWaited;
+  if (epoch && !shown?.attentionId) {
+    const byEpoch = [...(answer?.limits ?? []), ...(answer?.waitedLimits ?? [])]
+      .filter((entry) => entry.terminalEpoch === epoch);
+    if (byEpoch.length === 1) return byEpoch[0].resetsAtMs;
+  }
+  return null;
 }
 
 /** The usage limit a listed Session's Agent is stopped at that nothing

@@ -14,6 +14,7 @@ export function detailText(detail: TurnFailureDetail): string {
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
+  switch_account: "account.action",
 };
 
 /** How one failed turn looks. */
@@ -33,18 +34,23 @@ export interface FailureLook {
  * listing says Dure does about it (`AgentChatViewOptions.repairs`). */
 export function failureLook(failed: AgentChatTurnFailure, now: {
   readonly stands: boolean;
+  readonly missingCause: boolean;
   readonly quiet: boolean;
+  readonly canSwitch: boolean;
   readonly closed: boolean;
   readonly repairs: { readonly goesOn?: GoesOn } | undefined;
   readonly resets: string | undefined;
 }): FailureLook {
-  // The listing may still be of an earlier turn: only a fault that passes is
-  // repaired.
-  const goesOn = now.repairs && now.stands && failed.passing
-    ? now.repairs.goesOn ?? { words: t(failed.passing) }
-    : undefined;
+  // An explicit wait can explain a failure outside the loaded page. A known
+  // cause still takes precedence over a listing left over from an earlier turn.
+  const repair = now.stands && (failed.passing || now.missingCause) ? now.repairs : undefined;
+  const goesOn = repair?.goesOn ?? (repair && failed.passing ? { words: t(failed.passing) } : undefined);
   return {
-    failure: now.quiet || now.closed ? { ...failed, recoveries: [] } : failed,
+    failure: {
+      ...failed,
+      recoveries: now.quiet || now.closed || !now.stands ? []
+        : failed.recoveries.filter(({ kind }) => kind !== "switch_account" || now.canSwitch),
+    },
     ...(now.resets !== undefined && { resets: now.resets }),
     past: !now.stands,
     ...(goesOn && { goesOn: now.quiet ? { words: goesOn.words } : goesOn }),

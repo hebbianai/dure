@@ -75,7 +75,49 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
   }
 });
 
+it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (width) => {
+  const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
+  expect(fixture?.viewport.width).toBe(width);
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "cancelled", "installed", "settings"]
+      .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
+  );
+});
+
 describe("ui:capture fixtures", () => {
+  it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
+    for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport).toEqual({ width, height });
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("captures both faster model offers and a CPU default in both themes", () => {
+    for (const [name, scenes] of [
+      ["chat-dictation", ["download", "installed"]],
+      ["settings-dictation", ["cpu"]],
+    ]) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[name]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("shows the Work limit warning beside a folder question at three window widths", () => {
+    for (const width of [1440, 1000, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["light", "dark"].map((theme) => ({ scene: "limit-corner", theme })),
+      );
+    }
+  });
+
   it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
@@ -198,4 +240,14 @@ describe("ui:capture fixtures", () => {
       expect(new Set(files).size, name).toBe(files.length);
     }
   });
+});
+
+it("shows project readers and Team reviews at both widths", () => {
+  for (const [name, width] of [["project-readers", 720], ["project-readers-narrow", 380]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture.viewport.width).toBe(width);
+    for (const scene of ["settings-en", "team-en", "settings-ko", "team-ko"]) {
+      expect(fixture.scenes).toContain(scene);
+    }
+  }
 });

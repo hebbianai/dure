@@ -874,7 +874,7 @@ fn trusting_no_more<D: Document>(merged: D, home: &D, table: &str) -> D {
 const APPROVAL_MODES: Limit = Limit::Ordered(&[&["prompt"], &["auto", "writes"], &["approve"]], 1);
 
 /// The server Dure adds to an account by itself.
-pub(super) const DURES_SERVER: &str = "dure-orchestration";
+const DURES_SERVER: &str = "dure-orchestration";
 
 /// Codex's `config.toml`.
 pub(super) const CODEX_CONFIG: Rules = Rules {

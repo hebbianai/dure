@@ -97,9 +97,10 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
 /// newest under either ID that the turn took. One its provider refused (its
 /// effect failed, and not as unconfirmed, ?6) was never taken. The failure's
 /// own message is kept whatever became of it: a start its provider refused
-/// is what that failure is about.
+/// is what that failure is about. Its ID and its place come with it: the
+/// read goes on below a message its sender deleted ([`failed_input_on`]).
 pub(crate) const FAILED_INPUT_SQL: &str = r#"
-SELECT json_extract(body_json, '$.markdown')
+SELECT json_extract(body_json, '$.markdown'), client_message_id, sequence
 FROM agent_timeline_rows AS message INDEXED BY agent_timeline_rows_user_messages
 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
   AND (turn_id = ?4 OR client_message_id = ?5)
@@ -4126,6 +4127,63 @@ async fn say_unconfirmed_on(
     .await
 }
 
+/// Leaves `message`, which its provider had acknowledged, as one of which
+/// nobody knows whether the agent has it, as a send that nobody answered is
+/// left: its record says so, and a row under it says so. Dure does that where
+/// it withdraws the notice of a cut turn that would have given the message
+/// again (#5068), so the message's sender decides whether to send it again.
+/// False for a message without an acknowledged record, and for one that read
+/// so before, until its provider's own record named it: that provider has
+/// it, and the rows that said both stand. [`accept_input_on`] says the
+/// second of them once.
+pub(crate) async fn leave_unconfirmed_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    message: &AgentClientMessageIdV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let failed = |error| map_sqlx("leave_agent_input_unconfirmed", error);
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, message).await? else {
+        return Ok(false);
+    };
+    if effect.state != AgentTurnEffectStateV1::Accepted {
+        return Ok(false);
+    }
+    let confirmed = stable_item_id("delivery-confirmed", &(session, message))?;
+    let settled: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND (item_id = ?4 \
+             OR (body_type = 'error' AND json_extract(body_json, '$.code') = ?3)))",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .bind(confirmed.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(failed)?;
+    if settled {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE agent_turn_effects SET state = 'uncertain', \
+         provider_receipt_json = json_object('errorCode', ?3), \
+         updated_at_ms = MAX(updated_at_ms, ?4) \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .bind(at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(failed)?;
+    say_unconfirmed_on(connection, binding, &effect.intent, at_ms).await?;
+    Ok(true)
+}
+
 /// Use the same user or notice row and diagnostic as an unanswered probe.
 /// The old effect is already uncertain and cannot be completed on this runtime.
 pub(crate) async fn settle_unanswered_on(
@@ -4450,9 +4508,12 @@ async fn complete_pending_answer_on(
         })
 }
 
+/// With `shown`, the page as a client shows it
+/// ([`crate::agent_deleted_messages::show_on`]).
 pub(crate) async fn read(
     pool: &SqlitePool,
     request: &AgentTimelineReadRequestV1,
+    shown: bool,
 ) -> Result<AgentTimelineReadV1, DomainStoreErrorV1> {
     request.validate()?;
     // SQLite's plain BEGIN is already deferred. sqlx 0.8 confirms a custom
@@ -4465,7 +4526,12 @@ pub(crate) async fn read(
         .begin()
         .await
         .map_err(|error| map_sqlx("read_agent_timeline", error))?;
-    let result = read_on(&mut transaction, request).await?;
+    let mut result = read_on(&mut transaction, request).await?;
+    if shown && let AgentTimelineReadV1::Page { page } = &mut result {
+        let page = &mut **page;
+        crate::agent_deleted_messages::show_on(&mut transaction, &page.binding, &mut page.rows)
+            .await?;
+    }
     transaction
         .commit()
         .await
@@ -4757,6 +4823,10 @@ pub(crate) async fn latest_failure_on(
 
 /// The message the failed turn answered (`FAILED_INPUT_SQL`), for the
 /// failure row at `sequence` that names `turn_id` and `client_message_id`.
+/// A message its sender deleted since is not it, the failure's own neither
+/// (#5119), and neither is Dure's notice of a cut turn that holds such a
+/// message: what a failed turn offers for sending again, and what a recovery
+/// gives its agent again, is the newest that still stands, or nothing.
 async fn failed_input_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -4764,16 +4834,29 @@ async fn failed_input_on(
     turn_id: Option<&str>,
     client_message_id: Option<&str>,
 ) -> Result<Option<String>, DomainStoreErrorV1> {
-    sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
-        .bind(binding.interaction_session_id.as_str())
-        .bind(binding.timeline_epoch.as_str())
-        .bind(sequence)
-        .bind(turn_id)
-        .bind(client_message_id)
-        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_agent_failed_input", error))
+    let mut before = sequence;
+    loop {
+        let taken = sqlx::query_as::<_, (String, Option<String>, i64)>(FAILED_INPUT_SQL)
+            .bind(binding.interaction_session_id.as_str())
+            .bind(binding.timeline_epoch.as_str())
+            .bind(before)
+            .bind(turn_id)
+            .bind(client_message_id)
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
+        let Some((markdown, id, at)) = taken else {
+            return Ok(None);
+        };
+        let id = id.as_deref();
+        let gone =
+            crate::agent_deleted_messages::holds_deleted_on(connection, binding, id, &markdown);
+        if !gone.await? {
+            return Ok(Some(markdown));
+        }
+        before = at;
+    }
 }
 
 /// What `AgentTimelineFailureV1::user_input` reads now for the failure row

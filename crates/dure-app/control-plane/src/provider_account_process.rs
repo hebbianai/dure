@@ -20,28 +20,12 @@ use hmux_client::ProviderStateEnvironment;
 use crate::owned_process_group::OwnedProcessGroup;
 use hebbian_bounded_process::person_launch;
 
+mod invocation;
+pub(crate) use invocation::apply_account_invocation;
+
 // Within the CLI's request deadline, which an account listing waits on.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Moves `command`, a process of `provider` with `environment` applied, onto
-/// the account `environment` selects, if any: the invocation's arguments,
-/// which come first, and its variables. A process on the person's own login
-/// is left as it is.
-pub(crate) fn apply_account_invocation(
-    command: &mut tokio::process::Command,
-    provider: &str,
-    environment: &ProviderStateEnvironment,
-) {
-    let Some(invocation) = provider_account_invocation_v1(provider) else {
-        return;
-    };
-    if let Some(account) = invocation.selected_account(environment.values()) {
-        command
-            .args(invocation.arguments(account))
-            .envs(invocation.environment().iter().copied());
-    }
-}
 
 /// The environment a launch on the account in `directory` gets.
 pub(crate) fn account_environment(
@@ -159,14 +143,14 @@ mod tests {
 
     #[test]
     fn an_account_process_runs_on_the_account_s_folder() {
-        let environment =
-            account_environment(&antigravity(), Path::new("/a b/antigravity-work")).unwrap();
+        let folder = crate::fixture_programs::absolute("/a b/antigravity-work");
+        let environment = account_environment(&antigravity(), Path::new(&folder)).unwrap();
         assert_eq!(
             environment
                 .values()
                 .get("DURE_ANTIGRAVITY_CONFIG_DIR")
                 .map(String::as_str),
-            Some("/a b/antigravity-work")
+            Some(folder.as_str())
         );
         assert!(environment.removals().contains("GEMINI_API_KEY"));
         let mut command = tokio::process::Command::new("agy");
@@ -174,7 +158,11 @@ mod tests {
         command.arg("models");
         assert_eq!(
             arguments_of(&command),
-            ["--gemini_dir", "/a b/antigravity-work/.gemini", "models"]
+            [
+                "--gemini_dir",
+                Path::new(&folder).join(".gemini").to_str().unwrap(),
+                "models"
+            ]
         );
         assert_eq!(
             variable(&command, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(),

@@ -1,3 +1,4 @@
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type {
@@ -248,16 +249,9 @@ export function nativeTranscriptReadFailure(
 		: "unreadable";
 }
 
-/** Local managed native panes route to their recorded control plane, or the
- * local one for records that predate the field. */
+/** Prompts, drafts and inbox receipts use the same profile as the agent in Work. */
 export function nativeAgentPromptBackendProfileId(agent: Agent): string {
-	const binding = agent.runtimeBinding;
-	return (
-		(binding?.runtime === "hmux_managed_v1" &&
-			binding.source === "local" &&
-			binding.backendProfileId) ||
-		"local"
-	);
+	return agentBackendProfileId(agent);
 }
 
 /** The composer's draft lives in the shared chat draft store, keyed to the

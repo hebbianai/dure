@@ -1165,8 +1165,33 @@ pub type WorkflowPromptDeliveryFutureV1 = Pin<
     >,
 >;
 
+/// Outcome of asking a managed Host to press bare Escape to close a running
+/// provider's usage-limit menu once Dure's own reading says the limit reset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkflowLimitMenuDismissOutcomeV1 {
+    /// Escape was written and the Host cleared `limit_menu_since_unix_ms`.
+    Closed,
+    /// Escape was written and the close wait ended before the program redrew.
+    EscapeWritten,
+    /// The Host refused before writing any byte to the PTY.
+    Refused { person_active: bool },
+    /// The Host predates limit-menu dismiss and was not asked.
+    Unsupported,
+}
+
+pub type WorkflowLimitMenuDismissFutureV1 = Pin<
+    Box<dyn Future<Output = Result<WorkflowLimitMenuDismissOutcomeV1, String>> + Send + 'static>,
+>;
+
 pub trait WorkflowPromptDeliverer: Send + Sync {
     fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1;
+
+    fn dismiss_limit_menu(
+        &self,
+        _session: WorkflowSessionGenerationV1,
+    ) -> WorkflowLimitMenuDismissFutureV1 {
+        Box::pin(async { Ok(WorkflowLimitMenuDismissOutcomeV1::Unsupported) })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

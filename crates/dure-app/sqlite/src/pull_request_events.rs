@@ -7,6 +7,7 @@ use dure_app::{
 use sqlx::Row;
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_removal::{PRESENT_AGENT, completed_removal_predicate};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
 
@@ -148,7 +149,7 @@ impl SqliteDomainStore {
                         });
                     if !reopened && matches!(event.kind, dure_app::PullRequestEventKindV1::Closed | dure_app::PullRequestEventKindV1::Merged) {
                         sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
-                            WHERE state='waiting' AND delivery IN ('waiting','retry','uncertain')
+                            WHERE state IN ('waiting','notice','blocked') AND delivery IN ('waiting','retry','uncertain','told')
                             AND slot IN (SELECT slot FROM pull_request_questions WHERE json_extract(review_json,'$.url')=?)")
                             .bind(&event.pull_request.url).execute(&mut *connection).await
                             .map_err(|e| map_sqlx("write_pull_request_event", e))?;
@@ -192,10 +193,25 @@ impl SqliteDomainStore {
         &self,
         agent_id: &AgentIdV1,
     ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        self.pull_request_events_of_agents(&[agent_id.as_str()])
+            .await
+    }
+
+    /// Resolve all listed agents' URLs together, including those observed
+    /// through work claims that have no Run receipt.
+    pub async fn pull_request_events_of_agents(
+        &self,
+        agents: &[&str],
+    ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        if agents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::to_string(agents)
+            .map_err(|error| serialization("pull request event agents", error))?;
         self.pull_request_history(
             "pull_request_events_agent_history_idx",
-            "json_extract(event_json, '$.subject.agentId') = ?1",
-            agent_id.as_str(),
+            "json_extract(event_json, '$.subject.agentId') IN (SELECT value FROM json_each(?1))",
+            &ids,
         )
         .await
     }
@@ -387,6 +403,75 @@ const CLAIM_OPENING: &str = "pull_request_events e ON e.sequence = (
     ORDER BY sequence DESC LIMIT 1)";
 
 impl SqliteDomainStore {
+    /// Whether `agent` is known to this store and has not finished removal.
+    pub async fn agent_present(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(PRESENT_AGENT)
+            .bind(agent.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(delivery_error)
+    }
+
+    /// Which of `agents` (among present, non-removed agents) currently follow
+    /// their pull requests, and each present agent's dedicated or existing
+    /// non-detached branch `(git_common_dir, branch)` when it has one.
+    pub async fn follow_check_branches(
+        &self,
+        agents: &[&str],
+    ) -> Result<
+        (
+            std::collections::BTreeSet<String>,
+            std::collections::BTreeMap<String, (String, String)>,
+        ),
+        DomainStoreErrorV1,
+    > {
+        if agents.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(agents).map_err(|e| serialization("follow agents", e))?;
+        let following: Vec<String> = sqlx::query_scalar(concat!(
+            "SELECT f.agent_id FROM agents_following_checks AS f ",
+            "JOIN agents AS a ON a.agent_id = f.agent_id ",
+            "WHERE f.agent_id IN (SELECT value FROM json_each(?1)) ",
+            "AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed ",
+            "INDEXED BY agent_runtime_closes_completed_removal_idx ",
+            "WHERE closed.agent_id = f.agent_id AND ",
+            completed_removal_predicate!("closed.removal_json"),
+            ")",
+        ))
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)?;
+        let branches: Vec<(String, String, String)> = sqlx::query_as(concat!(
+            "SELECT r.planned_agent_id, ",
+            "coalesce(json_extract(r.receipt_json,'$.checkoutRegistration.instance.gitCommonDir'),''), ",
+            "json_extract(r.receipt_json, '$.plan.request.worktree.branch') AS branch ",
+            "FROM agent_spawn_receipts AS r ",
+            "INDEXED BY agent_spawn_receipts_planned_agent_id ",
+            "JOIN agents AS a ON a.agent_id = r.planned_agent_id ",
+            "WHERE r.planned_agent_id IN (SELECT value FROM json_each(?1)) ",
+            "AND json_extract(r.receipt_json, '$.plan.request.worktree.kind') IN ('dedicated','existing_checkout') ",
+            "AND branch NOT IN ('','(detached)') ",
+            "AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed ",
+            "INDEXED BY agent_runtime_closes_completed_removal_idx ",
+            "WHERE closed.agent_id = r.planned_agent_id AND ",
+            completed_removal_predicate!("closed.removal_json"),
+            ")",
+        ))
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)?;
+        Ok((
+            following.into_iter().collect(),
+            branches
+                .into_iter()
+                .map(|(agent_id, dir, branch)| (agent_id, (dir, branch)))
+                .collect(),
+        ))
+    }
+
     pub async fn check_branch(
         &self,
         agent: &AgentIdV1,
@@ -1297,6 +1382,146 @@ mod tests {
                 .runs
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn follow_check_branches_lists_present_followers_and_branch_runs() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO projects (project_id, root_path, display_name, created_at_ms, updated_at_ms) \
+             VALUES ('project-1', '/work/app', 'App', 100, 100)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspaces (workspace_id, project_id, root_path, created_at_ms, updated_at_ms) \
+             VALUES ('workspace-1', 'project-1', '/work/app', 100, 100)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        for id in [
+            "agent-branch",
+            "agent-root",
+            "agent-detached",
+            "agent-removed",
+        ] {
+            sqlx::query(
+                "INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms) \
+                 VALUES (?1, 'workspace-1', 'claude', ?1, 100, 100)",
+            )
+            .bind(id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        let dedicated =
+            |branch: &str| json!({ "kind": "dedicated", "branch": branch, "base_commit_sha": "a" });
+        insert_receipt(
+            &store,
+            "spawn-branch",
+            100,
+            receipt("agent-branch", dedicated("agent/fix"), true),
+            "succeeded",
+        )
+        .await;
+        insert_receipt(
+            &store,
+            "spawn-root",
+            100,
+            receipt("agent-root", json!({ "kind": "project_root" }), true),
+            "succeeded",
+        )
+        .await;
+        insert_receipt(
+            &store,
+            "spawn-detached",
+            100,
+            receipt(
+                "agent-detached",
+                json!({ "kind": "existing_checkout", "branch": "(detached)" }),
+                true,
+            ),
+            "succeeded",
+        )
+        .await;
+        insert_receipt(
+            &store,
+            "spawn-removed",
+            100,
+            receipt("agent-removed", dedicated("agent/old"), true),
+            "succeeded",
+        )
+        .await;
+        insert_receipt(
+            &store,
+            "spawn-ghost",
+            100,
+            receipt("agent-ghost", dedicated("agent/ghost"), true),
+            "succeeded",
+        )
+        .await;
+        for id in ["agent-branch", "agent-root", "agent-removed"] {
+            store
+                .follow_checks(&AgentIdV1::new(id).unwrap(), true)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO agent_runtime_closes \
+             (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+             VALUES ('close-1', 'close-1', 'agent-removed', 'stopped', 2, '{}', '{\"completedAtMs\":200}', 100, 200)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let (following, branches) = store
+            .follow_check_branches(&[
+                "agent-branch",
+                "agent-root",
+                "agent-detached",
+                "agent-removed",
+                "agent-ghost",
+                "agent-unknown",
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            following,
+            std::collections::BTreeSet::from(["agent-branch".into(), "agent-root".into()])
+        );
+        assert_eq!(
+            branches,
+            std::collections::BTreeMap::from([(
+                "agent-branch".into(),
+                ("/work/app/.git".into(), "agent/fix".into()),
+            )])
+        );
+        assert!(
+            store
+                .agent_present(&AgentIdV1::new("agent-branch").unwrap())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .agent_present(&AgentIdV1::new("agent-removed").unwrap())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .agent_present(&AgentIdV1::new("agent-unknown").unwrap())
+                .await
+                .unwrap()
+        );
+        let empty = store.follow_check_branches(&[]).await.unwrap();
+        assert!(empty.0.is_empty() && empty.1.is_empty());
     }
 }
 #[cfg(test)]

@@ -200,6 +200,11 @@ function agentRuntimeState(value, generation, outputSequence) {
     ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
     ...(startupGate(value) ? { startupGate: startupGate(value) } : {}),
     ...(freshPrompt(value.fresh_prompt) ? { freshPrompt: freshPrompt(value.fresh_prompt) } : {}),
+    ...(value.lifecycle === "running" &&
+      Number.isSafeInteger(value.limit_menu_since_unix_ms) &&
+      value.limit_menu_since_unix_ms > 0
+      ? { limitMenuSinceMs: value.limit_menu_since_unix_ms }
+      : {}),
   };
 }
 
@@ -230,9 +235,16 @@ function chatBackgroundWork(value) {
 
 // The messages that wait in a Chat's queue, and since when the oldest does
 // (Unix ms). Absent when none waits and from backends that predate it.
-function chatQueuedInputs({ queuedInputs: queued }) {
-  return record(queued) && [queued.count, queued.sinceMs].every((value) => Number.isSafeInteger(value) && value > 0)
-    ? { queuedInputs: { count: queued.count, sinceMs: queued.sinceMs } } : {};
+function chatQueuedInputs({ queuedInputs: queued, lifecycle, activity, attention, turnCompletedSequence }) {
+  if (!record(queued) || ![queued.count, queued.sinceMs].every((value) => Number.isSafeInteger(value) && value > 0)) {
+    return {};
+  }
+  const queuedInputs = { count: queued.count, sinceMs: queued.sinceMs };
+  if (queued.turnCompletedWhileWaiting === true && lifecycle === "running" &&
+      activity === "working" && attention === "none" && turnCompletedSequence !== "0") {
+    queuedInputs.turnCompletedWhileWaiting = true;
+  }
+  return { queuedInputs };
 }
 
 // The Chat runtime that runs in a live Session, as the backend that runs it

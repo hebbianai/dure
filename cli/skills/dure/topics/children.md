@@ -73,12 +73,17 @@ claimed branch never removes an agent.
 once for each failing commit, and about reviews that ask for changes or leave
 comments. That message gives it no leave to push, publish, answer or merge.
 
+`dure projects reader PROJECT AGENT` asks that agent automatically once checks pass
+or two observations at least five minutes apart show no checks, for files owned
+in the base branch's CODEOWNERS (all files if absent, and `*` only without narrower
+patterns). Omit AGENT to see the reader, queue and paths, or use `--off` to stop new requests.
+
 Run `dure runs review AGENT NUMBER --reader READER` before merging, and change
 `--reader` if the first reader hasn't answered. The reader answers in its own
 local Chat or terminal with `dure runs answer ID yes` or
 `dure runs answer ID not-yet "REASON"`, and can change the answer. Review exits 0
 only for the full commit it prints as approved, or for a clean merge of the same
-base branch that Git can verify. An agent with your GitHub login can bypass Dure.
+base branch that Git can verify. An agent using your GitHub login can merge outside Dure.
 
 ## Under another agent, under another name
 
@@ -94,3 +99,14 @@ gave.
 Being a parent grants nothing more, and stopping a parent stops none of its
 children: after `dure stop PARENT --keep` they go on, and their results wait
 in its inbox.
+
+## Parent and lifetime
+
+A result wakes a terminal parent through its inbox. A Chat parent gets it
+as its next input. An explicit parent belongs to the same backend. Use the app's
+name or ID, or Session and workspace IDs from `dure ls` (6+ characters each).
+The backend records the parent agent with its current Session even after
+a rehost. Older backends record what you gave.
+
+`dure runs lifecycle CHILD ephemeral|persistent` changes cleanup. Even
+automatic removal keeps the workspace, worktree and conversation history.

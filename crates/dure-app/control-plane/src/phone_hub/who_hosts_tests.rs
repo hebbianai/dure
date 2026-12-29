@@ -65,6 +65,10 @@ async fn closed(service: &PhoneHubService, following: JoinHandle<()>) {
 /// app, which attaches through the new backend, had no hub to be the screen
 /// of, so the phones saw no agent's state.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
     let dure_home = tempfile::tempdir().unwrap();
     let replaced = Arc::new(to_host(dure_home.path()));
@@ -185,6 +189,10 @@ fn a_backend_waiting_for_the_host_lock_still_ends() {
 /// only after its relay link has stopped and been joined. It then restores
 /// the relay from the home's record and takes the route.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = hosting(dure_home.path()).await;
@@ -209,7 +217,7 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
 
 #[tokio::test]
 async fn normal_shutdown_releases_the_host_lock_and_personal_tasks() {
-    let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
     let state = Arc::new(state);
     let hub = &state.phone_hub;
     hub.host(Arc::downgrade(&state)).await.unwrap();
@@ -229,6 +237,10 @@ async fn normal_shutdown_releases_the_host_lock_and_personal_tasks() {
 /// lock: the first closes them before it lets the lock go, and the
 /// replacement opens them as it takes it.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
     use dure_team::host::{FEATURES, Route};
     use dure_team::memory::{NoKeys, PlainCursors};

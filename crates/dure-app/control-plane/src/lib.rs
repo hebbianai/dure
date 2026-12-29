@@ -70,8 +70,10 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod agent_start_queue;
 mod asked_folders;
 mod attach_progress;
+mod backend_dispatch_error;
 pub mod backend_log;
 #[cfg(unix)]
 mod backend_runtime_root;
@@ -98,17 +100,22 @@ pub mod codex_connection_driver;
 mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
+mod conversation_folder;
 mod dispatch_deadlines;
 mod exact_path;
+mod file_access;
 mod first_prompt;
 #[cfg(test)]
-mod fixture_executable;
+pub mod fixture_executable;
 #[cfg(test)]
-mod fixture_files;
+pub mod fixture_files;
+#[cfg(test)]
+mod fixture_programs;
 #[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
 mod gateway;
+mod gemini_extension;
 mod generation_lock;
 mod heavy_turn;
 #[cfg(unix)]
@@ -129,15 +136,16 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
@@ -221,6 +229,7 @@ mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
 mod timeline_turns;
+mod wall_clock;
 mod work_claim;
 mod workspace_git;
 
@@ -228,11 +237,10 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_orchestration::contract::{
     AnswerDecisionReceipt, AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest,
@@ -294,7 +302,11 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
+use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
+pub(crate) use file_access::may_run;
+use file_access::{made_or_opened, owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
+use wall_clock::now_ms;
 mod control_plane_build_identity;
 mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
@@ -924,6 +936,7 @@ struct ServiceState {
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
+    start_queue: Arc<agent_start_queue::StartQueue>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -1188,23 +1201,6 @@ pub fn decode_gateway_socket_hex(value: &str) -> Result<PathBuf, ControlPlaneErr
     Ok(path)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BackendFailureDispositionV1 {
-    Unassigned,
-    StaleGeneration,
-    RetrySame,
-    Terminal,
-}
-
-#[derive(Clone, Debug)]
-struct BackendDispatchError {
-    code: String,
-    message: String,
-    details: Option<Value>,
-    disposition: BackendFailureDispositionV1,
-}
-
 impl BackendDispatchError {
     /// Nothing is known to have changed: the same request may be sent again.
     fn retry_same(code: &str, message: &str) -> Self {
@@ -1264,28 +1260,6 @@ impl BackendDispatchError {
     }
 }
 
-impl From<String> for BackendDispatchError {
-    fn from(message: String) -> Self {
-        let code = message
-            .split(':')
-            .next()
-            .unwrap_or("backend_operation_failed")
-            .to_string();
-        Self {
-            code,
-            message,
-            details: None,
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-}
-
-impl From<&str> for BackendDispatchError {
-    fn from(message: &str) -> Self {
-        message.to_string().into()
-    }
-}
-
 /// A login a switch would launch on and can't prepare, refused before
 /// anything changed. The code stays the registry's, which recovery and
 /// clients classify; the message is the check a start names, when there is
@@ -1303,14 +1277,6 @@ impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for Ba
             None => refused,
         }
     }
-}
-
-fn now_ms() -> Result<i64, ControlPlaneError> {
-    let value = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ControlPlaneError::Invalid("system clock is before the Unix epoch"))?
-        .as_millis();
-    i64::try_from(value).map_err(|_| ControlPlaneError::Invalid("system clock is out of range"))
 }
 
 /// A moment as the text Dure writes for an agent names it.
@@ -1472,54 +1438,6 @@ fn ensure_backend_root(
     backend_runtime_root::ensure(home)
 }
 
-fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).write(true), path)
-}
-
-/// [`owner_file`], opened to append.
-fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).append(true), path)
-}
-
-/// Opens or creates the owner-only regular file at `path` with `options`,
-/// never through a link.
-fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
-    #[cfg(unix)]
-    let file = options
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)?;
-    #[cfg(windows)]
-    let file = made_or_opened(options, path)?;
-    let entry = Entry::of(&file)?;
-    if !entry.metadata().is_file() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be a regular file",
-        ));
-    }
-    if !entry.owner_only() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be owner-only",
-        ));
-    }
-    Ok(file)
-}
-
-/// Opens the file at `path` with `options`, never through a link, and makes it
-/// first, private, when nothing is there.
-fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    use dure_private_files::{create_private_file, open_without_following};
-    match create_private_file(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Entry::kept_at(path)?;
-        }
-        Err(error) => return Err(error),
-    }
-    open_without_following(path, options)
-}
-
 /// Opens or creates the store file at `path`, in the backend's private folder,
 /// and leaves it owner-only. The app's helper made it with the umask's mode
 /// where it started an agent before this backend was installed (#4085). A link,
@@ -1616,15 +1534,6 @@ pub struct HmuxToolchainIdentity {
     pub discovery_root: PathBuf,
     pub discovery_device: String,
     pub discovery_inode: String,
-}
-
-/// Whether the system runs a file like this as a program. Windows goes by the
-/// name it is started with.
-pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    return metadata.mode() & 0o111 != 0;
-    #[cfg(windows)]
-    metadata.is_file()
 }
 
 fn modified(state: &FileState) -> String {
@@ -2512,8 +2421,13 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    // A structured refusal already has its wire code, guidance and disposition.
+    if error.details.is_some() {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -2656,6 +2570,14 @@ async fn apply_agent_spawn_once(
         let project = agent_start::execution_project(state, &catalog, &receipt)?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
+        let start_folder = match &receipt.plan.launch {
+            AgentSpawnLaunchPlanV1::NativeCli { .. } => state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+            AgentSpawnLaunchPlanV1::StructuredProtocol => None,
+        };
         let launch = match &receipt.plan.launch {
             AgentSpawnLaunchPlanV1::NativeCli { runtime, .. } => {
                 if !state
@@ -2715,6 +2637,7 @@ async fn apply_agent_spawn_once(
                     provider_executable,
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
+                    start_folder: start_folder.clone(),
                     prompt_target,
                     first_run_prompts: provider.first_run_prompts,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
@@ -2738,9 +2661,11 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
-                    state.folder_questions.hold(state, &receipt).await?
-                }
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => state
+                    .folder_questions
+                    .hold(state, &receipt)
+                    .await?
+                    .started_in(start_folder.as_deref()),
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
@@ -2781,7 +2706,13 @@ async fn apply_agent_spawn_once(
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
                 .await
-                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+                .map_err(|failure| {
+                    agent_spawn_preview::occupied_spawn_refusal_with_alternative(
+                        &request.execution_profile,
+                        failure,
+                        None,
+                    )
+                })?;
         }
     }
     let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;
@@ -4531,7 +4462,7 @@ fn workflow_response(
     Ok(value)
 }
 
-async fn dispatch_authorized(
+pub(crate) async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,
@@ -4539,7 +4470,9 @@ async fn dispatch_authorized(
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
-        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+        pull_requests::review::REVIEW
+            | pull_requests::review::ANSWER
+            | pull_requests::review::READER
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }
@@ -4660,6 +4593,11 @@ async fn dispatch_authorized(
         | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
+        // Served on this computer's socket alone (`handle_connection`), where
+        // the calling desktop window process is verified (#4898).
+        storage_api::CONVERSATIONS_REMOVE_OPERATION => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -4786,6 +4724,9 @@ async fn dispatch_authorized(
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
         }
+        op if agent_start_queue::takes(op) => {
+            boxed_operation(|| agent_start_queue::invoke(state, &authority, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4808,10 +4749,10 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            boxed_operation(|| {
-                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
-            })
-            .await
+            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+                Ok(value) => Ok(value),
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
+            }
         }
         "agent_spawn.apply" => {
             let body: agent_spawn_apply::AgentSpawnApplyBody =
@@ -4912,8 +4853,7 @@ async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
-        | provider_credential_profile::servers::LIST_OPERATION
-        | provider_credential_profile::servers::COPY_OPERATION
+        | "provider_extension.gemini"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }
@@ -5435,7 +5375,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
     let request = async {
         let mut stream = stream.check().await?;
         // Which process connected, and when it started: an agent's secret goes
-        // only to its own session (#2843).
+        // only to its own session (#2843), and conversation removal only to the
+        // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
         io::Result::Ok((stream, peer))
@@ -5554,18 +5495,70 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
+                        let remove_conversations =
+                            request.operation == storage_api::CONVERSATIONS_REMOVE_OPERATION;
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
+                                || remove_conversations
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        // Verify the local desktop peer lazily ONLY on
+                        // `storage.conversations.remove`, never on unrelated
+                        // connections (#4898).
+                        let desktop_check = remove_conversations.then(|| {
+                            agent_process::check_local_desktop_peer(
+                                &dispatch_state,
+                                reader.get_ref(),
+                                peer.as_ref(),
+                            )
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
+                                if remove_conversations {
+                                    let Ok(already_verified) = desktop_check
+                                        .unwrap_or(Err("backend_operation_unavailable"))
+                                    else {
+                                        return Err(BackendDispatchError::terminal(
+                                            "backend_operation_unavailable",
+                                        ));
+                                    };
+                                    if !dispatch_state.is_mutation_authority()
+                                        || !request
+                                            .expected
+                                            .required_capabilities
+                                            .iter()
+                                            .any(|c| c == "storage.conversations.remove.v1")
+                                        || request
+                                            .expected
+                                            .required_capabilities
+                                            .iter()
+                                            .any(|c| c == "backend.transport.ssh_gateway")
+                                        || agent_process::verify_desktop_caller(
+                                            &dispatch_state,
+                                            already_verified,
+                                            peer.as_ref(),
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        return Err(BackendDispatchError::terminal(
+                                            "backend_operation_unavailable",
+                                        ));
+                                    }
+                                    return boxed_operation(|| {
+                                        storage_api::remove_conversations(
+                                            &dispatch_state,
+                                            &request.body,
+                                        )
+                                    })
+                                    .await;
+                                }
                                 if request.operation == pull_requests::review::ANSWER {
                                     return boxed_operation(|| {
                                         pull_requests::review::dispatch(
@@ -5690,5 +5683,7 @@ pub async fn preflight(
     })
 }
 
+#[cfg(test)]
+mod service_fixture;
 #[cfg(test)]
 mod workflow_tests;

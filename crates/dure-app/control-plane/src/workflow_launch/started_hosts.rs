@@ -36,6 +36,15 @@ pub(crate) struct Carried {
     start_marker: String,
 }
 
+impl Carried {
+    pub(crate) fn process(&self) -> ProcessDescriptor {
+        ProcessDescriptor {
+            process_id: self.process_id,
+            start_marker: self.start_marker.clone(),
+        }
+    }
+}
+
 /// One generation of an Hmux session, as its Host started it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Generation {
