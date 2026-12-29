@@ -29,6 +29,9 @@ interface HandoffEpisode {
 	/** The logins whose folders couldn't take the agent after this failure, so
 	 * that every surface offers another one. */
 	readonly refused?: readonly HandoffTarget[];
+	/** What the failed attempt before this one left, for one with `refused`:
+	 * it stands again when this one is given up. */
+	readonly before?: HandoffEpisode;
 }
 
 // Client presentation and attempt deduplication only. The canonical runtime
@@ -83,8 +86,12 @@ export const usageLimitHandoffState = {
 			failureAtMs,
 			...(goesTo && { target: goesTo }),
 		};
-		const refused = prior?.attempt.failureAtMs === failureAtMs ? prior.refused : undefined;
-		episodes.set(agentId, { attempt, result: { kind: "pending" }, ...(refused && { refused }) });
+		const before = prior?.attempt.failureAtMs === failureAtMs && prior.refused ? prior : undefined;
+		episodes.set(agentId, {
+			attempt,
+			result: { kind: "pending" },
+			...(before && { refused: before.refused, before }),
+		});
 		publish();
 		return attempt;
 	},
@@ -92,11 +99,9 @@ export const usageLimitHandoffState = {
 		// A delayed response from an older failure cannot overwrite its successor.
 		const episode = episodes.get(attempt.agentId);
 		if (episode?.attempt !== attempt) return;
-		episodes.set(attempt.agentId, {
-			...episode,
-			result,
-			...(folderTaken && attempt.target && { refused: [...(episode.refused ?? []), attempt.target] }),
-		});
+		const refused =
+			folderTaken && attempt.target ? [...(episode.refused ?? []), attempt.target] : episode.refused;
+		episodes.set(attempt.agentId, { attempt, result, ...(refused && { refused }) });
 		publish();
 	},
 	/** The agent runs on `at`, where its latest attempt asked, though that
@@ -131,8 +136,9 @@ export const usageLimitHandoffState = {
 			: undefined;
 	},
 	/** Runs an account move and records how it answered the attempt. One that
-	 * asks its person first answered nothing yet, so the attempt is given up,
-	 * unless they `confirmed` it already; without an attempt the move runs
+	 * asks its person first answered nothing yet, so the attempt is given up
+	 * and what stood before it with refused logins stands again, unless they
+	 * `confirmed` it already; without an attempt the move runs
 	 * alone. */
 	async settleBy(
 		attempt: HandoffAttempt | undefined,
@@ -154,8 +160,10 @@ export const usageLimitHandoffState = {
 			return result;
 		} catch (error) {
 			if (!confirmed && switchAsksFirst(error)) {
-				if (episodes.get(attempt.agentId)?.attempt === attempt) {
-					episodes.delete(attempt.agentId);
+				const episode = episodes.get(attempt.agentId);
+				if (episode?.attempt === attempt) {
+					if (episode.before) episodes.set(attempt.agentId, episode.before);
+					else episodes.delete(attempt.agentId);
 					publish();
 				}
 			} else

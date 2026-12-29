@@ -17,8 +17,10 @@ import type { AccountProfile, Agent, Project, Provider } from "@/types";
 /** The provider `agent` can go on with as the same agent (#2857), and its
  * logins there: none while its own logins or its permission mode are unread,
  * which would read as none with room. A login in a recovery group moves only
- * inside its group (#4643). One whose folder is known to hold its own files
- * where Dure shares the provider's can't take the agent. */
+ * inside its group (#4643). One whose folder was last read to hold its own
+ * files where Dure shares the provider's is passed over while another is
+ * there; alone it stays, since its person may have cleaned it: the backend
+ * looks before anything stops. */
 export function useProviderMoveLogins(
 	agent: Agent,
 	{
@@ -70,14 +72,12 @@ export function useProviderMoveLogins(
 			? target
 			: undefined;
 	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
-	return {
-		provider,
-		choiceOf,
-		pool:
-			provider && !own.inRecoveryGroup(currentCredentialId)
-				? choices.filter((account) => !inRecoveryGroup(account.id) && !account.blocked)
-				: [],
-	};
+	const pool =
+		provider && !own.inRecoveryGroup(currentCredentialId)
+			? choices.filter((account) => !inRecoveryGroup(account.id))
+			: [];
+	const free = pool.filter((account) => !account.blocked);
+	return { provider, choiceOf, pool: free.length > 0 ? free : pool };
 }
 
 /** The provider an agent can go on with and its logins, and the move there. */

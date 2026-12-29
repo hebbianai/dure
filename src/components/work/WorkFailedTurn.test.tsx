@@ -10,7 +10,7 @@ import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import { AccountSwitchFailure, sharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -806,6 +806,30 @@ it("says what keeps the agent on Claude, once, and offers the press again (#2857
 	await press(toCodex);
 	expect(await screen.findAllByText(/Unsent text\./)).toHaveLength(1);
 	expect(screen.getByRole("button", { name: toCodex })).toBeTruthy();
+});
+
+it("names the next login once the first one's folder is taken, also after a switch that only asked (#2857)", async () => {
+	const spare = t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Codex spare" });
+	calls.move
+		.mockRejectedValueOnce(new AccountSwitchFailure("account_switch_folder_in_use", "Codex work's folder is taken."))
+		.mockRejectedValueOnce(sharingNotAgreed());
+	codexHasRoom();
+	useStore.setState({
+		accounts: [
+			...useStore.getState().accounts,
+			{ id: "acc-codex-spare", provider: "codex", name: "Codex spare", dir: "/accounts/codex-spare" },
+		],
+	});
+	usage = [...usage, read("acc-codex-spare", 50)];
+	failedInTerminal("usage_limit", true, 13_110);
+	await screen.findByRole("button", { name: toCodex });
+	await press(toCodex);
+	await screen.findByRole("button", { name: spare });
+	const { result } = renderHook(() => useWorkAccountSwitch(terminal));
+	await act(async () => result.current.switchCredential("acc-other").catch(() => undefined));
+	expect(calls.move).toHaveBeenCalledTimes(2);
+	expect(screen.getByRole("button", { name: spare })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
 });
 
 it.each([
