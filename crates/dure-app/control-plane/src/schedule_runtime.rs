@@ -114,6 +114,11 @@ pub(crate) async fn put(
         return Err("schedule_request_invalid".into());
     }
     let target = body.target.resolve(state, form, body.enabled).await?;
+    if body.expected_revision == 0
+        && let ScheduleTargetV1::RunTemplate(template) = &target
+    {
+        crate::agent_spawn_preview::require_active_provider(template.provider_id.as_str())?;
+    }
     let request = SchedulePutRequestV1 {
         schema_version: body.schema_version,
         schedule_id: body.schedule_id,
@@ -710,13 +715,12 @@ async fn start_agent(
 // Occurrences retain a bounded code only. Keep the provider that actually
 // failed even if the schedule is later edited to use another one.
 fn schedule_refusal(error: &BackendDispatchError) -> Option<String> {
-    let details = error.details.as_ref()?;
-    if details["reasonCode"] != "provider_service_ended" {
+    if !crate::agent_spawn_preview::service_ended(error) {
         return None;
     }
     Some(format!(
         "provider_service_ended.{}",
-        details["providerId"].as_str()?
+        error.details.as_ref()?["providerId"].as_str()?
     ))
 }
 

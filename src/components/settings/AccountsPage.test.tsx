@@ -122,6 +122,7 @@ import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
 import { accountProviders, providerLoginCmd,recoveryMovesAccounts } from "@/lib/agents/providers";
 import { setLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
@@ -216,6 +217,26 @@ const listedAccountProviders = () =>
 	accountProviders().filter((provider) => availableProviders().includes(provider));
 
 describe("AccountsPage", () => {
+	it("keeps saved accounts of an ended provider removable without offering sign-in or Add", async () => {
+		const original = PROVIDERS.codex;
+		try {
+			PROVIDERS.codex = { ...original, shutdownDate: "2026-12-01" };
+			recoveryGet.mockResolvedValue({ providerId: "codex", profiles: [], policy: null });
+			useStore.setState({ accounts: [{ id: "old", provider: "codex", name: "Saved", dir: "/accounts/old" }] });
+			render(<AccountsPage />);
+			const section = within(screen.getByText("Saved").closest("section") as HTMLElement);
+			expect(section.queryByText(t("settings.accounts.add"))).toBeNull();
+			expect(section.queryByRole("radio")).toBeNull();
+			expect(section.getAllByRole("button")).toHaveLength(1);
+			fireEvent.click(section.getByRole("button", { name: t("settings.accounts.removeFromApp") }));
+			fireEvent.click(await section.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }));
+			await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+			expect(openStartSignIn).not.toHaveBeenCalled();
+		} finally {
+			PROVIDERS.codex = original;
+		}
+	});
+
 	it("syncs CLI logins and checks overdue readings on opening without changing launch choices", () => {
 		render(<AccountsPage />);
 		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity", "grok"]]]);
@@ -1663,7 +1684,7 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		const accounts = [9,4,8,6,3,1,0,5,7,2].map(i => ({
 			id: `slot-${i}`, provider: "claude" as const, dir: `/accounts/slot-${i}`, name: `Desk ${i}`,
 		}));
-		useStore.setState({ accounts, activeAccounts: { claude: "slot-2" }, installedAgents: ["claude","goose"] });
+		useStore.setState({ accounts, activeAccounts: { claude: "slot-2" }, installedAgents: ["claude","goose","droid"] });
 		signOut("claude|/accounts/slot-7");
 		useRecentUsageMock.mockReturnValue({
 			u5: { claude: emptyUsage(), codex: emptyUsage(), codexAccounts: [],
@@ -1694,9 +1715,15 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		expect(within(rows[7]).getByRole("button", { name: /Sign in/ })).toBeTruthy();
 		expect(rows[9].textContent).toMatch(/5-hour limit.*resets in 5 min/i);
 		expect(rows[8].textContent).toMatch(/weekly limit.*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i);
-		const goose = screen.getByText(PROVIDERS.goose.label).closest("section")!;
-		expect(goose.querySelector('[data-slot^="account-usage-"]')).toBeNull();
-		expect(goose.textContent).not.toContain(t("usage.account.notCheckedYet"));
+		for (const id of ["goose", "droid"] as const) {
+			if (isShutdownProvider(id)) {
+				expect(screen.queryByText(PROVIDERS[id].label)).toBeNull();
+				continue;
+			}
+			const section = screen.getByText(PROVIDERS[id].label).closest("section")!;
+			expect(section.querySelector('[data-slot^="account-usage-"]')).toBeNull();
+			expect(section.textContent).not.toContain(t("usage.account.notCheckedYet"));
+		}
 		expect(useStore.getState().activeAccounts).toEqual({claude:"slot-2"});
 		expect(recoveryPut).not.toHaveBeenCalled();
 		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();

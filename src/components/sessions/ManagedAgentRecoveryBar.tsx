@@ -139,9 +139,10 @@ export function ManagedAgentRecoveryBar({
 	const refreshConversationId = agent ? managedConversationId(agent) : undefined;
 	const worktreePath = agent?.worktreePath;
 	const provider = agent?.provider;
+	const ended = providerShutdownMessage(provider);
 	let historyProfile: ReturnType<typeof conversationHistoryCredentialProfile>;
 	let historyError: string | undefined;
-	if (agent && actionsVisible && !storedConversationId) {
+	if (agent && !ended && actionsVisible && !storedConversationId) {
 		try {
 			historyProfile = conversationHistoryCredentialProfile({
 				agent,
@@ -167,7 +168,7 @@ export function ManagedAgentRecoveryBar({
 		setSelectedConversationId("");
 		setFailure(null);
 		setBusy(false);
-		if (!ownerKey || !worktreePath || !provider || !actionsVisible) {
+		if (!ownerKey || !worktreePath || !provider || ended || !actionsVisible) {
 			return;
 		}
 		if (storedConversationId) {
@@ -207,6 +208,7 @@ export function ManagedAgentRecoveryBar({
 		ownerKey,
 		worktreePath,
 		provider,
+		ended,
 		panelId,
 		actionsVisible,
 		forceConversationSelection,
@@ -269,9 +271,14 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
-	const ended = providerShutdownMessage(provider);
+	const dismissSelection = onDismissSelection && (
+		<IconButton className="-my-1 -mr-1 shrink-0" title={t("common.cancel")} disabled={disabled} onClick={onDismissSelection}>
+			<X />
+		</IconButton>
+	);
 	if (ended && (visible || activity === "exited")) {
-		return <SessionMessage placement={placement} text={ended} />;
+		if (suspended) return null;
+		return <SessionMessage placement={placement} text={ended} actions={forceConversationSelection && dismissSelection} />;
 	}
 	if (!agent || !binding || !visible) return fallback;
 	if (suspended) return null;
@@ -325,16 +332,7 @@ export function ManagedAgentRecoveryBar({
 						<p className="min-w-0 flex-1 text-xs text-muted-foreground">
 							{t("sessions.duplicates.repairEffect")}
 						</p>
-						{onDismissSelection && (
-							<IconButton
-								className="-my-1 -mr-1 shrink-0"
-								title={t("common.cancel")}
-								disabled={disabled}
-								onClick={onDismissSelection}
-							>
-								<X />
-							</IconButton>
-						)}
+						{dismissSelection}
 					</div>
 				)}
 				{conversationPeers.length > 0 && (

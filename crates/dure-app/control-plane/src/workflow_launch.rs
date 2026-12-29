@@ -1548,12 +1548,25 @@ mod permission_tests {
                         None,
                         Some(&info),
                     )
-                    .unwrap()
                 };
-                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY);
+                if dure_provider_adapter::provider_shutdown_message(request.provider_id.as_str())
+                    .is_some()
+                {
+                    for capability in [
+                        MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                        MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+                    ] {
+                        assert_eq!(
+                            prepare(capability).err().unwrap().code,
+                            "initial_prompt_launch_unsupported"
+                        );
+                    }
+                    continue;
+                }
+                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY).unwrap();
                 assert!(legacy.private_input().is_none());
                 assert!(legacy.command().contains(&format!("--text={prompt}")));
-                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY);
+                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY).unwrap();
                 assert_eq!(file.private_input().unwrap().as_bytes(), prompt.as_bytes());
                 let mut expected = vec![
                     "/fixture/goose",

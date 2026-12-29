@@ -851,3 +851,49 @@ async fn shutdown_records_the_failed_schedule_without_launching() {
     assert!(runs[0].operation_id.is_none());
     assert!(launcher.requests().is_empty());
 }
+
+#[tokio::test]
+async fn shutdown_refuses_schedule_creation_but_keeps_old_schedules_editable() {
+    use schedule_runtime::{ScheduleForm, invoke};
+    let (root, state, launcher, _) = fixture(Vec::new()).await;
+    prepare_project(&root, &state).await;
+    let mut body = json!({
+        "schemaVersion": 1, "scheduleId": "closed", "expectedRevision": 0,
+        "idempotencyKey": "create-closed", "name": "Old", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "runTemplate": {"projectId": "project-1", "providerId": "codebuff", "prompt": "Review"},
+    });
+    let form = ScheduleForm::default();
+    let error = invoke(&state, form, "schedule.put", &body)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "Codebuff shut down on December 1, 2026. Choose another agent."
+    );
+    assert_eq!(
+        error.details.unwrap()["reasonCode"],
+        "provider_service_ended"
+    );
+    let request: SchedulePutRequestV1 = serde_json::from_value(body.clone()).unwrap();
+    assert!(
+        state
+            .store
+            .schedule(&request.schedule_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    state.store.put_schedule(&request, 60_000).await.unwrap();
+    body["expectedRevision"] = json!(1);
+    body["idempotencyKey"] = json!("edit-closed");
+    body["enabled"] = json!(false);
+    body["name"] = json!("Archived");
+    let edited = invoke(&state, form, "schedule.put", &body).await.unwrap();
+    assert_eq!(edited["schedule"]["enabled"], false);
+    assert_eq!(edited["schedule"]["name"], "Archived");
+    invoke(&state, form, "schedule.delete", &json!({
+        "schemaVersion": 1, "scheduleId": "closed", "expectedRevision": 2, "idempotencyKey": "delete-closed"
+    })).await.unwrap();
+    assert!(launcher.requests().is_empty());
+}

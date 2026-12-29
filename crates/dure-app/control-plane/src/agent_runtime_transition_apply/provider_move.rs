@@ -48,8 +48,8 @@ pub(super) async fn admit(
             ),
             AgentInteractionProfileV1::NativeCli => (
                 "agent_runtime_native_profile_unavailable",
-                "A terminal agent goes on with another provider only from Claude Code to Codex \
-                 so far. Nothing was stopped or changed.",
+                "A terminal agent can move to Codex from Claude Code or a provider that has \
+                 shut down. Nothing was stopped or changed.",
             ),
         };
         return Err(crate::BackendDispatchError::terminal(code).with_message(message));
@@ -274,7 +274,8 @@ pub(super) async fn admit_conversation(
 }
 
 /// Whether `provider` takes the Agent of `source` in the view it has. Between
-/// terminals that is Claude Code to Codex alone so far.
+/// terminals Codex accepts Claude Code and retired sources. The same
+/// organization, transcript and unsent-input checks still govern admission.
 fn starts_moved_agents(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -282,7 +283,12 @@ fn starts_moved_agents(
 ) -> bool {
     match source.interaction_profile {
         AgentInteractionProfileV1::NativeCli => {
-            source.provider_id.as_str() == "claude" && provider.as_str() == "codex"
+            provider.as_str() == "codex"
+                && (source.provider_id.as_str() == "claude"
+                    || dure_provider_adapter::provider_shutdown_message(
+                        source.provider_id.as_str(),
+                    )
+                    .is_some())
         }
         AgentInteractionProfileV1::StructuredProtocol => state
             .structured_runtimes

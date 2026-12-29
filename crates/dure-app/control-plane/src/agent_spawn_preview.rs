@@ -91,10 +91,24 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+// A test can close a provider between a successful request and its replay.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CLOSED_PROVIDER: &'static str;
+}
+
 /// Refuse before resolving logins or recording a plan. Saved identities and
 /// completed receipts are still valid after their provider closes.
 pub(crate) fn require_active_provider(provider: &str) -> Result<(), BackendDispatchError> {
-    if let Some(message) = dure_provider_adapter::provider_shutdown_message(provider) {
+    let message = dure_provider_adapter::provider_shutdown_message(provider);
+    #[cfg(test)]
+    let message = message.or_else(|| {
+        CLOSED_PROVIDER
+            .try_with(|id| *id == provider)
+            .unwrap_or(false)
+            .then_some("Provider closed during test")
+    });
+    if let Some(message) = message {
         return Err(
             BackendDispatchError::terminal("agent_spawn_provider_unavailable")
                 .with_message(message)
@@ -106,6 +120,15 @@ pub(crate) fn require_active_provider(provider: &str) -> Result<(), BackendDispa
     Ok(())
 }
 
+pub(crate) fn service_ended(error: &BackendDispatchError) -> bool {
+    error.code == "agent_spawn_provider_unavailable"
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details["reasonCode"] == "provider_service_ended")
+}
+
+#[cfg(test)]
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -128,7 +151,6 @@ pub(crate) async fn preview_agent_spawn_at(
 ) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
-    require_active_provider(incoming.provider_id.as_str())?;
     let names_account = incoming.execution_profile.is_some();
     let execution_profile = incoming
         .execution_profile
@@ -299,11 +321,13 @@ pub(crate) async fn preview_agent_spawn_at(
             return Err("agent_spawn_request_invalid".into());
         }
         let notice = provider::choose(state, &mut request, existing.as_ref()).await?;
-        require_active_provider(request.provider_id.as_str())?;
         Some(notice)
     } else {
         None
     };
+    if existing.is_none() {
+        require_active_provider(request.provider_id.as_str())?;
+    }
     let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)

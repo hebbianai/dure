@@ -1777,8 +1777,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const { requestedProviderId, refusal } = requestedRunProvider(opts, legacySpawn);
-  if (refusal && !opts.json) fail(refusal.message, 2);
-  if (refusal) return writeCliActionError(refusal.message, opts, "dure.agent-spawn/v1", "dure.run.error", refusal.code);
   if (legacySpawn && opts.reuse) {
     return cmdLegacySpawnReuse(
       opts,
@@ -1787,6 +1785,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       requestedProviderId,
     );
   }
+  if (refusal && !opts.json) fail(refusal.message, 2);
+  if (refusal) return writeCliActionError(refusal.message, opts, "dure.agent-spawn/v1", "dure.run.error", refusal.code);
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
   const problem = cloudRunProblem(providerId, opts);
