@@ -43,7 +43,6 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
@@ -365,9 +364,6 @@ export function WorkNewRunLine({
 						options={providers.map((provider) => ({
 							value: provider,
 							label: PROVIDERS[provider].label,
-							...(cannotRunHere(provider, choices) && {
-								description: t("work.new.notOnThisComputer"),
-							}),
 						}))}
 						onChange={(provider) =>
 							change({

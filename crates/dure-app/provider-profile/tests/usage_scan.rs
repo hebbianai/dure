@@ -882,3 +882,72 @@ fn a_copied_prefix_straddling_the_window_still_matches_the_old_parent_tail() {
     let call = &answer.calls[0];
     assert_eq!((call.input + call.cached, call.uncertain), (20, false));
 }
+
+#[test]
+fn a_tail_read_keeps_only_the_model_observed_for_that_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("switch.jsonl");
+    let context = |model: &str| {
+        format!(
+            "{}\n",
+            json!({"type":"turn_context","payload":{"model":model}})
+        )
+    };
+    let initial = meta("switch") + &codex(1, 10, 2, 4) + &context("model-a");
+    fs::write(&path, &initial).unwrap();
+    let mut cache = CallCache::default();
+    let first = scan(&mut cache, temp.path());
+    assert_eq!(first.calls.len(), 1);
+    assert_eq!(first.calls[0].model.as_deref(), None);
+
+    let rest = codex(2, 20, 3, 5)
+        + &context("model-b")
+        + &codex(3, 30, 4, 6)
+        + &context("not\na-model")
+        + &codex(4, 40, 5, 7);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(rest.as_bytes())
+        .unwrap();
+    let appended = scan(&mut cache, temp.path());
+    assert_eq!(appended.bytes, rest.len() as u64);
+    for result in [appended, scan(&mut CallCache::default(), temp.path())] {
+        let mut calls = result.calls;
+        calls.sort_by_key(|c| c.at);
+        let observed: Vec<_> = calls
+            .iter()
+            .map(|c| (c.input, c.model.as_deref()))
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                (8, None),
+                (9, Some("model-a")),
+                (9, Some("model-b")),
+                (9, None)
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_streamed_message_keeps_its_model_without_counting_the_update_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects/project");
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("original.jsonl");
+    let first = claude("one", 2).replace("\"id\":", "\"model\":\"model-a\",\"id\":");
+    fs::write(&log, first + &claude("one", 5) + &claude("two", 7)).unwrap();
+    let scan = scan(&mut CallCache::default(), temp.path());
+    let mut observed: Vec<_> = scan
+        .calls
+        .iter()
+        .map(|c| (c.output, c.model.as_deref()))
+        .collect();
+    observed.sort();
+    assert_eq!(observed, [(5, Some("model-a")), (7, None)]);
+}

@@ -647,15 +647,28 @@ impl ProviderRuntimeIntegrationSource for StaticProviderRuntimeIntegrationSource
     }
 }
 
+/// What an app publishes for Codex: `elsewhere`, and on Windows its driver.
+#[cfg(test)]
+pub(crate) fn test_codex_integration(
+    elsewhere: ProviderRuntimeIntegrationV1,
+) -> ProviderRuntimeIntegrationV1 {
+    if !cfg!(windows) {
+        return elsewhere;
+    }
+    ProviderRuntimeIntegrationV1::SettingsFile {
+        path: r"C:\fixture\managed-codex-driver.json".into(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
     Arc::new(StaticProviderRuntimeIntegrationSource {
         integrations: BTreeMap::from([
             (
                 ProviderIdV1::new("codex").unwrap(),
-                ProviderRuntimeIntegrationV1::NotificationCommand {
+                test_codex_integration(ProviderRuntimeIntegrationV1::NotificationCommand {
                     command: vec!["/fixture/managed-codex-notify.sh".into()],
-                },
+                }),
             ),
             (
                 ProviderIdV1::new("claude").unwrap(),

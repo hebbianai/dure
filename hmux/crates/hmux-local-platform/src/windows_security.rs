@@ -1,23 +1,25 @@
 use std::ffi::c_void;
 use std::io;
 use std::mem::size_of;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle as ProcessHandle};
 use std::ptr::null_mut;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    CopySid, GetLengthSid, GetTokenInformation, IsValidSid, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
-    TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
+    CopySid, GetLengthSid, GetTokenInformation, IsTokenRestricted, IsValidSid,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TOKEN_USER, TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
     TokenElevationTypeLimited, TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
+    OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 #[derive(Debug)]
@@ -259,21 +261,68 @@ pub(crate) fn current_thread_token_facts() -> Result<WindowsTokenFacts, WindowsS
 pub(crate) fn process_token_facts(
     process_id: u32,
 ) -> Result<WindowsTokenFacts, WindowsSecurityError> {
-    // SAFETY: process_id is supplied by the kernel for the connected pipe and
-    // the returned process handle, when non-null, is owned by this function.
+    open_process_token_facts(&open_process(process_id)?).map(|(facts, _)| facts)
+}
+
+/// Opens a process that the kernel named as the other end of a connection. Its
+/// number isn't given out again while the handle lives.
+pub(crate) fn open_process(process_id: u32) -> Result<ProcessHandle, WindowsSecurityError> {
+    // SAFETY: the returned process handle, when non-null, is owned here.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    let process =
-        OwnedHandle::from_nullable(process).ok_or_else(|| os_error("OpenProcess(pipe server)"))?;
+    if process.is_null() {
+        return Err(os_error("OpenProcess(peer)"));
+    }
+    // SAFETY: as above, nothing else closes it.
+    Ok(unsafe { ProcessHandle::from_raw_handle(process.cast()) })
+}
+
+/// What the process's token says, and whether it gave up rights of its account.
+pub(crate) fn open_process_token_facts(
+    process: &ProcessHandle,
+) -> Result<(WindowsTokenFacts, bool), WindowsSecurityError> {
     let mut token = null_mut();
     // SAFETY: process is a live query handle and token is writable storage.
-    if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &raw mut token) } == 0 {
-        return Err(os_error("OpenProcessToken(pipe server)"));
+    if unsafe { OpenProcessToken(process.as_raw_handle().cast(), TOKEN_QUERY, &raw mut token) } == 0
+    {
+        return Err(os_error("OpenProcessToken(peer)"));
     }
     let token =
         OwnedHandle::from_nullable(token).ok_or(WindowsSecurityError::InvalidKernelResponse {
-            operation: "OpenProcessToken(pipe server)",
+            operation: "OpenProcessToken(peer)",
         })?;
-    token_facts(token.raw())
+    // SAFETY: token is a live query handle.
+    let restricted = unsafe { IsTokenRestricted(token.raw()) } != 0;
+    Ok((token_facts(token.raw())?, restricted))
+}
+
+/// When the process started, by the clock that [`SystemTime`] reads.
+pub(crate) fn process_started(process: &ProcessHandle) -> Result<SystemTime, WindowsSecurityError> {
+    /// From 1601, where Windows counts from, to 1970, in seconds.
+    const TO_UNIX: u64 = 11_644_473_600;
+    let mut created = FILETIME::default();
+    let mut other = [FILETIME::default(); 3];
+    let [exit, kernel, user] = &mut other;
+    // SAFETY: process is a live query handle and all four are writable.
+    if unsafe {
+        GetProcessTimes(
+            process.as_raw_handle().cast(),
+            &raw mut created,
+            exit,
+            kernel,
+            user,
+        )
+    } == 0
+    {
+        return Err(os_error("GetProcessTimes(peer)"));
+    }
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    let since_1601 = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    since_1601
+        .checked_sub(Duration::from_secs(TO_UNIX))
+        .map(|since_unix| UNIX_EPOCH + since_unix)
+        .ok_or(WindowsSecurityError::InvalidKernelResponse {
+            operation: "GetProcessTimes(peer)",
+        })
 }
 
 fn current_process_token() -> Result<OwnedHandle, WindowsSecurityError> {

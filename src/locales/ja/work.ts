@@ -278,7 +278,6 @@ export const work: Record<string, string> = {
 	"work.new.terminalSetting": "ターミナルで開始するには、{setting}の設定を変更してください。",
 	"work.new.terminalReportsTo": "ターミナルで開始するエージェントには、別のエージェントを報告先に指定できません。",
 	"work.new.limit": "このアカウントは上限に達しています",
-	"work.new.notOnThisComputer": "このコンピューターでは不可",
 	"work.new.reviewOptions": "選択肢を確認",
 	"work.new.reconnect": "再接続",
 	"work.new.useServer": "サーバーを使う",
