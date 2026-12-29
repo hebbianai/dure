@@ -394,7 +394,7 @@ describe("workListViewOptions", () => {
 				unfinished: {},
 			},
 		});
-		expect(afterDismiss.groupedBand).toBeNull();
+		expect(afterDismiss.groupedBand).toBeUndefined();
 		expect(afterDismiss.finished.map((r) => r.agent?.id)).toEqual([
 			"lead-ended",
 			"child-unfinished",
