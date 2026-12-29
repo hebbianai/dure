@@ -795,7 +795,7 @@ struct GoOnLookV1 {
     set_aside: AgentRecoverySetAsideV1,
     rooms: Vec<dure_app::ProviderAccountRoomV1>,
     /// The first reset of an account that is only used up.
-    opens: Option<other_reset::OtherResetV1>,
+    opens: Vec<other_reset::OtherResetV1>,
 }
 
 /// What this host observes about the accounts of other providers the Agent may
@@ -899,7 +899,14 @@ async fn observe_go_on_accounts(
                 continue;
             }
             let login = account.execution_profile();
-            if !set_aside.unusable.contains(&account.profile)
+            // Nor one this attempt has set aside, which it never takes again.
+            let left = record
+                .unusable_targets()
+                .iter()
+                .chain(record.other_organization_targets())
+                .any(|left| left.provider_id == others.provider_id && left.is_login(&login));
+            if !left
+                && !set_aside.unusable.contains(&account.profile)
                 && let Some(reset_ms) = state
                     .credential_profiles
                     .observe_profile_login(&others.provider_id, &login, observed_at_ms)
@@ -910,12 +917,9 @@ async fn observe_go_on_accounts(
                     reset_ms,
                     record.failure_created_at_ms(),
                 )
-                && opens
-                    .as_ref()
-                    .is_none_or(|first| resume_at_ms < first.resume_at_ms)
             {
-                opens = Some(other_reset::OtherResetV1 {
-                    provider_id: others.provider_id.clone(),
+                opens.push(other_reset::OtherResetV1 {
+                    login: account.profile.clone(),
                     resume_at_ms,
                 });
             }
@@ -1149,6 +1153,7 @@ async fn check_target(
     state: &ServiceState,
     record: AgentRecoveryAttemptV1,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let settings = state.other_resets.settings();
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
     let (project_set, effective_policy) =
         crate::project_accounts::effective_recovery_policy_for_agent(
@@ -1261,8 +1266,15 @@ async fn check_target(
         )
         .await?;
     }
-    let opens = look.and_then(|(_, opens)| opens);
-    state.other_resets.looked(&record, opens, observed_at_ms);
+    // One that stays on its account goes nowhere at another provider's reset.
+    let stays = matches!(
+        record.held(),
+        Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
+    );
+    let opens = look.filter(|_| !stays).map(|(_, opens)| opens);
+    state
+        .other_resets
+        .looked(&record, opens.unwrap_or_default(), observed_at_ms, settings);
     Ok(record)
 }
 
@@ -1868,8 +1880,10 @@ async fn advance_attempt(
     observed_at_ms: i64,
     mut record: AgentRecoveryAttemptV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
-    // Each pass returns, sets one more login aside or counts one more move
-    // kept for text, so the pool and that count's limit bound it.
+    let mut read_again = false;
+    // Each pass returns, sets one more login aside, counts one more move kept
+    // for text or reads the accounts once, so the pool and that count's limit
+    // bound it.
     let operation_id = loop {
         if record.stopped().is_some() {
             return stopped_result(record.stopped());
@@ -2025,9 +2039,14 @@ async fn advance_attempt(
                         return waits;
                     }
                     on_next_start = allowed == MayStartV1::OnNextStart;
-                    if let Some(provider) = state.other_resets.reads_again(&record, observed_at_ms)
+                    // That takes a while, in which a person may have gone on.
+                    if !read_again
+                        && let Some(provider) =
+                            state.other_resets.reads_again(&record, observed_at_ms)
                     {
                         crate::account_usage::read_again(state, &provider).await;
+                        read_again = true;
+                        continue;
                     }
                     record = check_target(state, record).await?;
                     if record.stopped().is_some() {
