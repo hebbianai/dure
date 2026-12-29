@@ -267,7 +267,7 @@ pub(crate) async fn select_batch_on(
         crate::child_result_notices::waiting_notices_on(connection, session).await?;
     let remote_notices = crate::remote_message_notices::waiting_on(connection, session).await?;
     let mut collected = Vec::with_capacity(records.len());
-    let mut has_refused_fallback = false;
+    let mut refused_count = 0usize;
     for queued in records {
         let id = &queued.intent.client_message_id;
         if is_person_input_on(connection, session, id).await? {
@@ -301,7 +301,9 @@ pub(crate) async fn select_batch_on(
         if dure_app::without_cut_notice(&queued.intent.input) != queued.intent.input.as_str() {
             break;
         }
-        has_refused_fallback |= is_refused_fallback_on(connection, &queued.intent).await?;
+        if is_refused_fallback_on(connection, &queued.intent).await? {
+            refused_count += 1;
+        }
         let sender_label = batch_sender_label(&queued.intent.input, notice.as_ref());
         collected.push(BatchMember {
             queued,
@@ -309,12 +311,7 @@ pub(crate) async fn select_batch_on(
             sender_label,
         });
     }
-    let min_batch = if has_refused_fallback {
-        2
-    } else {
-        MIN_ORDINARY_BATCH_MESSAGES
-    };
-    if collected.len() < min_batch {
+    if refused_count < 2 && collected.len() < MIN_ORDINARY_BATCH_MESSAGES {
         return Ok(Vec::new());
     }
     let entries: Vec<dure_app::QueuedBatchMessage<'_>> = collected

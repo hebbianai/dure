@@ -808,13 +808,20 @@ async fn one_hundred_thirty_refused_messages_arrive_together_in_order_on_a_new_p
                 .is_none()
         );
 
-        // Process 2 takes over and runs a long person turn.
+        // Process 2 takes over and starts a running person turn (the person's
+        // message starts first ahead of the 130 waiting reports).
         replace_runtime(&store, 1, 2, base_ms + 300_000).await;
         let turn2 = runtime_turn_start(2, "turn-2", "person-turn-2", base_ms + 300_001);
         store
-            .record_agent_turn_intent(&turn2, Some(AgentInputOriginV1::Person))
+            .enqueue_agent_turn(&turn2, Some(AgentInputOriginV1::Person))
             .await
             .unwrap();
+        let started = store
+            .prepare_queued_agent_turn(&session, &runtime(2), base_ms + 300_002)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(started.intent.client_message_id, turn2.client_message_id);
 
         let mut delivered = Vec::new();
         let mut step = 0_i64;
@@ -937,7 +944,16 @@ async fn a_new_process_that_refuses_a_batched_retry_does_not_loop() {
 
     replace_runtime(&store, 1, 2, base_ms + 10_000).await;
     let turn2 = runtime_turn_start(2, "turn-2", "start-2", base_ms + 10_001);
-    store.record_agent_turn_intent(&turn2, None).await.unwrap();
+    store
+        .enqueue_agent_turn(&turn2, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let started2 = store
+        .prepare_queued_agent_turn(&session, &runtime(2), base_ms + 10_001)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started2.intent.client_message_id, turn2.client_message_id);
 
     // Process 2 gets the batch once and refuses it.
     let claimed = store
@@ -989,9 +1005,15 @@ async fn a_new_process_that_refuses_a_batched_retry_does_not_loop() {
     replace_runtime(&store, 2, 3, base_ms + 20_000).await;
     let turn3 = runtime_turn_start(3, "turn-3", "start-3", base_ms + 20_001);
     store
-        .record_agent_turn_intent(&turn3, Some(AgentInputOriginV1::Person))
+        .enqueue_agent_turn(&turn3, Some(AgentInputOriginV1::Person))
         .await
         .unwrap();
+    let started3 = store
+        .prepare_queued_agent_turn(&session, &runtime(3), base_ms + 20_001)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started3.intent.client_message_id, turn3.client_message_id);
     let recovered = store
         .claim_queued_agent_steer(&session, &runtime(3), base_ms + 20_002)
         .await
@@ -1144,8 +1166,23 @@ async fn an_unconfirmed_and_a_deleted_message_stay_out_of_the_pile_and_the_perso
         .unwrap();
 
     replace_runtime(&store, 1, 2, base_ms + 10_000).await;
+    // Start a non-person turn on process 2 via a priority LostAnswer notice
+    // so both the person's message and the refused remote/sent pile steer in.
     let turn2 = runtime_turn_start(2, "turn-2", "start-2", base_ms + 10_001);
-    store.record_agent_turn_intent(&turn2, None).await.unwrap();
+    store
+        .queue_agent_input(
+            &turn2,
+            None,
+            dure_app::AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
+        .await
+        .unwrap();
+    let started2 = store
+        .prepare_queued_agent_turn(&session, &runtime(2), base_ms + 10_001)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started2.intent.client_message_id, turn2.client_message_id);
 
     // Person's message goes FIRST, alone, unmodified.
     let first = store
@@ -1445,7 +1482,6 @@ async fn non_person_turn_wait_position_counts_person_messages_once() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("position-disjoint.sqlite")).await;
     let binding = interaction_binding();
-    let session = binding.interaction_session_id.clone();
 
     store
         .record_agent_turn_intent(&start_turn(), None)
