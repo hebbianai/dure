@@ -425,7 +425,9 @@ async fn a_refused_way_back_leaves_what_waits() {
         assert_eq!(binding().await, parked, "{start_fails}");
         assert_eq!(waiting().await, before, "{start_fails}");
 
-        agent_runtime_transition_apply::apply(state, "move-again", to_codex)
+        // The move still under way is the same request again.
+        let again = if start_fails { "move" } else { "move-again" };
+        agent_runtime_transition_apply::apply(state, again, to_codex)
             .await
             .unwrap();
         assert_eq!(selected_provider(state).await, "codex", "{start_fails}");
