@@ -8,6 +8,7 @@ import {
   durationText,
   limitReached,
   outcomeNotice,
+  outsideProjectName,
   refusalText,
   retryKeepsPress,
   separateLimitText,
@@ -202,5 +203,43 @@ describe("retryKeepsPress", () => {
     expect(retryKeepsPress(answer({ outcome: "refused", code: "screen_silent" }))).toBe(true);
     expect(retryKeepsPress(answer({ outcome: "refused", code: "busy" }))).toBe(false);
     expect(retryKeepsPress(answer({ outcome: "switched" }))).toBe(false);
+  });
+});
+
+describe("outsideProjectName and project-account refusals (#4643)", () => {
+  it("ignores absent, blank, or unknown non-string outside_project values", () => {
+    expect(outsideProjectName({})).toBeUndefined();
+    expect(outsideProjectName({ outside_project: null })).toBeUndefined();
+    expect(outsideProjectName({ outside_project: "   " })).toBeUndefined();
+    expect(outsideProjectName({ outside_project: { name: "Future" } as unknown as string })).toBeUndefined();
+    expect(outsideProjectName({ outside_project: 42 as unknown as string })).toBeUndefined();
+    expect(outsideProjectName({ outside_project: "  Client Portal  " })).toBe("Client Portal");
+  });
+
+  it("uses localized EN and KO words for project_accounts_not_allowed and unreadable refusals", () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+    expect(
+      refusalText("project_accounts_not_allowed", "raw server text", {
+        project: "Client Portal",
+        computer: "Studio",
+      }),
+    ).toBe("Not one of Client Portal's accounts. Switch in Dure on Studio.");
+    expect(
+      refusalText("project_accounts_unreadable", "raw server text", {
+        project: "Client Portal",
+        computer: "Studio",
+      }),
+    ).toBe(
+      "Dure on Studio can't read Client Portal's accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",
+    );
+
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    expect(
+      refusalText("project_accounts_not_allowed", "raw server text", {
+        project: "Client Portal",
+        computer: "Studio",
+      }),
+    ).toBe("Client Portal 프로젝트의 계정이 아닙니다. Studio의 Dure에서 전환하세요.");
+    expect(refusalText("project_accounts_not_allowed", "Server detail")).toBe("Server detail");
   });
 });

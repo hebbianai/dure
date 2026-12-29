@@ -897,6 +897,38 @@ mod tests {
     }
 
     #[test]
+    fn outside_project_crosses_the_window_boundary_when_non_blank() {
+        let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "accountId": "account-work",
+                    "label": "Work",
+                    "current": true
+                },
+                {
+                    "accountId": "account-personal",
+                    "label": "Personal",
+                    "outsideProject": "Client Portal"
+                },
+                {
+                    "accountId": "account-blank",
+                    "label": "Blank",
+                    "outsideProject": "   "
+                }
+            ]
+        }))
+        .expect("reads");
+        let result = reply.into_result();
+        assert_eq!(result.accounts[0].outside_project, None);
+        assert_eq!(
+            result.accounts[1].outside_project.as_deref(),
+            Some("Client Portal")
+        );
+        assert_eq!(result.accounts[2].outside_project, None);
+    }
+
+    #[test]
     fn git_status_reply_deserializes_as_one_named_value() {
         let reply: HubGitStatusReply = serde_json::from_value(serde_json::json!({
             "files": [{ "path": "src/main.ts", "status": "M" }],
@@ -1527,6 +1559,8 @@ struct HubSessionAccountChoiceReply {
     signed_out: Option<HubAccountSignedOutReply>,
     #[serde(default)]
     login_expires_at_ms: Option<i64>,
+    #[serde(default)]
+    outside_project: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1626,6 +1660,7 @@ impl HubSessionAccountReply {
                     .then_some(choice.login_expires_at_ms)
                     .flatten()
                     .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)),
+                outside_project: reply_text(choice.outside_project),
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);
