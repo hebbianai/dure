@@ -1,4 +1,4 @@
-use super::admission::preflight_transition_target;
+use super::admission::{TargetActivation, preflight_transition_target};
 use super::*;
 
 /// A failed attach of a new managed Chat leaves the exact, stopped
@@ -78,7 +78,7 @@ pub(super) fn is_chat_retry(transition: &AgentRuntimeTransitionRecordV1) -> bool
 /// transfers the stopped source and any replacement fence to one successor.
 pub(super) async fn admit_replacement(
     state: &ServiceState,
-    body: &AgentRuntimeTransitionApplyBodyV1,
+    (body, activation): (&AgentRuntimeTransitionApplyBodyV1, TargetActivation),
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
     idempotency_key: String,
@@ -99,7 +99,8 @@ pub(super) async fn admit_replacement(
     let target_launch_selection = match &target_provider {
         Some(target_provider) => {
             let source = &current.intent.source;
-            let launch = provider_move::admit(state, body, true, source, target_provider).await?;
+            let launch =
+                provider_move::admit(state, body, activation, source, target_provider).await?;
             if source.interaction_profile == AgentInteractionProfileV1::NativeCli {
                 provider_move::admit_conversation(
                     state,

@@ -831,7 +831,7 @@ export const agents: Record<string, string> = {
 		"Là où l’agent s’exécute, Codex n’utilise pas le dossier du compte «\u00a0{account}\u00a0», donc rien n’a été modifié.",
 	"agents.move.unsentText": "Du texte non envoyé se trouve dans le terminal de {name}. Envoyez-le ou effacez-le, puis continuez avec {to}.",
 	"agents.move.conversationUnread": "Dure ne peut pas lire la conversation {from} de cet agent, donc {to} commencerait sans elle.",
-	"agents.move.atLimit": "{to} a toujours atteint sa limite.",
+	"agents.move.atLimit": "{to} est toujours à sa limite.",
 	"agents.move.asksFolder": "{to} ne fait pas encore confiance au dossier de cet agent. Choisissez Faire confiance dans la question de Dure et {name} passera de lui-même.",
 	"agents.move.stopAndGoOn": "Arrêter et continuer avec {provider} ?",
 	"agents.move.stopAndGoOnAction": "Arrêter et continuer avec {provider}",

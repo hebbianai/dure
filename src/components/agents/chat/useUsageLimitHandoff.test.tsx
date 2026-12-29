@@ -785,15 +785,34 @@ it.each([
 		"Its sentence.",
 		new DureBackendRequestError(code, "Kept.", { kind: "operation", disposition }),
 	);
-	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(kept));
+	const read = await usageRecent(5);
+	const props = claudeInput(
+		"usage_limit",
+		vi.fn().mockImplementation(async () => {
+			// What the press read is what the app knows from here on.
+			if (said === "account_move_at_limit") {
+				const full = { usedPercent: 100, resetsAtMs: Date.now() + 3_600_000 };
+				vi.mocked(usageRecent).mockResolvedValue({
+					...read,
+					codexLogins: read.codexLogins!.map((login) => ({
+						...login,
+						usage: { ...login.usage, capturedAtMs: Date.now(), fiveHour: full },
+					})),
+				} as typeof read);
+			}
+			throw kept;
+		}),
+	);
 	const hook = renderHook(() => useUsageLimitHandoff(props));
 	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
 	await act(async () => {
 		await hook.result.current.requestProviderMove().catch(() => undefined);
 	});
+	await act(async () => {});
 	expect(hook.result.current.providerMoveFailure).toMatchObject({ failed: false });
 	await waitFor(() => expect(hook.result.current.providerMove).toMatchObject({ provider: "codex" }));
 	expect(hook.result.current.providerMove?.moving).toBeUndefined();
+	vi.mocked(usageRecent).mockResolvedValue(read);
 });
 
 // A press that may still get there leaves its failure open, and its line,

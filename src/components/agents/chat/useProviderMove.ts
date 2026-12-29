@@ -133,6 +133,9 @@ interface ProviderMovePress {
 	/** Refused for that login's own folder: another login may take the
 	 * agent. */
 	readonly folderTaken?: boolean;
+	/** The login is still at its limit, so it isn't chosen by its room any more:
+	 * the offer stays, since each press reads it again. */
+	readonly atLimit?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -199,6 +202,7 @@ export function useProviderMovePress({
 				// nothing (#2662).
 				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error) || isMoveAtLimit(error)),
 				folderTaken: isOccupiedFolderFailure(error),
+				atLimit: isMoveAtLimit(error),
 			});
 			throw error;
 		}
@@ -213,7 +217,7 @@ export function useProviderMovePress({
 		offer:
 			pressed?.final && !(pressed.folderTaken && move?.targetCredentialId !== pressed.offer.targetCredentialId)
 				? undefined
-				: move,
+				: (move ?? (pressed?.atLimit ? pressed.offer : undefined)),
 		// Its line goes once the failure is answered.
 		failed:
 			pressed?.error === undefined || handled

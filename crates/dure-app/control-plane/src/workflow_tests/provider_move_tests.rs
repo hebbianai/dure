@@ -1251,23 +1251,24 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
 }
 
 /// A press never moves an agent onto a limit: the login is read again, and
-/// while it is still used up nothing is stopped. With room it moves.
+/// while it is still used up nothing is stopped. With room, or where it can't be
+/// read, it moves.
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
     let now_s = now_ms().unwrap() / 1000;
-    let codex_reads = |used: f64| {
+    let codex_reads = |used: f64, read_s: i64, error: Value| {
         let read = json!({ "schemaVersion": 1, "snapshots": [{
-            "credentialId": "codex-work", "capturedAt": now_s, "attemptedAt": now_s,
-            "error": null, "rateLimits": [{ "limitId": "codex", "usedPercent": used,
+            "credentialId": "codex-work", "capturedAt": read_s, "attemptedAt": now_s,
+            "error": error, "rateLimits": [{ "limitId": "codex", "usedPercent": used,
                 "resetsAt": now_s + 3_600, "usedPercentWeekly": 40.0,
                 "weeklyResetsAt": now_s + 72 * 3_600 }] }] });
         let snapshots = fixture.root.path().join("codex-usage-snapshots.json");
         std::fs::write(snapshots, read.to_string()).unwrap();
     };
-    codex_reads(100.0);
+    codex_reads(100.0, now_s, Value::Null);
     let press = || go_on_with_codex(&fixture.codex_login);
     let refused = agent_runtime_transition_apply::apply(state, "press", press())
         .await
@@ -1276,7 +1277,8 @@ async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
     assert_eq!(selected_provider(state).await, "claude");
     assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
 
-    codex_reads(5.0);
+    // A limit that couldn't be read again for long may be over.
+    codex_reads(100.0, now_s - 18 * 60, "offline".into());
     agent_runtime_transition_apply::apply(state, "press", press())
         .await
         .unwrap();
@@ -1507,8 +1509,34 @@ async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed()
         assert_eq!(goes_on_with().await, Value::Null);
         waits_until(own_ms, i64::MAX).await;
         assert_eq!(goes_on_with().await, Value::Null);
+        allow(&json!([both[1]])).await;
+        waits_until(now + 2 * HOUR_MS, own_ms).await;
+        // An earlier way that opens is the one it takes.
         allow(&both).await;
         waits_until(now + HOUR_MS, now + 2 * HOUR_MS).await;
+        // A group keeps other providers' agents out while it stands.
+        for (revision, groups) in [
+            (
+                0,
+                json!([{ "name": "Own", "accounts": ["codex-work", "codex-second"] }]),
+            ),
+            (1, json!([])),
+        ] {
+            let grouped = groups != json!([]);
+            ask(
+                "provider_recovery.put",
+                "account_recovery.boundary.v1",
+                json!({ "schemaVersion": 1, "providerId": "codex", "accounts": [],
+                    "expectedRevision": revision, "idempotencyKey": format!("group-{grouped}"),
+                    "enabled": false, "groups": groups }),
+            )
+            .await;
+            if grouped {
+                waits_until(own_ms, i64::MAX).await;
+            } else {
+                waits_until(now + HOUR_MS, now + 2 * HOUR_MS).await;
+            }
+        }
 
         // The first login's reset comes, and its new reading a little later.
         first_reads(100.0, now - 1_000, now - 10_000);

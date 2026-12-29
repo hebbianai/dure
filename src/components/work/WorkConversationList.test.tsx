@@ -15,8 +15,9 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import { compactDuration, momentLabel } from "@/lib/ui/moment";
+import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListViewStore } from "@/lib/work/workListViewStore";
@@ -461,7 +462,7 @@ describe("a Work row whose agent works (#2651)", () => {
 		// line end splits the time.
 		act(() => useAgentAttention.setState({ recoveryResumesOn: { continues: "codex" } }));
 		expect(words("continues")).toBe(
-			t("agents.row.continuesOn", { to: "Codex", time: momentLabel(now + 60 * MINUTE, now).replace(/ /g, "\u00a0") }),
+			t("agents.row.continuesOn", { to: "Codex", time: unbrokenMomentIn(currentLang(), now + 60 * MINUTE, now) }),
 		);
 		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
 		expect(words("asks")).toBe("asks says");

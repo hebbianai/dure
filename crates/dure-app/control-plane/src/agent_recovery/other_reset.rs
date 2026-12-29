@@ -16,10 +16,8 @@ use dure_app::{
 };
 
 use crate::ServiceState;
+use crate::account_usage::READ_WITHIN_MS;
 
-/// How long after the reset recovery looks for a reading made since: the
-/// accounts are read every 15 minutes, whoever reads them.
-const READING_WITHIN_MS: i64 = 17 * 60_000;
 const LOOK_AGAIN_MS: i64 = 60_000;
 
 /// When a used-up login of the other provider can be used again, as last read.
@@ -156,16 +154,23 @@ impl OtherResets {
                 let kept = look
                     .waits_for
                     .filter(|other| found.logins.contains(&other.login));
-                match kept {
+                let kept = match kept {
                     // One wait for the other provider: a reading of that login
                     // made since that shows no room ends it, as does none in
                     // time.
                     Some(other) => (now_ms < other.resume_at_ms
                         || (found.opens.iter().all(|again| again.login != other.login)
-                            && now_ms < other.resume_at_ms + READING_WITHIN_MS))
+                            && now_ms < other.resume_at_ms + READ_WITHIN_MS))
                         .then_some(other),
-                    None if changed => first(found.opens),
                     None => None,
+                };
+                // What a person changed may open an earlier way.
+                if changed {
+                    kept.into_iter()
+                        .chain(first(found.opens))
+                        .min_by_key(|other| other.resume_at_ms)
+                } else {
+                    kept
                 }
             }
         };

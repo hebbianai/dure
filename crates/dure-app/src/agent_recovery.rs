@@ -781,8 +781,9 @@ pub struct AgentSignedOutSwitchV1 {
 pub struct AgentRecoverySetAsideV1 {
     pub unusable: Vec<ProviderCredentialProfileV1>,
     pub other_organization: Vec<ProviderCredentialProfileV1>,
-    /// Logins of other providers that were last read used up. They are left
-    /// out of this selection alone: a later reading may show room.
+    /// Logins of other providers that were last read used up, or that a setting
+    /// or their sign-in keeps the Agent from. They are left out of this
+    /// selection alone: a later look may find them open.
     pub used_up: Vec<ProviderCredentialProfileV1>,
     /// The move kept the source for text typed just before the stop: no login
     /// is at fault, and the next try needs a runtime transition of its own.

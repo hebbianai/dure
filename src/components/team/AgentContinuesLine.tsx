@@ -13,7 +13,7 @@ import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { errorMessage } from "@/lib/payloadGuards";
-import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { Agent, Provider } from "@/types";
 
@@ -37,18 +37,13 @@ export function goesOnElsewhereText({ from, to }: { readonly from: Provider; rea
 	return t("agents.chat.recovery.continuesOn", {
 		from: PROVIDERS[from].label,
 		to: PROVIDERS[to].label,
-		time: unbrokenTime(atMs),
+		time: unbrokenMomentIn(currentLang(), atMs, Date.now()),
 	});
 }
 
 /** The same in a row's few words. */
 export function goesOnElsewhereRowText(to: Provider, atMs: number): string {
-	return t("agents.row.continuesOn", { to: PROVIDERS[to].label, time: unbrokenTime(atMs) });
-}
-
-/** The moment, which no line end splits. */
-function unbrokenTime(atMs: number): string {
-	return momentLabelIn(currentLang(), atMs, Date.now()).replace(/ /g, "\u00a0");
+	return t("agents.row.continuesOn", { to: PROVIDERS[to].label, time: unbrokenMomentIn(currentLang(), atMs, Date.now()) });
 }
 
 export function AgentContinuesLine({ atMs, fault, agent }: { atMs: number; fault?: RecoveryFault; agent?: Agent }) {
