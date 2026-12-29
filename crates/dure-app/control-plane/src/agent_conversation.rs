@@ -1157,7 +1157,7 @@ where
         let given = match command {
             Start(_) => self
                 .store
-                .unread_handovers(&intent.interaction_session_id)
+                .unread_handovers(&intent.interaction_session_id, &intent.input)
                 .await
                 .map(|unread| AgentStartTurnIntentV1 {
                     input: handover::with_message(&unread, &intent.input),

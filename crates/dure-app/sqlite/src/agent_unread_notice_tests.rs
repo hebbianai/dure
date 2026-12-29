@@ -375,7 +375,7 @@ async fn child_results_that_wait_again_are_withdrawn_by_the_revision_the_person_
 async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("resting-handover.sqlite")).await;
-    let unread = async || store.unread_handovers(&session()).await.unwrap();
+    let unread = async || store.unread_handovers(&session(), "").await.unwrap();
     let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
     let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), None);
     let handover = notice_input("client-handover", "What was said before.");
@@ -424,4 +424,59 @@ async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
         .expect("the message waits again");
     acknowledge(&store, 2, "client-message-1-queued").await;
     assert!(unread().await.is_empty());
+
+    // That provider ends on it too, and the message is not given a third
+    // time: the handover still goes with the next one.
+    host_records(&store, 2, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+        .await
+        .unwrap();
+    assert!(waiting(&store).await.is_empty());
+    assert_eq!(unread().await, ["What was said before."]);
+}
+
+/// The person deletes the message that waits again, so another one is the
+/// first the new provider reads (#2857).
+#[tokio::test]
+async fn a_resting_handover_outlives_the_message_it_went_with() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("resting-handover-deleted.sqlite")).await;
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), None);
+    let handover = notice_input("client-handover", "What was said before.");
+    store
+        .enqueue_agent_turn_from(&handover, None, Some(&moved))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .take_resting_handover(&session(), &runtime(1), 111)
+            .await
+            .unwrap()
+    );
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    store
+        .cancel_queued_agent_turn(&AgentCancelQueuedTurnV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session(),
+            client_message_id: id("client-message-1-queued"),
+            notice_revision: None,
+        })
+        .await
+        .unwrap();
+    assert!(waiting(&store).await.is_empty());
+    assert_eq!(
+        store.unread_handovers(&session(), "").await.unwrap(),
+        ["What was said before."]
+    );
 }

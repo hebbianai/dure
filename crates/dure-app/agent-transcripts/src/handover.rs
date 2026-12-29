@@ -170,25 +170,56 @@ pub const EARLIER: &str = "\n\nThe move before this one had a handover too, whic
     for what it says of the work, of what ended and of what may still run. It is older: where \
     you run and what to do next is what is said above.\n\n";
 
+const ASKED_NOW: &str = "\n\n--- What you are asked now ---\n";
+
+/// The most a handover and its message take as JSON: Claude's host refuses a
+/// request over 256 KiB, whose other fields fit in the rest.
+const REQUEST_BYTES: usize = 240 * 1024;
+
 /// `message` as the new provider gets it: after the handovers no provider
-/// read, `unread`, newest first. An older one that doesn't fit is left out.
+/// read, `unread`, newest first. Where they don't fit with it, the older
+/// ones are left out, then the end of the newest; the message is whole.
 #[must_use]
 pub fn with_message(unread: &[String], message: &str) -> String {
+    let Some((newest, earlier)) = unread.split_first() else {
+        return message.to_owned();
+    };
+    let mut room = REQUEST_BYTES.saturating_sub(json_bytes(message) + json_bytes(ASKED_NOW));
     let mut told = String::new();
-    for handover in unread {
-        if told.is_empty() {
-            told.push_str(handover);
-        } else if told.len() + EARLIER.len() + handover.len()
-            <= dure_app::MAX_AGENT_TIMELINE_TEXT_BYTES_V1
-        {
-            told.push_str(EARLIER);
-            told.push_str(handover);
+    for one in newest.chars() {
+        let bytes = json_char_bytes(one);
+        if bytes > room {
+            break;
         }
+        room -= bytes;
+        told.push(one);
     }
     if told.is_empty() {
         return message.to_owned();
     }
-    format!("{told}\n\n--- What you are asked now ---\n{message}")
+    for handover in earlier {
+        let bytes = json_bytes(EARLIER) + json_bytes(handover);
+        if bytes > room {
+            break;
+        }
+        room -= bytes;
+        told.push_str(EARLIER);
+        told.push_str(handover);
+    }
+    format!("{told}{ASKED_NOW}{message}")
+}
+
+fn json_bytes(text: &str) -> usize {
+    text.chars().map(json_char_bytes).sum()
+}
+
+/// The bytes `one` takes in a JSON string.
+fn json_char_bytes(one: char) -> usize {
+    match one {
+        '"' | '\\' | '\n' | '\r' | '\t' => 2,
+        one if one.is_control() => 6,
+        one => one.len_utf8(),
+    }
 }
 
 /// How much of the conversation the text carries.
@@ -774,6 +805,22 @@ mod tests {
         let long = "x".repeat(dure_app::MAX_AGENT_TIMELINE_TEXT_BYTES_V1);
         let one = with_message(&["newer".into(), long], "Add the totals.");
         assert_eq!(one, format!("newer{asked}"));
+    }
+
+    #[test]
+    fn a_long_handover_leaves_room_for_the_message_as_a_request() {
+        let bytes = |text: &str| serde_json::to_string(text).unwrap().len();
+        let handover = "\"가\"\n".repeat(20 * 1024);
+        assert!(bytes(&handover) < REQUEST_BYTES);
+        let message = "x\n".repeat(50 * 1024);
+        let given = with_message(&[handover.clone(), "older".into()], &message);
+        assert!(given.starts_with(&handover[..1000]));
+        assert!(given.ends_with(&format!("{ASKED_NOW}{message}")));
+        assert!(!given.contains("older"));
+        assert!(bytes(&given) <= REQUEST_BYTES + 2, "{}", bytes(&given));
+
+        let whole = "x".repeat(REQUEST_BYTES);
+        assert_eq!(with_message(&[handover], &whole), whole);
     }
 
     #[test]

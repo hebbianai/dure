@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
-use crate::agent_queued_steer::{Waiting, next_for_person_turn_on, next_on};
+use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -815,60 +815,108 @@ async fn next_resting_handover_on(
         .map(|notice| (next, notice)))
 }
 
-/// The resting handovers in this timeline, newest first, with no turn after
-/// them that a provider accepted. A turn whose message its provider ended
-/// without reading doesn't count: that message waits again under its second
-/// ID, and its handover goes with it.
+/// The resting handovers in this timeline, newest first, which no provider
+/// read ahead of `input`; none where `input` is a command
+/// ([`provider_command`]).
 pub(crate) async fn unread_handovers(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
+    input: &str,
 ) -> Result<Vec<String>, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("read_unread_handovers", error))?;
     let binding = required_binding(&mut connection, session).await?;
-    let read_until: Option<i64> = sqlx::query_scalar(
-        "SELECT started.sequence FROM agent_timeline_rows AS started \
-         JOIN agent_turn_effects AS effect \
-           ON effect.interaction_session_id = started.interaction_session_id \
-          AND effect.client_message_id = started.client_message_id \
-         WHERE started.interaction_session_id = ?1 AND started.timeline_epoch = ?2 \
-           AND started.body_type = 'lifecycle' AND started.lifecycle_state = 'turn_started' \
-           AND effect.state = 'accepted' \
-           AND NOT EXISTS (SELECT 1 FROM agent_queued_turns AS again \
-             WHERE again.interaction_session_id = effect.interaction_session_id \
-               AND again.client_message_id = effect.client_message_id || '-queued' \
-               AND again.state != 'canceled') \
-         ORDER BY started.sequence DESC LIMIT 1",
-    )
-    .bind(session.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_unread_handovers", error))?;
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT body_json FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+    if provider_command(binding.provider_id.as_str(), input) {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT sequence, body_json FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
            AND turn_id IS NULL AND body_type = 'notice' \
            AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
          ORDER BY sequence DESC",
     )
     .bind(session.as_str())
     .bind(binding.timeline_epoch.as_str())
-    .bind(read_until.unwrap_or(0))
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let Some((oldest, _)) = rows.last() else {
+        return Ok(Vec::new());
+    };
+    let read_until = read_until_on(&mut connection, &binding, *oldest).await?;
     let mut unread = Vec::new();
-    for row in rows {
+    for (_, row) in rows
+        .iter()
+        .take_while(|(sequence, _)| *sequence > read_until)
+    {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
-            serde_json::from_str(&row).map_err(|error| serialization("resting handover", error))?
+            serde_json::from_str(row).map_err(|error| serialization("resting handover", error))?
         {
             unread.push(markdown);
         }
     }
     Ok(unread)
+}
+
+/// Where the newest turn after `since` began whose provider read what it was
+/// given; `since` without one. A turn doesn't count whose provider's process
+/// ended without reading its message, whatever became of that message since,
+/// nor one that a command began: neither was given a handover that was read.
+async fn read_until_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    since: i64,
+) -> Result<i64, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let mut before = i64::MAX;
+    loop {
+        let started: Option<(i64, String)> = sqlx::query_as(
+            "SELECT started.sequence, started.client_message_id \
+             FROM agent_timeline_rows AS started \
+             JOIN agent_turn_effects AS effect \
+               ON effect.interaction_session_id = started.interaction_session_id \
+              AND effect.client_message_id = started.client_message_id \
+             WHERE started.interaction_session_id = ?1 AND started.timeline_epoch = ?2 \
+               AND started.sequence > ?3 AND started.sequence < ?4 \
+               AND started.body_type = 'lifecycle' AND started.lifecycle_state = 'turn_started' \
+               AND effect.state = 'accepted' \
+             ORDER BY started.sequence DESC LIMIT 1",
+        )
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(since)
+        .bind(before)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+        let Some((sequence, message)) = started else {
+            return Ok(since - 1);
+        };
+        let message = AgentClientMessageIdV1::new(message)
+            .map_err(|error| corrupt_identifier("client_message_id", error))?;
+        let command = turn_effect_on(connection, session, &message)
+            .await?
+            .is_some_and(|effect| {
+                provider_command(binding.provider_id.as_str(), &effect.intent.input)
+            });
+        if !command && !ended_unread_on(connection, binding, sequence, &message).await? {
+            return Ok(sequence);
+        }
+        before = sequence;
+    }
+}
+
+/// Whether `input` is a command of the provider's own, such as `/review`.
+/// Claude Code knows one only at the very start of what it is given.
+fn provider_command(provider: &str, input: &str) -> bool {
+    let name = input
+        .strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next());
+    // A path is none.
+    provider == "claude" && name.is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 fn earlier(count: i64) -> Option<AgentInputWaitV1> {

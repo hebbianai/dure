@@ -1873,10 +1873,13 @@ pub trait AgentTimelineStore: Send + Sync {
     /// The handovers of moves that left the Agent at rest
     /// ([`crate::AgentNoticeV1::hands_over_at_rest`]) which no provider has
     /// taken with a turn yet, newest first: the next turn's provider is given
-    /// them ahead of its message.
+    /// them ahead of its message, `input`. None where that is a command of
+    /// the provider's own, which it knows only as the first word it reads;
+    /// they wait for the message after it.
     fn unread_handovers<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
+        input: &'a str,
     ) -> DomainStoreFuture<'a, Vec<String>>;
 
     fn create_agent_interaction<'a>(

@@ -521,7 +521,12 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     given.refuses.store(true, Ordering::SeqCst);
     assert!(send("person-1", "Then add the totals.").await.is_err());
     assert_eq!(
-        state.store.unread_handovers(session).await.unwrap().len(),
+        state
+            .store
+            .unread_handovers(session, "")
+            .await
+            .unwrap()
+            .len(),
         1
     );
 
@@ -545,11 +550,88 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     assert!(
         state
             .store
-            .unread_handovers(session)
+            .unread_handovers(session, "")
             .await
             .unwrap()
             .is_empty()
     );
+}
+
+/// Until its next message, a Chat that moved at rest is the only place its
+/// handover is in: it isn't opened as a terminal. A command of Claude Code's
+/// own goes as it was written, and the handover with the message after it.
+#[tokio::test]
+async fn a_resting_handover_waits_for_a_message_claude_reads() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    let conversations =
+        crate::agent_conversation::AgentConversationService::new(state.store.clone());
+    let given = Given::default();
+    let settle = async || {
+        let binding = state.store.agent_interaction_for_agent(&agent()).await;
+        let binding = binding.unwrap().unwrap();
+        let drained = conversations.start_queued_turn(&given, &binding).await;
+        assert!(drained.unwrap().is_none());
+        binding
+    };
+    let claude_login = selection().await.execution_profile;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    settle().await;
+    let revision = Some(selection().await.revision);
+    let as_terminal = AgentRuntimeTransitionApplyBodyV1 {
+        target_interaction_profile: dure_app::AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: revision,
+        target_provider_id: None,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let refused = agent_runtime_transition_apply::apply(state, "as-terminal", as_terminal)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert!(
+        refused.message.contains("Send the agent a message"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 0);
+
+    let to_claude = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: revision,
+        target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+        ..go_on_with_codex(&claude_login)
+    };
+    agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude)
+        .await
+        .unwrap();
+    let binding = settle().await;
+    let session = &binding.interaction_session_id;
+    let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": session,
+        "runtime": binding.runtime,
+        "turnId": "turn-person-1",
+        "clientMessageId": "person-1",
+        "input": "/review the export",
+        "requestedAtMs": crate::now_ms().unwrap(),
+    }))
+    .unwrap();
+    conversations.start_turn(&given, &sent, None).await.unwrap();
+    assert_eq!(*given.inputs.lock().unwrap(), ["/review the export"]);
+    let unread = async |input| state.store.unread_handovers(session, input).await.unwrap();
+    assert_eq!(unread("/compact").await.len(), 0);
+    assert_eq!(unread("/tmp/export.csv is empty").await.len(), 2);
+    assert_eq!(unread("Add the totals.").await.len(), 2);
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either

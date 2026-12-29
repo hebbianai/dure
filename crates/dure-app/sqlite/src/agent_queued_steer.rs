@@ -14,8 +14,8 @@ use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
     AgentQueuedSteerV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTurnEffectReceiptV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStoreErrorV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineRowV1,
+    AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -1241,22 +1241,7 @@ async fn unread_on(
     {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query(
-        "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
-         provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence >= ?3 \
-         ORDER BY sequence LIMIT ?4",
-    )
-    .bind(session.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .bind(cut.started_sequence)
-    .bind(CUT_TURN_ROWS as i64 + 1)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_unread_message", error))?
-    .into_iter()
-    .map(timeline_row_from_row)
-    .collect::<Result<Vec<_>, _>>()?;
+    let rows = turn_rows_on(connection, binding, cut.started_sequence).await?;
     if rows.len() > CUT_TURN_ROWS {
         return Ok(Vec::new());
     }
@@ -1293,6 +1278,56 @@ async fn unread_on(
         });
     }
     Ok(unread)
+}
+
+/// The rows from `started_sequence` on, one more than a cut turn may hold.
+async fn turn_rows_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    started_sequence: i64,
+) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
+    sqlx::query(
+        "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
+         provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence >= ?3 \
+         ORDER BY sequence LIMIT ?4",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(started_sequence)
+    .bind(CUT_TURN_ROWS as i64 + 1)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_unread_message", error))?
+    .into_iter()
+    .map(timeline_row_from_row)
+    .collect()
+}
+
+/// Whether the provider's process ended without reading `message`, which
+/// began the turn at `started_sequence`, as its rows say
+/// ([`dure_app::cut_turn_unread_messages`]).
+pub(crate) async fn ended_unread_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    started_sequence: i64,
+    message: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let rows = turn_rows_on(connection, binding, started_sequence).await?;
+    let failure = rows.iter().find(|row| {
+        row.item.client_message_id.as_ref() == Some(message)
+            && matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnFailed
+                        | AgentTimelineLifecycleStateV1::TurnCanceled,
+                    ..
+                }
+            )
+    });
+    Ok(failure.is_some_and(|failure| {
+        dure_app::cut_turn_unread_messages(&rows, &failure.item.item_id).contains(&message)
+    }))
 }
 
 /// `message`, which a cut turn left unread, as the input that waits again

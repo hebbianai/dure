@@ -820,8 +820,9 @@ impl AgentTimelineStore for SqliteDomainStore {
     fn unread_handovers<'a>(
         &'a self,
         session: &'a dure_app::AgentInteractionSessionIdV1,
+        input: &'a str,
     ) -> DomainStoreFuture<'a, Vec<String>> {
-        Box::pin(agent_queue::unread_handovers(&self.pool, session))
+        Box::pin(agent_queue::unread_handovers(&self.pool, session, input))
     }
 
     fn create_agent_interaction<'a>(
