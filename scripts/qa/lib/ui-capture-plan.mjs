@@ -521,8 +521,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-search": {
     page: "scripts/qa/work-search.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["many", "few", "none", "missed", "opened"],
-    about: "The Work list's search over what was said: many, few and no matches, servers that were not searched, and an old message opened in its conversation",
+    scenes: ["many", "few", "none", "missed", "opened", "unlisted", "unlisted-ko", "same-day", "same-day-ko"],
+    about: "Work message search with many, few or no matches, missed servers, an opened message and agents of one name the app no longer lists",
   },
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",

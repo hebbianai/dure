@@ -3,12 +3,13 @@
 // answer `hub_personal`. `?scene=` picks what the person typed: `many`,
 // `few` and `none` say how much it finds, `missed` adds a server that is
 // away and one from before search, and `opened` picks an old message.
+// Of two Fixers, `unlisted` leaves one in the app and `same-day` neither.
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -16,8 +17,13 @@ import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 import "@/index.css";
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "many";
-setLang("en");
+const view = new URLSearchParams(location.search).get("scene") ?? "many";
+const scene = view.replace(/-ko$/, "");
+const namesakes = scene === "unlisted" || scene === "same-day";
+const lang = view.endsWith("-ko") ? "ko" : "en";
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const NOW = Date.now();
@@ -37,9 +43,13 @@ const agent = (id: string, displayName: string, projectId: string): Agent => ({
 	branch: `agent/${id}`,
 });
 await useStore.persist.rehydrate();
+// The project is no longer in the list either, so both matches name only the computer.
+const fixers = [agent("fixer", "Fixer", "shop"), agent("fixer-2", "Fixer", "shop")];
 useStore.setState({
-	projects: [project("shop", "shop"), project("site", "website")],
-	agents: [agent("pool", "Fix connection pool", "shop"), agent("fixer", "Fixer", "shop"), agent("fixer-2", "Fixer", "shop"), agent("docs", "Docs site", "site")],
+	projects: namesakes ? [] : [project("shop", "shop"), project("site", "website")],
+	agents: namesakes
+		? fixers.slice(0, scene === "unlisted" ? 1 : 0)
+		: [agent("pool", "Fix connection pool", "shop"), ...fixers, agent("docs", "Docs site", "site")],
 });
 
 /** What was said with each agent of each backend, oldest first; odd ones are
@@ -64,6 +74,16 @@ const SAID: Record<string, Record<string, readonly string[]>> = {
 	"ssh-old": { archive: ["Pack the logs", "Packed."] },
 };
 const NAMES: Record<string, string> = { nightly: "Nightly build", archive: "Archive" };
+if (namesakes) {
+	SAID.local = {
+		fixer: ["Check the checkout timeout.", "I fixed the retry loop."],
+		"fixer-2": ["Check the database timeout.", "The pool now releases idle connections."],
+	};
+	NAMES.fixer = NAMES["fixer-2"] = "Fixer";
+}
+const lastAt = (id: string) => namesakes
+	? new Date(2025, 11, 24, id === "fixer" ? 9 : 15, 40).getTime()
+	: NOW - 5 * HOUR;
 const said = (profile: string, id: string) =>
 	(SAID[profile]?.[id] ?? []).map((body, index, all) => ({
 		id: `${id}-${index + 1}`,
@@ -73,7 +93,7 @@ const said = (profile: string, id: string) =>
 		body,
 		mentions: [],
 		clientId: `c-${id}-${index + 1}`,
-		createdAtMs: NOW - (all.length - index) * 5 * HOUR,
+		createdAtMs: lastAt(id) - (all.length - index - 1) * 5 * HOUR,
 	}));
 
 type Query = { read: string; conversation?: string; text?: string; limit: number; range?: "latest" | { before?: number; after?: number } };
@@ -159,7 +179,7 @@ directConversations().setSources([
 ]);
 
 const TYPED: Record<string, string> = { many: "pool", few: "nightly", none: "kubernetes", missed: "econnrefused", opened: "econnrefused" };
-useWorkConversationStore.setState({ query: TYPED[scene] ?? "pool" });
+useWorkConversationStore.setState({ query: namesakes ? "timeout" : TYPED[scene] ?? "pool" });
 
 function WorkSearchFixture() {
 	useEffect(() => {

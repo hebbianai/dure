@@ -7,7 +7,12 @@ struct ConversationAccountInspectBodyV1 {
     #[serde(rename = "schemaVersion")]
     _schema_version: u16,
     provider_id: dure_app::ProviderIdV1,
-    conversation_id: String,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    /// The terminal the start replaces, which names its Agent also before
+    /// the conversation is known.
+    #[serde(default)]
+    session: Option<dure_app::AgentSpawnParentV1>,
 }
 
 /// Asked for by a caller that reads `turnNotice` in a receipt: the word to
@@ -184,12 +189,23 @@ async fn answer(
                 serde_json::from_value(request.body.clone()).map_err(|_| {
                     "agent_runtime_conversation_account_inspect_request_invalid".to_string()
                 })?;
-            let moved = state
+            let conversation = body.conversation_id.as_deref();
+            let moved = match conversation {
+                Some(conversation) => state
+                    .store
+                    .conversation_moved_account(&body.provider_id, conversation)
+                    .await
+                    .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?,
+                None => false,
+            };
+            let names_default_mode = state
                 .store
-                .conversation_moved_account(&body.provider_id, &body.conversation_id)
+                .start_names_default_mode(&body.provider_id, body.session.as_ref(), conversation)
                 .await
                 .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
-            Ok(json!({ "schemaVersion": 1, "moved": moved }))
+            Ok(
+                json!({ "schemaVersion": 1, "moved": moved, "namesDefaultMode": names_default_mode }),
+            )
         }
         agent_runtime_session_lookup::OPERATION => {
             let body: agent_runtime_session_lookup::NativeSessionResolveBodyV1 =

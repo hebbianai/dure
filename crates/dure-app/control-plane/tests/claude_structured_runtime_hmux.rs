@@ -1,7 +1,7 @@
 #[path = "support/fixture_process.rs"]
 pub mod fixture_process;
 
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 use std::collections::BTreeMap;

@@ -7,13 +7,13 @@ mod blocked_worker;
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
-#[path = "../src/primary_checkout.rs"]
+#[path = "../../provider-runtime/src/primary_checkout.rs"]
 mod primary_checkout;
 // Coalescing uses only the private file checks and replacement.
 #[allow(dead_code)]
-#[path = "../src/private_record.rs"]
+#[path = "../../provider-runtime/src/private_record.rs"]
 mod private_record;
-#[path = "../src/wall_clock.rs"]
+#[path = "../../provider-runtime/src/wall_clock.rs"]
 mod wall_clock;
 use wall_clock::now_ms;
 

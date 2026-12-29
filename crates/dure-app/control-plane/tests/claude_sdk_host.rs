@@ -11,12 +11,12 @@ use file_access::{made_or_opened, may_run};
 // The host and its stream fixtures only need the endpoint addresses.
 #[allow(dead_code)]
 mod backend_runtime_root;
-#[path = "../src/fixture_stream.rs"]
+#[path = "../../provider-runtime/src/fixture_stream.rs"]
 mod fixture_stream;
 
 // Load the supervisor beside its lease module. The tests exercise only
 // part of the host interfaces used by the control plane.
-#[path = "../src"]
+#[path = "../../provider-runtime/src"]
 #[allow(dead_code)]
 mod source {
     pub(crate) mod claude_sdk_host_client;

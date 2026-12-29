@@ -37,6 +37,15 @@ export interface SessionAccountSignedOut {
   last_seen?: string | null;
 }
 
+/** What the person read before confirming an account switch outside a
+ * project's allowed accounts (#4643 Step B). */
+export interface OutsideProjectConfirm {
+  agent_id: string;
+  project_id: string;
+  project_name: string;
+  set_tag: string;
+}
+
 /** One account the computer's selector offers for a session's provider. */
 export interface SessionAccountChoice {
   /** Absent: the provider's default account. */
@@ -66,6 +75,12 @@ export interface SessionAccountChoice {
    * this account is not in that set; carries the project's display name.
    * Absent when allowed, unrestricted, or from an older computer. */
   outside_project?: string | null;
+  /** Present when the computer's main window can carry out a confirmed switch
+   * to this outside-project account from an allowed phone (#4643 Step B).
+   * Absent when allowed, when no main window serves the hub, or from an older
+   * computer. On a remote server that goes by another computer's key, the
+   * phone learns that on refusal. */
+  outside_project_confirm?: OutsideProjectConfirm | null;
 }
 
 type SessionAccountOutcomeKind =

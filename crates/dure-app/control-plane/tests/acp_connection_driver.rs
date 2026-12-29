@@ -1,12 +1,13 @@
 // Load ACP from its source directory so its relay resolves beside it.
 // Only the Unix tests launch a process and connect to the driver.
 #[cfg_attr(windows, allow(dead_code))]
-#[path = "../src"]
+#[path = "../../provider-runtime/src"]
 mod drivers {
     pub(crate) mod acp_connection_driver;
     pub(crate) mod stdio_connection_driver;
 
     #[cfg(unix)]
+    #[path = "../../control-plane/src/fixture_executable.rs"]
     pub(crate) mod fixture_executable;
     // Only the private root and a subset of client operations are used here.
     #[cfg(unix)]
@@ -24,7 +25,7 @@ mod drivers {
     pub(crate) mod provider_account_process;
 }
 
-#[path = "../src/structured_provider_runtime/agent_id.rs"]
+#[path = "../../provider-runtime/src/structured_provider_runtime/agent_id.rs"]
 mod structured_provider_runtime;
 
 #[cfg(unix)]

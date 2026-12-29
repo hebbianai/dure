@@ -266,10 +266,14 @@ export function parseRecoveryCommand(args) {
         ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : []),
         ...(body?.goOnWith ? ["account_recovery.go_on_with.v1"] : []),
         ...(body?.terminalsGoOnWith ? ["account_recovery.terminals_go_on_with.v1"] : []),
-        ...([...(body?.goOnWith ?? []), ...(body?.terminalsGoOnWith ?? [])]
-          .some((account) => account?.profile?.providerId === "claude")
-          ? ["account_recovery.go_on_with.to_claude.v1"] : [])],
+        ...(namesClaude(body?.goOnWith) ? ["account_recovery.go_on_with.to_claude.v1"] : []),
+        ...(namesClaude(body?.terminalsGoOnWith) ? ["account_recovery.terminals_go_on_with.to_claude.v1"] : [])],
   };
+}
+
+/** Whether agents going on with these accounts could go back to Claude Code. */
+function namesClaude(accounts) {
+  return Array.isArray(accounts) && accounts.some((account) => account?.profile?.providerId === "claude");
 }
 
 /** Warnings for accounts named in recovery groups that are not on the

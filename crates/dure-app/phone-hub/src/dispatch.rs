@@ -414,6 +414,7 @@ pub(super) fn serve(
             action_id,
             account_id,
             confirm_restart,
+            confirm_outside_project,
         } => write_frame(
             &mut tls,
             dure_hub_protocol::session_account::encode(&session_account::answer_switch(
@@ -422,6 +423,7 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                confirm_outside_project,
                 &hub.permission,
             )),
             "account_answer",

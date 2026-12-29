@@ -1,4 +1,4 @@
-include!("../../src/codex_timeline_bridge/edited_files.rs");
+include!("../../../provider-runtime/src/codex_timeline_bridge/edited_files.rs");
 
 mod tests {
     use super::*;
