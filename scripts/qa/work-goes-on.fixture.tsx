@@ -184,7 +184,7 @@ if (limited || onTarget || rule) bridge.invoke = async (command, args) => {
 		return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
 	if (command === "dure_backend_route_assert") return authority;
 	if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
-	if (command === "dure_backend_request" && moving && request?.operation === "agent_runtime.transition") return new Promise(() => {});
+	if (command === "dure_backend_request" && moving && request?.operation?.startsWith("agent_runtime.")) return new Promise(() => {});
 	if (command === "dure_backend_request" && request?.operation?.startsWith("provider_recovery.")) {
 		const { operation, body } = request;
 		const claude = body?.providerId === "claude";
