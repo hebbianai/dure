@@ -63,25 +63,27 @@ function failureUnanswered(session: AgentChatSettledSnapshot): boolean {
 
 /** The message that began the latest failed turn, where its failure would
  * offer to try the turn again and has nothing to send: the store kept no
- * message of that turn (#5119), and one its sender deleted stands among the
- * turn's rows. The surface says so in that button's place. None in every
- * other case, also once the failure was answered. */
+ * message of that turn (#5119), and the page shows one as deleted
+ * (`isDeletedMessage`), the message that began the turn or one under its
+ * turn ID, as the store reads a turn's messages. The surface says so where
+ * that button would stand. None in every other case, also once the failure
+ * was answered. */
 export function failedTurnHeldDeleted(session: AgentChatSettledSnapshot): string | undefined {
 	const { page } = session;
 	const failure = page?.latestFailure;
 	if (!page || !failure || !failureUnanswered(session) || failure.userInput?.trim()) return undefined;
 	const at = page.rows.findIndex(({ item }) => item.itemId === failure.itemId);
-	const began = page.rows[at]?.item.clientMessageId;
-	if (!began) return undefined;
+	const failed = page.rows[at]?.item;
+	const began = failed?.clientMessageId;
+	if (!failed || !began) return undefined;
 	const said = presentTurnFailure(failure.reason, turnFailureCause(page.rows, began));
-	if (said.unconfirmed || !said.recoveries.includes("retry")) return undefined;
-	// The failed turn's rows begin where the turn before it ended.
-	for (let index = at - 1; index >= 0; index -= 1) {
-		const { body } = page.rows[index]!.item;
-		if (isDeletedMessage(body)) return began;
-		if (body.type === "lifecycle" && body.state.startsWith("turn_") && body.state !== "turn_started") break;
-	}
-	return undefined;
+	if (!said.recoveries.includes("retry")) return undefined;
+	const held = page.rows.slice(0, at).some(
+		({ item }) =>
+			isDeletedMessage(item.body) &&
+			(item.clientMessageId === began || (failed.turnId !== null && item.turnId === failed.turnId)),
+	);
+	return held ? began : undefined;
 }
 
 /** Whether the session can tell its agent to go on from the latest failed

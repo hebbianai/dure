@@ -6,6 +6,7 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import {
+	ChatTurnFailureActions,
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 	TurnFailureDetailLine,
@@ -842,6 +843,21 @@ describe("a failed turn's actions", () => {
 		// A turn whose message stands offers the button, and no such line.
 		render(<AgentChatSurface session={failedSession(failedTurns({ reason: "provider_error", cause: overloaded }))} />);
 		expect(button(t("common.retry"))).toBeTruthy();
+		expect(screen.queryByText(why)).toBeNull();
+	});
+
+	it("say so in the box of that turn alone, and not once the failure was answered (#5119)", () => {
+		const why = t("agents.chat.turnFailure.heldDeleted");
+		const box = (clientMessageId: string, recovery?: ChatTurnFailureRecovery) => (
+			<ChatTurnFailureSurfaceProvider heldDeleted="message-2" recovery={recovery}>
+				<ChatTurnFailureActions failure={{ recoveries: [] }} clientMessageId={clientMessageId} />
+			</ChatTurnFailureSurfaceProvider>
+		);
+		const view = render(box("message-2"));
+		expect(screen.getByText(why)).toBeTruthy();
+		view.rerender(box("message-1"));
+		expect(screen.queryByText(why)).toBeNull();
+		view.rerender(box("message-2", { answered: true }));
 		expect(screen.queryByText(why)).toBeNull();
 	});
 

@@ -537,7 +537,8 @@ export function ChatTurnFailureActions({
 				// step that works now.
 				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
-	// In the place of the button that would send the turn's message again.
+	// Why no button sends the turn's message again: a sentence, so the
+	// buttons start below it.
 	const heldDeleted =
 		clientMessageId && surface?.heldDeleted === clientMessageId
 			? t("agents.chat.turnFailure.heldDeleted")
