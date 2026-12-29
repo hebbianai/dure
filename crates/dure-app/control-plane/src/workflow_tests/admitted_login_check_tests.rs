@@ -6,6 +6,7 @@ use super::*;
 /// beside the registry's code alone: released clients read `reasonCheck` and
 /// the check's sentence as a refusal that changed nothing (#2662).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
     let (root, mut state, launcher, _) = fixture(Vec::new()).await;
     let canonical_standalone = root.path().join(".codex/packages/standalone/current");

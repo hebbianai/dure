@@ -12,12 +12,12 @@ pub(super) struct AgyTrust {
 
 /// A home where agy trusts `repository` and a folder of the person's.
 pub(super) fn agy_trusting(state: &mut ServiceState, home: &Path, repository: &Path) -> AgyTrust {
-    let home = home.canonicalize().unwrap();
+    let home = dunce::canonicalize(home).unwrap();
     let settings = home.join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let before = json!({
         "theme": "dark",
-        "trustedWorkspaces": [repository.canonicalize().unwrap(), home.join("theirs")],
+        "trustedWorkspaces": [dunce::canonicalize(repository).unwrap(), home.join("theirs")],
     });
     fs::write(&settings, before.to_string()).unwrap();
     state.credential_profiles = Arc::new(
@@ -52,7 +52,7 @@ impl AgyTrust {
         expected["trustedWorkspaces"]
             .as_array_mut()
             .unwrap()
-            .push(json!(worktree.canonicalize().unwrap()));
+            .push(json!(dunce::canonicalize(worktree).unwrap()));
         assert_eq!(self.now(), expected);
     }
 

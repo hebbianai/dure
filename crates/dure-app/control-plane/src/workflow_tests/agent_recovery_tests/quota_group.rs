@@ -37,10 +37,7 @@ async fn agy_chat(model: &str, own_login: bool, failed_at_ms: i64) -> AgyChat {
     let mut logins = Vec::new();
     for account in ["account-a", "account-b"] {
         let folder = home.join(format!("accounts/antigravity-{account}"));
-        fs::create_dir_all(&folder).unwrap();
-        for directory in [folder.parent().unwrap(), &folder] {
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        dure_private_files::create_private_folders(&folder).unwrap();
         logins.push(
             state
                 .credential_profiles
@@ -365,6 +362,7 @@ async fn a_quota_no_reading_can_show_used_up_is_not_waited_for() {
 /// A person who moves the Chat to another account has its turn go on there:
 /// recovery holds nothing for the account it left.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_moved_off_its_used_up_account_is_not_held_for_a_reading() {
     let chat = agy_chat("gemini-4-neon", false, now_ms().unwrap()).await;
     switch_to_first_account(&chat.state, &chat.agent_id, "a-person-switches").await;

@@ -209,7 +209,7 @@ async fn resume(running: bool) {
         fs::read_to_string(dir.join("codex.login")).unwrap(),
         format!(
             "{}\n",
-            dir.canonicalize()
+            dunce::canonicalize(dir)
                 .unwrap()
                 .join("accounts/codex-test")
                 .display()
