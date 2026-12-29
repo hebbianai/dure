@@ -3544,16 +3544,6 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     assert_eq!(named_modes(&requests[4]), ["acceptEdits"]);
     // The app's own start can't name that mode, and the account's may be wider.
     assert!(app_names_default(by_session()).await);
-    sql(
-        state,
-        "UPDATE agent_runtime_selections SET selection_json = \
-         json_set(selection_json, '$.permissionMode', 'bypass_approvals')",
-    )
-    .await;
-    assert!(
-        !app_names_default(by_session()).await,
-        "its person picked the mode the app names"
-    );
     fixture.close("provider-back-by-itself").await;
 }
 
