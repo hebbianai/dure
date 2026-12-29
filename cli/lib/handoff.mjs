@@ -8,7 +8,12 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 
 const list = withFolderQuestions(withBackendProjections(collectAliveSessionQuery));
-const isCaller = (agent, env) => agent.id === env?.DURE_AGENT_ID || agent.sessionId === env?.HMUX_SESSION_ID;
+function isCaller(agent, env, caller) {
+  if (agent.id === env?.DURE_AGENT_ID || agent.id === caller?.agentId) return true;
+  if (env?.HMUX_SESSION_ID && agent.sessionId === env.HMUX_SESSION_ID) return true;
+  const session = caller?.session;
+  return session && agent.sessionId === session.sessionId && agent.workspaceId === session.workspaceId;
+}
 const label = (value) => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 100);
 
 async function roster({ backend, registry, requestBackend, collect = list }) {
@@ -71,7 +76,7 @@ export async function issueOwners(scope, claims, issue) {
     const matches = named.length ? named : result.agents.filter((a) => agentId != null
       ? a.id === agentId
       : claim.sessionId && a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId));
-    if (matches.length !== 1 || isCaller(matches[0], scope.environment)) continue;
+    if (matches.length !== 1 || isCaller(matches[0], scope.environment, scope.caller)) continue;
     const [{ id, name, idle }] = matches;
     owners.set(id, { agentId: id, name: label(name) || id, idle });
   }

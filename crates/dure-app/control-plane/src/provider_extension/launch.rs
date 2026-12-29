@@ -250,13 +250,16 @@ impl BundledAgentProvider {
             })
             .cloned()
             .collect();
-        integrate_session_launch(
-            self.integrations.as_ref(),
-            request.provider_id,
-            &integration,
-            &mut plan,
-        )?;
-        bind_session_channel(self.integrations.as_ref(), None, &mut plan)?;
+        let hook = required_hook(request.provider_id, &integration, cfg!(windows))?;
+        if hook.is_none() {
+            integrate_session_launch(
+                self.integrations.as_ref(),
+                request.provider_id,
+                &integration,
+                &mut plan,
+            )?;
+        }
+        bind_session_channel(self.integrations.as_ref(), hook, &mut plan)?;
         Ok(plan)
     }
 }
@@ -290,17 +293,21 @@ impl AgentProviderImplementation for BundledAgentProvider {
         )?
         .ok_or_else(missing_launch_plan)?;
         native.executable = preflight.executable;
-        integrate_launch(
+        let integration = launch_integration(
             self.integrations.as_ref(),
             provider_id,
-            &launch_integration(
+            native_provider_launch_settings(provider_id, effort),
+        )?;
+        let hook = required_hook(provider_id, &integration, cfg!(windows))?;
+        if hook.is_none() {
+            integrate_launch(
                 self.integrations.as_ref(),
                 provider_id,
-                native_provider_launch_settings(provider_id, effort),
-            )?,
-            &mut native,
-        )?;
-        bind_launch_channel(self.integrations.as_ref(), None, &mut native)?;
+                &integration,
+                &mut native,
+            )?;
+        }
+        bind_launch_channel(self.integrations.as_ref(), hook, &mut native)?;
         Ok(native)
     }
 
@@ -347,6 +354,34 @@ impl AgentProviderImplementation for BundledAgentProvider {
     }
 }
 
+/// What the channel launcher does for this provider on Windows. Codex starts
+/// under Dure's driver that way, and Claude, which has no step, keeps its
+/// settings file.
+fn step_hook<'a>(
+    provider: &ProviderIdV1,
+    integration: &'a ProviderRuntimeIntegrationV1,
+    windows: bool,
+) -> Option<&'a str> {
+    let step = dure_app::managed_hook_step_v1(provider.as_str()).filter(|_| windows)?;
+    step.published_path(integration)
+}
+
+/// [`step_hook`], refused where the provider can't run without its step:
+/// another version may have published something this one has no step for.
+fn required_hook<'a>(
+    provider: &ProviderIdV1,
+    integration: &'a ProviderRuntimeIntegrationV1,
+    windows: bool,
+) -> Result<Option<&'a str>, ExtensionFailureCodeV1> {
+    let hook = step_hook(provider, integration, windows);
+    let required = windows
+        && dure_app::managed_hook_step_v1(provider.as_str()).is_some_and(|step| step.is_required());
+    if required && hook.is_none() {
+        return Err(super::integration_unavailable());
+    }
+    Ok(hook)
+}
+
 /// A Windows hook is input for the channel launcher, which wraps both
 /// launch and resume. It must never replace the selected executable.
 fn separate_hook<'a>(
@@ -358,9 +393,10 @@ fn separate_hook<'a>(
         return (integration, None);
     }
     // Another version may have published something this one has no step for.
-    let hook = dure_app::managed_hook_step_v1(provider.as_str())
-        .and_then(|step| step.published_path(integration?));
-    (None, hook)
+    (
+        None,
+        integration.and_then(|integration| step_hook(provider, integration, windows)),
+    )
 }
 
 impl NativeAgentProviders {
@@ -516,6 +552,39 @@ fn structured_session_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_starts_on_windows_only_with_the_step_this_version_knows() {
+        let path = |name| std::env::temp_dir().join(name).to_str().unwrap().to_owned();
+        let settings = |name| ProviderRuntimeIntegrationV1::SettingsFile { path: path(name) };
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let driver = settings("managed-codex-driver.json");
+        assert_eq!(
+            required_hook(&codex, &driver, true).unwrap(),
+            Some(path("managed-codex-driver.json").as_str())
+        );
+        for unknown in [
+            settings("another.json"),
+            ProviderRuntimeIntegrationV1::NotificationCommand {
+                command: vec![path("notify.exe")],
+            },
+            ProviderRuntimeIntegrationV1::CommandWrapper {
+                path: path("codex.sh"),
+            },
+        ] {
+            assert_eq!(
+                required_hook(&codex, &unknown, true).unwrap_err().as_str(),
+                "provider_runtime_integration_unavailable"
+            );
+            assert_eq!(required_hook(&codex, &unknown, false).unwrap(), None);
+        }
+        // Claude has no step, and starts with its settings file.
+        let claude = ProviderIdV1::new("claude").unwrap();
+        assert_eq!(
+            required_hook(&claude, &settings("claude.json"), true).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn windows_takes_only_a_step_it_knows_and_never_a_wrapper() {

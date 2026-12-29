@@ -192,6 +192,34 @@ async fn a_switch_from_a_signed_out_login_to_a_good_one_stops_the_source() {
     assert!(fixture.stopped(), "{}", fixture.hmux_calls());
 }
 
+/// A move to another provider's Chat (#2857) stops the source without asking
+/// Codex about a login that isn't its own, and leaves no launch folder: the
+/// next runtime is the other provider's.
+#[tokio::test]
+async fn a_move_to_another_provider_asks_codex_nothing_and_prepares_no_folder() {
+    let (fixture, mut transition) = switch_to(None, Target::SignedOut).await;
+    transition.intent.target_provider_id = Some(ProviderIdV1::new("claude").unwrap());
+    transition.intent.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+        model: None,
+        effort: None,
+        permission_mode: Some(ProviderPermissionModeV1::Default),
+    });
+    transition.validate().unwrap();
+    let mut target = fixture.binding.clone();
+    target.runtime = transition_runtime(&transition);
+    let target = runtime_files(&fixture.manager.configuration, &target).unwrap();
+
+    fixture
+        .manager
+        .stop_replacement(&transition)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}; hmux: {}", fixture.hmux_calls()));
+
+    assert!(fixture.stopped(), "{}", fixture.hmux_calls());
+    assert!(probed(&fixture).is_empty());
+    assert!(!target.directory.exists());
+}
+
 /// A switch from a Chat whose own folder is gone, to a login Codex confirms,
 /// keeps the Chat with the folder's code, the Chat's own.
 #[tokio::test]

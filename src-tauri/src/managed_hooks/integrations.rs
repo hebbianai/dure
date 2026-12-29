@@ -22,8 +22,7 @@ pub(crate) fn publish_native_runtimes(
     let codex = crate::app_resources::resource_dir(app)
         .map_err(std::io::Error::other)
         .and_then(|resources| super::publish_codex_runtime(control_dir, &runtime, &resources));
-    #[cfg(not(unix))]
-    let codex = super::publish_codex_notify(control_dir, &runtime);
+    #[cfg(unix)]
     if let Err(error) = codex {
         eprintln!("could not publish managed Codex runtime integration: {error}");
     }
@@ -121,34 +120,9 @@ pub(crate) fn publish_provider_runtime_integrations(
     let codex = codex_native::launcher_path()
         .map_err(std::io::Error::other)?
         .map(|path| ProviderRuntimeIntegrationV1::CommandWrapper { path });
-    #[cfg(not(unix))]
-    let codex = codex_notify_command().and_then(|script| {
-        let environment = crate::accounts::provider_default_state_environment("codex")
-            .map_err(|error| {
-                eprintln!("could not select managed Codex runtime integration: {error}");
-            })
-            .ok()?;
-        let config_root = effective_codex_config_root(&environment)
-            .map_err(|error| {
-                eprintln!("could not resolve managed Codex runtime integration: {error}");
-            })
-            .ok()?;
-        let chain = dure_app::codex_notify_chain_v1(&config_root)
-            .map_err(|error| {
-                eprintln!("could not read managed Codex notify chain: {error}");
-            })
-            .ok()?;
-        let wrapper = publish_codex_user_notify_wrapper(control_dir, &chain)
-            .map_err(|error| {
-                eprintln!("could not publish managed Codex notify chain: {error}");
-            })
-            .ok()?;
-        Some(ProviderRuntimeIntegrationV1::NotificationCommand {
-            command: std::iter::once(script)
-                .chain(wrapper.map(|path| path.to_string_lossy().into_owned()))
-                .collect(),
-        })
-    });
+    // On Windows it is one of `native`.
+    #[cfg(windows)]
+    let codex = None;
     let document = provider_runtime_integrations_document(channel, claude_settings, codex, native)?;
     let mut contents = serde_json::to_vec_pretty(&document).map_err(std::io::Error::other)?;
     contents.push(b'\n');
