@@ -3157,8 +3157,11 @@ where
         let environment = match (prepared.as_ref(), prepared_launch) {
             (Some(profile), Some(launch))
                 if launch.directory() == profile.directory()
-                    && launch.directory_device() == profile.directory_device
-                    && launch.directory_inode() == profile.directory_inode =>
+                    && launch.directory_id()
+                        == (dure_private_files::FileId {
+                            volume: profile.directory_device,
+                            file: profile.directory_inode.into(),
+                        }) =>
             {
                 launch.into_environment()
             }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentRecordV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityV1,
+    AgentIdV1, AgentRecordV1, AgentRuntimeLaunchSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionIntentV1, AgentTimelineEpochV1, ProjectIdV1, ProjectRecordV1,
     WorkspaceIdV1, WorkspaceRecordV1,
@@ -373,7 +373,7 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
     let mut retry = transition.clone();
     retry.journal_revision += 2;
     retry.last_repair_operation_id = Some(OperationIdV1::new("move-to-claude-again").unwrap());
-    retry.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+    retry.replacement_authority = Some(dure_app::AgentRuntimeReplacementAuthorityV1(
         AgentRuntimeBindingAuthorityV1::StructuredProtocol {
             binding: (*failed).clone(),
         },
