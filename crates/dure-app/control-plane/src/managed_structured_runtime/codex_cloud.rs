@@ -389,8 +389,9 @@ impl CodexCloud {
             if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
                 let _ = running.child.start_kill();
             }
-            // Codex says the thread before it submits the message. A client that
-            // ended by itself without a word of one never submitted it.
+            // Codex emits thread.started before submitting the prompt (#4577).
+            // Only a natural nonzero exit before that event proves non-delivery
+            // here. Exit zero, a signal or a known thread leaves it unproven.
             let silent = matches!(result, Ok(End::Disconnected(None)))
                 && stream.thread.is_none()
                 && !running.interrupted;
@@ -433,7 +434,17 @@ impl CodexCloud {
             };
             let _ = stream.finish(end, &running, &errors, &status).await;
         });
-        receipt.await.map_err(|_| unconfirmed())?
+        let mut result = receipt.await.map_err(|_| unconfirmed())?;
+        if let Err(error) = &mut result
+            && error.code == "cloud_task_limit"
+        {
+            let (_, message) = self
+                .profiles
+                .cloud_task_advice(&binding.provider_id, &binding.execution_profile)
+                .await;
+            error.detail = message;
+        }
+        result
     }
 
     pub(super) async fn interrupt(
@@ -718,13 +729,26 @@ impl Turn {
     ) -> Result<(), CommandError> {
         let interrupted = client.interrupted;
         let before_start = self.committed.is_some() && self.thread.is_some();
-        let diagnostic = || stderr.failure(before_start);
+        let diagnostic = || {
+            // The diagnostic explains the limit. Only the existing exit and
+            // stream evidence above can prove the task was never submitted.
+            if self.begins && self.thread.is_none() && self.ack.is_some() && stderr.task_limit() {
+                Failure {
+                    reason: AgentTurnFailureReasonV1::ProviderError,
+                    error: CommandError::new("cloud_task_limit", cloud::TASK_LIMIT),
+                }
+            } else {
+                stderr.failure(before_start)
+            }
+        };
         // A dropped stream, a Stop, or malformed output cannot prove
         // rejection. Never turn an ambiguous submission into a retry.
         let unknown = match &end {
-            End::Disconnected(None) => {
-                stderr.is_ambiguous() && diagnostic().error.code == "cloud_turn_failed"
-            }
+            End::Disconnected(None) => match diagnostic().error.code.as_str() {
+                "cloud_task_limit" => !self.never_sent,
+                "cloud_turn_failed" => stderr.is_ambiguous(),
+                _ => false,
+            },
             End::Disconnected(Some(failure)) => failure.error.code == "provider_protocol_invalid",
             _ => false,
         };

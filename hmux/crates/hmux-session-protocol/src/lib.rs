@@ -80,6 +80,7 @@ pub use terminal_frames::{
     AgentRuntimeStateSource, AgentStartupGate, AgentStateReport, AgentStateReportCausality,
     AgentStateReportObservationFence, AgentStateReportOutcome, AgentStateReportReceipt,
     AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease, ControlRequest, Detach,
+    DismissLimitMenu, DismissLimitMenuReceipt, DismissLimitMenuRefusal, DismissLimitMenuState,
     ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource,
     Exit, FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState,
     HeldAgentPromptsProjection, HeldDraftProjection, HeldMessageSender, HeldMessages, Input,
@@ -200,6 +201,10 @@ pub const STANDALONE_TERMINATION_CAPABILITY: &str = "standalone_termination_v1";
 /// so a client that reached HelloAck even briefly permanently turns this into
 /// a preserve-only operation.
 pub const UNPRESENTED_CREATION_ABANDON_CAPABILITY: &str = "unpresented_creation_abandon_v1";
+/// Allows a managed observer with managed authorization proof to ask the Host
+/// to send a single bare Escape to close a running provider's usage-limit menu
+/// once the caller's own reading says the limit has reset.
+pub const LIMIT_MENU_DISMISS_CAPABILITY: &str = "limit_menu_dismiss_v1";
 /// Allows the orchestration adapter for a fully fenced managed Host to request
 /// provider stop without borrowing the interactive controller lease. The
 /// adapter supplies the current managed authorization proof during Hello.

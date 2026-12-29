@@ -4,13 +4,6 @@ import type { ReactNode } from "react";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Titled } from "@/components/ui/tooltip";
 import { momentLabel } from "@/lib/ui/moment";
-import { cn } from "@/lib/utils";
-
-const WORDS = {
-	neutral: undefined,
-	attention: "text-status-warn",
-	danger: "text-status-error",
-} as const;
 
 export function FailedTurnBox({
 	slot,
@@ -28,7 +21,7 @@ export function FailedTurnBox({
 	title?: string;
 	/** When it stopped. */
 	atMs?: number;
-	/** A limit stopped it: red stays with real failures. */
+	/** A limit stopped it: amber stays with waits, red with real failures. */
 	atLimit?: boolean;
 	/** Nobody knows whether the agent has the turn's message: that is no failure. */
 	unconfirmed?: boolean;
@@ -42,7 +35,7 @@ export function FailedTurnBox({
 				<Titled title={title}>
 					<span
 						role="status"
-						className={cn("min-w-0 font-semibold", WORDS[tone])}
+						className="min-w-0 font-medium text-foreground"
 					>
 						{text}
 					</span>

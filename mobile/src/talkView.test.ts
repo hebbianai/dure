@@ -997,6 +997,29 @@ describe("talkView", () => {
 		);
 	});
 
+	it("names Antigravity's limit menu and reset time, keeping Open terminal (#5049)", async () => {
+		const resetAt = Date.now() + 30 * 60_000;
+		query.mockResolvedValue(
+			page([
+				mine(1, "Waiting without reset", {
+					notDelivered: [{ agent: AGENT, limit: "delivery.limit_menu" }],
+				}),
+				mine(2, "Waiting with reset", {
+					notDelivered: [{ agent: AGENT, limit: "delivery.limit_menu", untilMs: resetAt }],
+				}),
+			]),
+		);
+		const openTerminal = vi.fn();
+		open({ terminal: () => openTerminal });
+		await settle();
+		expect(host.textContent).toContain("Waits until Antigravity's limit menu is closed");
+		expect(host.textContent).toContain("Waits until Antigravity's limit menu is closed (the limit resets at ");
+		const button = host.querySelector<HTMLButtonElement>(".chat__meta .talk__terminal");
+		expect(button).not.toBeNull();
+		button?.click();
+		expect(openTerminal).toHaveBeenCalledOnce();
+	});
+
 	it("sends an answer with what was read, and empties the field", async () => {
 		open();
 		await settle();
