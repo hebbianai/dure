@@ -60,7 +60,7 @@ fn a_hidden_file_or_another_conflict_leaves_every_entry_in_place() {
     fs::write(&hidden, b"").unwrap();
     let elsewhere = home.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
-    link_folder(&elsewhere, account.join("sessions")).unwrap();
+    link_folder(&elsewhere, &account.join("sessions")).unwrap();
     fs::create_dir(account.join("history.jsonl")).unwrap();
     let refusal = check_links("codex", home, &account).unwrap_err();
     assert!(

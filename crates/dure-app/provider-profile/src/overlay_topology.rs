@@ -681,7 +681,7 @@ mod tests {
         let account = home.join(".dure/accounts/codex-work");
         std::fs::create_dir_all(&account).unwrap();
         std::fs::create_dir(home.join(".codex")).unwrap();
-        link_folder(home, home.join(".codex/skills")).unwrap();
+        link_folder(home, &home.join(".codex/skills")).unwrap();
         let error = super::check_links("codex", home, &account).unwrap_err();
         assert!(error.starts_with("credential_overlay_source_untrusted:"));
         assert!(has_no_entry(&account.join("skills")));
@@ -818,7 +818,7 @@ mod tests {
         std::fs::create_dir(&external_packages).unwrap();
         std::fs::create_dir_all(&canonical).unwrap();
         std::fs::create_dir_all(&account).unwrap();
-        link_folder(&external_packages, canonical.join("packages")).unwrap();
+        link_folder(&external_packages, &canonical.join("packages")).unwrap();
 
         let error = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
 
@@ -835,7 +835,7 @@ mod tests {
         std::fs::create_dir_all(account.join("sessions/own")).unwrap();
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        link_folder(&elsewhere, account.join("packages")).unwrap();
+        link_folder(&elsewhere, &account.join("packages")).unwrap();
         let error = super::check_links("codex", home, &account).unwrap_err();
         assert!(error.contains("sessions and packages"), "{error}");
         assert_eq!(
@@ -926,7 +926,7 @@ mod tests {
         std::fs::create_dir_all(account.join("sessions/own")).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        link_folder(&elsewhere, account.join("plugins")).unwrap();
+        link_folder(&elsewhere, &account.join("plugins")).unwrap();
 
         let error = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
 
