@@ -63,6 +63,7 @@ type Destination = {
   focusPage?: boolean;
   server?: string;
   provider?: Provider;
+  readerProject?: string;
 };
 
 export function SettingsDialog({
@@ -70,11 +71,13 @@ export function SettingsDialog({
   initialPage,
   initialServer,
   initialProvider,
+  initialReaderProject,
 }: {
   onClose: () => void;
   initialPage?: PageId;
   initialServer?: string;
   initialProvider?: Provider;
+  initialReaderProject?: string;
 }) {
   const mac = isMacPlatform();
   const [apps, setApps] = useState(false);
@@ -95,25 +98,27 @@ export function SettingsDialog({
     route: initialPage ?? "appearance",
     server: initialServer,
     provider: initialProvider,
+    readerProject: initialReaderProject,
   });
   const { route, label, server } = destination;
-  const previous = useRef({ initialPage, initialServer, initialProvider });
+  const previous = useRef({ initialPage, initialServer, initialProvider, initialReaderProject });
   useEffect(() => {
     if (
       previous.current.initialPage === initialPage &&
       previous.current.initialServer === initialServer &&
-      previous.current.initialProvider === initialProvider
+      previous.current.initialProvider === initialProvider &&
+      previous.current.initialReaderProject === initialReaderProject
     ) {
       return;
     }
-    previous.current = { initialPage, initialServer, initialProvider };
+    previous.current = { initialPage, initialServer, initialProvider, initialReaderProject };
     // Opening Settings while it is open, as ⌘, does, keeps the page and
     // whatever runs in it.
     if (!initialPage) return;
-    show({ route: initialPage, server: initialServer, provider: initialProvider });
+    show({ route: initialPage, server: initialServer, provider: initialProvider, readerProject: initialReaderProject });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage, initialServer, initialProvider]);
+  }, [initialPage, initialServer, initialProvider, initialReaderProject]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
@@ -350,7 +355,7 @@ export function SettingsDialog({
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
                   <AccountsPage embedded target={destination} />
-                  <ProjectReaderSection />
+                  <ProjectReaderSection readerProject={destination.readerProject} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
                   <CloudUses />

@@ -406,10 +406,12 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent, a profile's or a relay's (#1799), or removing old
-/// provider conversations after confirmation (#4898). Settings opens in a
-/// full window, the main one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 6] = [
+/// person for consent, a profile's or a relay's (#1799), removing old
+/// provider conversations after confirmation (#4898), or answering a pull
+/// request for the person (#4940). Settings opens in a full window, the main
+/// one or one torn out.
+const FULL_WINDOWS_ONLY: [&str; 7] = [
+    "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
@@ -886,6 +888,8 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.pr_review.person_answer.v1",
+                "agent_runtime.pr_review.waiting.v1",
                 "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
@@ -942,6 +946,8 @@ mod tests {
             super::HEAVY_TURN,
             super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
+            "agent_runtime.pr_review.person_answer.v1",
+            "agent_runtime.pr_review.waiting.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
             "agent_spawn.cloud_offer.v1",
@@ -995,6 +1001,7 @@ mod tests {
     #[test]
     fn only_a_full_window_asks_for_consent() {
         use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
+        assert!(FULL_WINDOWS_ONLY.contains(&"agent_runtime.pr_review.person_answer.v1"));
         for operation in FULL_WINDOWS_ONLY {
             assert!(
                 super::OPERATIONS.local.contains_key(operation),

@@ -223,6 +223,33 @@ and the build of the terminal core use Rust 1.85.0.
 `pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
 the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
 
+### Add a control plane test
+
+Start in a standalone test program so editing one case only rebuilds its
+program. From the repository root, give the area and the test a name.
+
+```sh
+node scripts/new-control-plane-test.mjs boot_clock counts_sleep
+node scripts/new-control-plane-test.mjs workflow_recovery resumes_after_restart
+```
+
+The script appends a case to `control-plane/tests/<area>.rs` or creates the
+program. It prints the command to run it. Replace the failing `todo!` with
+your check. Cargo and `pnpm app:verify:programs` discover the program.
+
+A new program can load the matching self-contained source file by path.
+For code with other dependencies, use the public API or wire just the
+modules you need. Start a new workflow area with `workflow_` to get a
+disposable backend. Keep cases under `src/` or `src/workflow_tests/` only
+when they need private live service state.
+
+On Windows, build the shell fixture once before running a workflow program.
+Repeat this step after clearing the build directory.
+
+```sh
+cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --example fixture_script
+```
+
 ## Find work
 
 Issues labelled

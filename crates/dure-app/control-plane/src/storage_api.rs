@@ -76,6 +76,7 @@ const WALK_WAIT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct StorageTestHooks {
     allow_desktop_caller: AtomicBool,
+    signed_desktop_caller: AtomicBool,
     recheck_bundles_override: std::sync::atomic::AtomicUsize,
     between_batches: std::sync::Mutex<
         Option<(
@@ -121,6 +122,19 @@ impl InspectionWalk {
     #[cfg(test)]
     pub(crate) fn test_allows_desktop_caller(&self) -> bool {
         self.test.allow_desktop_caller.load(Ordering::SeqCst)
+    }
+
+    /// Whether the allowed caller counts as the signed release app.
+    #[cfg(test)]
+    pub(crate) fn set_test_signed_desktop_caller(&self, signed: bool) {
+        self.test
+            .signed_desktop_caller
+            .store(signed, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_signs_desktop_caller(&self) -> bool {
+        self.test.signed_desktop_caller.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]

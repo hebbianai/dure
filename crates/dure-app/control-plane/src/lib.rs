@@ -214,6 +214,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod project_accounts;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -2426,7 +2427,7 @@ async fn agent_spawn_preview_failure(
     error: BackendDispatchError,
 ) -> BackendDispatchError {
     // A structured refusal already has its wire code, guidance and disposition.
-    if error.details.is_some() {
+    if agent_spawn_preview::is_structured_refusal(&error) {
         return error;
     }
     let code = error.message;
@@ -2535,6 +2536,56 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let already_launched = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.stage,
+            dure_app::AgentSpawnStageV1::RuntimeLaunch
+                | dure_app::AgentSpawnStageV1::StructuredLaunch
+        )
+    });
+    if !already_launched {
+        let project_accounts::StartAccountSet {
+            set: project_set,
+            cross_project_helper,
+        } = project_accounts::effective_set_for_start(
+            state,
+            &receipt.plan.request.project_id,
+            receipt.plan.request.parent_agent.as_ref(),
+            receipt.plan.request.parent.as_ref(),
+        )
+        .await?;
+        if project_set.is_restricted()
+            || receipt
+                .plan
+                .request
+                .provider_conversation_ref
+                .as_option()
+                .is_some()
+        {
+            let now = now_ms()
+                .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
+            if project_set.is_restricted() {
+                project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    now,
+                    cross_project_helper,
+                )
+                .await?;
+            }
+            project_accounts::check_conversation_resume(
+                state,
+                &receipt.plan.request.project_id,
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                receipt.plan.request.provider_conversation_ref.as_option(),
+                now,
+            )
+            .await?;
+        }
+    }
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
     // The plan alone can't distinguish a child's order from "Reports to".
@@ -3061,6 +3112,23 @@ async fn delegate_once(
             Some(launch) => launch,
             None => workflow_launch_request(state, &request, launch_receipt).await?,
         };
+        // Delegated workers run on ProviderDefault; enforce the coordinator's
+        // effective project account set before launching.
+        let coordinator_set =
+            project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
+        if coordinator_set.is_restricted() {
+            let now =
+                now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
+            project_accounts::check_account_start(
+                state,
+                &coordinator_set,
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await?;
+        }
         let provider_state_environment =
             provider_credential_profile::native_provider_state_environment(
                 &launch.provider_id,
@@ -4469,6 +4537,7 @@ pub(crate) async fn dispatch_authorized(
         pull_requests::review::REVIEW
             | pull_requests::review::ANSWER
             | pull_requests::review::READER
+            | pull_requests::review::WAITING
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }
@@ -4591,9 +4660,9 @@ pub(crate) async fn dispatch_authorized(
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
-        storage_api::CONVERSATIONS_REMOVE_OPERATION => Err(BackendDispatchError::terminal(
-            "backend_operation_unavailable",
-        )),
+        storage_api::CONVERSATIONS_REMOVE_OPERATION | pull_requests::review::PERSON_ANSWER => Err(
+            BackendDispatchError::terminal("backend_operation_unavailable"),
+        ),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -4751,7 +4820,11 @@ pub(crate) async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+            match boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
+            {
                 Ok(value) => Ok(value),
                 Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
@@ -4817,6 +4890,18 @@ pub(crate) async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::GET => {
+            boxed_operation(|| project_accounts::get(state, &request.body)).await
+        }
+        project_accounts::LIST => {
+            boxed_operation(|| project_accounts::list(state, &request.body)).await
+        }
+        project_accounts::SET => {
+            boxed_operation(|| project_accounts::set(state, &request.body)).await
+        }
+        project_accounts::CLEAR => {
+            boxed_operation(|| project_accounts::clear(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
@@ -5500,48 +5585,48 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
-                        let remove_conversations =
-                            request.operation == storage_api::CONVERSATIONS_REMOVE_OPERATION;
+                        let desktop_capability = match request.operation.as_str() {
+                            storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+                                Some("storage.conversations.remove.v1")
+                            }
+                            pull_requests::review::PERSON_ANSWER => {
+                                Some(pull_requests::review::PERSON_ANSWER)
+                            }
+                            _ => None,
+                        };
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
-                                || remove_conversations
+                                || desktop_capability.is_some()
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        // Verify the local desktop peer lazily ONLY on
-                        // `storage.conversations.remove`, never on unrelated
-                        // connections (#4898).
-                        let desktop_check = remove_conversations.then(|| {
-                            agent_process::check_local_desktop_peer(
-                                &dispatch_state,
-                                reader.get_ref(),
-                                peer.as_ref(),
+                        // Only operations reserved for the person inspect the desktop binary.
+                        let desktop_check = desktop_capability.map(|capability| {
+                            (
+                                capability,
+                                agent_process::check_local_desktop_peer(
+                                    &dispatch_state,
+                                    reader.get_ref(),
+                                    peer.as_ref(),
+                                ),
                             )
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
-                                // Served on this socket alone, where the
-                                // caller's process is known.
-                                if remove_conversations {
-                                    let Ok(already_verified) = desktop_check
-                                        .unwrap_or(Err("backend_operation_unavailable"))
-                                    else {
-                                        return Err(BackendDispatchError::terminal(
-                                            "backend_operation_unavailable",
-                                        ));
-                                    };
+                                if let Some((capability, verified)) = desktop_check {
+                                    let already_verified =
+                                        verified.map_err(BackendDispatchError::terminal)?;
+                                    let required = &request.expected.required_capabilities;
                                     if !dispatch_state.is_mutation_authority()
-                                        || !request
-                                            .expected
-                                            .required_capabilities
-                                            .iter()
-                                            .any(|c| c == "storage.conversations.remove.v1")
-                                        || request
-                                            .expected
-                                            .required_capabilities
+                                        || !required.iter().any(|c| c == capability)
+                                        // Only a signature proves that Dure's own
+                                        // app speaks for the person (#4940).
+                                        || (capability == pull_requests::review::PERSON_ANSWER
+                                            && !already_verified)
+                                        || required
                                             .iter()
                                             .any(|c| c == "backend.transport.ssh_gateway")
                                         || agent_process::verify_desktop_caller(
@@ -5555,6 +5640,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         return Err(BackendDispatchError::terminal(
                                             "backend_operation_unavailable",
                                         ));
+                                    }
+                                    if capability == pull_requests::review::PERSON_ANSWER {
+                                        return boxed_operation(|| {
+                                            pull_requests::review::dispatch(
+                                                &dispatch_state,
+                                                &request,
+                                                None,
+                                            )
+                                        })
+                                        .await;
                                     }
                                     return boxed_operation(|| {
                                         storage_api::remove_conversations(

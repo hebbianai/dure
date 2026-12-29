@@ -112,6 +112,8 @@
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
 	"local": {
+		"agent_runtime.pr_review.waiting.v1": "agent_runtime.pr_review.waiting.v1",
+		"agent_runtime.pr_review.person_answer.v1": "agent_runtime.pr_review.person_answer.v1",
 		"agent_runtime.reduce_context.v1": "agent_runtime.reduce_context.v1",
 		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
 		"agent_spawn.child_result_policy.put": "agent_spawn.child_result_delivery.policy.v1",
@@ -171,6 +173,10 @@
 		"phone_hub.team_create": "phone_hub.v1",
 		"phone_hub.team_delete": "phone_hub.v1",
 		"phone_hub.team_freeze": "phone_hub.v1",
+		"project_accounts.clear": "project_accounts.signed.v1",
+		"project_accounts.get": "project_accounts.v1",
+		"project_accounts.list": "project_accounts.v1",
+		"project_accounts.set": "project_accounts.signed.v1",
 		"phone_hub.team_link": "phone_hub.v1",
 		"phone_hub.team_list": "phone_hub.v1",
 		"phone_hub.team_seal": "phone_hub.v1",
