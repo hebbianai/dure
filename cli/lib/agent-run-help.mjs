@@ -47,15 +47,15 @@ ${RUN_HEADLESS_HELP}
 
 Children and leads
   The local caller's Session or Chat agent ID is the default parent.
-  --parent AGENT   Name, Agent ID or Session ID on this backend.
-  With --parent, the new agent belongs to that parent and sends its answers there, outside your conversation.
+  --parent AGENT   Name, Agent ID or Session ID on this backend. Its answers
+    go to that parent instead of your conversation.
   --parent-workspace ID  Pair with --parent SESSION_ID from dure ls.
   --no-parent      Record no parent.
-  --notify-batch DUR  Hold other agents’ messages for one inbox digest (30s to 2h).
+  --notify-batch DUR  Hold other agents' messages for one digest (30s to 2h).
   --notify all|attention|none  Tell the parent all results (default), skip
-    finished turns and stops at rest, or tell it nothing.
-  --ephemeral      Remove the idle agent after all observed PRs merge and
-    a grace period (default 30m). Keep worktrees and history.
+    finished turns and resting stops, or tell it nothing.
+  --ephemeral      Remove the idle agent after observed PRs merge and a grace
+    period (default 30m). Keep worktrees and history.
   --issue N  Check local Git claims if supported. Other owners don't block
     a start. Fresh terminals with automatic retry keys also claim it.
   --hand-off  Give a child one task here. With --issue a sole idle direct
@@ -84,13 +84,11 @@ Cloud
   Setup and publication    dure skills get dure cloud
 
 Receipt and retries
-  --idempotency-key KEY  Use one per start. If omitted, save the Retry key
-    from stderr. A new key can start a second agent.
-  --deadline-ms N  Limit lookup, preview and launch each to 1 to 60000 ms.
-    By default preview waits 15 seconds and retries once on timeout with the
-    same key. N skips that retry.
-    The profile's deadlineMs (10 seconds by default) still caps the launch.
-    Dure never retries the launch automatically.
+  --idempotency-key KEY  One per start; if omitted, save Retry key from
+    stderr. A new key can start a second agent.
+  --deadline-ms N  Cap lookup, preview and launch to 1-60000 ms each. Preview
+    waits 15s and retries once on timeout by default; N skips that retry.
+    Profile deadlineMs (default 10s) still caps launch; Dure never retries launch.
   --json     Print summary first, then the receipt and pane result.
   --verbose  Add full backend capabilities.
   -h, --help Show help without starting.

@@ -1,4 +1,8 @@
-import { batchDuration } from "./inbox-wake-policy.mjs";
+export function batchDuration(ms) {
+  if (!ms) return "off";
+  if (ms % 3600000 === 0) return `${ms / 3600000} h`;
+  return ms % 60000 === 0 ? `${ms / 60000} min` : `${ms / 1000} s`;
+}
 
 export const intentionalWake = (reason) => reason === "batched_until_digest" || reason === "quiet_until_next_wake";
 

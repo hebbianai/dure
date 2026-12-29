@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { parseWaitForRoom } from "./wait-duration.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+export { batchDuration } from "./deferred-wake.mjs";
 
 export const WAKE_POLICY = "agent_runtime.inbox_wake_policy.v1";
 export const WAKE_URGENCY = "orchestration.interaction.wake_urgency_v1";
@@ -16,12 +17,6 @@ export function parseBatch(value, option = "--batch") {
   } catch { /* Use this option's limits below. */ }
   throw Object.assign(new Error(`${option} takes a duration from 30s to 2h${option === "--batch" ? " or off" : ""}.`),
     { code: "runs_request_invalid" });
-}
-
-export function batchDuration(ms) {
-  if (!ms) return "off";
-  if (ms % 3600000 === 0) return `${ms / 3600000} h`;
-  return ms % 60000 === 0 ? `${ms / 60000} min` : `${ms / 1000} s`;
 }
 
 export const supportsBatch = (backend) => backend?.profile?.expected?.capabilities?.includes(WAKE_POLICY);

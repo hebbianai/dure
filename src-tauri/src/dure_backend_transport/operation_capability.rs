@@ -826,8 +826,18 @@ mod tests {
     #[test]
     fn inbox_wake_settings_are_optional_for_existing_backends() {
         assert_eq!(
-            super::operation_capability("agent_runtime.inbox_wake_policy.get"),
+            super::operation_body_capability(
+                "agent_spawn.start",
+                &serde_json::json!({ "notifyBatchMs": 600_000 })
+            ),
             Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "orchestration.invoke",
+                &serde_json::json!({ "body": { "wakeUrgency": "quiet" } })
+            ),
+            Some("orchestration.interaction.wake_urgency_v1")
         );
         assert!(!super::requestable_capabilities()
             .any(|c| c == "agent_runtime.inbox_wake_policy.v1"
