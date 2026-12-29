@@ -870,6 +870,7 @@ export function backendTransportErrorReport(error, profile) {
         ? { providerCode: typed.details.providerCode }
         : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
+      ...(typed.details?.otherAccount ? { otherAccount: typed.details.otherAccount } : {}),
       ...integrationRefusalDetails(typed.details),
       ...environmentRecipeRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)

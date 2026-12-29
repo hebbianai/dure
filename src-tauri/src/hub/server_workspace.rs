@@ -135,7 +135,7 @@ impl Backend {
 /// or agent, never this computer's. A code that is no answer to `operation`
 /// says nothing: whether what was sent arrived is then not known.
 fn server_failed(operation: PersonalOperation, code: &str) -> TeamError {
-    match failed(code, false).because {
+    match failed(code).because {
         Some("storage") => TeamError::hosting("server_storage"),
         Some("update") => TeamError::hosting("server_update"),
         Some("agent_unknown") => TeamError::hosting("server_agent_unknown"),
@@ -214,13 +214,9 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             asked.limit = asked.limit.min(MAX_PART_BYTES);
             Ok(json!(asked))
         }
-        // A server's workspace is turned on or off on that server, and its
-        // list of conversations names each agent itself. A secret goes only
-        // to this computer's backend (#2843): a server's gets what the
-        // connection to it relays, from whatever sent it.
-        PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Secret => {
-            Err(TeamError::not_allowed())
-        }
+        // A secret goes only to this computer's backend (#2843): a server's
+        // gets what the connection to it relays, from whatever sent it.
+        PersonalOperation::Status | PersonalOperation::Secret => Err(TeamError::not_allowed()),
     }
 }
 
@@ -434,8 +430,8 @@ fn came_to(
             }
             json!(part)
         }
-        // None of them is sent to a server.
-        PersonalOperation::Switch | PersonalOperation::Secret => {
+        // Not sent to a server.
+        PersonalOperation::Secret => {
             return Err(TeamError::host_error());
         }
     })
@@ -548,7 +544,8 @@ struct StatusSaid {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PersonalSaid {
-    on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     organization_id: Option<OrgId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -866,7 +863,6 @@ mod tests {
     /// says nothing of what is asked.
     #[test]
     fn no_other_command_goes_to_a_server() {
-        refused(PersonalOperation::Switch, &json!({ "on": true }));
         refused(PersonalOperation::Status, &json!({ "on": true }));
         for secret in [
             json!({ "give": { "conversation": "cnv-1", "seq": 2, "value": "tok-3141" } }),
@@ -1090,6 +1086,19 @@ mod tests {
         assert_eq!(
             told(json!({ "on": false, "features": features, "unavailable": "run this: rm" })),
             json!({ "on": false, "features": features, "unavailable": true })
+        );
+        // A future backend that drops the retired `on` switch still reads cleanly.
+        assert_eq!(
+            told(json!({ "organizationId": "org-1", "person": "prn-1", "features": features })),
+            json!({ "organizationId": "org-1", "person": "prn-1", "features": features })
+        );
+        assert_eq!(
+            heard(
+                PersonalOperation::Status,
+                &json!({ "schemaVersion": 1, "personal": { "on": "yes", "features": features } }),
+                &reader
+            ),
+            Err(TeamError::host_error())
         );
     }
 

@@ -71,12 +71,39 @@ impl Speech {
         resample(&mono, captured.sample_rate, SPEECH_RATE)
     }
 
-    fn from_frames_with_floor(captured: &Captured, frames: &[f32], floor: Option<f32>) -> Self {
+    pub(crate) fn from_frames_with_floor(
+        captured: &Captured,
+        frames: &[f32],
+        floor: Option<f32>,
+    ) -> Self {
         let mono = Self::mono_16k(captured, frames);
         let threshold = floor.map_or(SILENCE_RMS, threshold_for_floor);
         Self {
             samples: without_quiet_ends(mono, threshold),
             threshold,
+        }
+    }
+
+    /// Stop can arrive before live polling has measured a full second of
+    /// room noise. Only use a shorter estimate when the *whole* sound after
+    /// a settled pause is stationary. Ignore quiet padding at the edges,
+    /// but keep pauses between words as evidence that the level changed.
+    pub(crate) fn check_residual_noise(&mut self) {
+        let mut frames = self.samples.chunks_exact(FRAME_SAMPLES).map(frame_rms);
+        let audible = |level: &f32| *level >= self.threshold;
+        let (Some(first), Some(last)) = (frames.find(audible), frames.rfind(audible)) else {
+            return;
+        };
+        let mut levels = Levels::default();
+        levels.add(first);
+        levels.add(last);
+        for rms in frames {
+            levels.add(rms);
+        }
+        if levels.count >= MIN_VOICE_FRAMES
+            && let Some(room) = levels.stationary()
+        {
+            self.threshold = self.threshold.max(threshold_for_floor(room));
         }
     }
 
@@ -148,10 +175,33 @@ fn has_sustained_voice(samples: &[f32], threshold: f32, required: usize) -> bool
 #[derive(Clone, Debug, Default)]
 struct NoiseFloor {
     level: Option<f32>,
-    window_min: f32,
-    window_max: f32,
-    window_sum: f32,
-    window_frames: usize,
+    window: Levels,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Levels {
+    min: f32,
+    max: f32,
+    sum: f32,
+    count: usize,
+}
+
+impl Levels {
+    fn add(&mut self, rms: f32) {
+        self.min = if self.count == 0 {
+            rms
+        } else {
+            self.min.min(rms)
+        };
+        self.max = self.max.max(rms);
+        self.sum += rms;
+        self.count += 1;
+    }
+
+    fn stationary(&self) -> Option<f32> {
+        let mean = self.sum / self.count as f32;
+        (mean <= MAX_NOISE_FLOOR && self.max <= self.min * STATIONARY_RANGE_RATIO).then_some(mean)
+    }
 }
 
 impl NoiseFloor {
@@ -188,29 +238,14 @@ impl NoiseFloor {
             }
         }
 
-        if self.window_frames == 0 {
-            self.window_min = rms;
-            self.window_max = rms;
-            self.window_sum = rms;
-        } else {
-            self.window_min = self.window_min.min(rms);
-            self.window_max = self.window_max.max(rms);
-            self.window_sum += rms;
-        }
-        self.window_frames += 1;
-
-        if self.window_frames >= STATIONARY_WINDOW_FRAMES {
-            let window_mean = self.window_sum / self.window_frames as f32;
-            let stationary = self.window_min <= MAX_NOISE_FLOOR
-                && window_mean <= MAX_NOISE_FLOOR
-                && self.window_max <= self.window_min * STATIONARY_RANGE_RATIO;
-            if stationary && window_mean > self.level.unwrap_or(0.0) {
-                self.level = Some(window_mean);
+        self.window.add(rms);
+        if self.window.count >= STATIONARY_WINDOW_FRAMES {
+            if let Some(room) = self.window.stationary()
+                && room > self.level.unwrap_or_default()
+            {
+                self.level = Some(room);
             }
-            self.window_frames = 0;
-            self.window_min = 0.0;
-            self.window_max = 0.0;
-            self.window_sum = 0.0;
+            self.window = Levels::default();
         }
     }
 }

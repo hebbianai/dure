@@ -41,8 +41,8 @@ fn mode(path: &Path) -> u32 {
 
 #[test]
 fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     let (certificate, server_id, token) = app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
@@ -88,8 +88,8 @@ fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
 /// revoke writes: a list from before it would bring the phone back.
 #[test]
 fn a_revoke_that_races_the_move_never_brings_the_phone_back() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     let (_, _, token) = app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
@@ -120,8 +120,8 @@ fn a_revoke_that_races_the_move_never_brings_the_phone_back() {
 
 #[test]
 fn an_app_without_an_identity_moves_nothing() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
 
@@ -136,8 +136,8 @@ fn an_app_without_an_identity_moves_nothing() {
 /// and the app copies' renames, only renames what is left.
 #[test]
 fn moving_the_same_identity_again_only_renames_the_apps_copies() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
@@ -161,9 +161,9 @@ fn moving_the_same_identity_again_only_renames_the_apps_copies() {
 
 #[test]
 fn a_home_holding_another_identity_is_never_overwritten() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let first_app = tempfile::tempdir().unwrap();
-    let second_app = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let first_app = crate::fixture_files::private_root();
+    let second_app = crate::fixture_files::private_root();
     let (first, _, _) = app_identity(first_app.path());
     let (second, _, _) = app_identity(second_app.path());
     let home = HubHome::in_dure_home(dure_home.path());
@@ -189,8 +189,8 @@ fn a_home_holding_another_identity_is_never_overwritten() {
 
 #[test]
 fn a_home_missing_a_file_is_reported_and_never_minted_again() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
@@ -208,14 +208,14 @@ fn a_home_missing_a_file_is_reported_and_never_minted_again() {
 /// on its own: its record names the directory it was written in.
 #[test]
 fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.adopt(&lock, app_data.path(), "stable").unwrap();
 
-    let copied_home = tempfile::tempdir().unwrap();
+    let copied_home = crate::fixture_files::private_root();
     let copy = HubHome::in_dure_home(copied_home.path());
     dure_private_files::create_private_directory(&copy.directory()).unwrap();
     for file in IDENTITY_FILES.iter().chain([&RECORD]) {
@@ -242,7 +242,7 @@ fn renumber(home: &HubHome) {
 /// phones keep their way to it, and Start over still remembers it.
 #[test]
 fn a_home_whose_volume_was_renumbered_is_no_copy() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.create(&lock, &stable()).unwrap();
@@ -264,8 +264,8 @@ fn a_home_whose_volume_was_renumbered_is_no_copy() {
 
 #[test]
 fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
@@ -284,7 +284,7 @@ fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
 /// asks, until the first lets go; then it holds it.
 #[test]
 fn a_second_host_holds_the_identity_once_the_first_lets_go() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let first = home.lock_host_in_test();
 
@@ -301,7 +301,7 @@ fn a_second_host_holds_the_identity_once_the_first_lets_go() {
 
 #[test]
 fn a_first_identity_is_minted_only_where_none_is() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
 
@@ -332,8 +332,8 @@ fn a_first_identity_is_minted_only_where_none_is() {
 /// holds, and the home makes its own.
 #[test]
 fn an_identity_moved_from_the_app_brings_no_team_name() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let app_data = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
+    let app_data = crate::fixture_files::private_root();
     app_identity(app_data.path());
     let apps = identity::load_or_create_team_server_id(app_data.path()).unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
@@ -355,7 +355,7 @@ fn an_identity_moved_from_the_app_brings_no_team_name() {
 /// of the old one. The old name stays beside it, with the rest.
 #[test]
 fn starting_over_takes_the_team_name_away_with_the_certificate() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.create(&lock, &stable()).unwrap();
@@ -376,7 +376,7 @@ fn starting_over_takes_the_team_name_away_with_the_certificate() {
 /// home once hosted a team organization founded at them.
 #[test]
 fn starting_over_remembers_the_identity_it_set_aside() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.create(&lock, &stable()).unwrap();
@@ -412,7 +412,7 @@ fn starting_over_remembers_the_identity_it_set_aside() {
 /// never hosted it. The other home is left as it is.
 #[test]
 fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::fixture_files::private_root();
     let theirs = HubHome::in_dure_home(other.path());
     let their_lock = theirs.lock_host_in_test();
     theirs
@@ -423,7 +423,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
         let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
 
         // A link to it: not a home of its own.
-        let linked = tempfile::tempdir().unwrap();
+        let linked = crate::fixture_files::private_root();
         let home = HubHome::in_dure_home(linked.path());
         let lock = home.lock_host_in_test();
         std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
@@ -439,7 +439,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     }
 
     // A copy of it without its key: its record names the home it came from.
-    let copied = tempfile::tempdir().unwrap();
+    let copied = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(copied.path());
     let lock = home.lock_host_in_test();
     dure_private_files::create_private_directory(&home.directory()).unwrap();
@@ -485,7 +485,7 @@ fn starting_over_never_writes_over_a_list_it_cannot_read() {
 /// and Start over begins the Host's again.
 #[test]
 fn a_hosts_own_hub_is_nobodys_apps_home() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.create(&lock, &HomeOwner::Host).unwrap();

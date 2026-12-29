@@ -813,6 +813,12 @@ pub(super) async fn read(
     let id = &request.agent_id;
     let mut answer = read_load(state, &request, now).await?;
     hand_off::show(state, id, now, &mut answer).await?;
+    if let Some(digest) = crate::inbox_wake_policy::digest(state, id).await? {
+        if answer["load"].is_null() {
+            answer["load"] = json!({"heldUpSeconds":0,"todayCompactionCount":0,"todayHeldUpSeconds":0,"untilMs":0});
+        }
+        answer["load"]["digest"] = digest;
+    }
     Ok(answer)
 }
 

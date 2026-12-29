@@ -31,25 +31,28 @@ export interface GoOn extends ChatGoOn {
 	readonly run: () => Promise<TeamNotice | undefined>;
 }
 
-/** Tells `agent` to go on in its conversation with the person, as a message
- * they typed there would. `stop` names the stop it goes on from; without one
- * there is nothing to press. */
-export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefined {
-	const profile = agentBackendProfileId(agent);
-	const place = stopPlace(profile, agent.id);
-	const told = useToldToGoOn(profile, agent.id, stop);
+/** Tells an agent identified by `(profile, agentId)` to go on in its
+ * conversation with the person, as a message they typed there would.
+ * `stop` names the episode it goes on from; without one there is nothing to press. */
+export function useGoOnTarget(
+	profile: string | undefined,
+	agentId: string | undefined,
+	stop: string | undefined,
+): GoOn | undefined {
+	const place = agentId ? stopPlace(profile, agentId) : undefined;
+	const told = useToldToGoOn(profile ?? "", agentId ?? "", stop);
 	const [refused, setRefused] = useState<{ stop: string; notice: TeamNotice }>();
 	return useMemo(() => {
-		if (stop === undefined) return undefined;
+		if (profile === undefined || agentId === undefined || place === undefined || stop === undefined) return undefined;
 		return {
 			stop,
 			told,
-			...(refused?.stop === stop && { note: noticeText(refused.notice, undefined) }),
+			...(refused?.stop === stop && { note: noticeText(refused.notice) }),
 			run: () => {
 				if (useToldStops.getState()[place] === stop) return Promise.resolve(undefined);
 				useToldStops.setState({ [place]: stop });
 				setRefused(undefined);
-				return writeFirst(directConversations(), { profile, agentId: agent.id }, t("agents.chat.recovery.goOnMessage")).then(
+				return writeFirst(directConversations(), { profile, agentId }, t("agents.chat.recovery.goOnMessage")).then(
 					(outcome) => {
 						// One this device keeps goes by itself later.
 						if (outcome.taken || outcome.notice.reason === NOT_SENT) return undefined;
@@ -60,5 +63,12 @@ export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefine
 				);
 			},
 		};
-	}, [agent.id, profile, place, stop, told, refused]);
+	}, [agentId, profile, place, stop, told, refused]);
+}
+
+/** Tells `agent` to go on in its conversation with the person, as a message
+ * they typed there would. `stop` names the stop it goes on from; without one
+ * there is nothing to press. */
+export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefined {
+	return useGoOnTarget(agentBackendProfileId(agent), agent.id, stop);
 }

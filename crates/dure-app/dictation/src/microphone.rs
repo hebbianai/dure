@@ -36,7 +36,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const END_POLL: Duration = Duration::from_millis(100);
 
 impl AudioSource for Microphone {
-    fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+    fn start(&mut self, cancel: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+        let started = std::time::Instant::now();
         let (opened, opening) = mpsc::channel();
         let (stop, stopped) = mpsc::channel::<()>();
         let on_fault = self.on_fault.clone();
@@ -61,11 +62,21 @@ impl AudioSource for Microphone {
         let heard = opening.recv_timeout(OPEN_TIMEOUT).map_err(|_| {
             DictationError::MicrophoneUnavailable("the device did not open".into())
         })??;
-        Ok(Box::new(MicrophoneRecording {
+        let recording = MicrophoneRecording {
             heard,
             stop: Some(stop),
             thread: Some(thread),
-        }))
+        };
+        let input = Arc::downgrade(&recording.heard);
+        cancel.on_stop(move || {
+            if let Some(heard) = input.upgrade() {
+                heard.disconnected();
+            }
+        });
+        recording
+            .heard
+            .wait_for_input(OPEN_TIMEOUT.saturating_sub(started.elapsed()))?;
+        Ok(Box::new(recording))
     }
 }
 

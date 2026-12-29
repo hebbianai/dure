@@ -10,11 +10,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::GitCheckoutScan;
 use super::authority::{ReclaimMembership, reclaim_membership};
 use super::background::in_background;
 use super::disk_usage::{Measure, is_build_output_path, measure};
 use super::disposable::head_is_merged_into_default_branch;
-use super::git_process::{GIT_TIMEOUT, capture_git_output};
 #[cfg(all(test, unix))]
 use super::ignored_files::CACHEDIR_TAG_FILE;
 use super::ignored_files::{has_valid_cachedir_tag, is_real_directory};
@@ -55,30 +55,25 @@ fn safe_relative_path(relative: &str) -> Option<PathBuf> {
     is_build_output_path(&clean).then_some(clean)
 }
 
-fn is_git_ignored(checkout: &Path, relative: &Path) -> bool {
+fn is_git_ignored(checkout: &Path, relative: &Path, scan: GitCheckoutScan<'_>) -> bool {
     let Some(relative_text) = relative.to_str() else {
         return false;
     };
-    capture_git_output(
-        checkout,
-        &["check-ignore", "-q", "--", relative_text],
-        None,
-        GIT_TIMEOUT,
-    )
-    .is_ok_and(|output| output.status.success())
-        && capture_git_output(
-            checkout,
-            &[
-                "--literal-pathspecs",
-                "ls-files",
-                "--cached",
-                "--",
-                relative_text,
-            ],
-            None,
-            GIT_TIMEOUT,
-        )
-        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
+    scan.capture(checkout, &["check-ignore", "-q", "--", relative_text], None)
+        .is_ok_and(|output| output.status.success())
+        && scan
+            .capture(
+                checkout,
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--cached",
+                    "--",
+                    relative_text,
+                ],
+                None,
+            )
+            .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
 }
 
 fn checkout_is_unused(
@@ -132,7 +127,7 @@ fn missing(path: &Path) -> bool {
 }
 
 /// Never follow an alias through a parent folder or cross into another repository.
-fn valid_target_directory(checkout: &Path, relative: &Path) -> bool {
+fn valid_target_directory(checkout: &Path, relative: &Path, scan: GitCheckoutScan<'_>) -> bool {
     let mut directory = checkout.to_path_buf();
     for component in relative {
         directory.push(component);
@@ -142,7 +137,7 @@ fn valid_target_directory(checkout: &Path, relative: &Path) -> bool {
     }
     dunce::canonicalize(&directory).is_ok_and(|actual| actual == directory)
         && has_valid_cachedir_tag(&directory)
-        && is_git_ignored(checkout, relative)
+        && is_git_ignored(checkout, relative, scan)
 }
 
 /// Cheap pre-walk check for whether a linked worktree (not already offered
@@ -159,7 +154,8 @@ pub(super) fn can_have_reclaimable_build_outputs(
     head: Option<&str>,
     is_named_branch: bool,
 ) -> bool {
-    if locked
+    if ctx.scan.stopped()
+        || locked
         || reclaim.is_some_and(|candidate| {
             candidate.hold.is_none()
                 || matches!(
@@ -171,30 +167,29 @@ pub(super) fn can_have_reclaimable_build_outputs(
     {
         return false;
     }
-    let unused = match (reclaim, ctx.snapshot.as_ref()) {
+    let unused = match reclaim {
         // A Dure-created candidate that was not held as `InUse` already passed
         // membership and working-directory claim checks in Phase 1.
-        (Some(_), _) => true,
-        (None, Some(snapshot)) => {
-            if snapshot.has_working_directory_claim(checkout) {
+        Some(_) => true,
+        None => {
+            if ctx.snapshot.has_working_directory_claim(checkout) {
                 false
             } else {
                 match observed_instance {
                     Some(Ok(None)) => true,
-                    Some(Ok(Some(instance))) => snapshot
+                    Some(Ok(Some(instance))) => ctx
+                        .snapshot
                         .has_active_checkout_claims(instance)
                         .is_ok_and(|active| !active),
-                    Some(Err(_)) => false,
-                    None => checkout_is_unused(&ctx.root, checkout, None),
+                    Some(Err(_)) | None => false,
                 }
             }
         }
-        (None, None) => checkout_is_unused(&ctx.root, checkout, None),
     };
     unused
         && ctx
             .default_branch
-            .head_is_merged(&ctx.root, checkout, head, is_named_branch)
+            .head_is_merged(&ctx.root, checkout, head, is_named_branch, ctx.scan)
             .unwrap_or(false)
 }
 
@@ -203,6 +198,7 @@ pub(super) fn can_have_reclaimable_build_outputs(
 pub(super) fn collect_reclaimable_build_outputs(
     checkout: &Path,
     build_output_sizes: &[(PathBuf, u64)],
+    scan: GitCheckoutScan<'_>,
 ) -> Vec<GitCheckoutBuildOutputCandidate> {
     if build_output_sizes.is_empty() {
         return Vec::new();
@@ -212,13 +208,16 @@ pub(super) fn collect_reclaimable_build_outputs(
     };
     let mut found = Vec::new();
     for (directory, size_bytes) in build_output_sizes {
+        if scan.stopped() {
+            break;
+        }
         if *size_bytes == 0 {
             continue;
         }
         let Some(relative) = directory.strip_prefix(checkout).ok().and_then(Path::to_str) else {
             continue;
         };
-        if !valid_target_directory(checkout, Path::new(relative)) {
+        if !valid_target_directory(checkout, Path::new(relative), scan) {
             continue;
         }
         found.push(GitCheckoutBuildOutputCandidate {
@@ -292,7 +291,7 @@ fn reclaim_one(
         return Err(changed());
     }
     let target = checkout.join(&relative);
-    if !valid_target_directory(&checkout, &relative) {
+    if !valid_target_directory(&checkout, &relative, GitCheckoutScan::UNLIMITED) {
         return Err(changed());
     }
     let usage =
@@ -306,7 +305,7 @@ fn reclaim_one(
     // A large target can take time to walk. Recheck before removing it.
     if !checkout_is_unused(&root, &checkout, None)
         || !head_is_merged_into_default_branch(&checkout).unwrap_or(false)
-        || !valid_target_directory(&checkout, &relative)
+        || !valid_target_directory(&checkout, &relative, GitCheckoutScan::UNLIMITED)
     {
         return Err(changed());
     }

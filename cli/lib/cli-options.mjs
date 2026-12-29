@@ -18,7 +18,7 @@ const planOptions = {
 };
 const launchOptions = {
   ...planOptions,
-  "--no-recovery": 0, "--ephemeral": 0, "--runtime": 1, "--send-delivery": 1, "--space": 1, "--notify": 1,
+  "--no-recovery": 0, "--ephemeral": 0, "--runtime": 1, "--send-delivery": 1, "--space": 1, "--notify": 1, "--notify-batch": 1,
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
@@ -167,6 +167,7 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--no-parent") opts.noParent = true;
     else if (a === "--no-recovery") opts.noRecovery = true;
     else if (a === "--ephemeral") opts.ephemeral = true;
+    else if (a === "--notify-batch") opts.notifyBatch = take("");
     else if (a === "--notify") opts.notify = take("");
     else if (a === "--merge-policy") opts.mergePolicy = take("");
     else if (a === "--permission-override") opts.permissionOverride = take("");

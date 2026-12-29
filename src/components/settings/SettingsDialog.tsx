@@ -47,10 +47,10 @@ import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport"
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
-import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
-import { personalSpace } from "@/lib/team/personalSpace";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { teamSpace } from "@/lib/team/teamSpace";
-import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
+import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 
 import type { Provider } from "@/types";
 
@@ -84,11 +84,12 @@ export function SettingsDialog({
   useEffect(() => {
     if (mac) void mailSupported().then(setApps);
   }, [mac]);
-  const { team, personal, personalPage } = useWorkspaceSettings();
+  const flows = useOptionalTeamFlows();
+  const teamOffered = useTeamSpace()?.offered;
+  const team = Boolean(flows || teamOffered);
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
-    personalSpace.look();
   }, []);
 
   const [trusted, setTrusted] = useState(false);
@@ -125,8 +126,8 @@ export function SettingsDialog({
   const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage, apps),
-    [mac, apps, team, backends, personal?.offered, providers, accounts, usage],
+    () => settingsNavigationGroups(mac, team, backends, providers, accounts, usage, apps),
+    [mac, apps, team, backends, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
@@ -389,7 +390,6 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}

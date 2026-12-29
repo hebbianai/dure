@@ -292,7 +292,6 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
   let db;
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    await call("team.personal_switch", { on: true });
     db = new DatabaseSync(path.join(dureHome, "backend/application-state.sqlite3"), { readOnly: true });
     const receipts = db.prepare(`SELECT json_extract(d.delivery_json, '$.receipt.wake.state') AS state
       FROM workflow_interactions i JOIN workflow_interaction_events e ON e.authority_key=i.authority_key

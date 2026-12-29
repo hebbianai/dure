@@ -133,6 +133,7 @@ fn hear_page_end(webview: Webview<Wry>) {
 /// Ends what the page of the window `label` held in the app, as when a page
 /// loads again, and says how much of it there was.
 fn end_what_page_held(app: &AppHandle<Wry>, label: &str) -> String {
+    crate::window_visibility::drop_window_lease(app, label);
     crate::mobile_simulator::live::close_window(label);
     dure_agent_transcripts::follow::end_page(label, true);
     crate::team::commands::end_page(app, label);

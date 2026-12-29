@@ -53,7 +53,7 @@ export function betaSetting(label: string) {
   ].includes(label);
 }
 
-export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null, apps = false) {
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null, apps = false) {
   const at = (part: AgentPart, ...labels: string[]) => labels.map(label => ({ part, label }));
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
@@ -111,7 +111,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],
       }),
       ...(team ? [page("workspaces", Users, t("team.flows.settings.title"), {
-        workspaces: [t("team.space.title"), ...(personal ? [t("team.personal.channelsTab")] : []), t("team.flows.settings.members"),
+        workspaces: [t("team.space.title"), t("team.flows.settings.members"),
           t("team.flows.settings.leave"), t("team.flows.settings.freeze"), t("team.flows.start.join"), t("team.flows.start.create")],
       })] : []),
       page("servers", Server, t("settings.nav.servers"), {
@@ -135,7 +135,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
           t("settings.general.dictation.section"), t("settings.general.dictation.model.title"), t("settings.nav.keyword.speechToText"), "Whisper",
-          ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
+          t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),

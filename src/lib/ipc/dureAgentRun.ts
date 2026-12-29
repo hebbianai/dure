@@ -137,7 +137,7 @@ export class DureAgentRunError extends Error {
 		const key = providerSetupWords(code, details?.reasonCode)?.ipc;
 		const ended = details?.reasonCode === "provider_service_ended" && typeof details.providerId === "string"
 			? providerShutdownMessage(details.providerId) : undefined;
-		super(ended ?? (key ? t(key) : (projectRootRefusalMessage(code) ?? message)));
+		super(ended ?? (key ? t(key) : (projectRootRefusalMessage(code, details) ?? message)));
 		this.name = "DureAgentRunError";
 	}
 }

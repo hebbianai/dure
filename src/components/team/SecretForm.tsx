@@ -109,7 +109,7 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 					}} />
 				</FormField>
 			)}
-			{trouble && <p className="m-0" role="status">{noticeText(trouble, undefined)}</p>}
+			{trouble && <p className="m-0" role="status">{noticeText(trouble)}</p>}
 			{typing && <><FormField label={values.length > 0 ? t("team.secret.value") : label}>
 				<Input
 					type="password"
