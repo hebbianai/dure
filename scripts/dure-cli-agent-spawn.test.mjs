@@ -4,7 +4,8 @@ import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
 import { runPermissions, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
-import { accountRefusal } from "../cli/lib/spawn-credential-refusal.mjs";
+import { accountRefusal, spawnUnavailableText } from "../cli/lib/spawn-credential-refusal.mjs";
+import { spawnFailureDetail } from "../cli/lib/agent-spawn-refusals.mjs";
 import {
   chmodSync,
   cpSync,
@@ -386,6 +387,17 @@ describe("agent spawn query contract", () => {
     });
     expect(report.action).toBe("apply");
     expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for Work login.");
+  });
+
+  it("explains the Windows sign-in limit in both text and JSON when a backend refuses a start", () => {
+    const remoteCode = "credential_multiple_accounts_unsupported";
+    const error = { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" };
+    const message = "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now. " +
+      "Run the command again without --account.";
+    expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
+    expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);
+    const json = JSON.parse(JSON.stringify(spawnFailureDetail({ ...error })));
+    expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
   });
 
   it("says what a refused account login means instead of a bare backend refusal", () => {

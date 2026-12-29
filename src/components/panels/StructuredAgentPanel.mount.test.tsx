@@ -25,6 +25,7 @@ import type {
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { dispatchCliPaneActionRequest } from "@/lib/cli/cliPaneActions";
 import { t } from "@/lib/i18n";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import {
@@ -1361,7 +1362,27 @@ describe("StructuredAgentPanel mount", () => {
 		});
 	});
 
-	it("offers a remote backend's own logins and switches only to one of them (#1432)", async () => {
+	it.each(["windows", "macos"] as const)("offers local Add account only where supported on %s", (platform) => {
+		setDesktopPlatform(platform);
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.accountProps).toBeDefined();
+		expect(mocks.accountProps?.signIn).toBeUndefined();
+		if (platform === "windows") expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
+		else expect(mocks.accountProps?.onManageAccounts).toBeTypeOf("function");
+	});
+
+	it.each(["linux", "windows"] as const)("offers a remote backend's own logins and switches only to one of them from %s (#1432)", async (platform) => {
+		setDesktopPlatform(platform);
 		const switchCredential = vi.fn(async () => ({
 			kind: "completed" as const,
 			conversationId: null,
