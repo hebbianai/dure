@@ -22,6 +22,7 @@ function checkout() {
 test("wires a leaf once and appends cases without rewriting the program", () => {
   const { write, read, run } = checkout();
   const source = "pub(crate) fn now() -> i64 { 1 }\n";
+  write("src/lib.rs", "mod clock;");
   write("src/clock.rs", source);
   const result = run("clock", "time_increases");
   expect(result.status).toBe(0);
@@ -42,6 +43,7 @@ test("workflow cases reuse the disposable hub fixture", () => {
   const result = run("workflow_recovery", "starts_again");
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("--profile dev --test workflow_recovery");
+  expect(result.stdout.includes("--example fixture_script")).toBe(process.platform === "win32");
   expect(run("workflow_recovery", "retains_state").status).toBe(0);
   const program = read("tests/workflow_recovery.rs");
   expect(program.match(/support\/workflow.rs/g)).toHaveLength(1);
@@ -55,6 +57,7 @@ test("respects hand-written targets and leaves live services and existing tests 
   expect(run("workflow_orders", "sends_once").status).toBe(0);
   expect(read("tests/workflow_orders.rs")).toMatch(/^mod orders;\n\n#\[test\]\nfn sends_once/);
   expect(read("tests/workflow_orders.rs")).not.toContain("served_hub");
+  write("src/lib.rs", "mod service;\nmod nested;\nmod inline;");
   for (const [area, source] of [
     ["service", "use crate::ServiceState;"],
     ["nested", "#[cfg(test)]\nmod tests;"],
@@ -64,6 +67,14 @@ test("respects hand-written targets and leaves live services and existing tests 
     expect(run(area, "returns_result").status).toBe(0);
     expect(read(`tests/${area}.rs`)).not.toContain("../src");
   }
+});
+
+test("leaves platform selection to the library", () => {
+  const { write, read, run } = checkout();
+  write("src/lib.rs", '#[cfg(unix)]\nmod process;\n#[cfg(windows)]\n#[path = "windows.rs"]\nmod process;');
+  write("src/process.rs", "use std::os::unix::fs::PermissionsExt;");
+  expect(run("process", "checks_identity").status).toBe(0);
+  expect(read("tests/process.rs")).not.toContain("../src");
 });
 
 test("refuses invalid arguments, path traversal and duplicate cases without writing", () => {

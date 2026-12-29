@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { declaredModules } from "./lib/rust-module-conditions.mjs";
 
 const crate = "crates/dure-app/control-plane";
+const cargo = "--locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane";
 const workflow = 'include!("support/workflow.rs");';
 
 // Only load a leaf by path. Its siblings, its own tests or live service state
@@ -10,7 +11,11 @@ const workflow = 'include!("support/workflow.rs");';
 function starter(program) {
   if (program.startsWith("workflow_")) return workflow;
   const source = join(crate, "src", `${program}.rs`);
-  if (!existsSync(source) || ["lib", "main"].includes(program)) return "";
+  if (!existsSync(source)) return "";
+  const library = readFileSync(join(crate, "src/lib.rs"), "utf8");
+  const modules = declaredModules(library).filter((item) => item.name === program && !item.within.length);
+  // The library might select a different implementation on another platform.
+  if (modules.length !== 1 || modules[0].conditions || modules[0].path || modules[0].inline) return "";
   const text = readFileSync(source, "utf8");
   if (/\b(?:crate|super|self)::|#\[(?:tokio::)?test\b|\binclude!/.test(text) || declaredModules(text).length) {
     return "";
@@ -41,7 +46,8 @@ function scaffold([program, name, ...extra]) {
     throw new Error(`${name} already exists in ${file}`);
   }
 
-  const body = source.includes(workflow)
+  const usesHub = source.includes(workflow);
+  const body = usesHub
     ? `    served_hub::with_hub(|root| {
         let descriptor = served_hub::descriptor(root).unwrap();
         todo!("Check the workflow for process {}", descriptor["processId"]);
@@ -51,7 +57,10 @@ function scaffold([program, name, ...extra]) {
   if (existing) appendFileSync(file, `${source.endsWith("\n") ? "" : "\n"}\n${test}`);
   else writeFileSync(file, source ? `${source}\n\n${test}` : test, { flag: "wx" });
   console.log(`Replace the todo! in ${file}.`);
-  console.log(`cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --profile dev --test ${program}`);
+  if (usesHub && process.platform === "win32") {
+    console.log(`cargo build ${cargo} --example fixture_script`);
+  }
+  console.log(`cargo test ${cargo} --profile dev --test ${program}`);
 }
 
 try {
