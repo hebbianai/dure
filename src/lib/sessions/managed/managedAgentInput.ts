@@ -34,6 +34,7 @@ import {
 	ManagedAgentInputError,
 } from "@/lib/sessions/managed/managedAgentInputError";
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	sameHmuxManagedLaunchBinding,
 	sameRemoteManagedBinding,
@@ -469,6 +470,7 @@ export async function sendHmuxAgentCommandInput(
 	options?: { automated?: boolean },
 ): Promise<HmuxCommandInputReceipt> {
 	const observed = agent.runtimeBinding;
+	const conversation = managedConversationId(agent);
 	const resolve = () => {
 		const current = resolveHmuxAgentTarget(agent.id);
 		if (
@@ -478,6 +480,9 @@ export async function sendHmuxAgentCommandInput(
 			observed.hostId !== current.binding.hostId ||
 			observed.sessionId !== current.binding.sessionId ||
 			observed.workspaceId !== current.binding.workspaceId ||
+			(observed.runtime === "hmux_managed_v1" && observed.source === "ssh" && observed.backendProfileId === undefined &&
+				(!sameRemoteManagedBinding(current.binding, observed) ||
+					(conversation && managedConversationId(current.agent) !== conversation))) ||
 			current.agent.sessionId !== agent.sessionId
 		) {
 			throw new PaneCommandError(

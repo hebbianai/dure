@@ -12,9 +12,15 @@ import { expect, it, vi } from "vitest";
 import { SpacesPane } from "@/components/spaces/SpacesPane";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
+import { resumeFromWork } from "@/components/work/useWorkResume";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
+import * as input from "@/lib/sessions/managed/managedAgentInput";
+import { draftAt, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { closeSpacePanes } from "@/lib/spaces/closeSpacePanes";
@@ -24,7 +30,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { installPaneRemovalCleanup } from "@/lib/workspace/pane/paneRemovalCleanup";
 import { durableAppStorage, useStore } from "@/store";
-import { stopFenceFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 const host = {
 	id: "studio",
@@ -87,6 +93,9 @@ vi.mock("@/lib/settings/providerLaunchDefaults", async (original) => ({
 }));
 vi.mock("@/lib/agents/remoteAccountOverlay", () => ({
 	preflightRemoteAccountLaunch: async () => {},
+}));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ sessionId }: { sessionId: string }) => <div data-testid="terminal">{sessionId}</div>,
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<object>()),
@@ -208,7 +217,9 @@ it.each([
 			);
 			fireEvent.click((await screen.findByText("repo")).closest("button")!);
 			fireEvent.click(
-				await screen.findByRole("button", { name: t("common.resumeContinue") }),
+				await screen.findByRole("button", {
+					name: t(conversationId ? "common.resumeContinue" : "agents.conversation.startFresh"),
+				}),
 			);
 			await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
 			const [resumed] = useStore.getState().agents;
@@ -237,7 +248,9 @@ it.each([
 				),
 			);
 			expect(
-				await screen.findByRole("button", { name: t("common.resumeContinue") }),
+				await screen.findByRole("button", {
+					name: t(conversationId ? "common.resumeContinue" : "agents.conversation.startFresh"),
+				}),
 			).toBeTruthy();
 			expect(useStore.getState().agents).toEqual([resumed]);
 		} finally {
@@ -245,6 +258,122 @@ it.each([
 			useWorkConversationStore.getState().search(null);
 			unregisterDockview(space.id, api);
 			api.dispose();
+		}
+	},
+);
+
+function Selection() {
+	const { selected } = useWorkConversations();
+	return <WorkDirectConversation row={selected} />;
+}
+
+const prompted = managedAgentFixture({
+	projectId: project.id, sessionKind: "ssh", displayName: "Ender", conversationId: "thread-7",
+	runtimeBinding: {
+		runtime: "hmux_managed_v1", schemaVersion: 1, source: "ssh", hostId: host.id,
+		sessionId: "session-1", workspaceId: project.id, commandBridgeNonce: "nonce",
+		createIdempotencyKey: "create", stopFence: stopFenceFixture(),
+		initialPromptDigest: `sha256:${"1".repeat(64)}`,
+	},
+});
+
+it("never starts fresh for a first prompt whose provider ID was not observed", async () => {
+	const unknown = { ...prompted, conversationId: undefined };
+	useStore.setState({ agents: [unknown], projects: [project], sshHosts: [host] });
+	useAgentAttention.setState({ displayStates: { [unknown.id]: "exited" } });
+	create.mockClear();
+	try {
+		render(<WorkSideAbout agent={unknown} />);
+		fireEvent.click(screen.getByRole("button", { name: t("common.resumeContinue") }));
+		expect(await screen.findByText(t("agents.update.state.conversationUnknown"))).toBeTruthy();
+		expect(create).not.toHaveBeenCalled();
+	} finally {
+		cleanup();
+	}
+});
+
+it("can resume for inspection without resending a draft whose delivery was uncertain", async () => {
+	const place = writeFirstPlace("local", prompted.id);
+	const notice = { reason: "terminal.unconfirmed" };
+	useComposerDrafts.getState().change(place, () => ({ body: "Did this arrive?", notice }));
+	useStore.setState({ agents: [prompted], projects: [project], sshHosts: [host] });
+	create.mockClear();
+	const send = vi.spyOn(input, "sendHmuxAgentCommandInput");
+	try {
+		await resumeFromWork(prompted);
+		expect(create).toHaveBeenCalledOnce();
+		expect(send).not.toHaveBeenCalled();
+		expect(draftAt(useComposerDrafts.getState(), place)).toMatchObject({ body: "Did this arrive?", notice });
+	} finally {
+		send.mockRestore();
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
+	}
+});
+
+it.each(["Send", "Resume", "About", "retry", "change rows"])(
+	"continues the same SSH agent with the waiting draft from Work (%s)",
+	async (action) => {
+		vi.clearAllMocks();
+		const agent = prompted;
+		const key = `local\n${agent.id}`;
+		const place = writeFirstPlace("local", agent.id);
+		const draft = () => draftAt(useComposerDrafts.getState(), place);
+		const other = managedAgentFixture({ id: "other", sessionId: "elsewhere", name: "Another" });
+		useStore.setState({
+			projects: [project], sshHosts: [host], agents: [agent, other],
+			agentActivity: { [agent.id]: "exited", other: "waiting" },
+		});
+		useWorkConversationStore.getState().select(key);
+		useWorkSideStore.setState({ byRow: new Map() });
+		const unwatch = installAgentAttentionWatch();
+		let written!: () => void;
+		const send = vi.spyOn(input, "sendHmuxAgentCommandInput").mockImplementation(
+			() => new Promise((resolve) => { written = () => resolve({ terminalEpoch: stopFenceFixture().terminalEpoch }); }),
+		);
+		try {
+			const view = render(<Selection />);
+			const box = await screen.findByPlaceholderText(t("team.composer.placeholder", { name: "Ender" }));
+			fireEvent.change(box, { target: { value: "Continue here" } });
+			if (action === "retry") {
+				act(() => useComposerDrafts.getState().change(place, () => ({ notice: { reason: "terminal.unreachable" } })));
+				await act(async () => { void resumeFromWork(agent); });
+			} else if (action === "Resume" || action === "About") {
+				if (action === "Resume") useWorkConversationStore.getState().search("Ender");
+				render(action === "Resume" ? <WorkConversationList /> : <AboutSelection />);
+				fireEvent.click(await screen.findByRole("button", { name: t("common.resumeContinue") }));
+			} else {
+				fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
+			}
+			await waitFor(() => expect(send).toHaveBeenCalledOnce());
+			const [next] = useStore.getState().agents;
+			expect(next.id).toBe(agent.id);
+			expect(next.sessionId).not.toBe(agent.sessionId);
+			expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+				conversationId: agent.conversationId, cwd: agent.worktreePath,
+				target: expect.objectContaining({ hostId: host.id }), sessionId: next.sessionId,
+			}));
+			expect(send).toHaveBeenCalledExactlyOnceWith(next, "Continue here", true, 0);
+			expect(draft()).toMatchObject({ body: "Continue here", sending: true });
+			if (action === "change rows") {
+				act(() => useWorkConversationStore.getState().select("local\nother"));
+				view.unmount();
+			}
+			await act(async () => written());
+			expect(draft()).toMatchObject({ body: "", sending: false });
+			expect(useAgentAttention.getState().armedCompletions).toEqual({ [next.sessionId]: true });
+			if (action === "change rows") {
+				expect(useWorkSideStore.getState().byRow.size).toBe(0);
+			} else {
+				expect((await screen.findByTestId("terminal")).textContent).toBe(next.sessionId);
+				expect(useWorkConversationStore.getState().selected).toBe(key);
+			}
+		} finally {
+			unwatch();
+			cleanup();
+			useWorkConversationStore.getState().search(null);
+			vi.restoreAllMocks();
+			useComposerDrafts.setState(useComposerDrafts.getInitialState());
+			useAgentAttention.setState(useAgentAttention.getInitialState());
 		}
 	},
 );

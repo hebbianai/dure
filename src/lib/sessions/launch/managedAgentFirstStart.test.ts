@@ -545,6 +545,14 @@ describe("First start shown in an agent pane", () => {
 		useStore.setState({ agents: [] });
 	});
 
+	it("cannot turn an exact SSH retry into a fresh start while resolving its pane", async () => {
+		useStore.setState({ agents: [{ ...neverStarted, conversationId: "original" }] });
+		const resumed = startAgentFirstSessionInPane(neverStarted.id, "agent:agent-1");
+		useStore.setState({ agents: [neverStarted] });
+		await expect(resumed).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.begin).not.toHaveBeenCalled();
+	});
+
 	it("shows recovery in the pane while starting a session that was never created", async () => {
 		useStore.setState({ agents: [neverStarted] });
 		let commit!: () => void;

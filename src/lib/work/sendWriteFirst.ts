@@ -6,7 +6,7 @@ import { type DraftPlace, draftAt, useComposerDrafts, writeFirstPlace } from "@/
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
-import { currentWorkTerminal, writeWorkTerminal } from "@/lib/work/writeWorkTerminal";
+import { currentWorkTerminal, type TerminalAgent, writeWorkTerminal } from "@/lib/work/writeWorkTerminal";
 import type { ComposerSent } from "@/lib/team/composerSend";
 
 export { writeFirstPlace };
@@ -21,22 +21,25 @@ export const NOT_SENT = "not_sent";
  * clears them. */
 export async function sendWriteFirstDraft(
 	place: DraftPlace,
-	to: { profile: string; agentId: string },
+	to: { profile: string; agentId: string; resume?: { agent: TerminalAgent; panelId?: string } },
 	list: Pick<DirectConversations, "openWith" | "workspaceOf"> = directConversations(),
 ): Promise<ComposerSent | undefined> {
 	const { change } = useComposerDrafts.getState();
 	const { body, files, sending } = draftAt(useComposerDrafts.getState(), place);
 	if (sending || (!body.trim() && files.length === 0)) return undefined;
 	change(place, () => ({ sending: true, notice: undefined }));
-	const terminal = currentWorkTerminal(to);
+	const terminal = to.resume?.agent ?? currentWorkTerminal(to);
 	const outcome = terminal
-		? await writeWorkTerminal(terminal, body, files)
+		? await writeWorkTerminal(terminal, body, files, to.resume)
 		: await writeFirst(list, to, body, crypto.randomUUID(), files);
 	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
 	change(place, (now) => ({
 		sending: false,
 		notice: outcome.taken ? undefined : outcome.notice,
-		...(outcome.taken || kept ? { body: "", files: now.files.filter((file) => !files.includes(file)) } : {}),
+		...(outcome.taken || kept ? {
+			body: now.body === body ? "" : now.body,
+			files: now.files.filter((file) => !files.includes(file)),
+		} : {}),
 	}));
 	return { taken: outcome.taken, kept };
 }
