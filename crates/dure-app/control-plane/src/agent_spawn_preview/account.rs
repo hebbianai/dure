@@ -469,6 +469,8 @@ pub(crate) async fn candidate(
                     continue_after_reset: false,
                     groups: Vec::new(),
                     go_on_with: Vec::new(),
+                    terminals_go_on_with: Vec::new(),
+                    terminals_go_on_since_ms: None,
                     activated_at_ms: Some(now),
                     updated_at_ms: now,
                 }
