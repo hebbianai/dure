@@ -13,7 +13,7 @@ use std::os::windows::io::{AsHandle as _, AsRawHandle as _, IntoRawHandle as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hmux_local_platform::local_peer_identity::{
     KernelPeerCredential, PeerIdentityError, verify_named_pipe_same_user,
@@ -35,6 +35,9 @@ use socket::{SocketListener, SocketStream};
 /// How long a client waits before it asks again for a pipe whose ends are all
 /// taken. The listener makes the next end as it accepts one.
 const BUSY_WAIT: Duration = Duration::from_millis(5);
+/// How long it asks. A backend makes the next end at once unless it serves as
+/// many connections as it can, and one that hangs never does.
+const BUSY_LIMIT: Duration = Duration::from_secs(3);
 
 /// How the name of every pipe that a backend serves begins.
 pub const BACKEND_PIPES: &str = r"\\.\pipe\dure-";
@@ -73,15 +76,20 @@ impl LocalStream {
     /// Connects to the pipe at `address` (`\\.\pipe\…`). Who serves it is not
     /// checked yet: see [`serves_this_account`](super::serves_this_account).
     ///
-    /// Waits as long as every end is taken, so the caller sets the limit.
-    ///
     /// # Errors
     /// `NotFound` when nothing serves the address, `PermissionDenied` when it
-    /// is another account's.
+    /// is another account's, `ConnectionRefused` when every end stays taken,
+    /// as a socket says whose queue is full.
     pub async fn connect(address: impl AsRef<Path>) -> io::Result<Self> {
+        let asked = Instant::now();
         let handle = loop {
             match open_client_end(address.as_ref()) {
-                Err(error) if is_pipe_busy(&error) => tokio::time::sleep(BUSY_WAIT).await,
+                Err(error) if is_pipe_busy(&error) => {
+                    if asked.elapsed() >= BUSY_LIMIT {
+                        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, error));
+                    }
+                    tokio::time::sleep(BUSY_WAIT).await;
+                }
                 opened => break opened?,
             }
         };
@@ -290,6 +298,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::windows::named_pipe::ServerOptions;
 
     use super::super::{comes_from_this_account, serves_this_account};
     use super::*;
@@ -421,6 +430,18 @@ mod tests {
             }
         };
         tokio::join!(client, server);
+    }
+
+    #[tokio::test]
+    async fn a_pipe_whose_every_end_stays_taken_refuses() {
+        let address = address();
+        let _only = ServerOptions::new()
+            .max_instances(1)
+            .create(&address)
+            .unwrap();
+        let _taken = LocalStream::connect(&address).await.unwrap();
+        let refused = LocalStream::connect(&address).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
     }
 
     #[tokio::test]
