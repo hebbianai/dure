@@ -168,20 +168,6 @@ describe("pinning a backend that pins no host key again", () => {
 });
 
 describe("setting a backend up on a Host", () => {
-	it("keeps only a valid removal pause summary on setup", async () => {
-		const paused = { count: 1, scheduleId: "daily", revision: 7 };
-		for (const summary of [paused, { count: 3 }]) {
-			mocks.invoke.mockResolvedValue({ version: "1", removalPausedSchedules: summary });
-			await expect(setupDureBackend("ssh-vm", "build", vi.fn())).resolves.toEqual({
-				kind: "done", version: "1", removalPausedSchedules: summary,
-			});
-		}
-		for (const summary of [{ count: 0 }, { count: -1 }, { ...paused, scheduleId: "a; echo" }, { ...paused, revision: -1 }]) {
-			mocks.invoke.mockResolvedValue({ version: "1", removalPausedSchedules: summary });
-			await expect(setupDureBackend("ssh-vm", "build", vi.fn())).resolves.toEqual({ kind: "done", version: "1" });
-		}
-	});
-
 	it("names the Host and the profile, passes each stage on, then the release it installed", async () => {
 		mocks.invoke.mockImplementation(async () => {
 			mocks.channels[0]?.onmessage?.({ stage: "connect" });

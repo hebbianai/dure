@@ -13,7 +13,6 @@ import {
 	type BackendActionOutcome,
 	type BackendSetupCheck,
 	type BackendUpdateProgress,
-	type RemovalPausedSchedules,
 	pinDureBackendAgain,
 	repinDureBackend,
 	setupDureBackend,
@@ -216,8 +215,6 @@ export type BackendActionRun = {
 			readonly phase: "done";
 			/** The release an update installed; null after a pin. */
 			readonly version: string | null;
-			/** Kept on the Host run, even after the watch finds the new profile. */
-			readonly removalPausedSchedules?: RemovalPausedSchedules & { readonly profileId: string };
 	  }
 	| {
 			readonly phase: "failed";
@@ -352,15 +349,9 @@ function settled(
 	action: BackendAction,
 	basis: string,
 	outcome: BackendActionOutcome,
-	profileId?: string,
 ): BackendActionRun {
 	return outcome.kind === "done"
-		? {
-				action, basis, phase: "done", version: outcome.version,
-				...(action === "setup" && profileId && outcome.removalPausedSchedules && {
-					removalPausedSchedules: { ...outcome.removalPausedSchedules, profileId },
-				}),
-			}
+		? { action, basis, phase: "done", version: outcome.version }
 		: {
 				action,
 				basis,
@@ -552,7 +543,7 @@ async function runAction<Subject extends BackendActionSubject>(
 		dropRun(key, running);
 		return;
 	}
-	const finished = settled(action, basis, outcome, subject.profileId);
+	const finished = settled(action, basis, outcome);
 	setRun(key, finished);
 	if (
 		finished.phase === "done" ||

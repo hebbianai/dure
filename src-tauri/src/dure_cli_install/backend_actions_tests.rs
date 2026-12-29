@@ -221,7 +221,6 @@ fn an_install_answers_only_a_release_it_names_as_a_token() {
         installed(&report("0.2.121")),
         Ok(BackendUpdated {
             version: "0.2.121".into(),
-            removal_paused_schedules: None,
         })
     );
     for version in ["", "0.2 121", "-1"] {
@@ -696,30 +695,4 @@ fn a_backends_removal_reports_its_steps_and_how_far_it_got() {
         (removal.step, removal.reason.as_deref()),
         (None, Some("backend_remove_older_in_way"))
     );
-}
-
-#[test]
-fn setup_passes_the_removal_pause_summary_from_the_cli_to_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    for paused in [
-        serde_json::json!({"count":1,"scheduleId":"daily","revision":4}),
-        serde_json::json!({"count":3}),
-    ] {
-        let report = serde_json::json!({
-            "schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install",
-            "release":{"version":"0.2.131"},"removalPausedSchedules":paused
-        });
-        let action = BackendAction::Setup;
-        let result = run_command(
-            action,
-            &fake_cli(dir.path(), "", &report.to_string(), 0),
-            |_| {},
-        )
-        .unwrap();
-        let answer = installed_release(action, result).unwrap();
-        assert_eq!(
-            serde_json::to_value(answer).unwrap()["removalPausedSchedules"],
-            paused
-        );
-    }
 }

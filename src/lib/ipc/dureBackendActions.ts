@@ -11,7 +11,6 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
-import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
 
 const BACKEND_UPDATE_STAGES = [
@@ -28,29 +27,12 @@ export interface BackendUpdateProgress {
 	readonly name?: string;
 }
 
-export interface RemovalPausedSchedules {
-	readonly count: number;
-	readonly scheduleId?: string;
-	readonly revision?: number;
-}
-
-function pausedSchedules(value: unknown): RemovalPausedSchedules | undefined {
-	const paused = record(value);
-	if (!paused || !Number.isSafeInteger(paused.count) || Number(paused.count) < 1) return;
-	const count = Number(paused.count);
-	if (count > 1) return { count };
-	const { scheduleId, revision } = paused;
-	if (isDureDomainIdV1(scheduleId) && Number.isSafeInteger(revision) && Number(revision) > 0)
-		return { count, scheduleId, revision: Number(revision) };
-}
-
 export type BackendActionOutcome =
 	| {
 			readonly kind: "done";
 			/** The release the backend runs after an update; null after a
 			 * re-pin, which installs nothing. */
 			readonly version: string | null;
-			readonly removalPausedSchedules?: RemovalPausedSchedules;
 	  }
 	| {
 			readonly kind: "refused";
@@ -110,14 +92,9 @@ async function installRelease(
 		const answer = record(
 			await invoke(command, { ...args, onStage: channel }),
 		);
-		if (typeof answer?.version !== "string")
-			return { kind: "refused", code: ACTION_FAILED, message: "" };
-		const paused = command === "dure_backend_setup" && pausedSchedules(answer.removalPausedSchedules);
-		return {
-			kind: "done",
-			version: answer.version,
-			...(paused && { removalPausedSchedules: paused }),
-		};
+		return typeof answer?.version === "string"
+			? { kind: "done", version: answer.version }
+			: { kind: "refused", code: ACTION_FAILED, message: "" };
 	} catch (error) {
 		return refused(error);
 	}
