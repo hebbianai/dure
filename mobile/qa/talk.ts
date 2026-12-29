@@ -93,6 +93,7 @@ import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
 import { talkAgentRow, talkAskCard } from "../src/talkAsk";
 import { createTalkCloud } from "../src/talkCloud";
+import { createUnfinishedChoices } from "../src/unfinishedChoices";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
@@ -588,6 +589,8 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"goes-on-unknown": ["waiting", true],
 	"cloud-changes": ["waiting", true],
 	"go-on-untold": ["waiting", true],
+	"unfinished": ["exited", true],
+	"unfinished-ended": ["exited", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes, and in
  * `continues-model` to an agent that goes on by itself after the reset. */
@@ -631,7 +634,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	workspace_id: "qa",
 	session_class: failedTurn || cloudChanges ? "chat_owned" : "standalone",
 	...(failedTurn || cloudChanges ? { agent_chat: true } : {}),
-	lifecycle: "ready",
+	lifecycle: scene === "unfinished" || scene === "unfinished-ended" ? "exited" : "ready",
 	provider_id: "claude",
 	runner_principal: "qa",
 	runner_instance: "i",
@@ -639,7 +642,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	host_instance_id: "h",
 	terminal_epoch: "epoch-login",
 	capabilities: [],
-	ready: true,
+	ready: scene !== "unfinished" && scene !== "unfinished-ended",
+	...(scene === "unfinished" ? { last_conversation: true, resume_session: true } : {}),
 	box_id: "this-laptop",
 	box_label: computer,
 	approval_answer: answers,
@@ -653,6 +657,36 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: cloudChanges ? "codex" : "claude",
 		agentId: "agent-login",
+		...(scene === "unfinished"
+			? {
+					unfinished: {
+						episode: "rest:term:agent-login:1",
+						trigger: "ended" as const,
+						worktree: {
+							uncommittedFiles: 4,
+							unpushedCommits: 1,
+							branch: "agent/token-refresh-migration",
+						},
+						lastSentence:
+							document.documentElement.lang === "ko"
+								? "토큰 갱신 수정 사항을 커밋하기 전에 턴이 끝났어요."
+								: "Ran out of turns before committing the token refresh fix.",
+						observedAtMs: now - 6 * MINUTE,
+						dismissable: true,
+					},
+				}
+			: {}),
+		...(scene === "unfinished-ended"
+			? {
+					unfinished: {
+						episode: "rest:term:agent-login:0",
+						trigger: "ended" as const,
+						cause: "no_completed_turn" as const,
+						observedAtMs: now - 12 * MINUTE,
+						dismissable: true,
+					},
+				}
+			: {}),
 		...(scene.startsWith("goes-on") ? { recoveryFault: {
 			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
 			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
@@ -725,6 +759,11 @@ const cloud = createTalkCloud({
 	changed: () => view.asked(),
 	storage: { getItem: () => null, setItem: () => {} },
 });
+const unfinishedChoices = createUnfinishedChoices({
+	changed: () => view.asked(),
+	readAgain: () => {},
+	dismiss: async () => ({ outcome: "dismissed" }),
+});
 const asks =
 	asking &&
 	(() =>
@@ -744,8 +783,10 @@ const asks =
 					changed: () => view.asked(),
 				}),
 				faultChoices: () => ({ of: () => (query.get("choice") || undefined) as FaultChoiceState | undefined, choose: async () => {} }),
+				unfinishedChoices: () => unfinishedChoices,
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
+			(body, clientId) => view.post(body, clientId),
 		));
 
 const view = createTalkView({

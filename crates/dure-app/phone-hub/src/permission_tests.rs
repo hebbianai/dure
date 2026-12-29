@@ -9,6 +9,7 @@ use crate::agent_follow_pr::PullRequestFollows;
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::agent_remove::{AgentRemoval, AgentRemovals};
+use crate::agent_unfinished::AgentUnfinishedNotices;
 use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
     Refusal, SessionRequest, TranscriptRequest,
@@ -30,6 +31,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::agent_read::HubAgentReadResult;
 use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+use dure_hub_protocol::agent_unfinished::DismissUnfinishedOutcome;
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
     ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
@@ -143,6 +145,7 @@ kinds! {
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
     SettleFaultV1 => Write,
+    DismissUnfinishedV1 => Write,
     NoticeV1 => Read,
     RedeemOfferV1 => NotAPhones,
     TeamQueryV1 => NotAPhones,
@@ -451,6 +454,27 @@ impl FaultChoices for Sides {
     ) -> FaultChoiceOutcome {
         self.write(attempt_id, permission);
         FaultChoiceOutcome::Settled
+    }
+}
+
+impl AgentUnfinishedNotices for Sides {
+    fn list(
+        &self,
+        _: &[String],
+        _: Duration,
+    ) -> HashMap<String, dure_hub_protocol::catalog::SessionUnfinished> {
+        HashMap::new()
+    }
+
+    fn dismiss(
+        &self,
+        agent_id: &str,
+        episode: &str,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> DismissUnfinishedOutcome {
+        self.write(format!("{agent_id}:{episode}"), permission);
+        DismissUnfinishedOutcome::Dismissed
     }
 }
 
@@ -799,6 +823,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             },
             &[],
         ),
+        with(
+            HubRequest::DismissUnfinishedV1 {
+                agent_id: id("agent"),
+                episode: id("rest:term:ep1:1"),
+            },
+            &[],
+        ),
     ]
 }
 
@@ -877,6 +908,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .following_pull_requests(sides.clone())
             .settling_faults(sides.clone())
+            .serving_unfinished(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_agent_contexts(sides.clone())
             .serving_personal(sides.clone())

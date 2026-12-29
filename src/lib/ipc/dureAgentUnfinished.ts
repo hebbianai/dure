@@ -23,10 +23,10 @@ const CAPABILITY = "agent_unfinished.v1";
 /** The most Agents one read names; the backend refuses more. */
 export const AGENT_UNFINISHED_BATCH = 128;
 
-export type AgentUnfinishedTriggerV1 = "ended" | "rested" | "stopped";
-export type AgentUnfinishedCauseV1 = "error" | "cut_off" | "no_completed_turn";
+type AgentUnfinishedTriggerV1 = "ended" | "rested" | "stopped";
+type AgentUnfinishedCauseV1 = "error" | "cut_off" | "no_completed_turn";
 
-export interface AgentUnfinishedWorktreeV1 {
+interface AgentUnfinishedWorktreeV1 {
 	readonly uncommittedFiles: number;
 	readonly unpushedCommits: number;
 	readonly branch?: string;
