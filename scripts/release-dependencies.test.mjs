@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
 import {
   depInfoFiles,
   dependencyEntries,
@@ -23,6 +24,13 @@ function scratch() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-dependencies-"));
   roots.push(root);
   return root;
+}
+// The permission bits a file created here keeps, as tar gives an ordinary user
+// the archived mode less the umask.
+function keptMode(mode) {
+  const probe = path.join(scratch(), "probe");
+  fs.writeFileSync(probe, "", { mode: 0o777 });
+  return mode & fs.statSync(probe).mode & 0o777;
 }
 function write(root, files) {
   for (const file of files) {
@@ -419,7 +427,7 @@ describe("pack and unpack", () => {
     expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh, settle })).toBe(true);
     expect(settled).toEqual([[fresh, record]]);
     const restored = path.join(fresh, `hmux/target/release/build/ring-${ID("3")}/build-script-build`);
-    expect(fs.statSync(restored).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(restored).mode & 0o777).toBe(keptMode(0o755));
     expect(fs.statSync(restored).mtimeMs).toBe(time.getTime());
     for (const file of [`deps/libzip-${ID("2")}.rlib`, `deps/libdure_app-${ID("1")}.rlib`, `.fingerprint/dure-app-${ID("1")}`])
       expect(fs.existsSync(path.join(fresh, "src-tauri/target/release", file))).toBe(true);
@@ -592,12 +600,17 @@ describe("a release that starts from the archive, with Cargo", () => {
   // The fixture's Cargo builds in its own target, as a release does, whatever
   // Cargo's own configuration says. Its output stays plain text, so the
   // Compiling and Fresh lines read below carry no color codes, even in a job
-  // that sets CARGO_TERM_COLOR=always for every step.
-  const environment = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^(CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER)$/.test(name),
+  // that sets CARGO_TERM_COLOR=always for every step. The fixture's workspace
+  // lies outside the repository, whose rust-toolchain.toml then picks no Rust:
+  // it keeps the pinned one, which a host with no rustup default needs.
+  const environment = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !/^(CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER)$/.test(name),
+      ),
     ),
-  );
+    ...rustToolchainTestEnvironment(),
+  };
   function cargo(root, ...args) {
     const env = { ...environment, CARGO_TARGET_DIR: path.join(root, "ws/target"), CARGO_TERM_COLOR: "never" };
     const result = spawnSync("cargo", args, { cwd: path.join(root, "ws"), encoding: "utf8", env });
