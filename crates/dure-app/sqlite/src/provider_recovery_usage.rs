@@ -672,28 +672,35 @@ impl OpenAccounts {
     }
 }
 
-fn recent_used_percent(row: &sqlx::sqlite::SqliteRow, observed_at_ms: i64) -> Option<f64> {
+/// The share of its limit the login's newest reading shows used, and when it
+/// was made. An Agent's report of the limit is one of all of it.
+fn newest_used_percent(row: &sqlx::sqlite::SqliteRow) -> Option<(i64, f64)> {
     let polled: Option<i64> = row.get("observed_at_ms");
     let reported: Option<i64> = row.get("reported_at_ms");
     let used: Option<f64> = row.get("used_percent");
-    let (at, used) = match (polled, reported) {
+    match (polled, reported) {
         (_, Some(at)) if used.is_none() || polled.is_none_or(|polled| at >= polled) => {
-            (Some(at), Some(100.0))
+            Some((at, 100.0))
         }
-        _ => (polled, used),
-    };
-    // Match the usage UI's 30-minute observation window. Unknown and
-    // stale accounts stay eligible after freshly observed candidates.
-    at.filter(|at| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
-        .and(used)
+        _ => polled.zip(used),
+    }
 }
 
-/// The provider's logins whose recent stored usage or reported limit is
-/// exhausted (`>= 100%`) at `observed_at_ms`, matching `open_accounts_on`.
+/// Matches the usage UI's 30-minute observation window. Unknown and stale
+/// accounts stay eligible after freshly observed candidates.
+fn recent_used_percent(row: &sqlx::sqlite::SqliteRow, observed_at_ms: i64) -> Option<f64> {
+    newest_used_percent(row)
+        .filter(|(at, _)| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
+        .map(|(_, used)| used)
+}
+
+/// The provider's logins whose newest stored usage or reported limit is
+/// exhausted (`>= 100%`): with `observed_at_ms`, one recent then, matching
+/// `open_accounts_on`; without, however old it is.
 pub(crate) async fn exhausted_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
-    observed_at_ms: i64,
+    observed_at_ms: Option<i64>,
 ) -> Result<Vec<ProviderCredentialProfileV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT reference_id, credential_generation, used_percent, observed_at_ms, \
@@ -710,7 +717,11 @@ pub(crate) async fn exhausted_on(
         if row.get::<bool, _>("signed_out") {
             continue;
         }
-        if recent_used_percent(&row, observed_at_ms).is_some_and(|used| used >= 100.0) {
+        let used = match observed_at_ms {
+            Some(at) => recent_used_percent(&row, at),
+            None => newest_used_percent(&row).map(|(_, used)| used),
+        };
+        if used.is_some_and(|used| used >= 100.0) {
             exhausted.push(ProviderCredentialProfileV1 {
                 schema_version: 1,
                 provider_id: provider_id.clone(),
@@ -1142,6 +1153,43 @@ mod tests {
         });
         assert_eq!(offered(&renamed, &[]), ["a", "b"]);
         assert_eq!(offered(&login("a"), &[pool[2].profile.clone()]), ["c"]);
+    }
+
+    /// An old reading of a full login isn't recent any more, but asked without
+    /// a time it counts until a newer one shows room.
+    #[tokio::test]
+    async fn a_login_last_read_used_up_stays_so_until_a_newer_reading() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("used-up.sqlite"))
+            .await
+            .unwrap();
+        let mut connection = store.pool.acquire().await.unwrap();
+        let claude = ProviderIdV1::new("claude").unwrap();
+        let profile = ProviderCredentialProfileV1 {
+            schema_version: dure_app::PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+            provider_id: claude.clone(),
+            reference_id: "credential.full".into(),
+            credential_generation: "generation-full".into(),
+        };
+        let hour = 3_600_000;
+        for (used_percent, read_at_ms, recent, last) in
+            [(100.0, 0, false, true), (20.0, 2 * hour, false, false)]
+        {
+            observe_on(
+                &mut connection,
+                &ProviderRecoveryUsageV1 {
+                    profile: profile.clone(),
+                    used_percent: Some(used_percent),
+                    observed_at_ms: read_at_ms,
+                },
+            )
+            .await
+            .unwrap();
+            for (at, full) in [(Some(3 * hour), recent), (None, last)] {
+                let found = exhausted_on(&mut connection, &claude, at).await.unwrap();
+                assert_eq!(!found.is_empty(), full, "{used_percent} {at:?}");
+            }
+        }
     }
 
     /// agy limits each group of its models, so an Agent at one group's limit

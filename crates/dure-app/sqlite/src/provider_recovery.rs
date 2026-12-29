@@ -387,7 +387,7 @@ impl ProviderRecoveryStore for SqliteDomainStore {
     fn provider_recovery_exhausted<'a>(
         &'a self,
         provider_id: &'a dure_app::ProviderIdV1,
-        observed_at_ms: i64,
+        observed_at_ms: Option<i64>,
     ) -> DomainStoreFuture<'a, Vec<dure_app::ProviderCredentialProfileV1>> {
         Box::pin(async move {
             let mut connection = self

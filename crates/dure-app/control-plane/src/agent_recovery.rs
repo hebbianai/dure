@@ -397,7 +397,7 @@ pub(crate) async fn agent_recovery_held_and_detail(
             .unwrap_or_default();
         let exhausted_reports = state
             .store
-            .provider_recovery_exhausted(provider_id, observed_at_ms)
+            .provider_recovery_exhausted(provider_id, Some(observed_at_ms))
             .await
             .unwrap_or_default();
         let target_signed_out_stop = matches!(
@@ -872,6 +872,26 @@ async fn observe_go_on_accounts(
             project_set,
         )
         .await?;
+        // A login last read used up takes the Agent only once a new reading
+        // shows room, however old the last is: without that, two providers at
+        // their limits would pass the Agent to and fro.
+        let used_up = state
+            .store
+            .provider_recovery_exhausted(&others.provider_id, None)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?;
+        set_aside.unusable.extend(
+            others
+                .accounts
+                .iter()
+                .map(|account| &account.profile)
+                .filter(|profile| {
+                    used_up
+                        .iter()
+                        .any(|used| used.is_login(&profile.execution_profile()))
+                })
+                .cloned(),
+        );
         set_aside.unusable.extend(pool.set_aside.unusable);
         set_aside.unusable.extend(pool.set_aside.other_organization);
         rooms.extend(pool.rooms);

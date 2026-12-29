@@ -140,6 +140,13 @@ test("a put names the accounts to go on with only when asked, and none takes the
     [[], [], [...capability, "account_recovery.terminals_go_on_with.v1"]],
   ]);
   assert.throws(() => parseRecoveryCommand([...put, "--terminals-go-on-with", "{}"]));
+
+  // Back to Claude is newer than both lists.
+  const claude = JSON.stringify([{ ...goOnWith[0], profile: { ...goOnWith[0].profile, providerId: "claude" } }]);
+  for (const option of ["--go-on-with", "--terminals-go-on-with"]) {
+    const { requiredCapabilities } = parseRecoveryCommand(["put", "codex", ...put.slice(2), option, claude]);
+    assert.equal(requiredCapabilities.at(-1), "account_recovery.go_on_with.to_claude.v1");
+  }
 });
 
 test("a lost mutation response exposes the same retry identity and does not retry or change accounts", async () => {

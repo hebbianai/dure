@@ -236,6 +236,7 @@
       "account_recovery.suggestion.v1",
       "account_recovery.go_on_with.v1",
       "account_recovery.terminals_go_on_with.v1",
+      "account_recovery.go_on_with.to_claude.v1",
       "account_usage.refresh.v1",
       "account_usage.by_agent.v1",
       "account_usage.by_agent.compare.v1",
