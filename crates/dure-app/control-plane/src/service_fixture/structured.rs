@@ -224,6 +224,7 @@ impl CountingStructuredRuntime {
     pub(crate) fn unavailable() -> StructuredProviderRuntimeErrorV1 {
         StructuredProviderRuntimeErrorV1::new(
             StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+            // Not a refusal: counting_structured_runtime_unavailable
             "counting_structured_runtime_unavailable",
         )
     }
@@ -589,6 +590,7 @@ impl StructuredProviderRuntime for ReplacementLineageRuntime {
                 .map_err(|_| {
                     StructuredProviderRuntimeErrorV1::new(
                         StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                        // Not a refusal: fixture_lineage_retirement_unavailable
                         "fixture_lineage_retirement_unavailable",
                     )
                 })?;
@@ -912,6 +914,7 @@ pub(crate) async fn park_structured_credential_transition(
                 replacement_workspace: None,
                 failure: AgentRuntimeTargetFailureV1::new(
                     AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    // Not a refusal: fixture_credential_unavailable
                     "fixture_credential_unavailable",
                 )
                 .unwrap(),
