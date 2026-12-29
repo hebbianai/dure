@@ -913,7 +913,9 @@ fn read_current_snapshot(path: &Path) -> Option<UsageScanCache> {
 fn write_snapshot_atomic(root: &Path, cache: &UsageScanCache) -> bool {
     let path = cache_path(root);
     let tmp = path.with_extension("json.tmp");
-    let written = fs::File::create(&tmp).ok().is_some_and(|file| {
+    // One that an earlier write left.
+    let _ = fs::remove_file(&tmp);
+    let written = dure_private_files::create_private_file(&tmp).ok().is_some_and(|file| {
         let mut writer = BoundedWriter::new(BufWriter::new(file), MAX_CACHE_FILE_BYTES);
         serde_json::to_writer(&mut writer, cache).is_ok() && writer.flush().is_ok()
     });
@@ -970,7 +972,12 @@ fn recover_snapshot_transaction(root: &Path) -> bool {
 
 fn append_journal(root: &Path, replacement: &UsageCacheReplacement) -> bool {
     let path = cache_journal_path(root);
-    let Ok(mut file) = OpenOptions::new().create(true).read(true).append(true).open(&path) else {
+    match dure_private_files::create_private_file(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return false,
+    }
+    let Ok(mut file) = OpenOptions::new().read(true).append(true).open(&path) else {
         return false;
     };
     let Some((before, remaining)) = journal_write_budget(file.metadata().map(|metadata| metadata.len()))
@@ -1267,6 +1274,22 @@ mod tests {
         fs::write(cache_path(&root), "{ not json").unwrap();
         let cache = UsageScanCache::load(&root);
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
+    }
+
+    #[test]
+    fn the_cache_is_closed_where_others_may_read_the_folder() {
+        let root = tmpdir("closed");
+        #[cfg(windows)]
+        dure_backend_client::test_support::grant_everyone(&root, "(OI)(CI)RX");
+        let cache = UsageScanCache::empty();
+        // An earlier write left one, open to others.
+        fs::write(cache_path(&root).with_extension("json.tmp"), "left").unwrap();
+        assert!(write_snapshot_atomic(&root, &cache));
+        let entry = UsageCacheReplacement { version: JOURNAL_VERSION, ..Default::default() };
+        assert!(append_journal(&root, &entry) && append_journal(&root, &entry));
+        for path in [cache_path(&root), cache_journal_path(&root)] {
+            assert!(dure_private_files::Entry::at(&path).unwrap().owner_only(), "{path:?}");
+        }
     }
 
     #[test]

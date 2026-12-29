@@ -375,9 +375,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
-        background_tasks.spawn(
-            crate::provider_credential_profile::prune_worktree_trust_hourly(Arc::clone(&state)),
-        );
+        background_tasks.spawn(prune_worktree_trust_hourly(Arc::clone(&state)));
         let held = Arc::clone(&state);
         background_tasks.spawn(async move {
             // What stays is forgotten when an app next lists the questions.
@@ -724,25 +722,22 @@ async fn prepare_control_plane(
                 .map(|descriptor| descriptor.generation.clone()),
         }
     };
-    let socket = BoundSocket::bind(
-        backend_root.control_plane_socket(SERVICE_DESCRIPTOR_SCHEMA_VERSION, &generation)?,
-    )?;
+    let socket = BoundSocket::bind(backend_root.socket_to_serve(&generation)?)?;
     // The backend a staged one replaces is proven now, while every client
     // still reaches it at the socket of its generation: the only process the
     // new one takes its agents' Hosts from (#2843).
     let replaced = match current_descriptor.as_ref().filter(|_| options.staged) {
         Some(current) => {
             start.enter(StartStep::IdentifyPrevious);
-            let served_at = backend_root
-                .control_plane_socket(current.schema_version, &current.generation)
-                .ok()
-                .filter(|socket| *socket == current.socket_path);
-            match served_at {
-                Some(socket) => {
-                    let own = &control_plane_identity.executable_path;
-                    replacement::handover::prove(&socket, current, own).await
-                }
-                None => None,
+            if backend_root.may_serve_at(
+                current.schema_version,
+                &current.generation,
+                &current.socket_path,
+            ) {
+                let own = &control_plane_identity.executable_path;
+                replacement::handover::prove(&current.socket_path, current, own).await
+            } else {
+                None
             }
         }
         None => None,
@@ -1040,6 +1035,17 @@ async fn prepare_control_plane(
     })
 }
 
+/// Takes back the trust of worktrees removed outside Dure, and what the person
+/// took back in agy, at the backend's start and hourly.
+async fn prune_worktree_trust_hourly(state: Arc<ServiceState>) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        hourly.tick().await;
+        state.credential_profiles.prune_worktree_trust().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -1061,7 +1067,7 @@ mod tests {
             "activationSourceGeneration": activation_source_generation,
             "socketPath": crate::backend_runtime_root::from_durable(root)
                 .unwrap()
-                .control_plane_socket(SERVICE_DESCRIPTOR_SCHEMA_VERSION, generation)
+                .socket_to_serve(generation)
                 .unwrap(),
             "databasePath": root.join("application-state.sqlite3"),
             "controlPlaneIdentity": {

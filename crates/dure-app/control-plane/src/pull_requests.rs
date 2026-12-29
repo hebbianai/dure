@@ -60,6 +60,7 @@ pub(crate) mod follow;
 /// Where the observer asks the code host: `gh` in production, a script in
 /// tests.
 mod forge;
+pub(crate) mod releases;
 pub(crate) mod review;
 mod status;
 mod store;
@@ -550,6 +551,15 @@ impl PullRequestObserver {
                     if answer.default_branch.as_ref() == Some(branch) {
                         continue;
                     }
+                    for pr in pull_requests {
+                        if !pr.is_cross_repository
+                            && let Some(commit) = &pr.merge_commit
+                            && io.observations.observe_merge(&pr.url, commit)
+                            && let Some(state) = io.reviews
+                        {
+                            state.agent_unfinished.claims_changed(None);
+                        }
+                    }
                     for watched in asked.iter().filter(|watched| &watched.branch == branch) {
                         events.extend(derive::events(
                             &answer.repository,
@@ -574,6 +584,13 @@ impl PullRequestObserver {
                 // Even a failed write must invalidate an obsolete head.
                 let recorded = recorded?;
                 if let Some(state) = io.reviews {
+                    for event in &recorded {
+                        if event.checks.is_none() {
+                            state
+                                .agent_unfinished
+                                .claims_changed(Some(&event.subject.agent_id));
+                        }
+                    }
                     review::automatic::observed(
                         state,
                         &events,

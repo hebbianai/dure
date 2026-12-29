@@ -153,7 +153,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    match crate::project_accounts::check_move_boundary(dure_app::AccountMoveBoundaryRequestV1 {
+    match dure_app::decide_account_move(dure_app::AccountMoveBoundaryRequestV1 {
         set: &project_set,
         source_provider: &source.provider_id,
         source: dure_app::CrossProviderMoveSideV1 {

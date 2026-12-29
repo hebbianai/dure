@@ -653,6 +653,35 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
 });
 
+it("keeps pausedByRemoval on disabled schedules and strips invalid or enabled values", () => {
+	const paused = parseSchedule({
+		...schedule,
+		enabled: false,
+		pausedByRemoval: true,
+	});
+	expect(paused.pausedByRemoval).toBe(true);
+	expect(
+		parseSchedule({ ...schedule, enabled: true, pausedByRemoval: true })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: "yes" })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: false })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({
+			...schedule,
+			enabled: false,
+			autoPause: { reason: "usage_limit", atMs: 1 },
+			pausedByRemoval: true,
+		}).pausedByRemoval,
+	).toBeUndefined();
+});
+
 it("keeps a shutdown schedule editable and explains its failed occurrence", () => {
 	const draft = startDraft({ ...schedule, runTemplate: { ...schedule.runTemplate, providerId: "codebuff" } });
 	expect(draft.runTemplate?.providerId).toBe("codebuff");
