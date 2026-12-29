@@ -12,7 +12,7 @@ function starter(program) {
   if (program.startsWith("workflow_")) return workflow;
   const source = join(crate, "src", `${program}.rs`);
   if (!existsSync(source)) return "";
-  const library = readFileSync(join(crate, "src/lib.rs"), "utf8");
+  const library = readFileSync(join(crate, "src", "lib.rs"), "utf8");
   const modules = declaredModules(library).filter((item) => item.name === program && !item.within.length);
   // The library might select a different implementation on another platform.
   if (modules.length !== 1 || modules[0].conditions || modules[0].path || modules[0].inline) return "";
@@ -58,7 +58,7 @@ function scaffold([program, name, ...extra]) {
   else writeFileSync(file, source ? `${source}\n\n${test}` : test, { flag: "wx" });
   console.log(`Replace the todo! in ${file}.`);
   if (usesHub && process.platform === "win32") {
-    console.log(`cargo build ${cargo} --example fixture_script`);
+    console.log("On Windows, build the fixture_script example first (CONTRIBUTING.md#add-a-control-plane-test).");
   }
   console.log(`cargo test ${cargo} --profile dev --test ${program}`);
 }

@@ -43,7 +43,9 @@ test("workflow cases reuse the disposable hub fixture", () => {
   const result = run("workflow_recovery", "starts_again");
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("--profile dev --test workflow_recovery");
-  expect(result.stdout.includes("--example fixture_script")).toBe(process.platform === "win32");
+  const instructions = readFileSync("CONTRIBUTING.md", "utf8");
+  expect(instructions).toContain("cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --example fixture_script");
+  expect(result.stdout.includes("build the fixture_script example")).toBe(process.platform === "win32");
   expect(run("workflow_recovery", "retains_state").status).toBe(0);
   const program = read("tests/workflow_recovery.rs");
   expect(program.match(/support\/workflow.rs/g)).toHaveLength(1);

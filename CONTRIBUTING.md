@@ -212,6 +212,17 @@ cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --pr
 
 The second starts real backends, so it [builds them optimized](#checks-and-review).
 
+`rust-version` in a package's `Cargo.toml` is the oldest Rust that builds the
+package with its locked dependencies, and clippy leaves out lints for newer
+versions. Some lines are still lower than their code needs, because raising them
+turns on lints that the code doesn't pass yet
+([#4772](https://github.com/hebbianai/dure/issues/4772)). Whatever the line says,
+the checks use the pinned toolchain; only `verify:push:terminal-state-protocol`
+and the build of the terminal core use Rust 1.85.0.
+
+`pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
+the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
+
 ### Add a control plane test
 
 Start in a standalone test program so editing one case only rebuilds its
@@ -232,16 +243,12 @@ modules you need. Start a new workflow area with `workflow_` to get a
 disposable backend. Keep cases under `src/` or `src/workflow_tests/` only
 when they need private live service state.
 
-`rust-version` in a package's `Cargo.toml` is the oldest Rust that builds the
-package with its locked dependencies, and clippy leaves out lints for newer
-versions. Some lines are still lower than their code needs, because raising them
-turns on lints that the code doesn't pass yet
-([#4772](https://github.com/hebbianai/dure/issues/4772)). Whatever the line says,
-the checks use the pinned toolchain; only `verify:push:terminal-state-protocol`
-and the build of the terminal core use Rust 1.85.0.
+On Windows, build the shell fixture once before running a workflow program.
+Repeat this step after clearing the build directory.
 
-`pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
-the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
+```sh
+cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --example fixture_script
+```
 
 ## Find work
 
