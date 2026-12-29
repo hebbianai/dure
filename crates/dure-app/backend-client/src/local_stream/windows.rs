@@ -16,8 +16,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hmux_local_platform::local_peer_identity::{
-    KernelPeerCredential, PeerIdentityError, verify_named_pipe_same_user,
-    verify_named_pipe_server_same_user,
+    KernelPeerCredential, PeerIdentityError, named_pipe_client_is_restricted,
+    verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
 use hmux_local_platform::transport::windows_named_pipe::{
     create_server_end, is_pipe_busy, open_client_end, other_end_left as left,
@@ -282,10 +282,17 @@ impl LocalListener {
             Listener::Socket(socket) => return socket.accept().await.map(Into::into),
         };
         let mut next = next.lock().await;
-        next.connect().await?;
-        let further = server_end(address, false)?;
-        let accepted = std::mem::replace(&mut *next, further);
-        Ok(LocalStream::of(End::Server(accepted)).into())
+        loop {
+            next.connect().await?;
+            let further = server_end(address, false)?;
+            let accepted = std::mem::replace(&mut *next, further);
+            // Dure starts none of its programs as one, so nobody waits for its first byte.
+            if !named_pipe_client_is_restricted(accepted.as_raw_handle()) {
+                return Ok(LocalStream::of(End::Server(accepted)).into());
+            }
+            // However fast they come, the caller's other work goes on.
+            tokio::task::yield_now().await;
+        }
     }
 }
 
