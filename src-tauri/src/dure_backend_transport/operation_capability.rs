@@ -486,12 +486,11 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
 }
 
 /// Removal-paused state is independent of the target and runtime forms of
-/// schedule reads (#5213). Older backends omit it.
+/// `schedule.list` (#5213). Older backends omit it.
 pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
     const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
-    (matches!(operation, "schedule.list" | "schedule.inspect")
-        && declared.iter().any(|name| name == REMOVAL_PAUSE))
-    .then_some(REMOVAL_PAUSE)
+    (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
+        .then_some(REMOVAL_PAUSE)
 }
 
 /// The missed word to continue a stopped turn (#4621), in every answer that
@@ -1224,7 +1223,7 @@ mod tests {
                     .expected
                     .capabilities
                     .push(removal_pause.into());
-                if matches!(name, "schedule.list" | "schedule.inspect") {
+                if name == "schedule.list" {
                     expected.push(removal_pause);
                 }
                 assert_eq!(

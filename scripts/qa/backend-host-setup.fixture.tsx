@@ -379,34 +379,38 @@ bridge.invoke = (cmd, args) => {
 	// one: every row says messages from its agents are off.
 	const operation = (args as { operation?: string } | undefined)?.operation;
 	if (cmd === "dure_backend_request" && operation === "schedule.list") {
+		const routeProfileId =
+			(args as { route?: { profileId?: string } } | undefined)?.route
+				?.profileId ?? "build-box";
 		const routeAuthority = testDureBackendRouteAuthority(
-			"backend-build-box",
-			"build-qa",
-			"build-box",
+			`backend-${routeProfileId}`,
+			`${routeProfileId}-qa`,
+			routeProfileId,
 		);
-		const scheduleList = paused
-			? (paused[2] === "one" ? [1] : [1, 2, 3]).map((index) => ({
-					schemaVersion: 1,
-					scheduleId: `daily-review-${index}`,
-					revision: 7,
-					name: `Daily review ${index}`,
-					enabled: false,
-					pausedByRemoval: true,
-					expression: "0 9 * * 1-5",
-					timezone: "UTC",
-					createdAtMs: FOLLOWED_AT - 86_400_000,
-					updatedAtMs: FOLLOWED_AT,
-					runTemplate: {
-						projectId: "dure",
-						providerId: "claude",
-						prompt: "Review",
-					},
-				}))
-			: [];
+		const scheduleList =
+			paused && routeProfileId === "build-box"
+				? (paused[2] === "one" ? [1] : [1, 2, 3]).map((index) => ({
+						schemaVersion: 1,
+						scheduleId: `daily-review-${index}`,
+						revision: 7,
+						name: `Daily review ${index}`,
+						enabled: false,
+						pausedByRemoval: true,
+						expression: "0 9 * * 1-5",
+						timezone: "UTC",
+						createdAtMs: FOLLOWED_AT - 86_400_000,
+						updatedAtMs: FOLLOWED_AT,
+						runTemplate: {
+							projectId: "dure",
+							providerId: "claude",
+							prompt: "Review",
+						},
+					}))
+				: [];
 		return Promise.resolve({
 			schemaVersion: 1,
-			backendId: "backend-build-box",
-			backendGeneration: "build-qa",
+			backendId: `backend-${routeProfileId}`,
+			backendGeneration: `${routeProfileId}-qa`,
 			routeAuthority,
 			result: {
 				schemaVersion: 1,

@@ -10,7 +10,7 @@ export interface RemovalPausedSnapshot {
 	readonly schedules: readonly AutomationSchedule[];
 }
 
-export interface RemovalPausedResumeResult {
+interface RemovalPausedResumeResult {
 	readonly snapshot: RemovalPausedSnapshot | null;
 	readonly failed: boolean;
 }
@@ -48,11 +48,8 @@ export async function readRemovalPausedSchedules(
 	}
 }
 
-function defaultIdempotencyKey(
-	schedule: AutomationSchedule,
-	attemptId: string,
-): string {
-	return `resume-removal-${schedule.scheduleId}-r${schedule.revision}-${attemptId}`;
+function defaultIdempotencyKey(attemptId: string, index: number): string {
+	return `resume-removal-${attemptId}-${index}`;
 }
 
 /** Turns on only schedules whose `pausedByRemoval` is still set, each at the
@@ -75,7 +72,7 @@ export async function resumeRemovalPausedSchedules(
 	const succeededIds = new Set<string>();
 	let anyFailed = false;
 
-	for (const schedule of targets) {
+	for (const [index, schedule] of targets.entries()) {
 		try {
 			await client.put(
 				{
@@ -84,7 +81,7 @@ export async function resumeRemovalPausedSchedules(
 					schemaVersion: 1,
 					scheduleId: schedule.scheduleId,
 					expectedRevision: schedule.revision,
-					idempotencyKey: defaultIdempotencyKey(schedule, attemptId),
+					idempotencyKey: defaultIdempotencyKey(attemptId, index),
 				},
 				snapshot.authority,
 			);

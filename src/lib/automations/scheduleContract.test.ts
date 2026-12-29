@@ -638,4 +638,16 @@ it("keeps pausedByRemoval on disabled schedules and strips invalid or enabled va
 		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: "yes" })
 			.pausedByRemoval,
 	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: false })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({
+			...schedule,
+			enabled: false,
+			autoPause: { reason: "usage_limit", atMs: 1 },
+			pausedByRemoval: true,
+		}).pausedByRemoval,
+	).toBeUndefined();
 });

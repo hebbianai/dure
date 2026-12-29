@@ -54,6 +54,8 @@ export function BackendRemovalPausedSchedules({
 	useEffect(() => {
 		mounted.current = true;
 		latest.current += 1;
+		turningOnRef.current = false;
+		setTurningOn(false);
 		setSnapshot(null);
 		setFailed(false);
 		if (!readable) {
@@ -89,8 +91,10 @@ export function BackendRemovalPausedSchedules({
 			setSnapshot(result.snapshot);
 			setFailed(result.failed);
 		} finally {
-			turningOnRef.current = false;
-			if (mounted.current) setTurningOn(false);
+			if (request === latest.current) {
+				turningOnRef.current = false;
+				if (mounted.current) setTurningOn(false);
+			}
 		}
 	};
 

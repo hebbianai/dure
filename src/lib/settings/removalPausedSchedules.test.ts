@@ -10,9 +10,11 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const authority = testDureBackendRouteAuthority("backend-build", "g1", "build");
 
+type RunTemplateSchedule = Extract<AutomationSchedule, { runTemplate: unknown }>;
+
 function makeSchedule(
-	overrides: Partial<AutomationSchedule> & { scheduleId: string },
-): AutomationSchedule {
+	overrides: Partial<RunTemplateSchedule> & { scheduleId: string },
+): RunTemplateSchedule {
 	return {
 		schemaVersion: 1,
 		revision: 3,
@@ -114,7 +116,7 @@ describe("removalPausedSchedules", () => {
 				scheduleId: "daily",
 				expectedRevision: 7,
 				enabled: true,
-				idempotencyKey: "resume-removal-daily-r7-try-1",
+				idempotencyKey: "resume-removal-try-1-0",
 			}),
 			authority,
 		);
@@ -124,7 +126,7 @@ describe("removalPausedSchedules", () => {
 				scheduleId: "weekly",
 				expectedRevision: 4,
 				enabled: true,
-				idempotencyKey: "resume-removal-weekly-r4-try-1",
+				idempotencyKey: "resume-removal-try-1-1",
 			}),
 			authority,
 		);
@@ -232,7 +234,7 @@ describe("removalPausedSchedules", () => {
 				scheduleId: "weekly",
 				expectedRevision: 4,
 				enabled: true,
-				idempotencyKey: "resume-removal-weekly-r4-try-2",
+				idempotencyKey: "resume-removal-try-2-0",
 			}),
 			authority,
 		);
@@ -274,5 +276,33 @@ describe("removalPausedSchedules", () => {
 			snapshot: { authority, schedules: [second] },
 			failed: true,
 		});
+	});
+
+	it("keeps idempotency keys well under 160 bytes even for max-length schedule IDs", async () => {
+		const longId = "s".repeat(160);
+		const schedule = makeSchedule({
+			scheduleId: longId,
+			revision: 12,
+			pausedByRemoval: true,
+		});
+		const put = vi.fn().mockResolvedValue({
+			...schedule,
+			revision: 13,
+			enabled: true,
+			pausedByRemoval: undefined,
+		});
+		const list = vi.fn().mockResolvedValue({
+			authority,
+			schedules: [],
+			complete: true,
+		});
+
+		await resumeRemovalPausedSchedules(
+			{ list, put },
+			{ authority, schedules: [schedule] },
+		);
+
+		const key = put.mock.calls[0][0].idempotencyKey as string;
+		expect(key.length).toBeLessThanOrEqual(80);
 	});
 });

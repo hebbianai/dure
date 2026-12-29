@@ -54,6 +54,8 @@ import {
 	testDureBackendRouteAuthority,
 } from "@/test/dureBackendRouteFixtures";
 import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { SchedulePutIntent } from "@/lib/ipc/dureSchedule";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
@@ -105,9 +107,14 @@ const schedules = vi.hoisted(() => ({
 	list: vi.fn(async (): Promise<unknown> => {
 		throw new Error("no backend here");
 	}),
-	put: vi.fn(async (): Promise<unknown> => {
-		throw new Error("no backend here");
-	}),
+	put: vi.fn(
+		async (
+			_intent: SchedulePutIntent,
+			_authority: DureBackendRouteAuthorityV1,
+		): Promise<unknown> => {
+			throw new Error("no backend here");
+		},
+	),
 }));
 vi.mock("@/lib/ipc/dureSchedule", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureSchedule")>()),

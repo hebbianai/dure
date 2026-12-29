@@ -190,7 +190,7 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 		scheduleContractError();
 	// An unreadable optional observation must not hide the whole schedule list.
 	let normalized = record;
-	if normalized.autoPause !== undefined {
+	if (normalized.autoPause !== undefined) {
 		const pause = asRecord(normalized.autoPause);
 		if (
 			normalized.enabled ||
@@ -205,7 +205,9 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 	}
 	if (
 		normalized.pausedByRemoval !== undefined &&
-		(normalized.enabled || typeof normalized.pausedByRemoval !== "boolean")
+		(normalized.pausedByRemoval !== true ||
+			normalized.enabled ||
+			normalized.autoPause !== undefined)
 	) {
 		const { pausedByRemoval: _invalid, ...rest } = normalized;
 		normalized = rest;
