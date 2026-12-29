@@ -1,4 +1,4 @@
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 // Shared with the library's tests; this binary only writes scripts.

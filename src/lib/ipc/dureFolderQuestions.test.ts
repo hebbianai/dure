@@ -121,7 +121,9 @@ describe("who can trust a folder", () => {
 	it("is no CLI command, and an operation of a backend only with the app's signature", () => {
 		expect(naming("cli", /folder_trust[_.](?:give|take_back)|projects_trust|grant_(?:folder|project)_trust/u)).toEqual([]);
 		expect(
-			naming("crates/dure-app/control-plane/src", /grant_(?:folder|project)_trust|take_back_folder_trust/u),
+			["control-plane", "provider-runtime"].flatMap((crate) =>
+				naming(`crates/dure-app/${crate}/src`, /grant_(?:folder|project)_trust|take_back_folder_trust/u),
+			),
 		).toEqual(["crates/dure-app/control-plane/src/signed_folder_trust.rs"]);
 	});
 });

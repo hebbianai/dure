@@ -25,8 +25,15 @@ use crate::agent_conversation_activity::{AgentActivityV1, observe_with};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_reading;
 use crate::runtime_login_failures::wire_reason_code;
-use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
+
+/// How long a reader waits on what a provider reports about its background
+/// work (`StructuredProviderRuntimeRegistry::source_work`).
+pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(1)
+};
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";

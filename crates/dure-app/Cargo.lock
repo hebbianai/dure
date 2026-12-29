@@ -1099,6 +1099,7 @@ dependencies = [
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
+ "dure-provider-runtime",
  "dure-relay",
  "dure-session-runtime",
  "dure-source-control",
@@ -1303,6 +1304,48 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "dure-provider-runtime"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "dunce",
+ "dure-agent-transcripts",
+ "dure-app",
+ "dure-app-protocol",
+ "dure-app-sqlite",
+ "dure-backend-client",
+ "dure-git-checkout",
+ "dure-phone-hub",
+ "dure-private-files",
+ "dure-provider-adapter",
+ "dure-provider-hooks",
+ "dure-provider-profile",
+ "dure-session-runtime",
+ "dure-source-control",
+ "fs2",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hebbian-bounded-process",
+ "hebbian-process-sampler",
+ "hmux-client",
+ "hmux-host",
+ "hmux-local-platform",
+ "hmux-runtime-contract",
+ "hmux-session-protocol",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]

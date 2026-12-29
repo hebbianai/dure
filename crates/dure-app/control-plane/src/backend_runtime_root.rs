@@ -8,8 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, assert_owner_directory};
 
-#[path = "backend_endpoint.rs"]
-mod endpoint;
+use dure_provider_runtime::backend_runtime_root as endpoint;
 pub(crate) use endpoint::endpoint_in;
 
 const BACKEND_ALIAS_DIGEST_HEX: usize = 16;
