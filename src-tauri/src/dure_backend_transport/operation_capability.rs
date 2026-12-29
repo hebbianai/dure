@@ -1885,7 +1885,7 @@ mod tests {
                 "agent_spawn.suggest_provider",
                 &serde_json::json!({"schemaVersion": 1})
             ),
-            Some("agent_spawn.suggest_provider")
+            Some("agent_spawn.suggest_provider.v1")
         );
         // Manual move override requires project_accounts.manual_move.v1 only when present.
         for operation in [
