@@ -19,6 +19,7 @@ import {
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { supportsAccounts } from "@/lib/agents/providers";
+import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
@@ -131,18 +132,20 @@ export function ProviderUsagePopoverContent({
 			{supportsAccounts(provider) && (
 				<>
 					<UsageDivider />
-					<Popover.Close asChild>
-						<UsageActionRow
-							label={t("settings.accounts.add")}
-							detail={
-								<Plus
-									aria-hidden="true"
-									className="size-3 text-muted-foreground"
-								/>
-							}
-							onClick={onAddAccount}
-						/>
-					</Popover.Close>
+					{!keepsToSystemLogin(provider) && (
+						<Popover.Close asChild>
+							<UsageActionRow
+								label={t("settings.accounts.add")}
+								detail={
+									<Plus
+										aria-hidden="true"
+										className="size-3 text-muted-foreground"
+									/>
+								}
+								onClick={onAddAccount}
+							/>
+						</Popover.Close>
+					)}
 					{/* Renaming and removing live in Settings → Accounts alone, so the
 					    popover needs no second copy of their confirmation. */}
 					<Popover.Close asChild>

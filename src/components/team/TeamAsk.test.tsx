@@ -86,6 +86,10 @@ afterEach(cleanup);
 describe("the card under an agent's question", () => {
 	it("sends a single choice with one click", async () => {
 		const answer = shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }));
+		const options = screen.getByRole("group", { name: t("team.question.options") });
+		expect(options.contains(button("Not now"))).toBe(true);
+		expect(button("Not now").getAttribute("aria-pressed")).toBe("false");
+		expect(button("Not now").getAttribute("data-variant")).toBe("outline");
 		fireEvent.click(button("Not now"));
 		await waitFor(() => expect(answer).toHaveBeenCalledWith(key, 3, { kind: "select", optionIds: ["o2"] }));
 	});

@@ -5,7 +5,7 @@ use crate::agent_conversation::AgentConversationService;
 use crate::attach_progress;
 use crate::backend_log::event::AttachStep;
 use crate::codex_app_server_protocol::{
-    config_read_params, configured_developer_instructions, has_nothing_to_resume,
+    ATTACHED_FILES, config_read_params, configured_developer_instructions, has_nothing_to_resume,
     join_developer_instructions, refuses_turn_pages, whole_thread_params,
 };
 use crate::codex_connection_driver_protocol::{
@@ -96,6 +96,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             configured_developer_instructions(&configuration).ok_or_else(launch_failed)?;
         let context =
             crate::structured_provider_runtime::goal::tool_instructions(&binding.agent_id);
+        let context = join_developer_instructions(Some(&context), ATTACHED_FILES);
         let instructions = join_developer_instructions(configured, &context);
         let (thread_method, mut thread_params) = match binding.provider_conversation_ref.as_deref()
         {
@@ -471,12 +472,20 @@ mod tests {
                             }
                             continue;
                         };
+                        if method == Some("thread/resume") {
+                            let told = request["params"]["developerInstructions"].as_str().unwrap();
+                            assert!(told.starts_with("personal rules\n\nDure "), "{told}");
+                            assert!(told.ends_with(ATTACHED_FILES), "{told}");
+                            assert_eq!(told.trim_end(), told);
+                        }
                         let reply = match method {
                             Some("initialize") => json!({ "id": id, "result": {} }),
                             Some("account/read") => {
                                 json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
                             }
-                            Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
+                            Some("config/read") => json!({ "id": id, "result": { "config": {
+                                "developer_instructions": "personal rules",
+                            }}}),
                             Some(method @ ("thread/resume" | "thread/turns/list"))
                                 if streaming.pages_experimental
                                     && (method == "thread/turns/list"

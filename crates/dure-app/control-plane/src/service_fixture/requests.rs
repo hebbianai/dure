@@ -1,6 +1,23 @@
+use std::sync::LazyLock;
+
 use dure_backend_client::{APP_ANSWERS_CAPABILITY, AppCheckV1, MAX_APP_CHECK_BYTES};
 
 use super::*;
+
+/// The fixture stands in for the app on every platform, including those
+/// where a person cannot yet answer through the app.
+pub(crate) fn control_plane_capabilities() -> &'static [String] {
+    static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let mut list = control_plane_build_identity::capabilities().to_vec();
+        for name in [pull_requests::review::PERSON_ANSWER, APP_ANSWERS_CAPABILITY] {
+            if !list.iter().any(|listed| listed == name) {
+                list.push(name.into());
+            }
+        }
+        list
+    });
+    &CAPABILITIES
+}
 
 /// A start as a person's request makes it, launching also in a folder its
 /// provider doesn't trust.

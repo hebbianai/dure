@@ -72,7 +72,12 @@ export async function backendMovesAgent(
 	terminal: boolean,
 	atRest = false,
 ): Promise<boolean | undefined> {
-	const capabilities = moveCapabilities(target, terminal, atRest);
+	return backendDeclares(profileId, moveCapabilities(target, terminal, atRest));
+}
+
+/** Whether `profileId`'s backend declares all of `capabilities`; undefined
+ * when that can't be read. */
+export async function backendDeclares(profileId: string, capabilities: readonly string[]): Promise<boolean | undefined> {
 	if (capabilities.length === 0) return true;
 	try {
 		const profiles = await listDureBackendProfilesIfAny();

@@ -505,6 +505,7 @@ async fn claude_lead(state: &ServiceState, profile: AgentExecutionProfileV1) -> 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_untrusted() {
     let now = now_ms().unwrap();
     let accounts = ["trusted", "untrusted"];
