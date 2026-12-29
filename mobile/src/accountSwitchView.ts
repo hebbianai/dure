@@ -19,7 +19,9 @@ import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
 import {
   type AccountNotice,
+  accountConfirmCopy,
   accountName,
+  canConfirmOutsideProject,
   limitReached,
   loginExpiryText,
   outsideProjectName,
@@ -126,11 +128,13 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
 
   if (stage.kind === "ready" && stage.confirm) {
     const name = accountName(stage.confirm);
+    const { lead, description } = accountConfirmCopy(stage.confirm, model.session);
     host.append(
       renderConfirmDialog(
         {
           title: t("account.confirm.title", { account: name }),
-          description: t("account.confirm.description", { account: name }),
+          ...(lead ? { lead } : {}),
+          description,
           confirmLabel: t("account.confirm.action"),
         },
         { cancel: actions.cancelConfirm, confirm: actions.confirm },
@@ -167,19 +171,23 @@ function accountList(
     for (const choice of current) list.append(accountRow(choice, provider, computer));
   }
   if (others.length > 0) {
-    // Choices outside the project's allowed accounts sit last, dimmed and not
-    // pressable — except a switch that already waits, which keeps its place
-    // and its own waiting line so the person can still cancel it.
-    const isOutsideBlocked = (choice: SessionAccountChoice) =>
+    // Choices outside the project's allowed accounts sit last — except a
+    // switch that already waits, which keeps its place and its own waiting
+    // line so the person can still cancel it. When the computer supports Step
+    // B confirmation (`outside_project_confirm`), an outside choice stays
+    // pressable with only the first sentence; otherwise it is dimmed and
+    // unpressable with Step A's full line.
+    const isOutsideListedLast = (choice: SessionAccountChoice) =>
       outsideProjectName(choice) !== undefined &&
       !choice.pending &&
       stayedAccount(accounts, choice) === undefined;
-    const inSet = others.filter((choice) => !isOutsideBlocked(choice));
-    const outsideSet = others.filter(isOutsideBlocked);
+    const inSet = others.filter((choice) => !isOutsideListedLast(choice));
+    const outsideSet = others.filter(isOutsideListedLast);
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of [...inSet, ...outsideSet]) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const outsideBlocked = isOutsideBlocked(choice);
+      const outsideBlocked =
+        isOutsideListedLast(choice) && !canConfirmOutsideProject(choice);
       const blockedSwitch = (Boolean(choice.signed_out) && !cancels) || outsideBlocked;
       const row = accountRow(
         choice,
@@ -217,41 +225,53 @@ function accountRow(
     !choice.current && !choice.pending && !cancels
       ? outsideProjectName(choice)
       : undefined;
-  if (outsideProject !== undefined) {
+  const confirmableOutside =
+    outsideProject !== undefined && canConfirmOutsideProject(choice);
+  if (outsideProject !== undefined && !confirmableOutside) {
     copy.append(
       detailLine(
         t("account.outsideProject", { project: outsideProject, computer }),
         "muted",
       ),
     );
-  } else if (choice.signed_out) {
-    if (choice.pending) {
-      copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
-    }
-    const text = choice.current
-      ? signedOutText(choice.signed_out, provider)
-      : signedOutSwitchText(choice.signed_out, provider);
-    copy.append(detailLine(text, choice.current ? "blocked" : "muted"));
   } else {
-    const separate = choice.separate_limits ?? [];
-    const general = usageText(choice.usage);
-    const usage = general ?? t("account.usage.unknown");
-    // An account with no limit over every model (Antigravity's) is described
-    // by its separate limit alone, not by an "unknown" general line.
-    if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage) ? "limited" : "muted"));
-    else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
-    for (const limit of separate) {
-      copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+    if (confirmableOutside) {
+      copy.append(
+        detailLine(
+          t("account.outsideProject.pressable", { project: outsideProject }),
+          "muted",
+        ),
+      );
     }
-    const expiry = loginExpiryText(choice.login_expires_at_ms);
-    if (expiry) {
-      copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
+    if (choice.signed_out) {
+      if (choice.pending) {
+        copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
+      }
+      const text = choice.current
+        ? signedOutText(choice.signed_out, provider)
+        : signedOutSwitchText(choice.signed_out, provider);
+      copy.append(detailLine(text, choice.current ? "blocked" : "muted"));
+    } else {
+      const separate = choice.separate_limits ?? [];
+      const general = usageText(choice.usage);
+      const usage = general ?? t("account.usage.unknown");
+      // An account with no limit over every model (Antigravity's) is described
+      // by its separate limit alone, not by an "unknown" general line.
+      if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage) ? "limited" : "muted"));
+      else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
+      for (const limit of separate) {
+        copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+      }
+      const expiry = loginExpiryText(choice.login_expires_at_ms);
+      if (expiry) {
+        copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
+      }
     }
-  }
-  // A new session there may open on the provider's one-time notice, which
-  // waits for a person. Only the computer's "no" says so.
-  if (outsideProject === undefined && choice.agent_ran === false) {
-    copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+    // A new session there may open on the provider's one-time notice, which
+    // waits for a person. Only the computer's "no" says so.
+    if (choice.agent_ran === false) {
+      copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+    }
   }
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));

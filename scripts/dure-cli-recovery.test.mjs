@@ -143,9 +143,12 @@ test("a put names the accounts to go on with only when asked, and none takes the
 
   // Back to Claude is newer than both lists.
   const claude = JSON.stringify([{ ...goOnWith[0], profile: { ...goOnWith[0].profile, providerId: "claude" } }]);
-  for (const option of ["--go-on-with", "--terminals-go-on-with"]) {
+  for (const [option, capability] of [
+    ["--go-on-with", "account_recovery.go_on_with.to_claude.v1"],
+    ["--terminals-go-on-with", "account_recovery.terminals_go_on_with.to_claude.v1"],
+  ]) {
     const { requiredCapabilities } = parseRecoveryCommand(["put", "codex", ...put.slice(2), option, claude]);
-    assert.equal(requiredCapabilities.at(-1), "account_recovery.go_on_with.to_claude.v1");
+    assert.equal(requiredCapabilities.at(-1), capability);
   }
 });
 

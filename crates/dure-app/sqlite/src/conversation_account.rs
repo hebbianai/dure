@@ -1,12 +1,14 @@
 //! Whether Dure moved a provider conversation to another account.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1,
-    AgentSpawnJournalReceiptV1, DomainStoreErrorV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1, AgentSpawnParentV1,
+    DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::error::{map_sqlx, serialization};
 
 const COMMITTED_TRANSITIONS: &str = "SELECT record_json FROM agent_runtime_transitions \
@@ -16,6 +18,27 @@ const COMMITTED_TRANSITIONS: &str = "SELECT record_json FROM agent_runtime_trans
 const LEFT_SINCE: &str = "SELECT record_json FROM agent_runtime_transitions \
     WHERE agent_id = ?1 AND state = 'committed' AND updated_at_ms > ?2 \
     ORDER BY json_extract(record_json, '$.intent.source.revision') LIMIT 1";
+/// The last move of an Agent to another provider, or the one being made.
+const LAST_PROVIDER_MOVE: &str = "SELECT operation_id FROM agent_runtime_transitions \
+    WHERE agent_id = ?1 AND (state = 'committed' OR operation_id = ?2) \
+    AND json_extract(record_json, '$.intent.targetProviderId') IS NOT NULL \
+    ORDER BY json_extract(record_json, '$.intent.source.revision') DESC LIMIT 1";
+/// Those of the named Agents that run in a terminal; where none is named, the
+/// open ones whose terminal is on a conversation. Whatever mode their person
+/// picked: the app's own start names Bypass itself and knows none but that and
+/// Default, so one set to another, such as Plan, would start in the account's.
+fn agents_in_terminals() -> String {
+    format!(
+        "SELECT selections.agent_id \
+         FROM agent_runtime_selections AS selections \
+         LEFT JOIN session_bindings AS bindings USING (agent_id) \
+         WHERE selections.provider_id = ?1 AND selections.interaction_profile = 'native_cli' \
+         AND CASE json_array_length(?3) \
+             WHEN 0 THEN bindings.provider_conversation_id = ?2 AND NOT EXISTS \
+                 (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
+             ELSE selections.agent_id IN (SELECT value FROM json_each(?3)) END"
+    )
+}
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
 
@@ -69,6 +92,62 @@ impl SqliteDomainStore {
             }
         }
         Ok(left)
+    }
+
+    /// Whether recovery, and nobody's press, put `agent_id` on the provider it
+    /// runs on (#2857), or does so with `operation_id`. No committed change is
+    /// ever removed, so this holds through every later start, whatever
+    /// conversation or login it is on by then.
+    pub async fn agent_changed_provider_by_itself(
+        &self,
+        agent_id: &AgentIdV1,
+        operation_id: Option<&OperationIdV1>,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let Some(moved_by) = sqlx::query_scalar::<_, String>(LAST_PROVIDER_MOVE)
+            .bind(agent_id.as_str())
+            .bind(operation_id.map(OperationIdV1::as_str))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_last_provider_move", error))?
+        else {
+            return Ok(false);
+        };
+        let moved_by = OperationIdV1::new(moved_by)
+            .map_err(|error| crate::error::corrupt_identifier("transition operation_id", error))?;
+        let attempts = self.agent_recovery_attempts(agent_id).await?;
+        Ok(attempts
+            .iter()
+            .any(|attempt| attempt.owns_runtime_operation(&moved_by)))
+    }
+
+    /// The same of the Agent that ran in `session`, or else of the one whose
+    /// terminal is on `conversation` now. For a start of the app's own in the
+    /// Default mode, which doesn't know its Agent.
+    pub async fn start_names_default_mode(
+        &self,
+        provider_id: &ProviderIdV1,
+        session: Option<&AgentSpawnParentV1>,
+        conversation: Option<&str>,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let session = session.map(std::slice::from_ref).unwrap_or_default();
+        let ran = self.recorded_session_agents(session).await?;
+        let ran: Vec<&str> = ran.iter().map(|(_, agent)| agent.as_str()).collect();
+        let agents = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(agents_in_terminals()))
+            .bind(provider_id.as_str())
+            .bind(conversation)
+            .bind(serde_json::json!(ran).to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_conversation_mode", error))?;
+        for agent in agents {
+            let agent = AgentIdV1::new(agent).map_err(|error| {
+                crate::error::corrupt_identifier("conversation agent_id", error)
+            })?;
+            if self.agent_changed_provider_by_itself(&agent, None).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The provider and login `agent_id` ran on at `at_ms`, such as when a
