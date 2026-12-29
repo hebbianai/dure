@@ -45,7 +45,7 @@ describe("macosAccessibilityPresentation", () => {
 			["26.5.0", "settings.macosPerms.accessibility.label"],
 			["27.0.1", "settings.macosPerms.accessibility.v27.label"],
 		] as const) {
-			expect(macosAccessibilityPresentation(version, false, true)).toEqual({
+			expect(macosAccessibilityPresentation(version, false)).toEqual({
 				era: version.startsWith("27") ? "v27_0" : "legacy",
 				labelKey,
 				allowedBadgeKey: "settings.permissions.allowed",
@@ -56,7 +56,7 @@ describe("macosAccessibilityPresentation", () => {
 	});
 
 	it("shows the 27.3 label, single-app scope disclosure and Recently Requested hint before allowing", () => {
-		expect(macosAccessibilityPresentation("27.3.0", false, true)).toEqual({
+		expect(macosAccessibilityPresentation("27.3.0", false)).toEqual({
 			era: "v27_3",
 			labelKey: "settings.macosPerms.accessibility.v273.label",
 			allowedBadgeKey: "settings.macosPerms.accessibility.allowedSomeOrAll",
@@ -66,14 +66,14 @@ describe("macosAccessibilityPresentation", () => {
 	});
 
 	it("hides pre-allow notes once allowed and uses the some-or-all badge on 27.3+", () => {
-		expect(macosAccessibilityPresentation("27.3.0", true, true)).toEqual({
+		expect(macosAccessibilityPresentation("27.3.0", true)).toEqual({
 			era: "v27_3",
 			labelKey: "settings.macosPerms.accessibility.v273.label",
 			allowedBadgeKey: "settings.macosPerms.accessibility.allowedSomeOrAll",
 			scopeBeforeAllowKey: null,
 			findHintKey: null,
 		});
-		expect(macosAccessibilityPresentation("27.0.1", true, true)).toEqual({
+		expect(macosAccessibilityPresentation("27.0.1", true)).toEqual({
 			era: "v27_0",
 			labelKey: "settings.macosPerms.accessibility.v27.label",
 			allowedBadgeKey: "settings.permissions.allowed",
@@ -82,11 +82,18 @@ describe("macosAccessibilityPresentation", () => {
 		});
 	});
 
-	it("omits pre-allow notes while permissions have not loaded yet", () => {
-		expect(macosAccessibilityPresentation(undefined, undefined, false)).toEqual({
+	it("omits pre-allow notes when status is unknown or not loaded yet", () => {
+		expect(macosAccessibilityPresentation(undefined, undefined)).toEqual({
 			era: "legacy",
 			labelKey: "settings.macosPerms.accessibility.label",
 			allowedBadgeKey: "settings.permissions.allowed",
+			scopeBeforeAllowKey: null,
+			findHintKey: null,
+		});
+		expect(macosAccessibilityPresentation("27.3.0", null)).toEqual({
+			era: "v27_3",
+			labelKey: "settings.macosPerms.accessibility.v273.label",
+			allowedBadgeKey: "settings.macosPerms.accessibility.allowedSomeOrAll",
 			scopeBeforeAllowKey: null,
 			findHintKey: null,
 		});

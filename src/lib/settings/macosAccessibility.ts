@@ -53,7 +53,6 @@ export function macosAccessibilityEra(
 export function macosAccessibilityPresentation(
 	version: string | null | undefined,
 	status: boolean | null | undefined,
-	loaded: boolean,
 ): MacosAccessibilityPresentation {
 	const era = macosAccessibilityEra(version);
 	const labelKey =
@@ -66,7 +65,7 @@ export function macosAccessibilityPresentation(
 		era === "v27_3"
 			? "settings.macosPerms.accessibility.allowedSomeOrAll"
 			: "settings.permissions.allowed";
-	const beforeAllow = loaded && status !== true;
+	const beforeAllow = status === false;
 	const scopeBeforeAllowKey = beforeAllow
 		? era === "v27_3"
 			? "settings.macosPerms.accessibility.scopeBeforeAllow273"

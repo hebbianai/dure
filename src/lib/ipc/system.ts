@@ -429,7 +429,7 @@ export interface MacosPermissions {
 	/** The bundle macOS attributes these permissions to; older apps omit it. */
 	app_bundle_path?: string | null;
 	app_version?: string;
-	/** Running macOS product version (e.g. "27.3.0"); older apps and non-macOS omit it. */
+	/** Running macOS product version (e.g. "27.3.0"); older apps omit it and non-macOS sends null. */
 	macos_version?: string | null;
 }
 

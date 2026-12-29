@@ -123,9 +123,17 @@ describe("MacosPermsPage", () => {
 					["27.0.1", v27],
 					["27.3.0", v273],
 				] as const) {
-					macosPermissions.mockResolvedValue({ ...PERMS, macos_version: version });
+					macosPermissions.mockResolvedValue({
+						...PERMS,
+						app_bundle_path: `/Applications/Dure-${version}.app`,
+						app_version: "0.3.96",
+						macos_version: version,
+					});
 					render(<MacosPermsPage />);
-					await waitFor(() => expect(screen.getByText(expected)).toBeTruthy());
+					await screen.findByText((text) =>
+						text.includes(`/Applications/Dure-${version}.app`),
+					);
+					expect(screen.getByText(expected)).toBeTruthy();
 					cleanup();
 				}
 			} finally {
@@ -153,24 +161,33 @@ describe("MacosPermsPage", () => {
 		}
 	});
 
-	it("shows whole-Mac scope disclosure without 27.3 hints before allowing on macOS 27.0", async () => {
-		const previous = currentLang();
-		setLang("en");
-		try {
-			macosPermissions.mockResolvedValue({
-				...PERMS,
-				accessibility: false,
-				macos_version: "27.0.1",
-			});
-			render(<MacosPermsPage />);
-			await waitFor(() => expect(screen.getByText("Device Control and Data Access")).toBeTruthy());
-			expect(screen.getByText(/opens the whole Mac, including messages, mail, and photos/)).toBeTruthy();
-			expect(screen.queryByText(/Choosing single apps/)).toBeNull();
-			expect(screen.queryByText(/Recently Requested/)).toBeNull();
-		} finally {
-			setLang(previous);
-		}
-	});
+	it.each([
+		["26.5.0", "Accessibility"],
+		["27.0.1", "Device Control and Data Access"],
+	] as const)(
+		"shows whole-Mac scope disclosure without 27.3 hints before allowing on macOS %s",
+		async (version, label) => {
+			const previous = currentLang();
+			setLang("en");
+			try {
+				macosPermissions.mockResolvedValue({
+					...PERMS,
+					accessibility: false,
+					app_bundle_path: "/Applications/Dure.app",
+					app_version: "0.3.96",
+					macos_version: version,
+				});
+				render(<MacosPermsPage />);
+				await screen.findByText((text) => text.includes("/Applications/Dure.app"));
+				expect(screen.getByText(label)).toBeTruthy();
+				expect(screen.getByText(/opens the whole Mac, including messages, mail, and photos/)).toBeTruthy();
+				expect(screen.queryByText(/Choosing single apps/)).toBeNull();
+				expect(screen.queryByText(/Recently Requested/)).toBeNull();
+			} finally {
+				setLang(previous);
+			}
+		},
+	);
 
 	it("shows Allowed for some or all apps and hides pre-allow hints when trusted on macOS 27.3", async () => {
 		const previous = currentLang();
@@ -183,6 +200,24 @@ describe("MacosPermsPage", () => {
 			});
 			render(<MacosPermsPage />);
 			await waitFor(() => expect(screen.getByText("Allowed for some or all apps")).toBeTruthy());
+			expect(screen.queryByText(/messages, mail, and photos/)).toBeNull();
+			expect(screen.queryByText(/Recently Requested/)).toBeNull();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("omits pre-allow hints when the probe fails or accessibility status is unknown", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				accessibility: null,
+				macos_version: "27.3.0",
+			});
+			render(<MacosPermsPage />);
+			await waitFor(() => expect(screen.getByText("System & App Protection Override")).toBeTruthy());
 			expect(screen.queryByText(/messages, mail, and photos/)).toBeNull();
 			expect(screen.queryByText(/Recently Requested/)).toBeNull();
 		} finally {

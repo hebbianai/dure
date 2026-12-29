@@ -44,19 +44,20 @@ export function MacosPermsPage() {
   const accessibility = macosAccessibilityPresentation(
     perms?.macos_version,
     perms?.accessibility,
-    perms !== null,
   );
   const accessibilityNotes = [
-    accessibility.scopeBeforeAllowKey ? t(accessibility.scopeBeforeAllowKey) : null,
-    accessibility.findHintKey ? t(accessibility.findHintKey) : null,
-  ].filter((note): note is string => note !== null);
+    accessibility.scopeBeforeAllowKey,
+    accessibility.findHintKey,
+  ]
+    .filter((key): key is NonNullable<typeof key> => key !== null)
+    .map((key) => ({ key, text: t(key) }));
 
   const rows: {
     key: string;
     icon: typeof Mic;
     label: string;
     desc: string;
-    notes?: string[];
+    notes?: { key: string; text: string }[];
     pane: string;
     status?: boolean | null;
     allowedLabel?: string;
@@ -137,16 +138,16 @@ export function MacosPermsPage() {
         {rows.map((r) => (
           <div key={r.key} className="flex w-full items-start gap-3 pt-6 last:pb-6">
             {/* 제목 줄(20px) 첫 글자 높이에 맞춘다 — 두 줄 전체의 가운데가 아니다 */}
-            <r.icon className="mt-[3px] size-3.5 shrink-0 self-start text-foreground" />
+            <r.icon className="mt-[3px] size-3.5 shrink-0 text-foreground" />
             <div className="flex min-w-px flex-1 flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-sm font-medium text-foreground">{r.label}</span>
                 {badge(r.status, r.allowedLabel)}
               </div>
               <span className="text-xs text-muted-foreground">{r.desc}</span>
               {r.notes?.map((note) => (
-                <span key={note} className="text-xs text-muted-foreground">
-                  {note}
+                <span key={note.key} className="text-xs text-muted-foreground">
+                  {note.text}
                 </span>
               ))}
             </div>

@@ -519,6 +519,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ],
     about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
   },
+  "macos-perms-narrow": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 420, height: 860 },
+    scenes: ["v273-not-allowed", "v273-allowed", "v273-not-allowed-ko", "v273-allowed-ko"],
+    about: "Settings › macOS permissions on macOS 27.3 in a narrow layout",
+  },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",
     viewport: { width: 900, height: 760 },
