@@ -319,7 +319,7 @@ fn windows_managed_codex_launch_publishes_migration_wait_and_admits_brief_after_
         // Codex redraws its empty composer without OSC 7501.
         let rule = "─".repeat(80);
         let composer = format!(
-            "\x1b[2J\x1b[H\x1b[?25h{rule}\r\n› \x1b[2mAsk anything\x1b[0m\r\n{rule}\x1b[2;3H"
+            "\x1b[2J\x1b[H\x1b[?25h{rule}\r\n\x1b[1m›\x1b[22m \x1b[2mAsk anything\x1b[0m\r\n{rule}\x1b[2;3H"
         );
         let closed = replay.ingest_output(composer.as_bytes()).unwrap();
         let settled = closed

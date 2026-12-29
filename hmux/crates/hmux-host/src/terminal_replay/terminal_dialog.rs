@@ -424,7 +424,10 @@ impl TerminalReplay {
             }
             (StartupDialogState::Open { .. }, false) => {
                 self.startup_dialog = StartupDialogState::Closed;
-                if !self.program_reports_blocked() && !self.sign_in_confirmation_holds_keys() {
+                if !self.program_reports_blocked()
+                    && !self.sign_in_confirmation_holds_keys()
+                    && self.drawn_dialog().is_none()
+                {
                     self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
                 }
                 true
