@@ -69,9 +69,17 @@ impl SqliteDomainStore {
         .bind(request.episode).bind(request.now).bind(request.reuse.map(AgentIdV1::as_str))
         .execute(&mut *tx).await.map_err(|e| map_sqlx("reserve_hand_off", e))?.rows_affected() == 1;
         if !fresh && !request.lookup_only && request.reuse.is_none() {
-            // No journal yet: keep the key so two racing previews still
-            // compete for one Run. Only a final failure frees a new key.
-            // A terminal delivery has no such proof and can never be replaced.
+            // No journal or queued start yet: keep the key so two racing
+            // previews still compete for one Run. Only a final failure frees a
+            // new key. A terminal delivery has no such proof and can never be
+            // replaced.
+            let queued: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM agent_start_queue WHERE idempotency_key=?1 LIMIT 1",
+            )
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx("reserve_hand_off", e))?;
             let status: Option<String> = sqlx::query_scalar(
                 "SELECT state FROM agent_spawn_receipts WHERE idempotency_key=?1",
             )
@@ -79,7 +87,7 @@ impl SqliteDomainStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| map_sqlx("reserve_hand_off", e))?;
-            if matches!(status.as_deref(), None | Some("failed")) {
+            if queued.is_none() && matches!(status.as_deref(), None | Some("failed")) {
                 let renewed: Option<String> = sqlx::query_scalar(
                     "UPDATE agent_hand_offs SET fingerprint=?3, reserved_at_ms=?4,
                      request_key=CASE WHEN ?5 THEN 'split-' || lower(hex(randomblob(32))) ELSE request_key END
@@ -116,6 +124,23 @@ impl SqliteDomainStore {
                 fresh,
             },
         ))
+    }
+
+    pub async fn pending_hand_off(
+        &self,
+        agent: &AgentIdV1,
+        key: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM agent_hand_offs
+             WHERE agent_id=?1 AND request_key=?2 AND recipient IS NULL AND reuse_id IS NULL LIMIT 1",
+        )
+        .bind(agent.as_str())
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("pending_hand_off", e))?;
+        Ok(found.is_some())
     }
 
     /// Only the winner may notify reporters. Until it records their receipts
@@ -244,5 +269,101 @@ mod tests {
             Some(("child".into(), "Review".into(), 25))
         );
         assert!(store.recent_hand_off(&parent, 25).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn queued_hand_off_cannot_be_overwritten_by_another_fingerprint() {
+        use dure_app::{
+            AGENT_START_QUEUE_SCHEMA_VERSION_V1, QueuedStartRequestV1, QueuedStartSourceV1,
+            queue_id_for_key,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let parent = AgentIdV1::new("parent").unwrap();
+        let child = AgentIdV1::new("child").unwrap();
+        let first = store
+            .reserve_hand_off(
+                &parent,
+                HandOffRequest {
+                    key: "split-queued",
+                    fingerprint: "fp-one",
+                    conversation: "room",
+                    episode: Some(10),
+                    lookup_only: false,
+                    reuse: None,
+                    now: 20,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.fresh);
+        assert!(
+            store
+                .pending_hand_off(&parent, "split-queued")
+                .await
+                .unwrap()
+        );
+
+        let queue_id = queue_id_for_key("local", "split-queued").unwrap();
+        let req = QueuedStartRequestV1 {
+            schema_version: AGENT_START_QUEUE_SCHEMA_VERSION_V1,
+            start_body: serde_json::json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "split-queued",
+                "note": "Review PR",
+                "place": { "kind": "no_project" },
+                "providerId": "claude",
+            }),
+            permission_inherited: false,
+            source: QueuedStartSourceV1::DesktopOrCli,
+            title: "Review PR".into(),
+            project_name: None,
+            account_name: None,
+            notify: None,
+            no_recovery: false,
+            ephemeral: false,
+            memory_only: true,
+            hand_off: None,
+            schedule: false,
+        };
+        store
+            .enqueue_agent_start(&queue_id, "split-queued", &req, None, 21)
+            .await
+            .unwrap();
+
+        // A different brief in the same episode must NOT overwrite the queued hand-off.
+        let other = store
+            .reserve_hand_off(
+                &parent,
+                HandOffRequest {
+                    key: "split-other",
+                    fingerprint: "fp-two",
+                    conversation: "room",
+                    episode: Some(10),
+                    lookup_only: false,
+                    reuse: None,
+                    now: 22,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(other.key, "split-queued");
+        assert_eq!(other.fingerprint, "fp-one");
+
+        assert!(
+            store
+                .complete_hand_off(&parent, "split-queued", &child, "Review PR", "", 25)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .pending_hand_off(&parent, "split-queued")
+                .await
+                .unwrap()
+        );
     }
 }
