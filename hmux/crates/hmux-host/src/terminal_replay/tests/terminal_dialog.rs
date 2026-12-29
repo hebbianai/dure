@@ -997,15 +997,21 @@ fn omp_requires_a_live_selector_and_defers_to_the_program() {
     use super::super::omp_dialog::tests::{LEGACY, frames};
     let frame = &frames(LEGACY)[0];
     let paint = omp_paint(frame);
-    for inactive in [
-        paint.replace("\x1b[?25l", "\x1b[?25h"),
-        paint.replace("\x1b[?2004h", "\x1b[?2004l"),
-        format!("\x1b[?1049h{paint}"),
-        format!("\x1b]7501;state=working:app=omp\x07{paint}"),
+    for (label, inactive) in [
+        ("visible cursor", paint.replace("\x1b[?25l", "\x1b[?25h")),
+        (
+            "no bracketed paste",
+            paint.replace("\x1b[?2004h", "\x1b[?2004l"),
+        ),
+        ("alternate screen", format!("\x1b[?1049h{paint}")),
+        (
+            "own report",
+            format!("\x1b]7501;state=working:app=omp\x07{paint}"),
+        ),
     ] {
         let mut replay = omp_replay(frame);
         replay.ingest_output(inactive.as_bytes()).unwrap();
-        assert!(!replay.terminal_dialog_open());
+        assert!(!replay.terminal_dialog_open(), "{label}");
     }
 }
 
