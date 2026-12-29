@@ -94,10 +94,15 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     there.file(".dure/runtimes/mine/notes.txt", "mine");
     there.file(".dure/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
     there.file(".dure/managed-backend-hooks/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
+    there.file(".dure/gemini-extensions/dure-lifecycle-v2/gemini-extension.json", "{}");
+    there.file(".dure/managed-backend-hooks/gemini-extensions/dure-lifecycle-v2/gemini-extension.json", "{}");
+    there.file(".gemini/extensions/dure-lifecycle-v1/gemini-extension.json", "{}");
+    there.file(".gemini/extensions/dure-lifecycle-v2/.gemini-extension-install.json", "{}");
+    there.file(".gemini/extensions/mine/gemini-extension.json", "{}");
     there.file(".cursor/mcp.json", '{"mcpServers":{"mine":{}}}');
     const mine = [
       ".config/systemd/user/dure-backend.service.d/mine.conf", ".dure/backend/application-state.sqlite3", "work/shop/file.txt",
-      ".dure/runtimes/mine/notes.txt", ".cursor/mcp.json",
+      ".dure/runtimes/mine/notes.txt", ".cursor/mcp.json", ".gemini/extensions/mine/gemini-extension.json",
     ];
 
     const report = await there.remove({ stops: stopsDigest({ schedules: [], phones: ["iPad", "Pixel"], teams: [] }) });
@@ -114,6 +119,7 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     for (const path of mine) expect(existsSync(at(path))).toBe(true);
     // The folder Dure made for its plugins goes with them.
     expect(existsSync(at(".gemini/config/plugins"))).toBe(false);
+    expect(existsSync(at(".dure/gemini-extensions"))).toBe(false);
     expect(JSON.parse(readFileSync(at(".claude.json"), "utf8"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
     expect(JSON.parse(readFileSync(at(".gemini/settings.json"), "utf8"))).toEqual({ theme: "mine" });
   });
