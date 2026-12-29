@@ -178,7 +178,10 @@ export function WorkNewRunLine({
 		const description =
 			remotePermission.status === "ready"
 				? remotePermission.resolved.origin === "backend_default"
-					? t("agents.permission.serverDefaultHint", { host })
+					? t("agents.permission.serverDefaultHint", {
+							host,
+							mode: permissionModeLabel(remotePermission.resolved.mode),
+						})
 					: t("agents.permission.serverFallbackHint", {
 							host,
 							mode: permissionModeLabel(remotePermission.resolved.mode),
@@ -188,13 +191,8 @@ export function WorkNewRunLine({
 					: t("agents.permission.serverCheckingHint", { host });
 		return {
 			value: "inherit",
-			label:
-				remotePermission.status === "unreadable"
-					? launchPermissionLabel("inherit")
-					: (inherited?.text ?? launchPermissionLabel("inherit")),
-			...(remotePermission.status === "unreadable" && inherited
-				? { triggerLabel: inherited.text }
-				: {}),
+			label: launchPermissionLabel("inherit"),
+			...(inherited ? { triggerLabel: inherited.text } : {}),
 			description,
 			...(inherited?.tone ? { tone: inherited.tone } : {}),
 		};

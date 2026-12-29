@@ -557,7 +557,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		expect(permItem.textContent).toContain(fallbackLabel);
 		fireEvent.keyDown(permItem, { key: "Enter" });
 		const radio = await screen.findByRole("menuitemradio", {
-			name: new RegExp(fallbackLabel.replace(/[()]/g, "\\$&")),
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
 		});
 		expect(radio.textContent).toContain(
 			t("agents.permission.serverFallbackHint", {
@@ -585,6 +585,17 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		fireEvent.keyDown(trigger, { key: "Enter" });
 		const permItem = item(t("agents.chat.permissionLabel"))!;
 		expect(permItem.querySelector(".text-destructive")?.textContent).toBe(expected);
+		fireEvent.keyDown(permItem, { key: "Enter" });
+		const inheritRadio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
+		});
+		expect(inheritRadio.textContent).toContain(
+			t("agents.permission.serverDefaultHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionSkip"),
+			}),
+		);
+		expect(inheritRadio.className).toContain("text-destructive");
 	});
 
 	it("preserves explicit overrides on a server, drops danger tone on safe overrides, and refreshes defaults on menu open", async () => {
@@ -607,7 +618,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		expect(unreadablePerm.textContent).toContain(unavailableLabel);
 		fireEvent.keyDown(unreadablePerm, { key: "Enter" });
 		const unreadableRadio = await screen.findByRole("menuitemradio", {
-			name: new RegExp(launchPermissionLabel("inherit")),
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
 		});
 		expect(unreadableRadio.textContent).toContain(
 			t("agents.permission.serverUnavailableHint", { host: "Build box" }),
@@ -643,13 +654,15 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		fireEvent.keyDown(updatedTrigger, { key: "Enter" });
 		expect(retry).toHaveBeenCalledTimes(2);
 		fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
-		const bypassDefaultLabel = t("work.new.permissionOrigin.serverDefault", {
-			mode: t("agents.chat.permissionSkip"),
-			host: "Build box",
-		});
 		const inheritRadio = await screen.findByRole("menuitemradio", {
-			name: new RegExp(bypassDefaultLabel.replace(/[()]/g, "\\$&")),
+			name: new RegExp(`^${launchPermissionLabel("inherit")}`),
 		});
+		expect(inheritRadio.textContent).toContain(
+			t("agents.permission.serverDefaultHint", {
+				host: "Build box",
+				mode: t("agents.chat.permissionSkip"),
+			}),
+		);
 		expect(inheritRadio.className).toContain("text-destructive");
 	});
 

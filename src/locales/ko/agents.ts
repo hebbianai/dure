@@ -242,7 +242,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.autoEditHint": "편집을 자동 승인하며, 다른 작업은 프로바이더의 권한 규칙을 따릅니다.",
 	"agents.permission.bypassHint": "에이전트가 묻지 않고 파일을 수정하고 명령을 실행하며 샌드박스 밖에서도 작업할 수 있습니다.",
 	"agents.permission.bypassConfirm": "묻지 않고 실행하도록 허용",
-	"agents.permission.serverDefaultHint": "{host}에 저장된 설정을 사용합니다.",
+	"agents.permission.serverDefaultHint": "{host}에 저장된 설정을 사용합니다: {mode}.",
 	"agents.permission.serverFallbackHint": "{host}에 저장된 설정이 없어 그곳의 에이전트는 {mode} 설정을 사용합니다.",
 	"agents.permission.serverUnavailableHint": "{host}에 저장된 설정을 읽지 못했습니다. 에이전트는 그 설정으로 시작합니다. 확실히 하려면 여기에서 권한을 선택하세요.",
 	"agents.permission.serverCheckingHint": "{host}에 저장된 설정을 확인하는 중…",

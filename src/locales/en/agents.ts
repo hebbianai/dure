@@ -933,7 +933,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.permission.skipPrompts": "Skip permission prompts",
 	"agents.permission.skipUnsupported": "This provider does not support relaunching without permission prompts.",
 	"agents.permission.targetMode": "Target mode",
-	"agents.permission.serverDefaultHint": "Uses what's saved on {host}.",
+	"agents.permission.serverDefaultHint": "Uses what's saved on {host}: {mode}.",
 	"agents.permission.serverFallbackHint": "Nothing is saved on {host}, so agents there use {mode}.",
 	"agents.permission.serverUnavailableHint": "Couldn't read what {host} has saved. The agent starts with it anyway; choose a permission here to be sure.",
 	"agents.permission.serverCheckingHint": "Checking what's saved on {host}…",
