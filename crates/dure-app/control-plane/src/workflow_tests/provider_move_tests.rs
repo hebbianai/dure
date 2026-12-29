@@ -69,6 +69,7 @@ impl ChatRuntime {
     async fn go_on(
         &self,
         request: StructuredProviderOpenRequestV1,
+        transition: &AgentRuntimeTransitionRecordV1,
     ) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
         // Each start is a runtime of its own.
         let start = {
@@ -91,6 +92,19 @@ impl ChatRuntime {
         {
             existing
         } else {
+            // A real runtime takes over the Chat its transition names alone.
+            let named = match &transition.replacement_authority {
+                Some(AgentRuntimeReplacementAuthorityV1(authority)) => authority,
+                None => &transition.intent.source_authority,
+            };
+            if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = named
+                && *binding != existing
+            {
+                return Err(StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
+                    "fixture_chat_conflict",
+                ));
+            }
             self.store
                 .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
                     schema_version: 1,
@@ -151,10 +165,10 @@ impl StructuredProviderRuntime for ChatRuntime {
     fn open_replacement<'a>(
         &'a self,
         request: StructuredProviderOpenRequestV1,
-        _: &'a AgentRuntimeTransitionRecordV1,
+        transition: &'a AgentRuntimeTransitionRecordV1,
         _: hmux_client::ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.go_on(request))
+        Box::pin(self.go_on(request, transition))
     }
     fn stop_replacement_source<'a>(
         &'a self,
@@ -174,10 +188,18 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
     fn stop_unrecorded<'a>(
         &'a self,
-        _: &'a AgentInteractionBindingV1,
+        binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         self.unrecorded_stops.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            // It finds the program by the Chat the agent has now.
+            let agent = &binding.agent_id;
+            let current = self.store.agent_interaction_for_agent(agent).await;
+            match current.unwrap() {
+                Some(current) if current.provider_id.as_str() == self.provider => Ok(()),
+                _ => Err(Self::unavailable()),
+            }
+        })
     }
 }
 

@@ -816,8 +816,15 @@ async fn start_structured_target(
         .map_err(TargetStartFailure::retryable)?;
     }
     native::retire_native_replacement_target(state, transition).await?;
-    // The provider an unsettled move left (#2857) may still run its Chat.
-    if let Some(left) = transition.left_with_another_provider() {
+    // The provider an unsettled move left (#2857) may still run its Chat. An
+    // earlier try of this start stopped it before it took the Agent over.
+    let agent = &transition.intent.source.agent_id;
+    let current = dure_app::AgentTimelineStore::agent_interaction_for_agent(&*state.store, agent)
+        .await
+        .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
+    if let Some(left) = transition.left_with_another_provider()
+        && current.as_ref() == Some(left)
+    {
         let runtime = state.structured_runtimes.resolve(&left.provider_id);
         let runtime = runtime.ok_or_else(|| {
             TargetStartFailure::retryable("agent_runtime_structured_profile_unavailable")

@@ -453,6 +453,18 @@ pub(crate) async fn supersede(
             Some(end) => successor.ending_at_rest(Some(end)),
             None => successor,
         };
+        // A target in another folder is known by the failed transition alone.
+        let successor = if current.intent.workspace_move.is_none()
+            && let Some(chat) = crate::agent_timeline::binding_for_agent_on(
+                &mut connection,
+                &current.intent.source.agent_id,
+            )
+            .await?
+        {
+            successor.replacing_current_chat(&chat)
+        } else {
+            successor
+        };
         let selected = selection_on(&mut connection, &current.intent.source.agent_id).await?;
         if selected.as_ref() != Some(&current.intent.source) {
             return Err(identity_conflict(

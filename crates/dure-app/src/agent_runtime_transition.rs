@@ -1224,6 +1224,36 @@ impl AgentRuntimeTransitionRecordV1 {
         Ok(record)
     }
 
+    /// This successor with `current`, the Chat its Agent has now, as the one
+    /// to replace. The failed transition may say nothing of it, or name it as
+    /// it was: its target took the Agent over in an earlier try that was cut
+    /// off, or changed before its commit was refused.
+    #[must_use]
+    pub fn replacing_current_chat(self, current: &AgentInteractionBindingV1) -> Self {
+        let held = self.replacement_authority.as_ref();
+        let known = match held.map_or(&self.intent.source_authority, |held| &held.0) {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return self,
+        };
+        if self.predecessor_operation_id.is_none()
+            || known == current
+            || (held.is_none() && known.runtime == current.runtime)
+        {
+            return self;
+        }
+        let mut replacing = self.clone();
+        replacing.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: current.clone(),
+            },
+        ));
+        if replacing.validate().is_ok() {
+            replacing
+        } else {
+            self
+        }
+    }
+
     /// The Chat of another provider that this successor's target replaces
     /// (#2857): the move before it could not settle, and the person chose
     /// again, such as to go back to the provider the Agent came from.
@@ -1330,6 +1360,19 @@ impl AgentRuntimeTransitionRecordV1 {
             // Another provider's Chat has a conversation of its own.
             let (provider, conversation) = match self.left_with_another_provider() {
                 Some(left) => (&left.provider_id, AgentProviderConversationPlanV1::fresh()),
+                // A terminal's fence names no provider, so its conversation
+                // may be another provider's as well.
+                None if self.predecessor_operation_id.is_some()
+                    && matches!(
+                        authority.0,
+                        AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+                    ) =>
+                {
+                    (
+                        self.intent.target_provider_id(),
+                        AgentProviderConversationPlanV1::fresh(),
+                    )
+                }
                 None => (
                     self.intent.target_provider_id(),
                     self.intent.target_conversation_plan(),
@@ -3429,6 +3472,23 @@ mod tests {
         .unwrap();
         assert_eq!(back.left_with_another_provider(), Some(&binding));
         back.validate().unwrap();
+
+        // The way back took the Agent over and was cut off before it said so.
+        let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: mut own } =
+            structured_authority()
+        else {
+            panic!("a Chat");
+        };
+        assert_eq!(back.clone().replacing_current_chat(&binding), back);
+        own.runtime.runtime_generation = "runtime-of-the-way-back".into();
+        let again = back.clone().replacing_current_chat(&own);
+        assert_eq!(again.left_with_another_provider(), None);
+        assert_eq!(
+            again.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: own }
+            ))
+        );
 
         let mut no_successor = back.clone();
         no_successor.predecessor_operation_id = None;

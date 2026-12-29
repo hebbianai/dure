@@ -77,7 +77,10 @@ pub fn advance_agent_runtime_transition_v1(
             if let AgentRuntimeReplacementAuthorityUpdateV1::Replace { authority } =
                 replacement_authority
             {
-                if let Some(authority) = authority {
+                // The one it holds may be another provider's (#2857).
+                if let Some(authority) = authority
+                    && current.replacement_authority.as_ref() != Some(authority)
+                {
                     authority.validate_for_transition_identity(
                         &current.intent.source.agent_id,
                         current.intent.target_provider_id(),
