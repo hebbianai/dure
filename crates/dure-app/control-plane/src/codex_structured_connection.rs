@@ -15,15 +15,15 @@ use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES, OrderedReply,
 };
 use crate::managed_provider_connection::{
-    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection, conflict,
+    launch_failed, safe_token, unavailable,
 };
-use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
-use crate::provider_credential_profile::provider_state_directory;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
 };
 use dure_app::{AgentIdV1, AgentInteractionBindingV1, AgentTimelineStore};
+use dure_provider_profile::provider_state_directory;
 
 /// The most an attach holds of what arrives before its replies: four of the
 /// largest messages a connection accepts.
@@ -327,7 +327,7 @@ async fn confirm_login(
 /// Codex runs on another home than the account's folder. Its code is one of
 /// the clients' login failures (`cli/lib/contracts/agent-login-failures.mjs`).
 pub(crate) fn runs_on_another_home() -> Error {
-    error(
+    Error::new(
         ErrorKind::CredentialStale,
         "codex_app_server_credential_stale",
     )
@@ -335,7 +335,7 @@ pub(crate) fn runs_on_another_home() -> Error {
 
 /// Codex says nobody is signed in to the account; a login failure too.
 pub(crate) fn signed_out() -> Error {
-    error(
+    Error::new(
         ErrorKind::CredentialUnavailable,
         "codex_app_server_credential_unavailable",
     )
@@ -354,7 +354,7 @@ fn attach_backlog_exceeded(binding: &AgentInteractionBindingV1) -> Error {
         crate::backend_log::event::ConversationId::of(&binding.interaction_session_id),
         crate::backend_log::event::Count::of(MAX_ATTACH_INCOMING_BYTES),
     ));
-    error(
+    Error::new(
         ErrorKind::RuntimeUnavailable,
         "codex_app_server_attach_backlog_exceeded",
     )
