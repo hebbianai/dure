@@ -288,7 +288,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 		"Ask an agent to remove this schedule, or to make one for another agent.",
 	"automations.agentPrompt.notChanged":
 		"Nothing changed: this schedule's agent was ended or removed.",
-	"automations.autoPause.row.projectAccounts": "the account isn't one of the project's accounts",
-	"automations.autoPause.projectAccounts": "Paused after 3 runs couldn't start: {account} isn't one of {project}'s accounts. Choose another account for it, or add {account} to the project.",
+	"automations.autoPause.row.projectAccounts": "the last run's account isn't one of its project's accounts",
+	"automations.autoPause.projectAccounts": "The last one couldn't start: {account} isn't one of {project}'s accounts. Choose another account for it, or add {account} to the project.",
 	"automations.blocked.projectAccounts": "Account isn't one of this project's accounts",
 };

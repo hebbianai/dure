@@ -117,6 +117,11 @@ function parseOutsideAgent(
 	return { agentId, displayName, providerId, accountId };
 }
 
+function invalidResponse(): never {
+	// Not a refusal: client_project_accounts_response_invalid
+	throw new Error("client_project_accounts_response_invalid");
+}
+
 function requester(profileId: string, invokeCommand?: DureBackendInvoke) {
 	return createDureBackendRequester({
 		profileId,
@@ -150,18 +155,18 @@ export async function readProjectAccounts(
 			!Array.isArray(result.accounts) ||
 			!Array.isArray(result.outsideAgents)
 		) {
-			throw new Error("client_project_accounts_response_invalid");
+			invalidResponse();
 		}
 		const accounts: ProjectAllowedAccountV1[] = [];
 		for (const entry of result.accounts) {
 			const parsed = parseAllowedAccount(entry);
-			if (!parsed) throw new Error("client_project_accounts_response_invalid");
+			if (!parsed) invalidResponse();
 			accounts.push(parsed);
 		}
 		const outsideAgents: ProjectAccountsOutsideAgentV1[] = [];
 		for (const entry of result.outsideAgents) {
 			const parsed = parseOutsideAgent(entry);
-			if (!parsed) throw new Error("client_project_accounts_response_invalid");
+			if (!parsed) invalidResponse();
 			outsideAgents.push(parsed);
 		}
 		return {
@@ -197,7 +202,7 @@ export async function listProjectAccounts(
 			!Array.isArray(result.projects) ||
 			!Array.isArray(result.unreadable)
 		) {
-			throw new Error("client_project_accounts_response_invalid");
+			invalidResponse();
 		}
 		const projects: ProjectAccountsListEntryV1[] = [];
 		for (const entry of result.projects) {
@@ -208,13 +213,12 @@ export async function listProjectAccounts(
 				typeof rec?.restricted !== "boolean" ||
 				!Array.isArray(rec?.accounts)
 			) {
-				throw new Error("client_project_accounts_response_invalid");
+				invalidResponse();
 			}
 			const accounts: ProjectAllowedAccountV1[] = [];
 			for (const item of rec.accounts) {
 				const parsed = parseAllowedAccount(item);
-				if (!parsed)
-					throw new Error("client_project_accounts_response_invalid");
+				if (!parsed) invalidResponse();
 				accounts.push(parsed);
 			}
 			projects.push({

@@ -2,7 +2,7 @@
 // accounts for this computer and each configured server (#4643, #3734).
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { accountProviders } from "@/lib/agents/providers";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
@@ -26,7 +26,8 @@ import {
 	type SelectableProjectAccount,
 } from "@/lib/settings/projectAccountsModel";
 import { type PhoneServer, phoneServers } from "@/lib/settings/serverPhones";
-import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { accountMenuLimit } from "@/lib/usage/accountMenuLimit";
+import { registeredLoginMeter } from "@/lib/usage/accountUsageMeter";
 import { useStore } from "@/store";
 import type { AccountProfile } from "@/types";
 
@@ -58,36 +59,13 @@ function isUnreadableError(error: unknown): boolean {
 	return false;
 }
 
-function fullStatus(
-	usage: {
-		fiveHour?: { usedPercent: number; resetsAtMs?: number | null } | null;
-		weekly?: { usedPercent: number; resetsAtMs?: number | null } | null;
-	} | null,
-	nowMs: number,
-): SelectableProjectAccount["status"] | undefined {
-	if (!usage) return undefined;
-	const full = [usage.fiveHour, usage.weekly].find(
-		(w) =>
-			w &&
-			w.usedPercent >= 100 &&
-			(w.resetsAtMs == null || w.resetsAtMs > nowMs),
-	);
-	if (!full?.resetsAtMs) return undefined;
-	return {
-		kind: "full",
-		text: t("settings.projectAccounts.fullUntil", {
-			time: clockTimeLabel(full.resetsAtMs, currentLang(), nowMs),
-		}),
-	};
-}
-
 async function loadSelectableAccounts(
 	profileId: string,
 	localAccounts: readonly AccountProfile[],
 ): Promise<SelectableProjectAccount[]> {
 	const client = createAccountRecoveryClient(profileId);
 	const providers = accountProviders();
-	const nowMs = Date.now();
+	const nowSec = Date.now() / 1000;
 	const results = await Promise.all(
 		providers.map(async (provider): Promise<SelectableProjectAccount[]> => {
 			try {
@@ -119,13 +97,24 @@ async function loadSelectableAccounts(
 						localMatch?.name ??
 						profile.referenceId;
 					const reading = snapshot.logins?.get(profile.credentialGeneration);
+					const limitText = reading?.usage
+						? accountMenuLimit(
+								registeredLoginMeter(reading.usage, nowSec, null),
+								nowSec,
+							)?.lines[0]?.warning?.text
+						: undefined;
 					const status: SelectableProjectAccount["status"] | undefined =
 						reading?.signedIn === false
 							? {
 									kind: "signed_out",
-									text: t("settings.projectAccounts.signedOut"),
+									text: t("agents.status.signedOut"),
 								}
-							: fullStatus(reading?.usage ?? null, nowMs);
+							: limitText
+								? {
+										kind: "full",
+										text: limitText,
+									}
+								: undefined;
 					items.push({
 						providerId: provider,
 						accountId: profile.referenceId,

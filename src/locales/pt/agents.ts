@@ -1209,7 +1209,6 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.failed": "Não foi possível alterar o acompanhamento do pull request de {name}. Tente novamente.",
 	"agents.followChecks.noBranch": "{name} não tem uma branch própria para acompanhar.",
 	"agents.projectAccounts.switchConfirm": "{account} não faz parte das contas de {project}. {agent} permanece nela até você movê-lo.",
-	"agents.projectAccounts.switchButton": "Trocar para {account}",
 	"agents.projectAccounts.goOnWithButton": "Continuar com {provider} em “{account}”",
 	"agents.projectAccounts.moveNotAllowed": "{account} não faz parte das contas de {target}. {agent} permanecerá nela lá até você movê-lo.",
 	"agents.projectAccounts.moveWidens": "{target} permite mais contas do que {current}, então {agent} poderá mudar para elas automaticamente lá.",
@@ -1218,5 +1217,5 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "Nenhuma outra conta de {project} tem espaço.",
 	"agents.chat.recovery.heldProjectAccountsAt": "Nenhuma outra conta de {project} tem espaço. Continua às {time}, após o limite reiniciar.",
 	"agents.recovery.heldProjectAccounts": "Nenhuma outra conta de {project} tem espaço.",
-	"agents.row.heldProjectAccounts": "Nenhuma outra conta deste projeto tem espaço",
+	"agents.row.heldProjectAccounts": "Nenhuma outra conta do projeto tem espaço",
 };

@@ -356,17 +356,17 @@ export function automaticPauseText(
 	time: string,
 	context?: { readonly account?: string; readonly project?: string },
 ): string {
-	if (reason === "project_accounts") {
-		return t("automations.autoPause.projectAccounts", {
-			account: context?.account ?? t("common.default"),
-			project: context?.project ?? t("common.project"),
-		});
-	}
 	const last = BLOCKED.get(reason)?.last;
-	return t("automations.autoPause", {
-		time,
-		last: last ? t(`automations.autoPause.${last}`) : "",
-	}).trimEnd();
+	const detail =
+		reason === "project_accounts"
+			? t("automations.autoPause.projectAccounts", {
+					account: context?.account ?? t("common.default"),
+					project: context?.project ?? t("common.project"),
+				})
+			: last
+				? t(`automations.autoPause.${last}`)
+				: "";
+	return t("automations.autoPause", { time, last: detail }).trimEnd();
 }
 
 /** The last blocker in a few words, for a schedule's row. */

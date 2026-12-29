@@ -79,7 +79,7 @@ describe("projectAccountsModel", () => {
 		]);
 	});
 
-	it("formats up to 3 outside agents and collapses overflow with count", () => {
+	it("names up to 4 outside agents in full and collapses 5+ with remaining count", () => {
 		const make = (n: number) => ({
 			agentId: `a${n}`,
 			displayName: `Agent ${n}`,
@@ -94,6 +94,15 @@ describe("projectAccountsModel", () => {
 		);
 		expect(formatOutsideAgentsList([make(1), make(2), make(3)], labelOf)).toBe(
 			"Agent 1 (Personal), Agent 2 (Personal), Agent 3 (Personal)",
+		);
+		// With only 1 more agent (4 total), name it rather than "and 1 more".
+		expect(
+			formatOutsideAgentsList(
+				[make(1), make(2), make(3), make(4)],
+				labelOf,
+			),
+		).toBe(
+			"Agent 1 (Personal), Agent 2 (Personal), Agent 3 (Personal), Agent 4 (Personal)",
 		);
 		expect(
 			formatOutsideAgentsList(

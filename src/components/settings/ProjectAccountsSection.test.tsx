@@ -150,20 +150,15 @@ describe("ProjectAccountsSection", () => {
 			screen.getByText(t("settings.projectAccounts.empty")),
 		).toBeTruthy();
 
-		// Unreadable record
+		// Unreadable record uses one Change… button (no one-click Allow any account)
 		expect(
 			screen.getByText(t("settings.projectAccounts.unreadable")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("button", {
-				name: t("settings.projectAccounts.chooseAccounts"),
-			}),
-		).toBeTruthy();
-		expect(
-			screen.getByRole("button", {
-				name: t("settings.projectAccounts.allowAny"),
-			}),
-		).toBeTruthy();
+			screen.getAllByRole("button", {
+				name: t("settings.projectAccounts.change"),
+			}).length,
+		).toBe(5);
 	});
 
 	it("opens the in-place editor, warns on empty list, and saves with providerIdentity", async () => {
@@ -231,11 +226,6 @@ describe("ProjectAccountsSection", () => {
 		expect(
 			screen.queryByRole("button", {
 				name: t("settings.projectAccounts.change"),
-			}),
-		).toBeNull();
-		expect(
-			screen.queryByRole("button", {
-				name: t("settings.projectAccounts.allowAny"),
 			}),
 		).toBeNull();
 	});

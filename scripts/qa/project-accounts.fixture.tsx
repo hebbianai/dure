@@ -15,7 +15,10 @@ import {
 	DEFAULT_ACCOUNT_ID,
 	type SelectableProjectAccount,
 } from "@/lib/settings/projectAccountsModel";
+import { accountMenuLimit } from "@/lib/usage/accountMenuLimit";
+import { registeredLoginMeter } from "@/lib/usage/accountUsageMeter";
 import { useStore } from "@/store";
+import { servedLogin } from "@/test/loginUsageFixture";
 import "@/index.css";
 
 const rawScene = new URLSearchParams(location.search).get("scene") ?? "settings-en";
@@ -27,6 +30,20 @@ const noopAsync = async () => {};
 const noop = () => {};
 
 function sampleAccounts(): SelectableProjectAccount[] {
+	const nowSec = Math.floor(new Date(2026, 10, 24, 10, 0).getTime() / 1000);
+	const resetsAt = Math.floor(new Date(2026, 10, 26, 14, 30).getTime() / 1000);
+	const fullText =
+		accountMenuLimit(
+			registeredLoginMeter(
+				servedLogin("backup", {
+					capturedAt: nowSec,
+					weekly: { usedPercent: 100, resetsAt },
+				}).usage,
+				nowSec,
+				null,
+			),
+			nowSec,
+		)?.lines[0]?.warning?.text ?? "";
 	return [
 		{
 			providerId: "claude",
@@ -44,17 +61,14 @@ function sampleAccounts(): SelectableProjectAccount[] {
 			accountId: "personal",
 			label: "Personal",
 			providerIdentity: "u-pers:org-2",
-			status: { kind: "signed_out", text: t("settings.projectAccounts.signedOut") },
+			status: { kind: "signed_out", text: t("agents.status.signedOut") },
 		},
 		{
 			providerId: "claude",
 			accountId: "backup",
 			label: "Backup",
 			providerIdentity: "u-bak:org-1",
-			status: {
-				kind: "full",
-				text: t("settings.projectAccounts.fullUntil", { time: "14:30" }),
-			},
+			status: { kind: "full", text: fullText },
 		},
 		{
 			providerId: "codex",
@@ -111,6 +125,7 @@ function samplePlaces(): ProjectAccountsPlaceState[] {
 						{ agentId: "b2", displayName: "Tester", providerId: "claude", accountId: "personal" },
 						{ agentId: "b3", displayName: "Release", providerId: "codex", accountId: DEFAULT_ACCOUNT_ID },
 						{ agentId: "b4", displayName: "Docs", providerId: "claude", accountId: "personal" },
+						{ agentId: "b5", displayName: "Audit", providerId: "claude", accountId: "personal" },
 					],
 				},
 				{
@@ -213,7 +228,7 @@ function SceneView() {
 						project: "Client App",
 						agent: "Planner",
 					})}
-					confirmLabel={t("agents.projectAccounts.switchButton", {
+					confirmLabel={t("work.new.switchAccount", {
 						account: "Personal",
 					})}
 					onCancel={noop}

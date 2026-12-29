@@ -323,40 +323,16 @@ function ProjectAccountsRow({
 				</div>
 				{canEdit && !editing && (
 					<div className="flex shrink-0 flex-wrap items-center gap-1.5">
-						{project.unreadable ? (
-							<>
-								<Button
-									ref={changeButtonRef}
-									type="button"
-									size="xs"
-									variant="outline"
-									disabled={busy}
-									onClick={() => openEditor(true)}
-								>
-									{t("settings.projectAccounts.chooseAccounts")}
-								</Button>
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
-									disabled={busy}
-									onClick={() => void submitClear()}
-								>
-									{t("settings.projectAccounts.allowAny")}
-								</Button>
-							</>
-						) : (
-							<Button
-								ref={changeButtonRef}
-								type="button"
-								size="xs"
-								variant="outline"
-								disabled={busy}
-								onClick={() => openEditor(project.restricted)}
-							>
-								{t("settings.projectAccounts.change")}
-							</Button>
-						)}
+						<Button
+							ref={changeButtonRef}
+							type="button"
+							size="xs"
+							variant="outline"
+							disabled={busy}
+							onClick={() => openEditor(project.unreadable || project.restricted)}
+						>
+							{t("settings.projectAccounts.change")}
+						</Button>
 					</div>
 				)}
 			</div>
@@ -382,7 +358,7 @@ function ProjectAccountsRow({
 								<Fragment key={item.key}>
 									{itemIdx > 0 && ", "}
 									{item.warn ? (
-										<span className="text-status-warn">
+										<span className="whitespace-nowrap text-status-warn">
 											{t(
 												item.warn === "removed"
 													? "settings.projectAccounts.removedTag"
@@ -391,7 +367,7 @@ function ProjectAccountsRow({
 											)}
 										</span>
 									) : (
-										<span>{item.label}</span>
+										<span className="whitespace-nowrap">{item.label}</span>
 									)}
 								</Fragment>
 							))}
@@ -520,16 +496,6 @@ function ProjectAccountsRow({
 							<Button
 								type="button"
 								size="xs"
-								disabled={busy}
-								onClick={() => void submitSave(false)}
-							>
-								{confirmingEmpty && mode === "only"
-									? t("settings.projectAccounts.emptySaveConfirm")
-									: t("common.save")}
-							</Button>
-							<Button
-								type="button"
-								size="xs"
 								variant="ghost"
 								disabled={busy}
 								onClick={() => {
@@ -540,6 +506,16 @@ function ProjectAccountsRow({
 								}}
 							>
 								{t("common.cancel")}
+							</Button>
+							<Button
+								type="button"
+								size="xs"
+								disabled={busy}
+								onClick={() => void submitSave(false)}
+							>
+								{confirmingEmpty && mode === "only"
+									? t("settings.projectAccounts.emptySaveConfirm")
+									: t("common.save")}
 							</Button>
 						</div>
 					)}

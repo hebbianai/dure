@@ -95,20 +95,20 @@ export function summarizeProjectAccounts(
 }
 
 /** Formats the running agents outside a project's set, naming up to 3 agents
- * and summarizing the rest with `and {count} more`. */
+ * (or all 4 when there is only 1 more, since a name takes no more room than
+ * "and 1 more") and summarizing 2+ extra agents with `and {count} more`. */
 export function formatOutsideAgentsList(
 	agents: readonly ProjectAccountsOutsideAgentV1[],
 	resolveAccountLabel: (providerId: string, accountId: string) => string,
 ): string {
+	const formatOne = (agent: ProjectAccountsOutsideAgentV1) =>
+		`${agent.displayName} (${resolveAccountLabel(agent.providerId, agent.accountId)})`;
+	const remaining = agents.length - MAX_OUTSIDE_AGENTS_NAMED;
+	if (remaining <= 1) return agents.map(formatOne).join(", ");
 	const named = agents
 		.slice(0, MAX_OUTSIDE_AGENTS_NAMED)
-		.map(
-			(agent) =>
-				`${agent.displayName} (${resolveAccountLabel(agent.providerId, agent.accountId)})`,
-		)
+		.map(formatOne)
 		.join(", ");
-	const remaining = agents.length - MAX_OUTSIDE_AGENTS_NAMED;
-	if (remaining <= 0) return named;
 	return t("settings.projectAccounts.outsideAgentsMore", {
 		agents: named,
 		count: remaining,

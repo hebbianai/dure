@@ -551,7 +551,7 @@ function StructuredAgentViewContent({
 															.label,
 													account: accountLabel,
 												})
-											: t("agents.projectAccounts.switchButton", {
+											: t("work.new.switchAccount", {
 													account: accountLabel,
 												})
 								}

@@ -1208,7 +1208,6 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.failed": "Impossible de modifier le suivi de la pull request de {name}. Réessayez.",
 	"agents.followChecks.noBranch": "L’agent {name} n’a pas sa propre branche à suivre.",
 	"agents.projectAccounts.switchConfirm": "{account} ne fait pas partie des comptes de {project}. {agent} reste dessus jusqu'à ce que vous le déplaciez.",
-	"agents.projectAccounts.switchButton": "Passer à {account}",
 	"agents.projectAccounts.goOnWithButton": "Continuer avec {provider} sur « {account} »",
 	"agents.projectAccounts.moveNotAllowed": "{account} ne fait pas partie des comptes de {target}. {agent} y reste sur ce compte jusqu'à ce que vous le déplaciez.",
 	"agents.projectAccounts.moveWidens": "{target} autorise plus de comptes que {current}, donc {agent} pourra s'y déplacer automatiquement.",
@@ -1217,5 +1216,5 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "Aucun autre compte de {project} n'a de place.",
 	"agents.chat.recovery.heldProjectAccountsAt": "Aucun autre compte de {project} n'a de place. Reprend à {time}, après la réinitialisation de la limite.",
 	"agents.recovery.heldProjectAccounts": "Aucun autre compte de {project} n'a de place.",
-	"agents.row.heldProjectAccounts": "Aucun autre compte de ce projet n'a de place",
+	"agents.row.heldProjectAccounts": "Aucun autre compte de son projet n'a de marge",
 };

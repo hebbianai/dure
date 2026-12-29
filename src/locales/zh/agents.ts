@@ -1208,7 +1208,6 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.failed": "无法更改对 {name} 的拉取请求的关注状态。请重试。",
 	"agents.followChecks.noBranch": "{name} 没有可供关注的专属分支。",
 	"agents.projectAccounts.switchConfirm": "{account} 不在 {project} 的账号列表中。在您手动移动之前，{agent} 将停留在当前账号。",
-	"agents.projectAccounts.switchButton": "切换到 {account}",
 	"agents.projectAccounts.goOnWithButton": "使用 {provider} 的“{account}”继续",
 	"agents.projectAccounts.moveNotAllowed": "{account} 不在 {target} 的账号列表中。在您手动移动之前，{agent} 在那边也会停留在当前账号。",
 	"agents.projectAccounts.moveWidens": "{target} 允许的账号比 {current} 多，因此 {agent} 在那边可能会自动切换到这些账号。",
@@ -1217,5 +1216,5 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "{project} 的其他账号也没有余量。",
 	"agents.chat.recovery.heldProjectAccountsAt": "{project} 的其他账号也没有余量。限额重置后将于 {time} 继续。",
 	"agents.recovery.heldProjectAccounts": "{project} 的其他账号也没有余量。",
-	"agents.row.heldProjectAccounts": "此项目的其他账号无余量",
+	"agents.row.heldProjectAccounts": "其项目的其他账号均无剩余额度",
 };

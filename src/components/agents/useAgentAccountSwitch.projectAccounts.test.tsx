@@ -140,7 +140,7 @@ describe("useAgentAccountSwitch project accounts confirmation (#4643)", () => {
 
 		fireEvent.click(
 			screen.getByRole("button", {
-				name: t("agents.projectAccounts.switchButton", {
+				name: t("work.new.switchAccount", {
 					account: "Personal",
 				}),
 			}),
@@ -178,7 +178,7 @@ describe("useAgentAccountSwitch project accounts confirmation (#4643)", () => {
 		await waitFor(() =>
 			expect(
 				screen.queryByRole("button", {
-					name: t("agents.projectAccounts.switchButton", {
+					name: t("work.new.switchAccount", {
 						account: "Personal",
 					}),
 				}),
@@ -233,7 +233,7 @@ describe("useAgentAccountSwitch project accounts confirmation (#4643)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "pick-personal" }));
 		fireEvent.click(
 			await screen.findByRole("button", {
-				name: t("agents.projectAccounts.switchButton", { account: "Personal" }),
+				name: t("work.new.switchAccount", { account: "Personal" }),
 			}),
 		);
 

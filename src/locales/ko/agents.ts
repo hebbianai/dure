@@ -1215,7 +1215,6 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.failed": "{name} 에이전트의 풀 리퀘스트 지켜보기 설정을 바꾸지 못했습니다. 다시 시도하세요.",
 	"agents.followChecks.noBranch": "{name} 에이전트에게는 지켜볼 전용 브랜치가 없습니다.",
 	"agents.projectAccounts.switchConfirm": "{account} 계정은 {project} 프로젝트의 계정이 아닙니다. 직접 옮기기 전까지 {agent} 에이전트는 이 계정에 머뭅니다.",
-	"agents.projectAccounts.switchButton": "{account} 계정으로 전환",
 	"agents.projectAccounts.goOnWithButton": "{provider}의 “{account}” 계정으로 이어가기",
 	"agents.projectAccounts.moveNotAllowed": "{account} 계정은 {target} 프로젝트의 계정이 아닙니다. 직접 옮기기 전까지 {agent} 에이전트는 그곳에서 이 계정에 머뭅니다.",
 	"agents.projectAccounts.moveWidens": "{target} 프로젝트는 {current}보다 많은 계정을 허용하므로, {agent} 에이전트는 그곳에서 그 계정으로 저절로 옮겨질 수 있습니다.",
@@ -1224,5 +1223,5 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "{project} 프로젝트의 다른 계정에도 여유가 없습니다.",
 	"agents.chat.recovery.heldProjectAccountsAt": "{project} 프로젝트의 다른 계정에도 여유가 없습니다. 한도가 초기화되면 {time}에 이어서 진행합니다.",
 	"agents.recovery.heldProjectAccounts": "{project} 프로젝트의 다른 계정에도 여유가 없습니다.",
-	"agents.row.heldProjectAccounts": "이 프로젝트의 다른 계정에 여유 없음",
+	"agents.row.heldProjectAccounts": "프로젝트의 다른 계정에 여유 없음",
 };

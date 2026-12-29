@@ -13,6 +13,7 @@ import {
 import { automaticPause, type ScheduleNote } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { visiblePath } from "@/lib/ui/visibleText";
 
@@ -31,10 +32,11 @@ export function ScheduleAccounts({
 	if (reason === "project_accounts") {
 		return (
 			<Button
+				type="button"
 				size="xs"
-				variant="link"
+				variant="outline"
 				wrap
-				className="h-auto px-0"
+				className={CHAT_QUIET_ACTION}
 				onClick={() =>
 					openSettingsPage("agents", {
 						server: profileId,

@@ -1237,7 +1237,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.followChecks.failed": "Couldn't change whether {name} follows its pull request. Try again.",
 	"agents.followChecks.noBranch": "{name} has no branch of its own to follow.",
 	"agents.projectAccounts.switchConfirm": "{account} isn't one of {project}'s accounts. {agent} stays on it until you move it.",
-	"agents.projectAccounts.switchButton": "Switch to {account}",
 	"agents.projectAccounts.goOnWithButton": "Go on with {provider} on “{account}”",
 	"agents.projectAccounts.moveNotAllowed": "{account} isn't one of {target}'s accounts. {agent} stays on it there until you move it.",
 	"agents.projectAccounts.moveWidens": "{target} allows more accounts than {current}, so {agent} may move to them by itself there.",
@@ -1246,5 +1245,5 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "No other account of {project} has room.",
 	"agents.chat.recovery.heldProjectAccountsAt": "No other account of {project} has room. Continues at {time}, after the limit resets.",
 	"agents.recovery.heldProjectAccounts": "No other account of {project} has room.",
-	"agents.row.heldProjectAccounts": "No other account of this project has room",
+	"agents.row.heldProjectAccounts": "No other account in its project has room",
 };

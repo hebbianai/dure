@@ -46,6 +46,11 @@ fn elsewhere(why: String) -> HostHubFailure {
     HostHubFailure::new("full_window_required", why)
 }
 
+fn invalid_request(why: impl Into<String>) -> HostHubFailure {
+    // Not a refusal: project_accounts_request_invalid
+    HostHubFailure::new("project_accounts_request_invalid", why.into())
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -149,10 +154,8 @@ pub(crate) async fn server_project_accounts_set<R: tauri::Runtime>(
     replace: bool,
 ) -> Result<Value, HostHubFailure> {
     main_window_only(&window, "server_project_accounts_set").map_err(elsewhere)?;
-    let project_id = ProjectIdV1::new(project_id)
-        .map_err(|error| HostHubFailure::new("project_accounts_request_invalid", error))?;
-    validate_accounts(&accounts)
-        .map_err(|why| HostHubFailure::new("project_accounts_request_invalid", why))?;
+    let project_id = ProjectIdV1::new(project_id).map_err(invalid_request)?;
+    validate_accounts(&accounts).map_err(invalid_request)?;
     let answers = answers_to(&profile_id);
     let _one = answers.lock().await;
     let app = window.app_handle();
@@ -213,8 +216,7 @@ pub(crate) async fn server_project_accounts_clear<R: tauri::Runtime>(
     replace: bool,
 ) -> Result<Value, HostHubFailure> {
     main_window_only(&window, "server_project_accounts_clear").map_err(elsewhere)?;
-    let project_id = ProjectIdV1::new(project_id)
-        .map_err(|error| HostHubFailure::new("project_accounts_request_invalid", error))?;
+    let project_id = ProjectIdV1::new(project_id).map_err(invalid_request)?;
     let answers = answers_to(&profile_id);
     let _one = answers.lock().await;
     let app = window.app_handle();
@@ -267,8 +269,7 @@ pub(crate) async fn server_project_accounts_sign_move<R: tauri::Runtime>(
     replace: bool,
 ) -> Result<SignedAnswer, HostHubFailure> {
     main_window_only(&window, "server_project_accounts_sign_move").map_err(elsewhere)?;
-    let agent_id = AgentIdV1::new(agent_id)
-        .map_err(|error| HostHubFailure::new("project_accounts_request_invalid", error))?;
+    let agent_id = AgentIdV1::new(agent_id).map_err(invalid_request)?;
     let answers = answers_to(&profile_id);
     let _one = answers.lock().await;
     let app = window.app_handle();

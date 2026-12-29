@@ -274,7 +274,7 @@ export const automations: Record<string, string> = {
 		"このスケジュールの削除、または別のエージェント向けのスケジュールの作成をエージェントに依頼してください。",
 	"automations.agentPrompt.notChanged":
 		"変更されませんでした: このスケジュールのエージェントが終了または削除されました。",
-	"automations.autoPause.row.projectAccounts": "アカウントがこのプロジェクトのリストにありません",
-	"automations.autoPause.projectAccounts": "{account} が {project} のアカウントではないため 3 回連続で開始できず一時停止しました。別のアカウントを選ぶか、{account} をプロジェクトに追加してください。",
+	"automations.autoPause.row.projectAccounts": "前回の実行アカウントがプロジェクトのアカウント一覧にありません",
+	"automations.autoPause.projectAccounts": "前回の実行を開始できませんでした。{account} は {project} のアカウントに含まれていません。別のアカウントを選ぶか、{account} をプロジェクトに追加してください。",
 	"automations.blocked.projectAccounts": "アカウントがこのプロジェクトのリストにありません",
 };

@@ -294,7 +294,7 @@ export const automations: Record<string, string> = {
 		"Demandez à un agent de supprimer cette planification ou d’en créer une pour un autre agent.",
 	"automations.agentPrompt.notChanged":
 		"Rien n’a changé : l’agent de cette planification a été arrêté ou supprimé.",
-	"automations.autoPause.row.projectAccounts": "le compte ne fait pas partie des comptes du projet",
-	"automations.autoPause.projectAccounts": "Mis en pause après 3 échecs de démarrage : {account} ne fait pas partie des comptes de {project}. Choisissez un autre compte ou ajoutez {account} au projet.",
+	"automations.autoPause.row.projectAccounts": "le compte de la dernière exécution ne fait pas partie de ceux de son projet",
+	"automations.autoPause.projectAccounts": "La dernière exécution n'a pas pu démarrer : {account} ne fait pas partie des comptes de {project}. Choisissez un autre compte ou ajoutez {account} au projet.",
 	"automations.blocked.projectAccounts": "Le compte ne fait pas partie des comptes de ce projet",
 };

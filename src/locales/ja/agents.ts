@@ -1209,7 +1209,6 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.failed": "{name} のプルリクエストのフォロー設定を変更できませんでした。もう一度お試しください。",
 	"agents.followChecks.noBranch": "{name} にはフォローできる専用のブランチがありません。",
 	"agents.projectAccounts.switchConfirm": "{account} は {project} のアカウントではありません。手動で移すまで {agent} はこのアカウントにとどまります。",
-	"agents.projectAccounts.switchButton": "{account} に切り替える",
 	"agents.projectAccounts.goOnWithButton": "{provider} の「{account}」で続ける",
 	"agents.projectAccounts.moveNotAllowed": "{account} は {target} のアカウントではありません。手動で移すまで {agent} は移動先でもこのアカウントにとどまります。",
 	"agents.projectAccounts.moveWidens": "{target} は {current} より多くのアカウントを許可するため、{agent} は移動先でそれらのアカウントへ自動移動することがあります。",
@@ -1218,5 +1217,5 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.heldProjectAccounts": "{project} のほかのアカウントにも空きがありません。",
 	"agents.chat.recovery.heldProjectAccountsAt": "{project} のほかのアカウントにも空きがありません。上限リセット後の {time} に続けます。",
 	"agents.recovery.heldProjectAccounts": "{project} のほかのアカウントにも空きがありません。",
-	"agents.row.heldProjectAccounts": "このプロジェクトのほかのアカウントに空きなし",
+	"agents.row.heldProjectAccounts": "プロジェクトの他のアカウントに空きがありません",
 };

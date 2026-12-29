@@ -330,9 +330,12 @@ describe("schedule contracts", () => {
 				project: "Client App",
 			}),
 		).toBe(
-			t("automations.autoPause.projectAccounts", {
-				account: "Personal",
-				project: "Client App",
+			t("automations.autoPause", {
+				time: "5m ago",
+				last: t("automations.autoPause.projectAccounts", {
+					account: "Personal",
+					project: "Client App",
+				}),
 			}),
 		);
 		expect(lastBlocker("project_accounts")).toBe(

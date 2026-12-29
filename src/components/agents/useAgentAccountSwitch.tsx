@@ -589,7 +589,7 @@ export function useAgentAccountSwitch({
 				confirmLabel={
 					outsideProject.otherApp
 						? t("settings.projectAccounts.replaceAndSave")
-						: t("agents.projectAccounts.switchButton", {
+						: t("work.new.switchAccount", {
 								account: nameOfAccount(outsideProject.accountId),
 							})
 				}
