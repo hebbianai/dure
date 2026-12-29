@@ -5,6 +5,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
+import { goesOnElsewhereText } from "@/components/team/AgentContinuesLine";
 import { Button } from "@/components/ui/button";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
@@ -24,7 +25,6 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
@@ -554,11 +554,7 @@ export function ChatTurnFailureActions({
 				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
 		recovery?.continuesAtMs !== undefined &&
 			(recovery.continuesOn
-				? t("agents.chat.recovery.continuesOn", {
-						from: PROVIDERS[recovery.continuesOn.from].label,
-						to: PROVIDERS[recovery.continuesOn.to].label,
-						time: momentLabelIn(currentLang(), recovery.continuesAtMs, Date.now()),
-					})
+				? goesOnElsewhereText(recovery.continuesOn, recovery.continuesAtMs)
 				: t("agents.chat.recovery.continuesAt", {
 						time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 					})),
