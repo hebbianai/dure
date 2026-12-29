@@ -67,8 +67,13 @@ fn now_ms() -> u64 {
 
 fn spawn_dir() -> Result<PathBuf, String> {
     let (root, _) = crate::app_home::app_root_resolution()?;
+    spawn_dir_in(&root)
+}
+
+fn spawn_dir_in(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("spawn");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create spawn dir: {e}"))?;
+    dure_private_files::create_private_folders(&dir)
+        .map_err(|e| format!("could not create spawn dir: {e}"))?;
     Ok(dir)
 }
 
@@ -659,6 +664,23 @@ fn list_running_in(dir: &Path) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journals_are_closed_where_others_may_read_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        dure_backend_client::test_support::grant_everyone(root.path(), "(OI)(CI)RX");
+        for _ in 0..2 {
+            let folder = spawn_dir_in(root.path()).unwrap();
+            assert!(dure_private_files::Entry::at(&folder).unwrap().owner_only());
+        }
+        let journal = journal_path_in(&root.path().join("spawn"), "one").unwrap();
+        append_line(&journal, "{}").unwrap();
+        #[cfg(windows)]
+        assert!(!dure_private_files::Entry::at(&journal).unwrap().others_may_open());
+        #[cfg(unix)]
+        assert!(dure_private_files::Entry::at(&journal).unwrap().owner_only());
+    }
 
     fn event(kind: &str, step: Option<&str>, extra: Value) -> Map<String, Value> {
         let mut m = Map::new();

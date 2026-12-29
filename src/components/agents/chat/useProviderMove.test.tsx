@@ -47,7 +47,7 @@ it("offers a Codex Chat Claude Code only where its backend moves one there (#285
 	const moves = offered("codex");
 	expect(moves.current.provider).toBeUndefined();
 	await waitFor(() => expect(moves.current.provider).toBe("claude"));
-	expect(calls.moves).toHaveBeenCalledExactlyOnceWith("local", "claude", false);
+	expect(calls.moves).toHaveBeenCalledExactlyOnceWith("local", "claude", false, false);
 
 	calls.moves.mockResolvedValueOnce(false);
 	const older = offered("codex");

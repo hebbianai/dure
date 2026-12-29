@@ -115,6 +115,7 @@ pub mod slow_statements;
 mod stored_projection;
 mod tool_call_input;
 mod work_claims;
+pub use work_claims::{ClaimRun, ClaimRuntime};
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
@@ -817,6 +818,14 @@ impl AgentDispatchStopStore for SqliteDomainStore {
 }
 
 impl AgentTimelineStore for SqliteDomainStore {
+    fn unread_handovers<'a>(
+        &'a self,
+        session: &'a dure_app::AgentInteractionSessionIdV1,
+        input: &'a str,
+    ) -> DomainStoreFuture<'a, Vec<String>> {
+        Box::pin(agent_queue::unread_handovers(&self.pool, session, input))
+    }
+
     fn create_agent_interaction<'a>(
         &'a self,
         binding: &'a dure_app::AgentInteractionBindingV1,

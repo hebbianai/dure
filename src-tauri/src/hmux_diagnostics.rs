@@ -166,15 +166,7 @@ fn persist_journal(path: &Path, content: &str) -> Result<(), String> {
         crate::server::gen_token().map_err(|error| error.to_string())?
     ));
     let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temporary)
+        let mut file = dure_private_files::create_private_file(&temporary)
             .map_err(|error| error.to_string())?;
         {
             use std::io::Write;
@@ -387,6 +379,20 @@ mod tests {
         .unwrap();
         let journal: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(journal["paneRecoveryEvents"], serde_json::json!([row]));
+    }
+
+    #[test]
+    fn the_journal_is_closed_where_others_may_read_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        dure_backend_client::test_support::grant_everyone(root.path(), "(OI)(CI)RX");
+        let path = root.path().join(FILE_NAME);
+        for content in ["{}", "{\"schemaVersion\":2}"] {
+            persist_journal(&path, content).unwrap();
+            assert_eq!(read_journal(&path).unwrap(), content);
+            let entry = dure_private_files::Entry::at(&path).unwrap();
+            assert!(entry.owner_only());
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use dure_app::{
-    AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1, DomainStoreFuture,
-    MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, ProviderAccountNameV1, ProviderIdV1,
-    QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
+    AgentSpawnJournalStateV1, AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1,
+    DomainStoreFuture, MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, ProviderAccountNameV1,
+    ProviderIdV1, QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
     QueuedStartRequestV1, QueuedStartWaitReasonV1, UnreadableQueuedStartV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -10,6 +10,9 @@ use crate::SqliteDomainStore;
 use crate::error::{corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 
+// Positions in line start at one. Zero keeps an issue for a held folder
+// question outside the runnable, reorderable and removable line. Progress
+// reads both until the answer consumes the assignment.
 pub(crate) const CREATE_QUEUE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_start_queue (
     queue_id TEXT PRIMARY KEY NOT NULL,
@@ -60,10 +63,18 @@ impl SqliteDomainStore {
         }
         let request_json = serde_json::to_string(request)
             .map_err(|error| serialization("queued agent start", error))?;
-        let wait_reason_json = wait_reason
-            .map(serde_json::to_string)
+        // Both the request and its start body are strict. The tagged wait
+        // reason ignores extra fields, even on rollback. A ready entry has
+        // no reason, so give just its assignment a forward-compatible kind.
+        let mut wait = wait_reason
+            .map(serde_json::to_value)
             .transpose()
             .map_err(|error| serialization("queued agent start wait reason", error))?;
+        if let Some(issue) = &request.issue {
+            let value = wait.get_or_insert_with(|| serde_json::json!({"kind":"starting"}));
+            value["assignment"] = serde_json::json!(issue);
+        }
+        let wait_reason_json = wait.map(|value| value.to_string());
 
         let mut connection = self
             .pool
@@ -86,10 +97,11 @@ impl SqliteDomainStore {
                 let ordinal = ordinal_of_on(&mut connection, &existing).await?;
                 return Ok((existing, ordinal));
             }
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue")
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue WHERE position > 0")
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
             if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_QUEUED_AGENT_STARTS {
                 return Err(storage(
                     "agent_start_queue_full",
@@ -126,6 +138,35 @@ impl SqliteDomainStore {
         }
         .await;
         finish_transaction(&mut connection, "enqueue_agent_start", result).await
+    }
+
+    /// Legacy entries carry no assignment. Never silently drop a newer,
+    /// unreadable assignment when deciding whether an issue lacks a worker.
+    pub async fn queued_issue_starts(
+        &self,
+        repository: Option<&str>,
+    ) -> Result<Vec<QueuedStartRecordV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT * FROM agent_start_queue
+                WHERE wait_reason_json IS NOT NULL AND
+                    (NOT json_valid(wait_reason_json) OR
+                    (json_type(wait_reason_json,'$.assignment') IS NOT NULL AND
+                    (?1 IS NULL OR json_extract(wait_reason_json,'$.assignment.repository')=?1)))
+                ORDER BY position,queue_id",
+        )
+        .bind(repository)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("list_queued_agent_starts", e))?;
+        rows.into_iter()
+            .map(|row| match from_row_entry(row)? {
+                QueuedStartEntryV1::Ready(item) if item.request.issue.is_some() => Ok(item),
+                _ => Err(storage(
+                    "list_queued_agent_starts",
+                    "unreadable queued start",
+                )),
+            })
+            .collect()
     }
 
     pub async fn queued_agent_starts(&self) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
@@ -166,7 +207,11 @@ impl SqliteDomainStore {
             .transpose()
             .map_err(|error| serialization("queued agent start wait reason", error))?;
         let changed = sqlx::query(
-            "UPDATE agent_start_queue SET wait_reason_json = ?2, updated_at_ms = MAX(updated_at_ms, ?3) WHERE queue_id = ?1",
+            r#"UPDATE agent_start_queue SET wait_reason_json =
+               CASE WHEN json_valid(wait_reason_json) AND json_type(wait_reason_json,'$.assignment')='object'
+                    THEN json_set(coalesce(?2,'{"kind":"starting"}'),'$.assignment',json_extract(wait_reason_json,'$.assignment'))
+                    ELSE ?2 END,
+               updated_at_ms=MAX(updated_at_ms,?3) WHERE queue_id=?1 AND position > 0"#,
         )
         .bind(queue_id.as_str())
         .bind(wait_reason_json)
@@ -388,6 +433,78 @@ impl AgentStartQueueStore for SqliteDomainStore {
         ))
     }
 
+    fn finish_queued_agent_start<'a>(
+        &'a self,
+        item: &'a QueuedStartRecordV1,
+        receipt: &'a dure_app::AgentSpawnJournalReceiptV1,
+    ) -> DomainStoreFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(issue) = &item.request.issue else {
+                return self
+                    .remove_queued_agent_start(&item.queue_id)
+                    .await
+                    .map(|_| ());
+            };
+            // Delete and claim together. A crash before commit leaves the item
+            // for receipt reconciliation. Replaying after commit changes nothing.
+            let mut tx = self
+                .begin_immediate_with_retry("finish_queued_agent_start")
+                .await?;
+            // Only a folder question takes a retryable start off the queue.
+            // Associate it by operation, including when a retry used a new key.
+            let parked = receipt.state == AgentSpawnJournalStateV1::RetryRequired;
+            if parked {
+                let wait = serde_json::json!({
+                    "kind":"folder_unavailable", "trustRequired":true,
+                    "heldOperationId":receipt.operation_id, "assignment":issue
+                });
+                let changed = sqlx::query(
+                    "UPDATE agent_start_queue SET position=0, wait_reason_json=?4
+                     WHERE queue_id=?1 AND position > 0
+                       AND json_extract(wait_reason_json,'$.assignment.issue')=?2
+                       AND json_extract(wait_reason_json,'$.assignment.repository')=?3
+                       AND EXISTS (SELECT 1 FROM held_agent_starts WHERE operation_id=?5)",
+                )
+                .bind(item.queue_id.as_str())
+                .bind(&issue.issue)
+                .bind(&issue.repository)
+                .bind(wait.to_string())
+                .bind(receipt.operation_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
+                if changed.rows_affected() == 1 {
+                    return tx
+                        .commit()
+                        .await
+                        .map_err(|e| map_sqlx("finish_queued_agent_start", e));
+                }
+            }
+            let removed = sqlx::query(
+                "DELETE FROM agent_start_queue WHERE queue_id=?1 AND position > 0
+                    AND json_extract(wait_reason_json,'$.assignment.issue')=?2
+                    AND json_extract(wait_reason_json,'$.assignment.repository')=?3",
+            )
+            .bind(item.queue_id.as_str())
+            .bind(&issue.issue)
+            .bind(&issue.repository)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
+            if removed.rows_affected() == 1 {
+                if parked {
+                    // A fast answer may have released the hold before we got the write lock.
+                    claim_answered_start(&mut tx, issue, &receipt.operation_id).await?;
+                } else {
+                    crate::work_claims::claim_started_issue(&mut tx, issue, receipt).await?;
+                }
+            }
+            tx.commit()
+                .await
+                .map_err(|e| map_sqlx("finish_queued_agent_start", e))
+        })
+    }
+
     fn remove_queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
@@ -426,11 +543,45 @@ impl AgentStartQueueStore for SqliteDomainStore {
     }
 }
 
+pub(crate) async fn finish_held_issue(
+    connection: &mut SqliteConnection,
+    operation_id: &dure_app::OperationIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let assignment: Option<String> = sqlx::query_scalar(
+        "DELETE FROM agent_start_queue WHERE position=0
+         AND json_extract(wait_reason_json,'$.heldOperationId')=?1
+         RETURNING json_extract(wait_reason_json,'$.assignment')",
+    )
+    .bind(operation_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
+    if let Some(assignment) = assignment {
+        let issue =
+            serde_json::from_str(&assignment).map_err(|e| serialization("queued issue", e))?;
+        claim_answered_start(connection, &issue, operation_id).await?;
+    }
+    Ok(())
+}
+
+async fn claim_answered_start(
+    connection: &mut SqliteConnection,
+    issue: &dure_app::QueuedIssueV1,
+    operation_id: &dure_app::OperationIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(receipt) =
+        crate::agent_spawn::validated_receipt_by_operation(connection, operation_id).await?
+    {
+        crate::work_claims::claim_started_issue(connection, issue, &receipt).await?;
+    }
+    Ok(())
+}
+
 async fn list_on(
     connection: &mut SqliteConnection,
 ) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(
-        "SELECT * FROM agent_start_queue ORDER BY position ASC, created_at_ms ASC, queue_id ASC",
+        "SELECT * FROM agent_start_queue WHERE position > 0 ORDER BY position ASC, created_at_ms ASC, queue_id ASC",
     )
     .fetch_all(&mut *connection)
     .await
@@ -445,7 +596,7 @@ async fn by_id_on(
     connection: &mut SqliteConnection,
     queue_id: &QueueItemIdV1,
 ) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
-    sqlx::query("SELECT * FROM agent_start_queue WHERE queue_id = ?1")
+    sqlx::query("SELECT * FROM agent_start_queue WHERE queue_id = ?1 AND position > 0")
         .bind(queue_id.as_str())
         .fetch_optional(&mut *connection)
         .await
@@ -473,9 +624,9 @@ async fn ordinal_of_on(
 ) -> Result<usize, DomainStoreErrorV1> {
     let ahead: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM agent_start_queue
-        WHERE position < ?1
+        WHERE position > 0 AND (position < ?1
            OR (position = ?1 AND created_at_ms < ?2)
-           OR (position = ?1 AND created_at_ms = ?2 AND queue_id < ?3)"#,
+           OR (position = ?1 AND created_at_ms = ?2 AND queue_id < ?3))"#,
     )
     .bind(record.position)
     .bind(record.created_at_ms)
@@ -515,23 +666,39 @@ fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreError
     let parsed_request = serde_json::from_str::<QueuedStartRequestV1>(&request_json)
         .ok()
         .filter(|request| request.validate().is_ok());
-    let Some(request) = parsed_request else {
-        return Ok(QueuedStartEntryV1::Unreadable(UnreadableQueuedStartV1 {
-            queue_id,
-            idempotency_key,
+    let unreadable = || {
+        QueuedStartEntryV1::Unreadable(UnreadableQueuedStartV1 {
+            queue_id: queue_id.clone(),
+            idempotency_key: idempotency_key.clone(),
             position,
             created_at_ms,
             updated_at_ms,
             title: best_effort_title(&request_json),
-        }));
+        })
     };
-    let wait_reason = row
+    let Some(mut request) = parsed_request else {
+        return Ok(unreadable());
+    };
+    let wait_reason = match row
         .try_get::<Option<String>, _>("wait_reason_json")
         .map_err(read_err)?
-        .map(|json| {
-            serde_json::from_str::<QueuedStartWaitReasonV1>(&json)
-                .unwrap_or(QueuedStartWaitReasonV1::Unknown)
-        });
+    {
+        None => None,
+        Some(source) => {
+            let mut wait = serde_json::from_str::<serde_json::Value>(&source).unwrap_or_default();
+            if let Some(assignment) = wait.get_mut("assignment") {
+                let Ok(issue) = serde_json::from_value(assignment.take()) else {
+                    return Ok(unreadable());
+                };
+                request.issue = Some(issue);
+            }
+            if request.issue.is_some() && wait["kind"] == "starting" {
+                None
+            } else {
+                Some(serde_json::from_value(wait).unwrap_or(QueuedStartWaitReasonV1::Unknown))
+            }
+        }
+    };
     Ok(QueuedStartEntryV1::Ready(QueuedStartRecordV1 {
         queue_id,
         idempotency_key,
@@ -555,6 +722,7 @@ mod tests {
 
     fn sample_request(title: &str) -> QueuedStartRequestV1 {
         QueuedStartRequestV1 {
+            issue: None,
             schema_version: AGENT_START_QUEUE_SCHEMA_VERSION_V1,
             start_body: json!({
                 "schemaVersion": 1,
@@ -573,6 +741,101 @@ mod tests {
             no_recovery: false,
             ephemeral: false,
         }
+    }
+
+    #[tokio::test]
+    async fn queued_issue_survives_reopen_without_changing_the_old_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let id = QueueItemIdV1::new("queue-test").unwrap();
+        assert_eq!(
+            dure_app::DomainStore::schema_info(&store).schema_version,
+            dure_app::CURRENT_STORE_SCHEMA_VERSION
+        );
+        let mut request = sample_request("task");
+        let old = request.clone();
+        request.issue = Some(
+            dure_app::QueuedIssueV1 {
+                repository: "/repo/.git".into(),
+                issue: "5212".into(),
+            }
+            .into(),
+        );
+        store
+            .enqueue_agent_start(&id, "key", &request, None, 1)
+            .await
+            .unwrap();
+        let stored: String = sqlx::query_scalar("SELECT request_json FROM agent_start_queue")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, serde_json::to_string(&old).unwrap());
+        assert_eq!(
+            serde_json::from_str::<QueuedStartRequestV1>(&stored).unwrap(),
+            old
+        );
+        dure_app::QueuedStartCoreV1::parse(&old.start_body).unwrap();
+        let ready: String = sqlx::query_scalar("SELECT wait_reason_json FROM agent_start_queue")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<QueuedStartWaitReasonV1>(&ready).unwrap(),
+            QueuedStartWaitReasonV1::Unknown
+        );
+        let busy = QueuedStartWaitReasonV1::ComputerBusy {
+            working_agents: 1,
+            max_working: 1,
+            load_critical: false,
+            memory_critical: false,
+        };
+        store
+            .update_queued_agent_start_wait(&id, Some(&busy), 2)
+            .await
+            .unwrap();
+        let raw: String = sqlx::query_scalar("SELECT wait_reason_json FROM agent_start_queue")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<QueuedStartWaitReasonV1>(&raw).unwrap(),
+            busy
+        );
+        assert_eq!(
+            store
+                .queued_agent_start(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ready()
+                .unwrap()
+                .request,
+            request
+        );
+        store
+            .update_queued_agent_start_wait(&id, None, 3)
+            .await
+            .unwrap();
+        store.close().await;
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let entry = store.queued_agent_start(&id).await.unwrap().unwrap();
+        assert_eq!(entry.as_ready().unwrap().request, request);
+        assert_eq!(entry.as_ready().unwrap().wait_reason, None);
+        assert!(
+            store
+                .enqueue_agent_start(&id, "key", &old, None, 2)
+                .await
+                .is_err()
+        );
+        let old_id = QueueItemIdV1::new("queue-old").unwrap();
+        store
+            .enqueue_agent_start(&old_id, "old", &old, None, 3)
+            .await
+            .unwrap();
+        let entries = store.queued_agent_starts().await.unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].as_ready().unwrap().request, old);
     }
 
     #[tokio::test]

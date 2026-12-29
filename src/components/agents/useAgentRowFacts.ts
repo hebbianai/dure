@@ -182,6 +182,14 @@ function serverOf(
 		: undefined;
 }
 
+/** The name of the server `agentId` runs on; undefined on this computer. */
+export function useAgentServerElsewhere(agentId: string): string | undefined {
+	return useStore((state) => {
+		const agent = agentIndexOf(state.agents).get(agentId);
+		return agent && serverOf(state, agent)?.location;
+	});
+}
+
 /** What stops the way to the backend of profile `profileId`, as its status says. */
 const outOfReach =
 	(profileId: string | undefined) =>

@@ -1,9 +1,9 @@
 use crate::driver::native::lifecycle::Lifecycle;
 use crate::driver::native::*;
-#[cfg(unix)]
 use crate::driver::*;
 #[cfg(unix)]
 use crate::fixture_stream::accepted;
+use futures_util::{SinkExt, StreamExt};
 use hmux_client::{ManagedAgentStateReporter, ManagedAttachRequest, ReportWait, SessionFence};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -15,16 +15,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
 #[cfg(unix)]
 use {
     dure_backend_client::local_stream::LocalStream,
-    futures_util::{SinkExt, StreamExt},
     std::{fs, os::unix::fs::PermissionsExt, process::Stdio},
     tokio::{
         process::{Child, Command},
         task::JoinSet,
     },
-    tokio_tungstenite::{accept_async_with_config, tungstenite::Message},
+    tokio_tungstenite::accept_async_with_config,
 };
 
 #[cfg(unix)]
@@ -444,6 +444,8 @@ fn private_native_endpoint_cannot_be_replaced_by_user_flags() {
 /// A driver whose Host takes no report.
 fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifecycle {
     ManagedLifecycle {
+        cwd: directory.to_path_buf(),
+        config_read_timeout: Duration::from_millis(500),
         guidance,
         resume_permissions: None,
         reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory, ReportWait::OneTry)
@@ -571,6 +573,301 @@ fn thread_request(method: &str, params: serde_json::Value) -> Value {
     json!({"id": 7, "method": method, "params": params})
 }
 
+async fn socket_pair() -> (Socket, Socket) {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    let (client, server) = crate::fixture_stream::pair().await;
+    (
+        Socket::from_raw_socket(client, Role::Client, None).await,
+        Socket::from_raw_socket(server, Role::Server, None).await,
+    )
+}
+
+async fn run_relay(
+    lifecycle: ManagedLifecycle,
+    exchange: impl AsyncFnOnce(Socket, Socket),
+) -> Result<(), CodexConnectionDriverError> {
+    let (client, downstream) = socket_pair().await;
+    let (upstream, server) = socket_pair().await;
+    let lifecycle = tokio::sync::Mutex::new(lifecycle);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(
+            relay(upstream, downstream, 1, &lifecycle),
+            exchange(client, server),
+        );
+        result
+    })
+    .await
+    .expect("the relay must make progress")
+}
+
+async fn receive(socket: &mut Socket) -> Message {
+    socket.next().await.unwrap().unwrap()
+}
+
+async fn send_json(socket: &mut Socket, payload: &Value) {
+    socket
+        .send(Message::text(payload.to_string()))
+        .await
+        .unwrap();
+}
+
+async fn expect_config_read(server: &mut Socket, sequence: u64, cwd: &Path) -> String {
+    let id = format!("dure/native-config/{sequence}");
+    assert_eq!(
+        message_json(receive(server).await).unwrap(),
+        json!({"id": id, "method": "config/read", "params": {"cwd": cwd, "includeLayers": false}})
+    );
+    id
+}
+
+#[tokio::test]
+async fn relay_reads_config_for_each_conversation_and_keeps_the_reply_private() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
+    lifecycle.resume_permissions = Some(json!({"sandbox": "workspace-write"}));
+    let project = directory.path().join("project");
+    run_relay(lifecycle, async |mut client, mut server| {
+        for (sequence, method, params, cwd) in [
+            (
+                1,
+                "thread/start",
+                json!({"cwd": project}),
+                project.as_path(),
+            ),
+            (
+                2,
+                "thread/resume",
+                json!({"threadId": "t-1"}),
+                directory.path(),
+            ),
+        ] {
+            let mut request = thread_request(method, params);
+            request["id"] = json!(sequence);
+            client
+                .send(Message::binary(request.to_string().into_bytes()))
+                .await
+                .unwrap();
+            let id = expect_config_read(&mut server, sequence, cwd).await;
+            // Notifications still flow while the client request waits for config.
+            let event = Message::text(r#"{"method":"fixture/busy"}"#);
+            server.send(event.clone()).await.unwrap();
+            assert_eq!(receive(&mut client).await, event);
+            let result = json!({"config": {"developer_instructions": "personal rules"}});
+            send_json(&mut server, &json!({"id": id, "result": result})).await;
+            let forwarded = receive(&mut server).await;
+            assert!(forwarded.is_binary());
+            request["params"]["developerInstructions"] = json!("personal rules\n\nkeep main");
+            if method == "thread/resume" {
+                request["params"]["sandbox"] = json!("workspace-write");
+            }
+            assert_eq!(message_json(forwarded).unwrap(), request);
+            let notification = Message::text(r#"{"method":"fixture/ready"}"#);
+            server.send(notification.clone()).await.unwrap();
+            assert_eq!(receive(&mut client).await, notification);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn absent_null_and_empty_instructions_leave_no_leading_separator() {
+    let directory = tempfile::tempdir().unwrap();
+    let lifecycle = managed_lifecycle(directory.path(), Some("Use PowerShell.".into()));
+    run_relay(lifecycle, async |mut client, mut server| {
+        for (sequence, params, config) in [
+            (1, json!({}), json!({})),
+            (
+                2,
+                json!({"developerInstructions": null}),
+                json!({"developer_instructions": null}),
+            ),
+            (
+                3,
+                json!({"developerInstructions": "", "cwd": ""}),
+                json!({"developer_instructions": ""}),
+            ),
+        ] {
+            let mut request = thread_request("thread/start", params);
+            request["id"] = json!(sequence);
+            send_json(&mut client, &request).await;
+            let id = expect_config_read(&mut server, sequence, directory.path()).await;
+            let reply = json!({"id": id, "result": {"config": config}});
+            send_json(&mut server, &reply).await;
+            request["params"]["developerInstructions"] = json!("Use PowerShell.");
+            let forwarded = receive(&mut server).await;
+            assert!(forwarded.is_text());
+            assert_eq!(message_json(forwarded).unwrap(), request);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unanswered_config_preserves_fifo_and_permissions_and_late_replies_stay_private() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
+    lifecycle.config_read_timeout = Duration::from_millis(50);
+    lifecycle.resume_permissions = Some(json!({"approvalPolicy": "never"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        let start = Message::text(r#"{ "id": 1, "method": "thread/start", "params": {} }"#);
+        let mut resume = thread_request("thread/resume", json!({"threadId": "t-1"}));
+        client.send(start.clone()).await.unwrap();
+        send_json(&mut client, &resume).await;
+        let first = expect_config_read(&mut server, 1, directory.path()).await;
+        assert_eq!(receive(&mut server).await, start);
+        let second = expect_config_read(&mut server, 2, directory.path()).await;
+        let late =
+            |id: String| Message::text(json!({"id": id, "result": {"config": {}}}).to_string());
+        server.send(late(first)).await.unwrap();
+        resume["params"]["approvalPolicy"] = json!("never");
+        assert_eq!(message_json(receive(&mut server).await).unwrap(), resume);
+        server.send(late(second)).await.unwrap();
+        let notification = Message::text(r#"{"method":"fixture/ready"}"#);
+        server.send(notification.clone()).await.unwrap();
+        assert_eq!(receive(&mut client).await, notification);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn refused_and_malformed_config_skip_guidance_but_keep_resume_permissions() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
+    lifecycle.resume_permissions = Some(json!({"sandbox": "workspace-write"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        for (sequence, mut reply) in [
+            (
+                1,
+                json!({"error": {"code": -32601, "message": "unavailable"}}),
+            ),
+            (2, json!({})),
+            (3, json!({"result": {}})),
+            (4, json!({"result": {"config": []}})),
+            (
+                5,
+                json!({"result": {"config": {"developer_instructions": 42}}}),
+            ),
+        ] {
+            let mut resume = thread_request("thread/resume", json!({"threadId": "t-1"}));
+            resume["id"] = json!(sequence);
+            send_json(&mut client, &resume).await;
+            reply["id"] = json!(expect_config_read(&mut server, sequence, directory.path()).await);
+            send_json(&mut server, &reply).await;
+            resume["params"]["sandbox"] = json!("workspace-write");
+            assert_eq!(message_json(receive(&mut server).await).unwrap(), resume);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn config_errors_preserve_original_frames_when_no_permissions_need_filling() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
+    lifecycle.resume_permissions = Some(json!({"sandbox": "workspace-write"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        let start = Message::text(r#"{ "id": 1, "method": "thread/start", "params": {} }"#);
+        let resume = Message::binary(
+            br#"{ "id": 2, "method": "thread/resume", "params": { "threadId": "t-1", "sandbox": "read-only" } }"#.to_vec(),
+        );
+        for (sequence, frame) in [(1, start), (2, resume)] {
+            client.send(frame.clone()).await.unwrap();
+            let id = expect_config_read(&mut server, sequence, directory.path()).await;
+            let reply = json!({"id": id, "error": {"code": -32601, "message": "unavailable"}});
+            send_json(&mut server, &reply).await;
+            assert_eq!(receive(&mut server).await, frame);
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_client_instructions_compose_without_reading_config() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("Use PowerShell.".into()));
+    lifecycle.resume_permissions = Some(json!({"approvalPolicy": "never"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        for (id, method) in [(1, "thread/start"), (2, "thread/resume")] {
+            let mut request = thread_request(
+                method,
+                json!({"developerInstructions": "client rules\n\nkeep main"}),
+            );
+            request["id"] = json!(id);
+            send_json(&mut client, &request).await;
+            request["params"]["developerInstructions"] =
+                json!("client rules\n\nkeep main\n\nUse PowerShell.");
+            if method == "thread/resume" {
+                request["params"]["approvalPolicy"] = json!("never");
+            }
+            assert_eq!(message_json(receive(&mut server).await).unwrap(), request);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn relay_skips_config_for_side_threads_and_unrelated_or_shapeless_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
+    lifecycle.resume_permissions = Some(json!({"sandbox": "workspace-write"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        for (id, mut request) in [
+            thread_request("thread/start", json!({"ephemeral": true})),
+            thread_request("thread/start", json!({"threadSource": "system"})),
+            thread_request("thread/resume", json!({"ephemeral": true})),
+            thread_request("thread/resume", json!({"threadSource": "system"})),
+            thread_request("turn/start", json!({})),
+            thread_request("thread/start", json!(null)),
+            thread_request("thread/resume", json!([])),
+            thread_request("thread/start", json!({"developerInstructions": false})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            request["id"] = json!(id);
+            let message = Message::text(request.to_string());
+            client.send(message.clone()).await.unwrap();
+            assert_eq!(receive(&mut server).await, message);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn relay_without_guidance_skips_config_and_still_applies_resume_permissions() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    lifecycle.resume_permissions = Some(json!({"sandbox": "workspace-write"}));
+    run_relay(lifecycle, async |mut client, mut server| {
+        let mut resume = thread_request("thread/resume", json!({"threadId": "t-1"}));
+        send_json(&mut client, &resume).await;
+        resume["params"]["sandbox"] = json!("workspace-write");
+        assert_eq!(message_json(receive(&mut server).await).unwrap(), resume);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn client_cannot_use_reserved_config_request_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let lifecycle = managed_lifecycle(directory.path(), None);
+    let error = run_relay(lifecycle, async |mut client, mut server| {
+        let request = json!({"id": "dure/native-config/1", "method": "config/read", "params": {}});
+        send_json(&mut client, &request).await;
+        assert!(!matches!(server.next().await, Some(Ok(_))));
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.reason, "native_request_id_reserved");
+}
+
 #[test]
 fn thread_start_receives_the_checkout_guidance() {
     let mut payload = thread_request("thread/start", json!({"cwd": "/work"}));
@@ -596,6 +893,14 @@ fn existing_developer_instructions_are_kept_ahead_of_guidance() {
     assert_eq!(
         payload["params"]["developerInstructions"],
         "user rules\n\nkeep main"
+    );
+    assert!(inject_thread_developer_guidance(
+        &mut payload,
+        "Use PowerShell."
+    ));
+    assert_eq!(
+        payload["params"]["developerInstructions"],
+        "user rules\n\nkeep main\n\nUse PowerShell."
     );
 }
 
@@ -693,7 +998,23 @@ async fn relay_forwards_thread_start_with_the_checkout_guidance() {
             .await
             .unwrap();
         while let Some(Ok(message)) = socket.next().await {
-            if message.is_close() || socket.send(message).await.is_err() {
+            if message.is_close() {
+                break;
+            }
+            let request = message_json(message.clone()).unwrap();
+            let reply = if request["method"] == "config/read" {
+                let config = if request["params"]["cwd"] == "/personal" {
+                    json!({"developer_instructions": "personal rules"})
+                } else {
+                    json!({})
+                };
+                Message::text(
+                    json!({"id": request["id"], "result": {"config": config}}).to_string(),
+                )
+            } else {
+                message
+            };
+            if socket.send(reply).await.is_err() {
                 break;
             }
         }
@@ -743,6 +1064,16 @@ async fn relay_forwards_thread_start_with_the_checkout_guidance() {
         let echoed = message_json(client.next().await.unwrap().unwrap()).unwrap();
         assert_eq!(echoed["params"]["developerInstructions"], "keep main");
         assert_eq!(echoed["params"]["cwd"], "/work");
+        let personal = thread_request("thread/start", json!({"cwd": "/personal"}));
+        client
+            .send(Message::text(personal.to_string()))
+            .await
+            .unwrap();
+        let echoed = message_json(client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            echoed["params"]["developerInstructions"],
+            "personal rules\n\nkeep main"
+        );
         // Requests outside a thread selection keep their exact payload.
         let passthrough = json!({"id": 1, "method": "thread/start",
             "params": {"ephemeral": true}});

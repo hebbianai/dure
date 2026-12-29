@@ -32,9 +32,7 @@ mod cloud_offer;
 pub(crate) use cloud_offer::cloud_offer_when;
 pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
-pub(crate) use destination::{
-    CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, ROOM_PERCENT, choose_place, measured, proven_environment,
-};
+pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod from_phone;
 pub(crate) use from_phone::{end_refused, follow_choice, tell_place, tell_refusal};
 mod environments;

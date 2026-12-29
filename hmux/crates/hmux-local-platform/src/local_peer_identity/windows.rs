@@ -19,7 +19,9 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJ
 use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
 };
-use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, ImpersonateNamedPipeClient};
+use windows_sys::Win32::System::Pipes::{
+    GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
+};
 
 pub struct WindowsNamedPipePeerIdentity {
     handle: RawHandle,
@@ -82,6 +84,24 @@ pub fn verify_named_pipe_same_user(
     let actual = named_pipe_client_facts(handle)?;
     let verified = verify_windows_peer(actual, &expected)?;
     Ok(KernelPeerCredential::from_kernel(verified))
+}
+
+/// Whether the program that opened this pipe has a token with restricting SIDs,
+/// as one in a sandbox can. Dure starts none of its programs with one. It can
+/// be asked before the first byte, so nobody has to wait for that program. It
+/// proves nothing about the others: the program may have left, handed the pipe
+/// on or refused to be opened, and all of them count as not restricted.
+/// [`verify_named_pipe_same_user`] still has to accept the client, and doesn't
+/// ask this again.
+#[must_use]
+pub fn named_pipe_client_is_restricted(handle: RawHandle) -> bool {
+    let mut process_id = 0_u32;
+    // SAFETY: handle is the connected server end and process_id is writable.
+    let known = unsafe { GetNamedPipeClientProcessId(handle.cast(), &raw mut process_id) } != 0;
+    known
+        && open_process(process_id)
+            .and_then(|process| open_process_token_facts(&process))
+            .is_ok_and(|(_, restricted)| restricted)
 }
 
 /// Client-side counterpart to impersonating a named-pipe client. The pipe
