@@ -40,6 +40,9 @@ const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 const HEAVY_TURN: &str = "heavy_turn.v1";
 /// Older hosts still start Gemini. They have no install offer.
 const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
+/// New-agent start queue and working-agent limit (#4858). A backend that
+/// predates it stays on the immediate launch path and hides the queue UI.
+const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -264,8 +267,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
     },
+    // Back to Claude's terminal: a backend with only the entry below moves
+    // terminals to Codex alone. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            let field = |name| body.get(name).and_then(serde_json::Value::as_str);
+            field("targetProviderId") == Some("claude")
+                && field("targetInteractionProfile") == Some("native_cli")
+        },
+        capability: "agent_runtime.transition.provider_move.terminal.to_claude.v1",
+    },
     // The same from a terminal to the other provider's terminal: a backend
-    // with only the entry below refuses it. The first match wins.
+    // with only the entry below refuses it.
     BodyCapability {
         operations: &["agent_runtime.transition"],
         applies: |body| {
@@ -392,10 +406,12 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent, a profile's or a relay's (#1799), or removing old
-/// provider conversations after confirmation (#4898). Settings opens in a
-/// full window, the main one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 6] = [
+/// person for consent, a profile's or a relay's (#1799), removing old
+/// provider conversations after confirmation (#4898), or answering a pull
+/// request for the person (#4940). Settings opens in a full window, the main
+/// one or one torn out.
+const FULL_WINDOWS_ONLY: [&str; 7] = [
+    "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
@@ -473,6 +489,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | FAULT_CHOICE
                     | HEAVY_TURN
                     | GEMINI_EXTENSION
+                    | AGENT_START_QUEUE
             ) && enabled_in_build(capability)
         })
 }
@@ -871,6 +888,8 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.pr_review.person_answer.v1",
+                "agent_runtime.pr_review.waiting.v1",
                 "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
@@ -927,6 +946,8 @@ mod tests {
             super::HEAVY_TURN,
             super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
+            "agent_runtime.pr_review.person_answer.v1",
+            "agent_runtime.pr_review.waiting.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
             "agent_spawn.cloud_offer.v1",
@@ -980,6 +1001,7 @@ mod tests {
     #[test]
     fn only_a_full_window_asks_for_consent() {
         use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
+        assert!(FULL_WINDOWS_ONLY.contains(&"agent_runtime.pr_review.person_answer.v1"));
         for operation in FULL_WINDOWS_ONLY {
             assert!(
                 super::OPERATIONS.local.contains_key(operation),
@@ -1105,6 +1127,17 @@ mod tests {
                 })
             ),
             Some("agent_runtime.transition.provider_move.terminal.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "claude",
+                    "targetInteractionProfile": "native_cli"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.terminal.to_claude.v1")
         );
         assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
@@ -1727,5 +1760,34 @@ mod tests {
             assert_eq!(operation_capability(operation), Some(operation));
         }
         assert_eq!(operation_capability("schedule.force"), None);
+    }
+
+    #[test]
+    fn agent_start_queue_operations_negotiate_queue_capability_without_gating_older_hosts() {
+        for operation in [
+            "agent_spawn.queue.enqueue",
+            "agent_spawn.queue.list",
+            "agent_spawn.queue.get",
+            "agent_spawn.queue.start_now",
+            "agent_spawn.queue.reorder",
+            "agent_spawn.queue.remove",
+            "agent_spawn.queue.limit.get",
+            "agent_spawn.queue.limit.set",
+        ] {
+            assert_eq!(
+                operation_capability(operation),
+                Some("agent_spawn.queue.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::window_may_send(operation, Some("server"), true, false),
+                Ok(()),
+                "{operation}"
+            );
+        }
+        assert!(
+            !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
+            "older SSH backends remain usable without agent_spawn.queue.v1"
+        );
     }
 }

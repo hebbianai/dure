@@ -832,3 +832,10 @@ describe("provider launch defaults backend projection", () => {
 		);
 	});
 });
+
+it("ignores an obsolete saved bypass without rewriting the defaults receipt", () => {
+	const saved = { ...document, defaults: { ...document.defaults, droid: { permissionMode: "bypass_approvals" as const } } };
+	useStore.getState().applyProviderLaunchDefaultsProjection({ document: saved, backend, readerVersion: 1 }, "local");
+	expect(useStore.getState().skipPermissions).toMatchObject({ droid: false, codex: true });
+	expect(useStore.getState().providerLaunchDefaults).toEqual(saved);
+});

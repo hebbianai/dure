@@ -1,4 +1,8 @@
 [
+  "agents.permission.serverCheckingHint",
+  "agents.permission.serverDefaultHint",
+  "agents.permission.serverFallbackHint",
+  "agents.permission.serverUnavailableHint",
   "agents.runtime.fromNextStep",
   "agents.runtime.namedFromNextStep",
   "agents.runtime.pickAppliesNextStep",
@@ -26,9 +30,17 @@
   "settings.backends.commandMessages.direct.one",
   "settings.backends.commandMessages.direct.other",
   "settings.backends.commandMessages.onTogether",
+  "settings.macosPerms.accessibility.allowedSomeOrAll",
+  "settings.macosPerms.accessibility.findIn273",
+  "settings.macosPerms.accessibility.scopeBeforeAllow",
+  "settings.macosPerms.accessibility.scopeBeforeAllow273",
   "team.message.agentEditHint",
   "team.message.deleteAfterRead",
   "team.message.retractionPending",
   "team.message.retractionTaken",
+  "work.new.permissionOrigin.override",
+  "work.new.permissionOrigin.serverDefault",
+  "work.new.permissionOrigin.serverFallback",
+  "work.new.permissionOrigin.unavailable",
   "workspace.rehost.accountRemoved"
 ]

@@ -1,15 +1,21 @@
 import { History } from "lucide-react";
+import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
 import { WorkRecoveryRiskBanner } from "@/components/work/WorkRecoveryRiskBanner";
 import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { WorkWaitingQueueDetail } from "@/components/work/WorkWaitingQueueDetail";
 import { useWorkSignIn, WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { WindowContentPainted } from "@/components/workspace/WindowContentPainted";
 import { t } from "@/lib/i18n";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import {
+	selectedQueuedWorkEntry,
+	useWorkStartQueueStore,
+} from "@/lib/work/workStartQueueStore";
 
 /** The Work view in the main area (#2651), in front of the Spaces deck
  * (which stays mounted behind it): the conversation of the row the list
@@ -17,7 +23,18 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 export function WorkMain() {
 	const { selected, waiting } = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
-	const newShown = newOpen || (!selected && !waiting);
+	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
+	const selectedQueueKey = useWorkStartQueueStore((state) => state.selectedKey);
+	const selectedQueueEntry = useMemo(
+		() =>
+			selectedQueuedWorkEntry({
+				byProfile: queueByProfile,
+				selectedKey: selectedQueueKey,
+			}),
+		[queueByProfile, selectedQueueKey],
+	);
+	const queueShown = !newOpen && selectedQueueEntry !== null;
+	const newShown = newOpen || (!queueShown && !selected && !waiting);
 	// What New opens beside it, such as a CLI's installer, goes on while the
 	// person looks at a conversation.
 	const setup = useWorkSignIn(() => {});
@@ -49,6 +66,8 @@ export function WorkMain() {
 							/>
 						</WorkSignInPlace.Provider>
 					</section>
+				) : queueShown ? (
+					<WorkWaitingQueueDetail entry={selectedQueueEntry} />
 				) : (
 					<WorkConversationColumns />
 				)}

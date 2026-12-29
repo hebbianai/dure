@@ -1084,6 +1084,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.deliveryDisabled": "通知发送权限已关闭。",
 	"settings.macosPerms.fullDisk.label": "完全磁盘访问权限",
 	"settings.macosPerms.accessibility.label": "辅助功能",
+	"settings.macosPerms.accessibility.v27.label": "设备控制和数据访问",
+	"settings.macosPerms.accessibility.v273.label": "系统与 App 保护覆盖",
 	"settings.privacy.credentials.desc": "提供商登录信息保留在本机的账户目录中，不会离开此应用。位置可在“数据位置”中查看。",
 	"settings.agentTooling.actionRequiredAria": "需要采取操作的代理工具",
 	"settings.shortcuts.cmd.termLineEnd": "移到行尾 (^E)",
@@ -1300,4 +1302,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "在识别英语、韩语和英韩混合语音时兼顾速度与准确率。",
 	"settings.general.dictation.model.large.tradeoff": "比 Turbo 慢约 10–15%。韩语识别准确率最高，英语和英韩混合语音的识别效果与 Turbo 相近。",
 	"settings.general.dictation.model.unknown.tradeoff": "本地语音转文字模型。",
+	"settings.agents.workingLimit.title": "同时运行的代理数",
+	"settings.agents.workingLimit.desc": "超过此数量的启动请求会排队等待，直到有代理完成工作。",
+	"settings.agents.workingLimit.autoCount": "自动 ({count})",
+	"settings.agents.workingLimit.limit": "限制",
+	"settings.agents.workingLimit.failed": "无法保存同时运行的代理上限，请重试。",
 };

@@ -359,7 +359,15 @@ pub(crate) async fn on_catalog(state: &Arc<ServiceState>, provider: &ProviderIdV
         {
             return;
         }
-        let Ok(logins) = allowed_logins(&state, &provider).await else {
+        let Ok(now) = crate::now_ms() else { return };
+        let Ok(logins) = allowed_logins(
+            &state,
+            &provider,
+            &dure_app::EffectiveAccountSetV1::Unrestricted,
+            now,
+        )
+        .await
+        else {
             return;
         };
         for (profile, account) in logins {

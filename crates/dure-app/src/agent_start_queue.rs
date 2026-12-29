@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::ChildResultNotifyV1;
+use crate::{
+    ChildResultNotifyV1, ProviderIdV1, ProviderLaunchDefaultsV1, ProviderLaunchPermissionOverrideV1,
+};
 
 pub const AGENT_START_QUEUE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_QUEUED_AGENT_STARTS: usize = 128;
@@ -167,11 +169,24 @@ impl QueuedStartWaitReasonV1 {
         }
     }
 
-    /// Start now is allowed when the item waits only for room on this computer,
-    /// or is held after a launch failure so the person can retry on demand.
+    /// Start now is allowed when waiting for room on this computer, after a
+    /// retryable launch failure (`from_launch: true`, including folder trust),
+    /// or when a provider CLI installation or room re-check can unblock it.
+    /// Permanent blocks (`unsupported_plan`, `agent_spawn_request_invalid`,
+    /// unreadable rows, or exhausted retry attempts) keep Start now off.
     #[must_use]
     pub fn allows_start_now(&self) -> bool {
-        matches!(self, Self::ComputerBusy { .. }) || self.is_from_launch()
+        match self {
+            Self::ComputerBusy { .. } => true,
+            Self::FolderUnavailable {
+                trust_required: true,
+                from_launch,
+            } => *from_launch,
+            Self::StartBlocked {
+                code, from_launch, ..
+            } => *from_launch || code == "not_installed" || code == "agent_spawn_no_provider_room",
+            other => other.is_from_launch(),
+        }
     }
 }
 
@@ -558,15 +573,68 @@ pub fn project_queued_start_summary(
     })
 }
 
+/// Projects the re-enqueue payload for Undo (after removal) and single-field
+/// recovery in the desktop detail pane. Preserves the saved permission mode or
+/// tightens it to the stricter current provider default when the saved mode was
+/// inherited, so Undo, account changes, and model changes can never widen the
+/// permission mode. Only explicit permission recovery changes it.
+#[must_use]
+pub fn project_queued_start_restore(
+    record: &QueuedStartRecordV1,
+    current_defaults: Option<&ProviderLaunchDefaultsV1>,
+) -> Value {
+    let mut start = record.request.start_body.clone();
+    if record.request.permission_inherited
+        && let Some(defaults) = current_defaults
+        && let Some(obj) = start.as_object_mut()
+        && let Some(provider_id) = obj
+            .get("providerId")
+            .and_then(Value::as_str)
+            .filter(|id| *id != "auto")
+            .and_then(|id| ProviderIdV1::new(id).ok())
+        && let Some(saved_override) = obj
+            .get("permissionOverride")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<ProviderLaunchPermissionOverrideV1>(v).ok())
+    {
+        let saved = saved_override.concrete();
+        let current = defaults.resolve_permission_mode(&provider_id, None);
+        let effective = if current.this_or_stricter().any(|allowed| allowed == saved) {
+            saved
+        } else {
+            current
+        };
+        obj.insert(
+            "permissionOverride".into(),
+            json!(ProviderLaunchPermissionOverrideV1::from_concrete(
+                &effective
+            )),
+        );
+    }
+    json!({
+        "start": start,
+        "permissionInherited": record.request.permission_inherited,
+        "source": record.request.source,
+        "notify": record.request.notify,
+        "noRecovery": record.request.no_recovery,
+        "ephemeral": record.request.ephemeral,
+    })
+}
+
 #[must_use]
 pub fn project_queued_start_detail(
     record: &QueuedStartRecordV1,
     ordinal: usize,
     wait_reason: Option<&QueuedStartWaitReasonV1>,
+    current_defaults: Option<&ProviderLaunchDefaultsV1>,
 ) -> Value {
     let mut value = project_queued_start_summary(record, ordinal, wait_reason);
     if let Some(obj) = value.as_object_mut() {
         obj.insert("note".into(), record.request.start_body["note"].clone());
+        obj.insert(
+            "restore".into(),
+            project_queued_start_restore(record, current_defaults),
+        );
     }
     value
 }
@@ -646,6 +714,55 @@ mod tests {
         assert!(reason.is_held_launch_failure(1_000));
         assert!(reason.allows_start_now());
         assert!(!unreadable_wait_reason().allows_start_now());
+        assert!(
+            QueuedStartWaitReasonV1::FolderUnavailable {
+                trust_required: true,
+                from_launch: true,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            !QueuedStartWaitReasonV1::FolderUnavailable {
+                trust_required: true,
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            !QueuedStartWaitReasonV1::FolderUnavailable {
+                trust_required: false,
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            QueuedStartWaitReasonV1::StartBlocked {
+                code: "not_installed".into(),
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            QueuedStartWaitReasonV1::StartBlocked {
+                code: "agent_spawn_failed".into(),
+                from_launch: true,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            !QueuedStartWaitReasonV1::StartBlocked {
+                code: "unsupported_plan".into(),
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
+        assert!(
+            !QueuedStartWaitReasonV1::StartBlocked {
+                code: "agent_spawn_request_invalid".into(),
+                from_launch: false,
+            }
+            .allows_start_now()
+        );
 
         let room = ComputerRoomV1 {
             working_agents: 0,
@@ -727,5 +844,87 @@ mod tests {
         let mut changed_note = base.clone();
         changed_note.start_body["note"] = json!("Different task");
         assert!(!base.same_caller_intent(&changed_note));
+    }
+
+    #[test]
+    fn restore_projection_keeps_saved_permission_or_stricter_and_never_widens() {
+        use crate::{ProviderLaunchDefaultV1, ProviderLaunchPermissionModeV1};
+
+        let claude = ProviderIdV1::new("claude").unwrap();
+        let make_defaults = |mode: ProviderLaunchPermissionModeV1| {
+            ProviderLaunchDefaultsV1::new(
+                1,
+                [(claude.clone(), ProviderLaunchDefaultV1::new(mode))].into(),
+            )
+            .unwrap()
+        };
+        let wide_defaults = make_defaults(ProviderLaunchPermissionModeV1::BypassApprovals);
+        let strict_defaults = make_defaults(ProviderLaunchPermissionModeV1::RequireApprovals);
+
+        let mut request = QueuedStartRequestV1 {
+            schema_version: 1,
+            start_body: json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "k-restore",
+                "note": "Review PR",
+                "place": { "kind": "no_project" },
+                "providerId": "claude",
+                "permissionOverride": "require_approvals",
+                "model": "sonnet"
+            }),
+            permission_inherited: true,
+            source: QueuedStartSourceV1::DesktopOrCli,
+            title: "Review PR".into(),
+            project_name: Some("Dure".into()),
+            account_name: Some("Work".into()),
+            notify: Some("attention".into()),
+            no_recovery: true,
+            ephemeral: false,
+        };
+        let record = QueuedStartRecordV1 {
+            queue_id: QueueItemIdV1::new("queue-restore1").unwrap(),
+            idempotency_key: "k-restore".into(),
+            position: 1000,
+            created_at_ms: 10,
+            updated_at_ms: 20,
+            request: request.clone(),
+            wait_reason: None,
+        };
+        // Default widened to BypassApprovals: restore must keep RequireApprovals.
+        let restored_against_wider = project_queued_start_restore(&record, Some(&wide_defaults));
+        assert_eq!(restored_against_wider["permissionInherited"], true);
+        assert_eq!(restored_against_wider["notify"], "attention");
+        assert_eq!(restored_against_wider["noRecovery"], true);
+        assert_eq!(restored_against_wider["ephemeral"], false);
+        assert_eq!(restored_against_wider["start"]["model"], "sonnet");
+        assert_eq!(
+            restored_against_wider["start"]["permissionOverride"],
+            "require_approvals"
+        );
+
+        // Default tightened from BypassApprovals to RequireApprovals: restore keeps stricter mode.
+        let mut wide_inherited = request.clone();
+        wide_inherited.start_body["permissionOverride"] = json!("bypass_approvals");
+        let wide_record = QueuedStartRecordV1 {
+            request: wide_inherited,
+            ..record.clone()
+        };
+        let restored_against_stricter =
+            project_queued_start_restore(&wide_record, Some(&strict_defaults));
+        assert_eq!(
+            restored_against_stricter["start"]["permissionOverride"],
+            "require_approvals"
+        );
+
+        // Explicit permission override stays unchanged.
+        request.permission_inherited = false;
+        request.start_body["permissionOverride"] = json!("auto_edit");
+        let explicit_record = QueuedStartRecordV1 { request, ..record };
+        let detail = project_queued_start_detail(&explicit_record, 1, None, Some(&strict_defaults));
+        assert_eq!(detail["restore"]["permissionInherited"], false);
+        assert_eq!(
+            detail["restore"]["start"]["permissionOverride"],
+            "auto_edit"
+        );
     }
 }

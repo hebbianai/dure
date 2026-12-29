@@ -13,7 +13,7 @@ use std::{
 
 #[path = "usage_scan/calls.rs"]
 mod calls;
-pub use calls::{Call, CallCache, Scan};
+pub use calls::{Call, CallCache, Origin, Scan};
 
 /// 파일이 바뀌었는지 판정하는 지문. 내용 해시가 아니라 메타데이터인 이유는
 /// 내용을 읽는 순간 캐시의 목적이 사라지기 때문이다.

@@ -138,6 +138,8 @@ async fn decide(
             SKIPPED | folder_questions::DECLINED | "schedule_claude_project_trust_required" => {
                 Reason::FolderTrust
             }
+            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+            | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1 => Reason::ProjectAccounts,
             code if crate::runtime_login_failures::wire_reason_code(code) => Reason::SignIn,
             _ => Reason::StartFailed,
         },

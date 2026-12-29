@@ -237,6 +237,7 @@ impl crate::SqliteDomainStore {
         }
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
+        crate::agent_unfinished::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
         for statement in [
             "DELETE FROM agent_hand_offs WHERE agent_id =

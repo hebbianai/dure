@@ -107,3 +107,15 @@ pub fn stop(root: &Path, child: &mut Child) {
     assert_eq!(response["result"]["status"], "stopping", "{response}");
     assert!(child.wait().unwrap().success());
 }
+
+/// Exercise one workflow on a new home. Stop the hub even if a check fails.
+pub fn with_hub(check: impl FnOnce(&Path) + std::panic::UnwindSafe) {
+    let home = home("dure-workflow-");
+    let root = home.path();
+    let mut hub = start(root, &mut serve_command(root));
+    let result = std::panic::catch_unwind(|| check(root));
+    stop(root, &mut hub);
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}

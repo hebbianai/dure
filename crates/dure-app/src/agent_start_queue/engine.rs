@@ -26,9 +26,9 @@ use crate::{
     QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
     WorkflowSessionPrelaunchCommandV1, agent_preview_title, classify_queued_start_error,
     combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
-    project_queued_start_summary, project_unreadable_queued_start_detail,
-    project_unreadable_queued_start_summary, provider_account_label, queue_id_for_key,
-    unreadable_wait_reason, valid_agent_name,
+    project_queued_start_restore, project_queued_start_summary,
+    project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
+    provider_account_label, queue_id_for_key, unreadable_wait_reason, valid_agent_name,
 };
 
 /// Shared minimum gap for event-driven queue ticks, with a single coalesced
@@ -176,6 +176,9 @@ pub enum ProbePolicy {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct AlternativeRoomKey {
+    pub project_id: ProjectIdV1,
+    pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    pub parent: Option<AgentSpawnParentV1>,
     pub provider_id: ProviderIdV1,
     pub execution_profile: AgentExecutionProfileV1,
     pub model: Option<String>,
@@ -490,6 +493,8 @@ pub struct QueueEnqueueBodyV1 {
     pub idempotency_key: String,
     pub start: Value,
     #[serde(default)]
+    pub permission_inherited: bool,
+    #[serde(default)]
     pub source: QueuedStartSourceV1,
     #[serde(default)]
     pub notify: Option<String>,
@@ -535,6 +540,15 @@ pub struct QueueLimitSetBodyV1 {
     pub max_working: Option<u32>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedStartParentClaimV1 {
+    #[serde(default)]
+    pub agent_id: Option<AgentIdV1>,
+    #[serde(default)]
+    pub session: Option<AgentSpawnParentV1>,
+}
+
 /// Domain fields of a queued `agent_spawn.start` body. Control-plane-specific
 /// fields (`place`, `accountChoice`, `worktree`, `parentClaim`) are validated
 /// by the control plane alongside the allowlist enforced in [`Self::parse`].
@@ -571,6 +585,8 @@ pub struct QueuedStartCoreV1 {
     pub parent: Option<AgentSpawnParentV1>,
     #[serde(default)]
     pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    #[serde(default)]
+    pub parent_claim: Option<QueuedStartParentClaimV1>,
     #[serde(default)]
     pub parent_client: Option<AgentSpawnParentClientV1>,
     #[serde(default)]
@@ -682,6 +698,23 @@ impl QueuedStartCoreV1 {
         Ok(())
     }
 
+    #[must_use]
+    pub fn effective_parent_agent(&self) -> Option<AgentSpawnParentAgentV1> {
+        self.parent_agent.clone().or_else(|| {
+            self.parent_claim
+                .as_ref()
+                .and_then(|c| c.agent_id.clone())
+                .map(|agent_id| AgentSpawnParentAgentV1 { agent_id })
+        })
+    }
+
+    #[must_use]
+    pub fn effective_parent(&self) -> Option<AgentSpawnParentV1> {
+        self.parent
+            .clone()
+            .or_else(|| self.parent_claim.as_ref().and_then(|c| c.session.clone()))
+    }
+
     pub fn preview_intent(
         &self,
         project_id: ProjectIdV1,
@@ -704,8 +737,8 @@ impl QueuedStartCoreV1 {
             model: self.model.clone(),
             effort: self.effort.clone(),
             interaction_preference: self.interaction_preference,
-            parent: self.parent.clone(),
-            parent_agent: self.parent_agent.clone(),
+            parent: self.effective_parent(),
+            parent_agent: self.effective_parent_agent(),
             parent_client: self.parent_client.clone(),
             send_delivery: self.send_delivery,
         }
@@ -751,6 +784,9 @@ pub struct ObservedComputerLoad {
 
 #[derive(Clone, PartialEq)]
 struct AutoRoomKey {
+    project_id: Option<ProjectIdV1>,
+    parent_agent: Option<AgentSpawnParentAgentV1>,
+    parent: Option<AgentSpawnParentV1>,
     model: Option<AgentSpawnModelSelectionV1>,
     effort: Option<AgentSpawnEffortSelectionV1>,
     interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
@@ -760,8 +796,11 @@ struct AutoRoomKey {
 }
 
 impl AutoRoomKey {
-    fn from_core(core: &QueuedStartCoreV1) -> Self {
+    fn from_core(core: &QueuedStartCoreV1, project_id: Option<ProjectIdV1>) -> Self {
         Self {
+            project_id,
+            parent_agent: core.effective_parent_agent(),
+            parent: core.effective_parent(),
             model: core.model.clone(),
             effort: core.effort.clone(),
             interaction_preference: core.interaction_preference,
@@ -950,6 +989,7 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
         &incoming.idempotency_key,
         &core.provider_id,
         core.permission_override,
+        incoming.permission_inherited,
         defaults.as_ref(),
     )
     .map_err(|_| QueueError::Invalid(None))?;
@@ -1060,6 +1100,7 @@ pub trait QueuedStartHost: Sync {
     fn check_auto_room<'a>(
         &'a self,
         core: &'a QueuedStartCoreV1,
+        project_id: Option<&'a ProjectIdV1>,
     ) -> QueueFuture<'a, Result<(), (String, Option<Value>)>>;
 
     /// Returns `None` when the provider CLI is not installed, `Some(true)` when
@@ -1098,25 +1139,39 @@ async fn computer_room<H: QueuedStartHost>(host: &H) -> ComputerRoomV1 {
     build_computer_room(host.store(), host.tracker(), load, working_chats).await
 }
 
+fn is_folder_trust_code(code: &str, folder_declined_code: &str) -> bool {
+    code == folder_declined_code || code == "schedule_claude_project_trust_required"
+}
+
 async fn check_item_eligibility<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     now_ms: i64,
     probe: ProbePolicy,
+    manual_start_now: bool,
 ) -> Result<(), QueuedStartWaitReasonV1> {
-    if let Ok(Some(existing)) = find_terminal_or_active_receipt(
+    if let Ok(Some((existing, attempt))) = find_terminal_or_active_receipt(
         host.store(),
         &item.idempotency_key,
-        item.request.is_dynamic_account_or_provider(),
         host.config().folder_waiting_code,
     )
     .await
         && existing.state == AgentSpawnJournalStateV1::Failed
     {
-        return Err(QueuedStartWaitReasonV1::StartBlocked {
-            code: queued_receipt_failure_code(&existing),
-            from_launch: false,
-        });
+        let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
+        if !(manual_start_now && retry_available) {
+            let code = queued_receipt_failure_code(&existing);
+            if is_folder_trust_code(&code, host.config().folder_declined_code) {
+                return Err(QueuedStartWaitReasonV1::FolderUnavailable {
+                    trust_required: true,
+                    from_launch: retry_available,
+                });
+            }
+            return Err(QueuedStartWaitReasonV1::StartBlocked {
+                code,
+                from_launch: retry_available,
+            });
+        }
     }
     let core = QueuedStartCoreV1::parse(&item.request.start_body).map_err(|_| {
         QueuedStartWaitReasonV1::StartBlocked {
@@ -1137,8 +1192,11 @@ async fn check_item_eligibility<H: QueuedStartHost>(
                 from_launch: false,
             },
         })?;
+    let project_id = place
+        .as_ref()
+        .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok());
     if core.provider_id.as_str() == "auto" {
-        let key = AutoRoomKey::from_core(&core);
+        let key = AutoRoomKey::from_core(&core, project_id.clone());
         if matches!(probe, ProbePolicy::Cached | ProbePolicy::CachedOnly)
             && let Some(cached) = host.tracker().cached_auto_room(&key, now_ms)
         {
@@ -1149,7 +1207,7 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         }
         let model = core.model.as_ref().map(|m| m.as_str().to_owned());
         let outcome = host
-            .check_auto_room(&core)
+            .check_auto_room(&core, project_id.as_ref())
             .await
             .map_err(|(code, details)| parse_auto_room_error(code, details.as_ref(), model));
         let expires = auto_room_cache_expiry(&outcome, now_ms);
@@ -1194,10 +1252,7 @@ async fn check_item_eligibility<H: QueuedStartHost>(
             return Err(unsupported_plan_wait_reason(&core, perm));
         }
     }
-    let project_id = place
-        .as_ref()
-        .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok())
-        .unwrap_or_else(|| ProjectIdV1::new("no-project").unwrap());
+    let project_id = project_id.unwrap_or_else(|| ProjectIdV1::new("no-project").unwrap());
     let root = place
         .as_ref()
         .map_or_else(|| Path::new("."), |p| p.root.as_path());
@@ -1311,10 +1366,9 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
 
-    if let Some(existing) = find_terminal_or_active_receipt(
+    if let Some((existing, _)) = find_terminal_or_active_receipt(
         host.store(),
         &incoming.idempotency_key,
-        true,
         host.config().folder_waiting_code,
     )
     .await
@@ -1362,7 +1416,7 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         ProbePolicy::CachedOnly
     };
     let initial_wait = combine_queue_wait_reason(
-        check_item_eligibility(host, &preview, now, probe).await,
+        check_item_eligibility(host, &preview, now, probe, false).await,
         &current_room,
         None,
         now,
@@ -1405,7 +1459,7 @@ async fn list<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Er
         match entry {
             QueuedStartEntryV1::Ready(item) => {
                 let live_reason = combine_queue_wait_reason(
-                    check_item_eligibility(host, item, now, ProbePolicy::Cached).await,
+                    check_item_eligibility(host, item, now, ProbePolicy::Cached, false).await,
                     &current_room,
                     item.wait_reason.as_ref(),
                     now,
@@ -1446,16 +1500,17 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
         return Err(host.map_error(QueueError::NotFound));
     };
     let current_room = computer_room(host).await;
+    let defaults = host.store().provider_launch_defaults().await.ok();
     let now = current_now_ms().unwrap_or(0);
     let projected = match entry {
         QueuedStartEntryV1::Ready(item) => {
             let live_reason = combine_queue_wait_reason(
-                check_item_eligibility(host, item, now, ProbePolicy::Cached).await,
+                check_item_eligibility(host, item, now, ProbePolicy::Cached, false).await,
                 &current_room,
                 item.wait_reason.as_ref(),
                 now,
             );
-            project_queued_start_detail(item, index + 1, live_reason.as_ref())
+            project_queued_start_detail(item, index + 1, live_reason.as_ref(), defaults.as_ref())
         }
         QueuedStartEntryV1::Unreadable(unreadable) => {
             project_unreadable_queued_start_detail(unreadable, index + 1)
@@ -1492,14 +1547,14 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         )));
     };
     let now = current_now_ms().map_err(|err| host.map_error(err))?;
-    if let Err(reason) = check_item_eligibility(host, &item, now, ProbePolicy::Fresh).await {
+    if let Err(reason) = check_item_eligibility(host, &item, now, ProbePolicy::Fresh, true).await {
         let _ = host
             .store()
             .update_queued_agent_start_wait(&item.queue_id, Some(&reason), now)
             .await;
         return Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)));
     }
-    match execute_queued_start(host, &item).await {
+    match execute_queued_start(host, &item, true).await {
         Ok(QueuedStartOutcome::Launched {
             payload,
             agent_id,
@@ -1532,12 +1587,12 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         }
         Ok(QueuedStartOutcome::StageFailed { code }) => {
             let reason = record_start_failure_code(host, &item, &code, None, now).await;
-            update_probe_cache_after_failure(host, &item, &code, &reason, now);
+            update_probe_cache_after_failure(host, &item, &code, &reason, now).await;
             Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)))
         }
         Err((code, details)) => {
             let reason = record_start_failure_code(host, &item, &code, details.as_ref(), now).await;
-            update_probe_cache_after_failure(host, &item, &code, &reason, now);
+            update_probe_cache_after_failure(host, &item, &code, &reason, now).await;
             Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)))
         }
     }
@@ -1599,21 +1654,28 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
     else {
         return Err(host.map_error(QueueError::NotFound));
     };
-    let (queue_id, projected) = match &removed {
+    let defaults = host.store().provider_launch_defaults().await.ok();
+    let (queue_id, projected, restore) = match &removed {
         QueuedStartEntryV1::Ready(item) => (
             item.queue_id.clone(),
             project_queued_start_summary(item, 0, item.wait_reason.as_ref()),
+            Some(project_queued_start_restore(item, defaults.as_ref())),
         ),
         QueuedStartEntryV1::Unreadable(unreadable) => (
             unreadable.queue_id.clone(),
             project_unreadable_queued_start_summary(unreadable, 0),
+            None,
         ),
     };
-    Ok(json!({
+    let mut payload = json!({
         "schemaVersion": 1,
         "queueId": queue_id,
         "removed": projected,
-    }))
+    });
+    if let (Some(obj), Some(restore)) = (payload.as_object_mut(), restore) {
+        obj.insert("restore".into(), restore);
+    }
+    Ok(payload)
 }
 
 async fn limit_get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Error> {
@@ -1648,11 +1710,9 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     listed: &QueuedStartRecordV1,
     observed_at_ms: i64,
 ) -> bool {
-    let dynamic = listed.request.is_dynamic_account_or_provider();
-    let Ok(Some(existing)) = find_terminal_or_active_receipt(
+    let Ok(Some((existing, attempt))) = find_terminal_or_active_receipt(
         host.store(),
         &listed.idempotency_key,
-        dynamic,
         host.config().folder_waiting_code,
     )
     .await
@@ -1677,9 +1737,18 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
             true
         }
         AgentSpawnJournalStateV1::Failed => {
-            let reason = QueuedStartWaitReasonV1::StartBlocked {
-                code: queued_receipt_failure_code(&existing),
-                from_launch: false,
+            let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
+            let code = queued_receipt_failure_code(&existing);
+            let reason = if is_folder_trust_code(&code, host.config().folder_declined_code) {
+                QueuedStartWaitReasonV1::FolderUnavailable {
+                    trust_required: true,
+                    from_launch: retry_available,
+                }
+            } else {
+                QueuedStartWaitReasonV1::StartBlocked {
+                    code,
+                    from_launch: retry_available,
+                }
             };
             if listed.wait_reason.as_ref() != Some(&reason) {
                 let _ = host
@@ -1693,7 +1762,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     }
 }
 
-fn update_probe_cache_after_failure<H: QueuedStartHost>(
+async fn update_probe_cache_after_failure<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     code: &str,
@@ -1703,8 +1772,12 @@ fn update_probe_cache_after_failure<H: QueuedStartHost>(
     if code == "agent_spawn_no_provider_room"
         && let Ok(core) = QueuedStartCoreV1::parse(&item.request.start_body)
         && core.provider_id.as_str() == "auto"
+        && let Ok(place) = host.lookup_place(&item.request.start_body).await
     {
-        let key = AutoRoomKey::from_core(&core);
+        let project_id = place
+            .as_ref()
+            .and_then(|p| ProjectIdV1::new(p.project_id.clone()).ok());
+        let key = AutoRoomKey::from_core(&core, project_id);
         let outcome = Err(reason.clone());
         let expires = auto_room_cache_expiry(&outcome, observed_at_ms);
         host.tracker()
@@ -1777,7 +1850,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             continue;
         }
         if let Err(reason) =
-            check_item_eligibility(host, &listed, observed_at_ms, ProbePolicy::Cached).await
+            check_item_eligibility(host, &listed, observed_at_ms, ProbePolicy::Cached, false).await
         {
             if listed.wait_reason.as_ref() != Some(&reason) {
                 let _ = host
@@ -1809,7 +1882,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             }
             break;
         }
-        match execute_queued_start(host, &item).await {
+        match execute_queued_start(host, &item, false).await {
             Ok(QueuedStartOutcome::Launched {
                 agent_id,
                 is_terminal,
@@ -1837,13 +1910,13 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             Ok(QueuedStartOutcome::StageFailed { code }) => {
                 let reason =
                     record_start_failure_code(host, &item, &code, None, observed_at_ms).await;
-                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms);
+                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms).await;
             }
             Err((code, details)) => {
                 let reason =
                     record_start_failure_code(host, &item, &code, details.as_ref(), observed_at_ms)
                         .await;
-                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms);
+                update_probe_cache_after_failure(host, &item, &code, &reason, observed_at_ms).await;
             }
         }
     }
@@ -1888,16 +1961,10 @@ fn attempt_idempotency_key(base_key: &str, attempt: usize) -> String {
 async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
     store: &S,
     base_key: &str,
-    scan_dynamic_retries: bool,
     folder_waiting_code: &str,
-) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
-    let max = if scan_dynamic_retries {
-        MAX_DYNAMIC_RETRY_ATTEMPTS
-    } else {
-        0
-    };
+) -> Result<Option<(AgentSpawnJournalReceiptV1, usize)>, DomainStoreErrorV1> {
     let mut latest = None;
-    for attempt in 0..=max {
+    for attempt in 0..=MAX_DYNAMIC_RETRY_ATTEMPTS {
         let key = attempt_idempotency_key(base_key, attempt);
         let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
             break;
@@ -1908,9 +1975,9 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
         ) || (receipt.state == AgentSpawnJournalStateV1::RetryRequired
             && queued_receipt_failure_code(&receipt) == folder_waiting_code)
         {
-            return Ok(Some(receipt));
+            return Ok(Some((receipt, attempt)));
         }
-        latest = Some(receipt);
+        latest = Some((receipt, attempt));
     }
     Ok(latest)
 }
@@ -1925,9 +1992,10 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
     store: &S,
     item: &QueuedStartRecordV1,
     folder_waiting_code: &str,
+    manual_start_now: bool,
 ) -> Result<AttemptKeyResolution, DomainStoreErrorV1> {
     let dynamic = item.request.is_dynamic_account_or_provider();
-    let max = if dynamic {
+    let max = if dynamic || manual_start_now {
         MAX_DYNAMIC_RETRY_ATTEMPTS
     } else {
         0
@@ -1954,9 +2022,11 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
                 ));
             }
             AgentSpawnJournalStateV1::Failed => {
-                return Ok(AttemptKeyResolution::TerminalFailed(
-                    queued_receipt_failure_code(&receipt),
-                ));
+                let code = queued_receipt_failure_code(&receipt);
+                if manual_start_now && attempt < max {
+                    continue;
+                }
+                return Ok(AttemptKeyResolution::TerminalFailed(code));
             }
             AgentSpawnJournalStateV1::RetryRequired if dynamic && attempt < max => continue,
             _ => return Ok(AttemptKeyResolution::UseKey(key)),
@@ -1971,23 +2041,28 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
 async fn execute_queued_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
+    manual_start_now: bool,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
-    let attempt_key =
-        match resolve_attempt_key(host.store(), item, host.config().folder_waiting_code)
-            .await
-            .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
-        {
-            AttemptKeyResolution::UseKey(key) => key,
-            AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
-                return Ok(QueuedStartOutcome::AlreadyLaunched {
-                    agent_id,
-                    operation_id,
-                });
-            }
-            AttemptKeyResolution::TerminalFailed(code) => {
-                return Ok(QueuedStartOutcome::StageFailed { code });
-            }
-        };
+    let attempt_key = match resolve_attempt_key(
+        host.store(),
+        item,
+        host.config().folder_waiting_code,
+        manual_start_now,
+    )
+    .await
+    .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
+    {
+        AttemptKeyResolution::UseKey(key) => key,
+        AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
+            return Ok(QueuedStartOutcome::AlreadyLaunched {
+                agent_id,
+                operation_id,
+            });
+        }
+        AttemptKeyResolution::TerminalFailed(code) => {
+            return Ok(QueuedStartOutcome::StageFailed { code });
+        }
+    };
     let prepared = host
         .start_agent(
             item.request.source,
@@ -2088,16 +2163,19 @@ pub fn build_queued_start_body_with_permission(
     idempotency_key: &str,
     provider_id: &ProviderIdV1,
     permission_override: Option<ProviderLaunchPermissionOverrideV1>,
+    permission_inherited: bool,
     defaults: Option<&ProviderLaunchDefaultsV1>,
 ) -> Result<(Value, bool), &'static str> {
     let mut start_obj = start.as_object().cloned().ok_or("invalid_start_body")?;
     start_obj.insert("idempotencyKey".into(), json!(idempotency_key));
     start_obj.remove("prepareOnly");
-    let inherited = if permission_override.is_some() {
+    let inherited = if provider_id.as_str() == "auto" {
+        if permission_override.is_none() {
+            start_obj.insert("permissionOverride".into(), json!("require_approvals"));
+        }
         false
-    } else if provider_id.as_str() == "auto" {
-        start_obj.insert("permissionOverride".into(), json!("require_approvals"));
-        false
+    } else if permission_override.is_some() {
+        permission_inherited
     } else {
         let defaults = defaults.ok_or("missing_launch_defaults")?;
         let concrete = defaults.resolve_permission_mode(provider_id, None);
@@ -2362,7 +2440,15 @@ mod tests {
     #[test]
     fn probe_cache_honors_one_minute_ttl_earlier_reset_and_clear() {
         let tracker = StartQueueTracker::default();
+        let proj_a = ProjectIdV1::new("proj-a").unwrap();
+        let proj_b = ProjectIdV1::new("proj-b").unwrap();
+        let parent_a = AgentSpawnParentAgentV1 {
+            agent_id: AgentIdV1::new("agent-parent-a").unwrap(),
+        };
         let key = AutoRoomKey {
+            project_id: Some(proj_a.clone()),
+            parent_agent: Some(parent_a.clone()),
+            parent: None,
             model: None,
             effort: None,
             interaction_preference: None,
@@ -2383,6 +2469,18 @@ mod tests {
         assert_eq!(tracker.cached_auto_room(&key, 14_999), Some(reset_soon));
         assert_eq!(tracker.cached_auto_room(&key, 15_000), None);
 
+        // Different project or parent must never reuse the cached auto room answer.
+        let other_project = AutoRoomKey {
+            project_id: Some(proj_b.clone()),
+            ..key.clone()
+        };
+        let no_parent = AutoRoomKey {
+            parent_agent: None,
+            ..key
+        };
+        assert_eq!(tracker.cached_auto_room(&other_project, 14_999), None);
+        assert_eq!(tracker.cached_auto_room(&no_parent, 14_999), None);
+
         let reset_later = Err(QueuedStartWaitReasonV1::UsageLimit {
             provider_id: Some("claude".into()),
             account_name: None,
@@ -2393,6 +2491,9 @@ mod tests {
         assert_eq!(exp_later, 10_000 + PROBE_CACHE_TTL_MS);
 
         let alt_key = AlternativeRoomKey {
+            project_id: proj_a,
+            parent_agent: Some(parent_a),
+            parent: None,
             provider_id: ProviderIdV1::new("claude").unwrap(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             model: None,
@@ -2405,6 +2506,23 @@ mod tests {
         };
         tracker.cache_alternative_room(alt_key.clone(), alt, 10_000, 25_000);
         assert_eq!(tracker.cached_alternative_room(&alt_key, 24_999), Some(alt));
+        // Same folder with a different project or without the parent must not hit.
+        let alt_other_project = AlternativeRoomKey {
+            project_id: proj_b,
+            ..alt_key.clone()
+        };
+        let alt_no_parent = AlternativeRoomKey {
+            parent_agent: None,
+            ..alt_key.clone()
+        };
+        assert_eq!(
+            tracker.cached_alternative_room(&alt_other_project, 24_999),
+            None
+        );
+        assert_eq!(
+            tracker.cached_alternative_room(&alt_no_parent, 24_999),
+            None
+        );
         tracker.clear_probe_caches();
         assert_eq!(tracker.cached_alternative_room(&alt_key, 24_999), None);
     }

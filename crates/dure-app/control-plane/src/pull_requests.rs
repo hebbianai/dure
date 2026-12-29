@@ -166,10 +166,20 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
                 observations: &state.pull_requests.observations,
                 exists: &exists,
             };
+            let before = observer.events.len();
             match observer.wake(&io, now_ms).await {
-                Ok(next_at_ms) => next_at_ms
-                    .map_or(MAX_SLEEP_MS, |at| at - now_ms)
-                    .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS),
+                Ok(next_at_ms) => {
+                    for event in &observer.events[before..] {
+                        if event.kind == dure_app::PullRequestEventKindV1::Merged {
+                            state
+                                .agent_unfinished
+                                .runtime_changed(&event.subject.agent_id);
+                        }
+                    }
+                    next_at_ms
+                        .map_or(MAX_SLEEP_MS, |at| at - now_ms)
+                        .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS)
+                }
                 Err(_) => {
                     crate::backend_log::record(crate::backend_log::event::pull_requests_not_read(
                         crate::backend_log::event::PullRequestStep::Look,
@@ -367,10 +377,13 @@ impl PullRequestObserver {
             // A refresh extends the window without moving the start. When
             // restarting, an observation on this branch is evidence it was
             // already watched before a later refresh of the same row.
+            // Several issues can share the same Run. Prefer this branch's
+            // watch. A different branch alone still means a fresh start.
             if let Some(previous) = self
                 .claims
                 .iter()
-                .find(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+                .filter(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+                .max_by_key(|old| old.branch == claim.branch)
             {
                 if previous.branch == claim.branch && first <= previous.started_at_ms {
                     claim.started_at_ms = previous.started_at_ms;
@@ -676,6 +689,9 @@ pub(crate) async fn attach_to_runs(
                         "state": question.state, "reader": reader, "head": question.head,
                         "reason": question.details.reason.as_deref().unwrap_or_default(),
                     });
+                    if question.by_person {
+                        run["pullRequests"][index]["review"]["answeredBy"] = json!("person");
+                    }
                 }
             }
         }

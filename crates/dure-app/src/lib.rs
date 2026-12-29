@@ -28,6 +28,7 @@ mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_start_queue;
 mod agent_timeline;
+mod agent_unfinished;
 pub mod app_sign_in;
 mod backend_observation;
 mod browser_profile;
@@ -70,6 +71,7 @@ mod plugin_settings;
 mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
+mod project_accounts;
 mod provider_account_invocation;
 mod provider_account_name;
 mod provider_credential_profile;
@@ -155,6 +157,7 @@ pub use agent_spawn::{
 };
 pub use agent_start_queue::*;
 pub use agent_timeline::*;
+pub use agent_unfinished::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,
@@ -368,6 +371,7 @@ pub use primary_checkout_guidance::{
     PRIMARY_CHECKOUT_REV_PARSE_ARGUMENTS_V1, PRIMARY_CHECKOUT_SESSION_CONTEXT_TEMPLATE_V1,
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
+pub use project_accounts::*;
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
     provider_account_invocation_v1, quota_group_providers_v1,

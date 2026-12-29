@@ -501,6 +501,8 @@ describe("Run receipt summary", () => {
       state: "succeeded",
       presentation: "opened",
       interactionProfile: "native_cli",
+      permissionMode: "default",
+      permissionOrigin: "backend_fallback",
       parent: null,
       parentAgent: null,
       sendDelivery: null,
@@ -584,6 +586,8 @@ describe("Run receipt summary", () => {
       state: "applying",
       presentation: null,
       interactionProfile: "native_cli",
+      permissionMode: "default",
+      permissionOrigin: "backend_fallback",
       parent: null,
       parentAgent: null,
       sendDelivery: null,
@@ -592,7 +596,8 @@ describe("Run receipt summary", () => {
     });
     expect(runReceiptSummary({ kind: "dure.agent_spawn.error", error: { code: "x" } })).toEqual({
       agentId: null, sessionId: null, workspaceId: null, panelId: null, spaceId: null,
-      state: null, presentation: null, interactionProfile: null, parent: null, parentAgent: null, sendDelivery: null,
+      state: null, presentation: null, interactionProfile: null, permissionMode: null, permissionOrigin: null,
+      parent: null, parentAgent: null, sendDelivery: null,
       startupGate: null, error: null,
     });
   });

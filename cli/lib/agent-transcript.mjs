@@ -1,45 +1,31 @@
+import {
+  AGENT_TRANSCRIPT_SCHEMA_VERSION,
+  ENTRY_ORIGINS,
+  PENDING_REQUESTS,
+  fail,
+  formatAgentTranscript,
+  token,
+} from "./agent-transcript-format.mjs";
 import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { inputTakenAgain } from "./contracts/agent-input-shown-once.mjs";
 import { bodyAsGiven } from "./contracts/agent-notice-words.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
-import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
+import { readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
   cloudContactLost,
-  parkedLaunchReason,
-  sessionExitCopy,
-  sessionExitEnglish,
+  lostAnswer,
   sessionExitReason,
 } from "./contracts/agent-session-exit.mjs";
-import { splitPromptAttachments } from "./contracts/prompt-attachments.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
-const AGENT_TRANSCRIPT_SCHEMA_VERSION = 1;
+export { formatAgentTranscript };
 export const AGENT_TRANSCRIPT_ENTRY_LIMITS = Object.freeze([20, 50]);
 
 const PAGE_ROWS = 128;
 const MAX_PAGES = 1_024;
 /** The most messages one provider read may hold to be projected. */
 export const AGENT_TRANSCRIPT_MAX_ENTRIES = 10_000;
-const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/;
-const encoder = new TextEncoder();
-
-class AgentTranscriptError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-    this.name = "AgentTranscriptError";
-  }
-}
-
-function fail(code, message) {
-  throw new AgentTranscriptError(code, message);
-}
-
-function token(value) {
-  return typeof value === "string" && TOKEN.test(value);
-}
 
 function cursor(value, epoch) {
   return (
@@ -110,6 +96,24 @@ function markHeldPrompts(entries, rows, turn, epoch) {
     ),
   );
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
+}
+
+/** Records what became of Dure's follow-up for each lost cloud turn
+ * (`lostAnswer`), read across every row collected up to the newest page. */
+function markLostAnswers(entries, rows, epoch) {
+  if (!entries.some((entry) => entry.kind === "cloud_contact_lost" && entry.followed)) {
+    return entries;
+  }
+  const outcomes = new Map();
+  for (const row of rows) {
+    const became = lostAnswer(rows, row);
+    if (became) outcomes.set(entryId(epoch, row.cursor.sequence), became);
+  }
+  if (outcomes.size === 0) return entries;
+  return entries.map((entry) => {
+    const outcome = outcomes.get(entry.id);
+    return outcome ? { ...entry, lostAnswer: outcome } : entry;
+  });
 }
 
 /** `entries` without the prompts another entry stands for: those a
@@ -231,9 +235,19 @@ function transcriptEntry(row, epoch) {
       if (typeof body.state !== "string" || (body.detail != null && typeof body.detail !== "string")) {
         fail("agent_transcript_response_invalid", "A lifecycle row is invalid.");
       }
-      // The chat goes on: only Dure's view of one cloud turn ended.
+      // The chat goes on: only Dure's local client for one cloud turn ended.
       const lost = cloudContactLost(body);
-      if (lost) return { ...base, kind: "error", code: "cloud_client_lost", text: lost.reason };
+      if (lost) {
+        return {
+          ...base,
+          kind: "cloud_contact_lost",
+          code: "cloud_client_lost",
+          cause: lost.cause,
+          resumable: lost.resumable,
+          followed: lost.followed,
+          text: lost.reason,
+        };
+      }
       // Only a session that did not end cleanly says something to act on, as
       // in the desktop chat. Other state markers carry no conversation text.
       const reason = body.state === "session_exited" ? sessionExitReason(body.detail) : null;
@@ -277,13 +291,6 @@ function liveEntry(value, completedItemIds) {
   }
   return { ...base, kind: value.kind, text: value.text };
 }
-
-/** How a request that waits for a person is headed, by its kind. */
-const PENDING_REQUESTS = new Map([
-  ["permission", "Waiting for approval"],
-  ["question", "Waiting for an answer"],
-  ["unknown", "Waiting for an answer"],
-]);
 
 /** A request the agent waits on now. It is no row of the timeline until it is
  * answered (`pending_answer`). One this reader can't show, as from a newer
@@ -545,41 +552,6 @@ function providerAttachments(value) {
   );
 }
 
-/** What a transcript entry is when neither the person nor the agent said it,
- * by its origin's kind: how a printed transcript heads it (`heading`) and
- * what it prints above the text (`lead`), and the origin as this client keeps
- * it, or undefined when it is malformed (`read`). */
-const ENTRY_ORIGINS = new Map([
-  [
-    "inbox_wake",
-    {
-      heading: () => "Inbox wake",
-      read: ({ kind, reference, messages }) =>
-        token(reference) && Number.isSafeInteger(messages) && messages > 0
-          ? { kind, reference, messages }
-          : undefined,
-    },
-  ],
-  [
-    "conversation_summary",
-    {
-      heading: ({ trigger, command }) =>
-        `Conversation summary${
-          command ? ` (${command.trim().split(/\s/u, 1)[0]})` : trigger === "auto" ? " (automatic)" : ""
-        }`,
-      lead: ({ command }) => commandWithInstructions(command),
-      read: ({ kind, recordedAt, trigger, command }) => ({
-        kind,
-        ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
-          ? { recordedAt }
-          : {}),
-        ...(trigger === "manual" || trigger === "auto" ? { trigger } : {}),
-        ...(typeof command === "string" && command ? { command } : {}),
-      }),
-    },
-  ],
-]);
-
 /** The origin the reader names for an entry. The field is additive like the
  * attachments, so an origin this client does not know leaves the message as
  * it was. */
@@ -716,7 +688,11 @@ export async function collectAgentTranscript({
     const selectedCount = entries.length + currentEntries.length;
     if (!page.hasMore || (entryLimit !== null && selectedCount >= entryLimit)) {
       const selected = [
-        ...markHeldPrompts(entries, rows, turn, transcriptBinding.timelineEpoch),
+        ...markLostAnswers(
+          markHeldPrompts(entries, rows, turn, transcriptBinding.timelineEpoch),
+          rows,
+          transcriptBinding.timelineEpoch,
+        ),
         ...currentEntries,
       ];
       return transcriptResult(
@@ -741,158 +717,4 @@ export async function collectAgentTranscript({
     "agent_transcript_page_limit",
     `The transcript exceeds ${MAX_PAGES} pages.`,
   );
-}
-
-function indentedJson(value) {
-  if (value === null || value === undefined) return "";
-  let source;
-  try {
-    source = JSON.stringify(value, null, 2);
-  } catch {
-    fail(
-      "agent_transcript_serialization_failed",
-      "A transcript entry could not be serialized.",
-    );
-  }
-  return source
-    .split("\n")
-    .map((line) => `    ${line}`)
-    .join("\n");
-}
-
-/** Whose message it is: the assistant's, the person's, or what an entry
- * neither of them said is. */
-function messageAuthor(entry) {
-  return (
-    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading(entry.origin) ??
-    (entry.role === "user" ? "User" : "Assistant")
-  );
-}
-
-function formatMessageText(entry) {
-  if (entry.role !== "user") return entry.text;
-  const { body, attachments } = splitPromptAttachments(entry.text);
-  if (attachments.length === 0) return body;
-  const files = attachments.map(({ fileName }) => `    ${fileName}`).join("\n");
-  return [body, `### Attached files\n\n${files}`].filter(Boolean).join("\n\n");
-}
-
-/** A historical exit has no live restart countdown. Keep the exact reason
- * as an indented code block, even when a provider's words contain backticks. */
-function formatSessionExit(reason) {
-  const copy = sessionExitCopy(reason);
-  let sentence;
-  if (copy) {
-    sentence = sessionExitEnglish[copy];
-  } else if (reason === "runtime_start_failed") {
-    sentence = "This session couldn't start several times in a row.";
-  } else {
-    const restart = parkedLaunchReason(reason);
-    if (!restart) return reason;
-    sentence = restart.detail
-      ? `${restart.provider} couldn't restart the session and reported “${restart.detail}”.`
-      : `${restart.provider} couldn't restart the session.`;
-  }
-  return `${sentence}\n\n    ${reason.replaceAll("\n", "\n    ")}`;
-}
-
-function formatEntry(entry) {
-  switch (entry.kind) {
-    case "message":
-      return [
-        `## ${messageAuthor(entry)}${
-          entry.held ? " (queued: the agent has not taken it up yet)" : ""
-        }`,
-        ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
-        formatMessageText(entry),
-      ]
-        .filter((part) => part !== undefined)
-        .join("\n\n");
-    case "goal_continuation":
-      return `## Goal continuation\n\n${entry.text}`;
-    case "pending_answer":
-      return `## Confirmed answer\n\n${entry.text}`;
-    case "pending_request":
-      return `## ${PENDING_REQUESTS.get(entry.request)} (a person answers it in the Dure app)\n\n${entry.text}`;
-    case "reasoning":
-      return `## Reasoning\n\n${entry.text}`;
-    case "tool": {
-      const sections = [`## Tool · ${entry.name} (${entry.state})`];
-      const input = indentedJson(entry.input);
-      const output = indentedJson(entry.output);
-      if (input) sections.push(`### Input\n\n${input}`);
-      if (output) sections.push(`### Output\n\n${output}`);
-      return sections.join("\n\n");
-    }
-    case "tool_input":
-      return `## Tool input\n\n${entry.text}`;
-    case "plan": {
-      const value = indentedJson(entry.value);
-      return `## Plan${value ? `\n\n${value}` : ""}`;
-    }
-    case "error":
-      return `## Error · ${entry.code}\n\n${entry.text}`;
-    case "history_boundary":
-      return `## History boundary\n\n> ${entry.text.replaceAll("\n", "\n> ")}`;
-    case "session_exited":
-      return `## Session ended\n\n${formatSessionExit(entry.text)}`;
-    default:
-      fail(
-        "agent_transcript_serialization_failed",
-        "A transcript entry has an unsupported kind.",
-      );
-  }
-}
-
-export function formatAgentTranscript(transcript, { json = false } = {}) {
-  if (
-    !record(transcript) ||
-    transcript.schemaVersion !== AGENT_TRANSCRIPT_SCHEMA_VERSION ||
-    transcript.kind !== "dure.agent_transcript" ||
-    !record(transcript.binding) ||
-    !Array.isArray(transcript.entries)
-  ) {
-    fail(
-      "agent_transcript_serialization_failed",
-      "The transcript result is invalid.",
-    );
-  }
-  let output;
-  if (json) {
-    try {
-      output = `${JSON.stringify(transcript, null, 2)}\n`;
-    } catch {
-      fail(
-        "agent_transcript_serialization_failed",
-        "The transcript could not be serialized.",
-      );
-    }
-  } else {
-    const history = transcript.binding.historyComplete
-      ? "complete"
-      : "available canonical history only (provider history is incomplete)";
-    const sourceIdentity =
-      transcript.binding.source?.kind === "provider_transcript"
-        ? `- Provider conversation: \`${transcript.binding.source.conversationId}\``
-        : `- Interaction session: \`${transcript.binding.interactionSessionId}\``;
-    const header = [
-      "# Dure agent transcript",
-      "",
-      `- Agent: \`${transcript.binding.agentId}\``,
-      `- Provider: \`${transcript.binding.providerId}\``,
-      sourceIdentity,
-      `- History: ${history}`,
-    ].join("\n");
-    const body = transcript.entries.length
-      ? transcript.entries.map(formatEntry).join("\n\n---\n\n")
-      : "_No transcript entries._";
-    output = `${header}\n\n${body}\n`;
-  }
-  if (encoder.encode(output).byteLength > MAX_OUTPUT_BYTES) {
-    fail(
-      "agent_transcript_output_limit",
-      `The formatted transcript exceeds ${MAX_OUTPUT_BYTES} bytes.`,
-    );
-  }
-  return output;
 }
