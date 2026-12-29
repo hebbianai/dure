@@ -1,4 +1,4 @@
-include!("test_support.rs");
+include!("fixtures/transport.rs");
 
 /// hebbianai/dure#2836: a background task ended after its turn, and Claude
 /// began a turn by itself to work on what it returned. In the order the SDK
