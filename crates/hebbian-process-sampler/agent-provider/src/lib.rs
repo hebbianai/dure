@@ -18,10 +18,11 @@ use serde::{Deserialize, Serialize};
 
 mod invocation;
 
-/// Declares the enum, its serde names, [`AgentProvider::ALL`] and
-/// [`AgentProvider::as_str`] from one table, so each id is written once.
+/// Declares the enum, its serde names, [`AgentProvider::ALL`],
+/// [`AgentProvider::as_str`] and [`AgentProvider::programs`] from one table, so
+/// each id and each program is written once.
 macro_rules! agent_providers {
-    ($($variant:ident => $id:literal,)+) => {
+    ($($variant:ident => $id:literal, runs [$($program:literal),+],)+) => {
         /// A coding-agent CLI. It serializes as its id.
         #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
         pub enum AgentProvider {
@@ -42,38 +43,48 @@ macro_rules! agent_providers {
                     $(Self::$variant => $id,)+
                 }
             }
+
+            /// The names of its executables, which are not those of its
+            /// packages. `testdata/agent-executables-v1.json` of the sampler
+            /// holds them and the app's provider catalog to the same list.
+            #[must_use]
+            pub const fn programs(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($program),+],)+
+                }
+            }
         }
     };
 }
 
 agent_providers! {
-    Claude => "claude",
-    Codex => "codex",
-    Kimi => "kimi",
-    Gemini => "gemini",
-    Cursor => "cursor",
-    Copilot => "copilot",
-    Opencode => "opencode",
-    Amp => "amp",
-    Goose => "goose",
-    Droid => "droid",
-    Auggie => "auggie",
-    Grok => "grok",
-    Hermes => "hermes",
-    QwenCode => "qwen-code",
-    Cline => "cline",
-    Continue => "continue",
-    Charm => "charm",
-    Codebuff => "codebuff",
-    Kilocode => "kilocode",
-    Kiro => "kiro",
-    RovoDev => "rovo-dev",
-    MistralVibe => "mistral-vibe",
-    Antigravity => "antigravity",
-    Openclaude => "openclaude",
-    Pi => "pi",
-    OhMyPi => "oh-my-pi",
-    CommandCode => "command-code",
+    Claude => "claude", runs ["claude"],
+    Codex => "codex", runs ["codex"],
+    Kimi => "kimi", runs ["kimi", "kimi-code"],
+    Gemini => "gemini", runs ["gemini"],
+    Cursor => "cursor", runs ["cursor-agent"],
+    Copilot => "copilot", runs ["copilot"],
+    Opencode => "opencode", runs ["opencode"],
+    Amp => "amp", runs ["amp"],
+    Goose => "goose", runs ["goose"],
+    Droid => "droid", runs ["droid"],
+    Auggie => "auggie", runs ["auggie"],
+    Grok => "grok", runs ["grok"],
+    Hermes => "hermes", runs ["hermes"],
+    QwenCode => "qwen-code", runs ["qwen"],
+    Cline => "cline", runs ["cline"],
+    Continue => "continue", runs ["cn"],
+    Charm => "charm", runs ["crush"],
+    Codebuff => "codebuff", runs ["codebuff"],
+    Kilocode => "kilocode", runs ["kilo", "kilocode"],
+    Kiro => "kiro", runs ["kiro", "kiro-cli"],
+    RovoDev => "rovo-dev", runs ["acli"],
+    MistralVibe => "mistral-vibe", runs ["vibe", "vibe-acp"],
+    Antigravity => "antigravity", runs ["agy"],
+    Openclaude => "openclaude", runs ["openclaude"],
+    Pi => "pi", runs ["pi"],
+    OhMyPi => "oh-my-pi", runs ["omp"],
+    CommandCode => "command-code", runs ["cmd", "command-code"],
 }
 
 impl AgentProvider {
@@ -84,6 +95,16 @@ impl AgentProvider {
             .iter()
             .copied()
             .find(|provider| provider.as_str() == id)
+    }
+
+    /// The argument that makes its program the agent, where the program also
+    /// does other work: `acli jira …` is not Rovo Dev.
+    #[must_use]
+    pub const fn required_argument(self) -> Option<&'static str> {
+        match self {
+            Self::RovoDev => Some("rovodev"),
+            _ => None,
+        }
     }
 }
 

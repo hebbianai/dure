@@ -63,7 +63,7 @@ import {
 } from "./accountSwitch";
 import { type AccountSheet, renderAccountSheet } from "./accountSwitchView";
 import type { SessionAccountChoice } from "./sessionAccountWire";
-import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
+import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
 import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
@@ -2040,9 +2040,7 @@ export function startApp(root: HTMLElement): () => void {
     const switchAccount = accountSwitch(row, routes);
     if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
-    for (const action of agentSettingActions(routes)) {
-      items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
-    }
+    items.push(...agentSettingMenuItems(routes, { close, change: changeAgentSetting, open: openLink }));
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
     items.push({

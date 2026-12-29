@@ -271,8 +271,8 @@ export const PROVIDERS = {
     configFile: "~/.qwen/settings.json",
     configDirEnv: "QWEN_HOME",
   },
-  cline: { label: "Cline", cmd: "cline", credentialFiles: [], logo: "cline",
-    resumeId: (id) => `cline --id ${id}`,
+  cline: { label: "Cline", cmd: "cline --tui", credentialFiles: [], logo: "cline",
+    resumeId: (id) => `cline --tui --id ${id}`,
     loginCmd: "cline auth",
     accountUrl: "https://app.cline.bot/dashboard",
     modelFlag: "--model",
@@ -289,7 +289,6 @@ export const PROVIDERS = {
 
     resumeCmd: "cn --resume",
     forkFlag: "--fork",
-    modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.continue/config.yaml",
     mcpSetup: "--mcp <slug>",
@@ -323,6 +322,7 @@ export const PROVIDERS = {
   kilocode: {
     label: "Kilo Code",
     cmd: "kilo",
+    detectNames: ["kilo", "kilocode"],
     credentialFiles: [],
     logo: "kilocode",
     // `kilocode`와 `kilo`는 같은 바이너리(@kilocode/cli/bin/kilo)다. 조사 결과는
@@ -434,6 +434,9 @@ export const PROVIDERS = {
   "oh-my-pi": {
     label: "Oh My Pi",
     cmd: "omp",
+    resumeIdPattern: /^(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{16})$/,
+    resumeId: (id) => `omp --resume ${id}`,
+    modelFlag: "--model",
     credentialFiles: [],
     logo: "oh-my-pi",
   },

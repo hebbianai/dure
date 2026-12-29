@@ -106,6 +106,37 @@ impl StoreState {
         Ok(true)
     }
 
+    /// Takes the words out of a Message whose sender deleted it: it stays
+    /// in its recipient's inbox and says only `title` and `markdown`. It
+    /// does so whether or not the recipient listed it: a read of Events
+    /// gives no words, so nothing here says that a Session has them. The
+    /// observed record fences its identity and revision. Its wake stays as
+    /// it is: what a wake wrote is past taking back, and one still to write
+    /// names what the Message says now. False where it says so already. A
+    /// keyed Message is settled instead.
+    pub fn withdraw_message(
+        &mut self,
+        expected: &InteractionRecord,
+        title: String,
+        markdown: String,
+    ) -> Result<bool, StoreError> {
+        let Some(InteractionRecord::Message { common, .. }) = self
+            .interactions
+            .iter_mut()
+            .find(|record| *record == expected)
+        else {
+            return Ok(false);
+        };
+        let says_so = common.title == title && common.description_markdown == markdown;
+        if keyed(common) || says_so {
+            return Ok(false);
+        }
+        common.revision = next_revision(common.revision)?;
+        common.title = title;
+        common.description_markdown = markdown;
+        Ok(true)
+    }
+
     /// A settled Message stays unread, but neither a Session move nor a late
     /// refusal can revive it.
     pub fn settled_message_cursors(&self) -> BTreeSet<EventCursor> {

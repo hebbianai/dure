@@ -217,7 +217,7 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
 
 #[tokio::test]
 async fn normal_shutdown_releases_the_host_lock_and_personal_tasks() {
-    let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
     let state = Arc::new(state);
     let hub = &state.phone_hub;
     hub.host(Arc::downgrade(&state)).await.unwrap();

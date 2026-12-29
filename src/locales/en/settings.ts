@@ -144,6 +144,7 @@ export const settingsEnglishTranslations = {
 	"settings.agents.heavyTurns.autoCount": "Auto ({count})",
 	"settings.agents.heavyTurns.limit": "Limit",
 	"settings.agents.heavyTurns.busyNote": "Capped to 1 while this computer is busy.",
+	"settings.agents.heavyTurns.priorityNote": "Agents' commands run at a lower priority than your own apps.",
 	"settings.agents.heavyTurns.failed": "Couldn't update the heavy command limit.",
 	"environments.title": "VM environments",
 	"settings.backends.title": "Backends",

@@ -350,6 +350,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.providerError": "El turno falló: el proveedor informó un error.",
 	"agents.chat.turnFailure.sendAgainIfUnanswered": "Si el agente no lo respondió, envíalo de nuevo.",
 	"agents.chat.turnFailure.writeAgainIfUnanswered": "Si el agente no lo respondió, escríbelo de nuevo.",
+	"agents.chat.turnFailure.heldDeleted": "Este turno no se puede reintentar porque incluía un mensaje que se eliminó.",
 	"agents.chat.turnFailure.modelUnavailable": "El turno falló: el modelo seleccionado no está disponible.",
 	"agents.chat.turnFailure.requestRejected": "El turno falló: el proveedor rechazó la solicitud.",
 	"agents.chat.turnFailure.providerUnavailable": "El turno falló: el proveedor no está disponible en este momento.",

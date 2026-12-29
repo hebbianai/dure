@@ -650,6 +650,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         held_account: _,
         recovery_pinned: _,
         follow_pull_request: _,
+        pull_request: _,
         signed_out: _,
         at_limit: _,
         switching_account: _,
@@ -715,6 +716,12 @@ mod tests {
         let before = state.get().to_catalog_layout();
         seat.presentation = Some(dure_hub_protocol::catalog::SessionPresentation {
             activity_at: Some(1_700_000_000_000),
+            pull_request: Some(dure_hub_protocol::catalog::SessionPullRequest {
+                number: 42,
+                url: "https://example.org/pull/42".into(),
+                state: "open".into(),
+                checks_failed: true,
+            }),
             ..Default::default()
         });
         layout.placements.insert("session".into(), seat);

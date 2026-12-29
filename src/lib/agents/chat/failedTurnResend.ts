@@ -4,6 +4,9 @@ import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessio
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { firstId, showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
+import { isDeletedMessage } from "./deletedMessage";
+import { turnFailureCause } from "./turnFailureCause";
+import { presentTurnFailure } from "./turnFailureReason";
 import { isDeliveryUnconfirmedRow } from "./unconfirmedDelivery";
 import { singleMessage, unconfirmedResends } from "./unconfirmedResend";
 
@@ -56,6 +59,31 @@ function failureUnanswered(session: AgentChatSettledSnapshot): boolean {
 		!session.activeTurn &&
 		session.queuedMessages.length === 0
 	);
+}
+
+/** The message that began the latest failed turn, where its failure would
+ * offer to try the turn again and has nothing to send: the store kept no
+ * message of that turn (#5119), and the page shows one as deleted
+ * (`isDeletedMessage`), the message that began the turn or one under its
+ * turn ID, as the store reads a turn's messages. The surface says so where
+ * that button would stand. None in every other case, also once the failure
+ * was answered. */
+export function failedTurnHeldDeleted(session: AgentChatSettledSnapshot): string | undefined {
+	const { page } = session;
+	const failure = page?.latestFailure;
+	if (!page || !failure || !failureUnanswered(session) || failure.userInput?.trim()) return undefined;
+	const at = page.rows.findIndex(({ item }) => item.itemId === failure.itemId);
+	const failed = page.rows[at]?.item;
+	const began = failed?.clientMessageId;
+	if (!failed || !began) return undefined;
+	const said = presentTurnFailure(failure.reason, turnFailureCause(page.rows, began));
+	if (!said.recoveries.includes("retry")) return undefined;
+	const held = page.rows.slice(0, at).some(
+		({ item }) =>
+			isDeletedMessage(item.body) &&
+			(item.clientMessageId === began || (failed.turnId !== null && item.turnId === failed.turnId)),
+	);
+	return held ? began : undefined;
 }
 
 /** Whether the session can tell its agent to go on from the latest failed

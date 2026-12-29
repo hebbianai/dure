@@ -55,12 +55,12 @@ export function readWorkUnread(): TeamUnread {
 	const team = useTeamUnread.getState();
 	const list = directConversations();
 	const { rows, sources } = list.getState();
-	const { agents } = useStore.getState();
+	const { agents, structuredAgentRuntimeTiers } = useStore.getState();
 	const { starts, waits } = useFailedStarts.getState();
 	const choices = useWorkListChoices.getState();
 	// The states Work's list reads its agents' sessions from.
 	const states = listedDisplayStates(useAgentAttention.getState());
-	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson(), states];
+	const inputs = [team, rows, sources, agents, structuredAgentRuntimeTiers, starts, waits, choices.hidden, readWorkNeedsPerson(), states];
 	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 
 	const here = rows.length ? list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization : undefined;
@@ -200,7 +200,8 @@ export function followLocalUnread(changed: () => void): () => void {
 	const stopApp = useStore.subscribe((state, previous) => {
 		if (
 			state.agents !== previous.agents ||
-			state.hmuxSessionMetadata !== previous.hmuxSessionMetadata
+			state.hmuxSessionMetadata !== previous.hmuxSessionMetadata ||
+			state.structuredAgentRuntimeTiers !== previous.structuredAgentRuntimeTiers
 		) {
 			changed();
 		}
