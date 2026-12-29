@@ -2923,6 +2923,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
 /// The chat's own suggestion needs a reading of the window the agent stopped
 /// at: an account read for all models only can be full for this one.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
     let now = now_ms().unwrap() / 1000;
     for (read, expected) in [(false, "working"), (true, "first")] {
@@ -5196,6 +5197,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
 /// first, though the selected account has room. A picked account stays, and
 /// so does the selected one for a client that can't say why it changed.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
     let now = now_ms().unwrap() / 1000;
     let accounts = ["work", "home", "unread"];
@@ -5738,6 +5740,7 @@ async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
 /// A group that names the default login doesn't say whose login that is. While
 /// it has room, a start from the phone leaves it only when its plan is known.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
     let now = now_ms().unwrap() / 1000;
     let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |state, home| {
@@ -5811,6 +5814,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on(
@@ -5867,6 +5871,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
 /// with any used-up window is passed over for the next one, not taken or
 /// answered with "no room".
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
     let now = now_ms().unwrap();
     let accounts = ["used", "roomy"];
@@ -6686,6 +6691,7 @@ async fn first_setup_on_the_default_login_allows_chat_resume() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_excludes_even_the_login_with_the_most_room() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on("antigravity", None, &["new", "ready"], &[], |state, home| {
