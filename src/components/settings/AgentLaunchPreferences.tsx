@@ -1,3 +1,4 @@
+import { useLaunchPermissions } from "./useProviderLaunchDefaultsProjection";
 import { commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -9,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
@@ -30,8 +30,6 @@ export function AgentLaunchPreferences({ className, disabled = false }: { classN
 
 export function DefaultProvider() {
 	const { availableProviders, defaultProvider, setDefaultProvider } = useAgentLaunchPreferences();
-	// New starts another provider here instead, so the choice says so.
-	const notHere = defaultProvider && cannotRunHere(defaultProvider, { hostId: null });
 	return (
 		<div className="flex flex-col gap-2">
 			<SettingRow title={t("settings.general.defaultProvider.title")} />
@@ -48,12 +46,12 @@ export function DefaultProvider() {
 					})),
 				]}
 			/>
-			{notHere && <p className="text-xs text-muted-foreground">{notHere}</p>}
 		</div>
 	);
 }
 
 export function LaunchPermissions() {
+	const { supported } = useLaunchPermissions();
 	const {
 		availableProviders,
 		skipPermissions,
@@ -64,7 +62,7 @@ export function LaunchPermissions() {
 		updatePermissions,
 	} = useAgentLaunchPreferences();
 	const providers = availableProviders.filter(supportsSkipPermissions);
-	const rows = availableProviders.filter((p) => supportsSkipPermissions(p) || commandApprovalHint(p));
+	const rows = availableProviders.filter((p) => supportsSkipPermissions(p) || commandApprovalHint(p, supported));
 	const [confirm, setConfirm] = useState<Provider | readonly Provider[]>();
 	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => supportsSkipPermissions(p) && skipPermissions[p]);
 	const disabled = updating || !permissionsReady || (!providers.length && !bypassed.length);
@@ -106,12 +104,12 @@ export function LaunchPermissions() {
 			{Array.isArray(confirm) && question}
 			{rows.length > 0 && <Disclosure label={t("settings.agents.byProvider")} bodyClassName="space-y-2">
 				{rows.map((p) => !supportsSkipPermissions(p) ? (
-					<SettingRow key={p} title={PROVIDERS[p].label} desc={commandApprovalHint(p)} />
+					<SettingRow key={p} title={PROVIDERS[p].label} desc={commandApprovalHint(p, supported)} />
 				) : (
 					<div key={p}>
 						<SettingRow
 							title={t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label })}
-							desc={skipPermissions[p] ? undefined : commandApprovalHint(p)}
+							desc={skipPermissions[p] ? undefined : commandApprovalHint(p, supported)}
 						>
 							<Switch
 								checked={!!skipPermissions[p]}

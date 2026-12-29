@@ -36,6 +36,8 @@ use super::{
 };
 
 mod bound_socket;
+#[cfg(windows)]
+mod closed_home;
 pub(crate) mod start_steps;
 
 use bound_socket::BoundSocket;
@@ -510,6 +512,9 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     let start = StartSteps::begin();
     start.enter(StartStep::OpenLogs);
     let backend_root = options.home.join("backend");
+    // The checks below ask for folders that nobody else may open.
+    #[cfg(windows)]
+    let left_open = closed_home::prepare(&options.home);
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
     let has_folder = backend_root.is_dir();
@@ -517,6 +522,8 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
+    #[cfg(windows)]
+    closed_home::record_and_go_on(left_open, options.home.clone());
     let _give_up_at_end = GiveUpAtEnd(start.clone());
     let signals = EndingSignals::observe(start.clone());
     crate::phone_hub::record_library_troubles();

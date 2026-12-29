@@ -1,3 +1,5 @@
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import { Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { GraphInputField } from "@/components/automations/GraphInputField";
@@ -27,6 +29,7 @@ import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
 
 export function GraphInspector({
+	profileId,
 	node,
 	definition,
 	catalog,
@@ -36,6 +39,7 @@ export function GraphInspector({
 	onChange,
 	onSelect,
 }: {
+	profileId: string;
 	node: WorkflowNode;
 	definition: WorkflowDefinition;
 	catalog: ActionContract[];
@@ -45,6 +49,9 @@ export function GraphInspector({
 	onChange: (definition: WorkflowDefinition) => void;
 	onSelect: (nodeId: string) => void;
 }) {
+	const binding = node.inputs.providerId;
+	const provider = binding?.kind === "literal" ? String(binding.value) : undefined;
+	const { supported, inheritsBypass } = useLaunchPermissions(profileId, provider);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const contract = contractFor(node.action, catalog);
 	const dependencies = dependencyEdges(definition).filter(
@@ -62,6 +69,8 @@ export function GraphInspector({
 		);
 		return (
 			<GraphInputField
+				commandApproval={supported}
+				inheritsBypass={inheritsBypass && !!provider && supportsNativeBypass(provider)}
 				key={field}
 				field={field}
 				spec={spec}

@@ -319,11 +319,8 @@ fn owner_entry_metadata(path: &Path) -> Result<dure_private_files::Entry, OwnerE
 }
 
 fn require_owner_directory(path: &Path) -> Result<(), OwnerEntryFailure> {
-    let entry = owner_entry_metadata(path)?;
-    if entry.is_link() || !entry.metadata().is_dir() || !entry.owner_only() {
-        return Err(OwnerEntryFailure::Unsafe);
-    }
-    Ok(())
+    owner_entry_metadata(path)?;
+    dure_private_files::assert_only_owner_writes(path).map_err(|_| OwnerEntryFailure::Unsafe)
 }
 
 fn require_owner_file(
@@ -647,15 +644,28 @@ impl ProviderRuntimeIntegrationSource for StaticProviderRuntimeIntegrationSource
     }
 }
 
+/// What an app publishes for Codex: `elsewhere`, and on Windows its driver.
+#[cfg(test)]
+pub(crate) fn test_codex_integration(
+    elsewhere: ProviderRuntimeIntegrationV1,
+) -> ProviderRuntimeIntegrationV1 {
+    if !cfg!(windows) {
+        return elsewhere;
+    }
+    ProviderRuntimeIntegrationV1::SettingsFile {
+        path: r"C:\fixture\managed-codex-driver.json".into(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
     Arc::new(StaticProviderRuntimeIntegrationSource {
         integrations: BTreeMap::from([
             (
                 ProviderIdV1::new("codex").unwrap(),
-                ProviderRuntimeIntegrationV1::NotificationCommand {
+                test_codex_integration(ProviderRuntimeIntegrationV1::NotificationCommand {
                     command: vec!["/fixture/managed-codex-notify.sh".into()],
-                },
+                }),
             ),
             (
                 ProviderIdV1::new("claude").unwrap(),

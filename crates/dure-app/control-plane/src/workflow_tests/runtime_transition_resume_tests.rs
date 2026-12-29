@@ -1,6 +1,7 @@
 use super::*;
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn transition_resumes_admitted_intent_and_replays_without_another_writer() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let (agent_id, provider_id, operation_id) =

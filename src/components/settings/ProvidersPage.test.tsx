@@ -43,6 +43,7 @@ import { resetUpdateNotices } from "@/lib/updates/updateNotice";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { resetGeminiExtensionsForTest } from "@/lib/agents/geminiExtension";
 import { availableProviders } from "@/lib/agents/agentInstalls";
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { providerPreflight, providerWiringStatus } from "@/lib/ipc";
@@ -73,12 +74,16 @@ afterEach(() => {
 	useStore.setState({ installedAgents: [] });
 });
 
+const singleLoginProviders = ["goose", "droid"] as const;
+
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
-		setInstalled(["goose", "amp"]);
+		setInstalled([...singleLoginProviders, "amp"]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label, { selector: "section span" })).toBeTruthy());
-		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
+		await waitFor(() => expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy());
+		for (const id of singleLoginProviders) {
+			expect(!!screen.queryByText(PROVIDERS[id].label, { selector: "section span" })).toBe(isActiveProvider(id));
+		}
 		// core 셋은 감지와 무관하게 항상 실린다.
 		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
@@ -90,11 +95,14 @@ describe("ProvidersPage 열거", () => {
 	// 계정 분리를 못 하는 provider에 "시스템 기본값" 행을 그리면 계정 기능이
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
-		setInstalled(["goose"]);
+		const active = singleLoginProviders.filter(isActiveProvider);
+		expect(active.length).toBeGreaterThan(0);
+		setInstalled(active);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label, { selector: "section span" })).toBeTruthy());
-		const section = screen.getByText(PROVIDERS.goose.label, { selector: "section span" }).closest("section") as HTMLElement;
-		expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		for (const id of active) {
+			const section = (await screen.findByText(PROVIDERS[id].label, { selector: "section span" })).closest("section") as HTMLElement;
+			expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		}
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
 		expect(within(claude).getByText(t("settings.agents.next"))).toBeTruthy();
 	});
@@ -109,6 +117,17 @@ describe("ProvidersPage 능력 표", () => {
 			fireEvent.click(row.getByText(t("common.details")));
 			expect(await row.findAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(1);
 		}
+	});
+
+	it("names the permission choice instead of the Oh My Pi switch in Details", async () => {
+		setInstalled(["oh-my-pi"]);
+		render(<AccountsPage embedded />);
+		const label = await screen.findByText(PROVIDERS["oh-my-pi"].label, { selector: "section span" });
+		const section = label.closest("section")!;
+		fireEvent.click(within(section).getByText(t("common.details")));
+		await within(section).findByText(t("settings.providers.capability.sectionTitle"));
+		expect(section.textContent).not.toContain("--approval-mode");
+		expect(within(section).getByText(t("agents.chat.permissionSkip"))).toBeTruthy();
 	});
 
 	it("shows the command for each supported capability in Details", async () => {

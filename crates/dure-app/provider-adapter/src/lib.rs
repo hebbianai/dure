@@ -4,6 +4,8 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+use std::sync::LazyLock;
+
 pub mod claude_permission_mode;
 pub mod cli_channel;
 mod codex_account;
@@ -16,10 +18,13 @@ pub mod managed_environment;
 mod managed_input;
 pub mod program_files;
 mod recorded_resume;
+mod shutdown;
+pub use shutdown::provider_shutdown_message;
 
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
     native_provider_resume_command_selection, native_provider_resume_command_with_selection,
+    resume_with_recorded_approvals,
 };
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
@@ -529,14 +534,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cline",
         executable: "cline",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
-        default_arguments: &[],
+        default_arguments: &["--auto-approve=false"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto-approve=true"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
@@ -558,23 +563,6 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
-        exact_identity: ExactIdentity::Any,
-        accepts_input_while_working: false,
-        launch_features: &[],
-    },
-    NativeProviderAdapter {
-        provider_id: "codebuff",
-        executable: "codebuff",
-        command_approval: CommandApproval::Unknown,
-        startup_arguments: &[],
-        prompt_delivery: PromptDelivery::FramedPositional,
-        default_arguments: &[],
-        auto_edit_arguments: None,
-        plan_arguments: None,
-        skip_permissions_argument: None,
-        model_argument: None,
-        effort_argument: None,
-        resume: ResumeArgument::Adjacent(&["--continue"]),
         exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
@@ -653,13 +641,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
         executable: "omp",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
-        default_arguments: &[],
+        default_arguments: &["--approval-mode=always-ask"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--approval-mode=yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -748,8 +736,15 @@ impl<'a> NativeProviderConversationReference<'a> {
     }
 }
 
+static ACTIVE_ADAPTERS: LazyLock<Vec<&NativeProviderAdapter>> = LazyLock::new(|| {
+    ADAPTERS
+        .iter()
+        .filter(|adapter| provider_shutdown_message(adapter.provider_id).is_none())
+        .collect()
+});
+
 pub fn reviewed_native_provider_ids() -> impl ExactSizeIterator<Item = &'static str> {
-    ADAPTERS.iter().map(|adapter| adapter.provider_id)
+    ACTIVE_ADAPTERS.iter().map(|adapter| adapter.provider_id)
 }
 
 /// The wire spelling shared by New on the phone and the generated clients.
@@ -757,6 +752,49 @@ pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str
     adapter(provider)
         .map_or(CommandApproval::Unknown, |entry| entry.command_approval)
         .as_str()
+}
+
+/// Older hosts started these agents without an explicit approval posture.
+/// Both modes now set the same option, including on a recorded restart.
+fn approval_switches(entry: &NativeProviderAdapter) -> Option<(&'static str, &'static str)> {
+    let ([default], Some(skip), None) = (
+        entry.default_arguments,
+        entry.skip_permissions_argument,
+        entry.auto_edit_arguments,
+    ) else {
+        return None;
+    };
+    (default.split_once('=')?.0 == skip.split_once('=')?.0).then_some((*default, skip))
+}
+
+pub fn requires_command_approval_capability(provider: &ProviderIdV1) -> bool {
+    adapter(provider).and_then(approval_switches).is_some()
+}
+
+/// Only a request to ask needs a version check. Older Oh My Pi releases
+/// silently ignore the switch, which is fine for an explicit bypass.
+pub fn terminal_approval_argument(provider: &str) -> Option<&'static str> {
+    if provider != "oh-my-pi" {
+        return None;
+    }
+    approval_switches(adapter(&ProviderIdV1::new(provider).ok()?)?).map(|(ask, _)| ask)
+}
+
+pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+    Some(terminal_approval_argument(provider)?.split_once('=')?.0)
+}
+
+/// Match the complete output of `omp --version`, as in the Unix launch prefix.
+pub fn oh_my_pi_supports_approvals(output: &str) -> Option<bool> {
+    let mut parts = output.trim().strip_prefix("omp/")?.split('.');
+    let mut numbers = [0_u32; 3];
+    for n in &mut numbers {
+        let part = parts
+            .next()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?;
+        *n = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers >= [15, 5, 0])
 }
 
 /// The modes each provider's accepted plans support.
@@ -1000,6 +1038,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     conversation: NativeProviderConversationReference<'_>,
     initial_prompt: Option<&str>,
 ) -> Result<Option<AgentProviderLaunchPlanV1>, ExtensionFailureCodeV1> {
+    if provider_shutdown_message(provider_id.as_str()).is_some() {
+        return Err(failure("provider_service_ended"));
+    }
     let Some(adapter) = adapter(provider_id) else {
         return Ok(None);
     };
@@ -1291,8 +1332,9 @@ fn exact_ulid_identity(value: &str) -> bool {
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {
-    ADAPTERS
+    ACTIVE_ADAPTERS
         .iter()
+        .copied()
         .find(|adapter| adapter.provider_id == provider_id.as_str())
 }
 
@@ -1830,7 +1872,11 @@ mod tests {
 
     #[test]
     fn every_reviewed_provider_has_one_preflight_plan() {
-        assert_eq!(reviewed_native_provider_ids().len(), 24);
+        let ended = ADAPTERS
+            .iter()
+            .filter(|row| provider_shutdown_message(row.provider_id).is_some())
+            .count();
+        assert_eq!(reviewed_native_provider_ids().len(), ADAPTERS.len() - ended);
         for provider_id in reviewed_native_provider_ids() {
             assert!(native_provider_preflight_plan(&provider(provider_id)).is_some());
         }

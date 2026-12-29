@@ -23,21 +23,24 @@ describe("Dure CLI install paths", () => {
     ).toBe(join(resolve("/repo", "runner-target"), "release", "dure-control-plane"));
   });
 
-  it("keeps the workspace-local default when Cargo has no override", () => {
-    expect(
-      resolveBuiltDureControlPlane({
-        command: "dure-control-plane.exe",
-        repositoryRoot: "/repo",
-      }),
-    ).toBe(
-      join(
-        "/repo",
-        "crates",
-        "dure-app",
-        "target",
-        "release",
-        "dure-control-plane.exe",
-      ),
-    );
+  it("keeps the workspace-local default when Cargo has no override or whitespace", () => {
+    for (const cargoTargetDirectory of [undefined, "", "   "]) {
+      expect(
+        resolveBuiltDureControlPlane({
+          cargoTargetDirectory,
+          command: "dure-control-plane.exe",
+          repositoryRoot: "/repo",
+        }),
+      ).toBe(
+        join(
+          "/repo",
+          "crates",
+          "dure-app",
+          "target",
+          "release",
+          "dure-control-plane.exe",
+        ),
+      );
+    }
   });
 });

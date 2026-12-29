@@ -10,7 +10,7 @@ import {
   decideQueueTurn,
   FRONT_LIMIT_MS,
   GIVE_WAY_AFTER_MS,
-  RELEASE_BUILD_JOB,
+  RELEASE_BUILD_JOBS,
   RELEASE_FIRST_LIMIT_MS,
   STALL_LIMIT_MS,
   TURN_JOB_NAME,
@@ -136,7 +136,12 @@ function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [
 const read = (github, overrides = {}) => readState({ api: github.api, repository, runId: "700", ...overrides });
 
 describe("reading what GitHub knows", () => {
-  const building = [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })];
+  const building = [
+    mac("in_progress", { name: "macos-hmux" }),
+    mac("in_progress", { name: "macos-backend" }),
+    mac("in_progress", { name: "build" }),
+    mac("in_progress", { name: "linux-packages / Hmux for Linux" }),
+  ];
 
   it("decides from a release alone while that still has to get its runners", () => {
     for (const status of ["pending", "requested", "queued", "waiting", "in_progress"]) {
@@ -208,7 +213,12 @@ describe("reading what GitHub knows", () => {
 });
 
 describe("a merge queue entry and the release", () => {
-  const building = [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })];
+  const building = [
+    mac("in_progress", { name: "macos-hmux" }),
+    mac("in_progress", { name: "macos-backend" }),
+    mac("in_progress", { name: "build" }),
+    mac("in_progress", { name: "linux-packages / Hmux for Linux" }),
+  ];
   const decide = (release, waited = 5, extra = {}) =>
     decideQueueTurn({ now: NOW, askedAt: NOW - waited * MINUTE, switchedOff: false, release, ...extra });
 
@@ -218,6 +228,11 @@ describe("a merge queue entry and the release", () => {
   it("lets a release go first while one of its hosted macOS jobs waits, or just before it queues its builds", () => {
     const waiting = { run: release(2), jobs: [...building, mac("queued", { name: "launch / macOS 11" })] };
     expect(decide(waiting)).toEqual({ start: false, run: release(2), reason: "has hosted macOS jobs waiting for a runner" });
+    const parallelWaiting = {
+      run: release(2),
+      jobs: [mac("in_progress", { name: "macos-hmux" }), mac("queued", { name: "macos-backend" }), mac("in_progress", { name: "build" })],
+    };
+    expect(decide(parallelWaiting)).toEqual({ start: false, run: release(2), reason: "has hosted macOS jobs waiting for a runner" });
     for (const jobs of [[], [linux("source")], [verified, linux("version")]]) {
       expect(decide({ run: release(2), jobs }), JSON.stringify(jobs)).toEqual({
         start: false,
@@ -233,9 +248,18 @@ describe("a merge queue entry and the release", () => {
       start: true,
       because: "turn",
     });
-    // A build that waits for a person's approval is listed without its labels.
+    // A build that waits for a person's approval is listed without its labels,
+    // while macos-hmux and macos-backend already have their runners.
     const approval = { name: "build", labels: [], status: "waiting", conclusion: null, runner_name: "" };
-    expect(decide({ run: release(2), jobs: [verified, approval] }).start).toBe(true);
+    expect(decide({
+      run: release(2),
+      jobs: [verified, mac("in_progress", { name: "macos-hmux" }), mac("in_progress", { name: "macos-backend" }), approval],
+    }).start).toBe(true);
+    // While a parallel macOS build job is still queued, the queue holds back even if build awaits approval.
+    expect(decide({
+      run: release(2),
+      jobs: [verified, mac("queued", { name: "macos-hmux" }), mac("in_progress", { name: "macos-backend" }), approval],
+    })).toEqual({ start: false, run: release(2), reason: "has hosted macOS jobs waiting for a runner" });
     expect(decide({ run: release(2), jobs: building })).toEqual({ start: true, because: "turn" });
     expect(decide(null)).toEqual({ start: true, because: "turn" });
   });
@@ -607,6 +631,7 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml mobile-rust",
       "public-repository.yml shared-protocol",
       "release-launch-check.yml launch",
+      "session-starter.yml sign",
       "windows-desktop.yml supply",
     ]);
   });
@@ -640,18 +665,24 @@ describe("hosted macOS turn wiring", () => {
   });
 
   it("gives the release no hosted macOS job after the build", () => {
-    // Others stop yielding to a release once its build has a runner. Every job has
-    // to be one of the kinds below, so a new way to pick a runner fails here.
+    // Others stop yielding to a release once all of its parallel build jobs
+    // have runners. Every job has to be one of the kinds below, so a new way
+    // to pick a runner fails here.
     const { jobs } = workflows["release.yml"];
     const before = (name, seen = new Set()) => {
       for (const need of [jobs[name].needs ?? []].flat()) if (!seen.has(need)) before(need, seen.add(need));
       return seen;
     };
-    const build = jobs[RELEASE_BUILD_JOB];
     const macosRunner = "macos-15";
-    expect(build["runs-on"]).toBe(macosRunner);
-    // GitHub lists it under this name.
-    expect(build.name).toBeUndefined();
+    for (const name of RELEASE_BUILD_JOBS) {
+      const job = jobs[name];
+      expect(job["runs-on"], name).toBe(macosRunner);
+      // GitHub lists it under this name.
+      expect(job.name, name).toBeUndefined();
+    }
+    // Every parallel macOS build job queues together in one stage.
+    const stages = new Set(RELEASE_BUILD_JOBS.map((name) => JSON.stringify([jobs[name].needs ?? []].flat().sort())));
+    expect(stages.size).toBe(1);
     // The Linux packages run on hosted Linux alone, their supply too (#2866).
     expect(jobs["linux-packages"].uses).toBe("./.github/workflows/linux-desktop-build.yml");
     for (const job of Object.values(workflows["linux-desktop-build.yml"].jobs)) {
@@ -659,8 +690,8 @@ describe("hosted macOS turn wiring", () => {
       for (const label of labels) expect(label).toMatch(/^ubuntu-/);
     }
     for (const [name, job] of Object.entries(jobs)) {
-      if (name === RELEASE_BUILD_JOB || job.uses === "./.github/workflows/linux-desktop-build.yml" || job["runs-on"] === "ubuntu-24.04") continue;
-      if (job["runs-on"] === macosRunner && before(RELEASE_BUILD_JOB).has(name)) continue;
+      if (RELEASE_BUILD_JOBS.includes(name) || job.uses === "./.github/workflows/linux-desktop-build.yml" || job["runs-on"] === "ubuntu-24.04") continue;
+      if (job["runs-on"] === macosRunner && RELEASE_BUILD_JOBS.every((buildName) => before(buildName).has(name))) continue;
       // After the build only the launch check below. Linux signing runs on
       // ubuntu-24.04, so it is skipped above.
       const allowed = {
@@ -748,12 +779,12 @@ describe("hosted macOS turn wiring", () => {
       writeFileSync(
         join(directory, "gh"),
         `#!${process.execPath}\nconst route = process.argv[3];\n` +
-          `const build = { name: "build", labels: ["macos-15"], status: process.env.BUILD, conclusion: null, runner_name: "", created_at: new Date().toISOString() };\n` +
-          `const supply = { ...build, name: "linux-packages / Hmux for Linux", labels: ["ubuntu-24.04"], status: "queued" };\n` +
+          `const parallel = ${JSON.stringify(RELEASE_BUILD_JOBS)}.map((name) => ({ name, labels: ["macos-15"], status: process.env.BUILD, conclusion: null, runner_name: "", created_at: new Date().toISOString() }));\n` +
+          `const supply = { ...parallel[0], name: "linux-packages / Hmux for Linux", labels: ["ubuntu-24.04"], status: "queued" };\n` +
           `if (route.includes("/labels/")) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }\n` +
           `const answer = route === "rate_limit" ? { resources: { core: { remaining: 1000 } } }\n` +
           `  : route === ${JSON.stringify(dispatches)} ? { workflow_runs: [${JSON.stringify(release(2))}] }\n` +
-          `  : route === ${JSON.stringify(jobs)} ? { total_count: 2, jobs: [build, supply] } : null;\n` +
+          `  : route === ${JSON.stringify(jobs)} ? { total_count: parallel.length + 1, jobs: [...parallel, supply] } : null;\n` +
           `if (!answer) process.exit(1);\nconsole.log(JSON.stringify(answer));\n`,
         { mode: 0o755 },
       );

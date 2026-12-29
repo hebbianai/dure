@@ -7,7 +7,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { synchronizeProviderLaunchDefaults } from "@/lib/settings/providerLaunchDefaults";
@@ -212,26 +212,6 @@ describe("AgentLaunchPreferences", () => {
 	});
 });
 
-it("says under a default agent when this computer can't run it", () => {
-	const sentence = t("agents.startFailure.notOnWindows", { label: "Codex" });
-	const shown = (platform: string, defaultProvider: "claude" | "codex") => {
-		vi.stubGlobal("navigator", { userAgent: "", platform });
-		useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, defaultProvider } }));
-		render(<AgentLaunchPreferences />);
-		const said = screen.queryByText(sentence) !== null;
-		cleanup();
-		return said;
-	};
-	try {
-		expect(shown("Win32", "codex")).toBe(true);
-		expect(shown("Win32", "claude")).toBe(false);
-		expect(shown("MacIntel", "codex")).toBe(false);
-	} finally {
-		vi.unstubAllGlobals();
-		useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, defaultProvider: undefined } }));
-	}
-});
-
 it("confirms the shared bypass and leaves mixed provider choices untouched on cancellation", () => {
 	useStore.setState({ providerLaunchDefaults: document, skipPermissions: { claude: true } });
 	render(<AgentLaunchPreferences />);
@@ -283,6 +263,43 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 	expect(bypass.classList.contains("dark:bg-glass-tray")).toBe(false);
 	expect(bypass.tabIndex).toBe(-1);
 	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
+});
+
+it.each([true, false, null])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
+	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
+	afterTest(() => { useStore.setState({ installedAgents, uiPrefs }); });
+	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	applyProviderLaunchDefaultsProjection({
+		document: { ...document, defaults: {} },
+		backend: { id: "local", generation: "generation-1", commandApproval: commandApproval ?? false },
+		readerVersion: 1,
+	}, "local");
+	if (commandApproval === null) useStore.setState({ providerLaunchDefaultsBackend: null });
+	else useStore.setState({ providerLaunchDefaultsError: "provider_launch_defaults_unavailable" });
+	render(<AgentLaunchPreferences />);
+	const cline = t(commandApproval ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
+	const omp = t(commandApproval ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
+	// A failed re-read keeps the last answer. Without one, nothing is claimed.
+	expect(Boolean(screen.queryByText(cline))).toBe(commandApproval !== null);
+	expect(Boolean(screen.queryByText(omp))).toBe(commandApproval !== null);
+	expect(Boolean(screen.queryByText(t("agents.permission.asks", { agent: "Cline" })))).toBe(commandApproval === true);
+	act(() => { useStore.setState({ skipPermissions: { cline: true, "oh-my-pi": true } }); });
+	expect(screen.queryByText(cline)).toBeNull();
+	expect(screen.queryByText(omp)).toBeNull();
+});
+
+it("shows the Cline bypass saved before the switch was available", ({ onTestFinished }) => {
+	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
+	onTestFinished(() => { useStore.setState({ installedAgents, uiPrefs }); });
+	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	applyProviderLaunchDefaultsProjection({
+		document: { ...document, defaults: { cline: { permissionMode: "bypass_approvals" } } },
+		backend: { id: "local", generation: "generation-1" },
+		readerVersion: 1,
+	}, "local");
+	render(<AgentLaunchPreferences />);
+	const name = t("settings.general.providerSkipPermissions", { label: "Cline" });
+	expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("true");
 });
 
 it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ onTestFinished }) => {

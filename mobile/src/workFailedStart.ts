@@ -1,7 +1,7 @@
 import { startStepSentence } from "@/lib/agents/startStepWords";
 import { type AgentRemover, type RemovableAgent, type RemoveConfirmState, renderRemoveAgentConfirm } from "./agentRemove";
 import { element, sheetShell } from "./dom";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { FailedStart } from "./workList";
 
 export function startWords(start: FailedStart): string {
@@ -15,7 +15,7 @@ export function startWords(start: FailedStart): string {
 		errorCode: start.reason ?? "",
 		sameAccount: true,
 		branch: null,
-	}, start.computer, t);
+	}, start.computer, t, currentLanguage());
 	return reason === state ? state : `${state} ${reason}`;
 }
 

@@ -31,7 +31,8 @@ use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
 mod entry;
 pub use entry::{
-    EntryAccess, EntryFacts, entry_facts, final_path, open_entry, open_entry_to_own, own_entry,
+    EntryAccess, EntryFacts, close_entry, entry_facts, final_path, open_entry, open_entry_to_close,
+    open_entry_to_own, own_entry,
 };
 
 const SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -490,18 +491,34 @@ impl SecurityInfo {
             descriptor: LocalSecurityDescriptor(descriptor),
         })
     }
+
+    /// Whether the list takes nothing from the one of the folder above.
+    fn has_its_own_list(&self, path: &Path) -> Result<bool, StorageError> {
+        let mut control = 0_u16;
+        let mut revision = 0_u32;
+        // SAFETY: the descriptor is a successful GetSecurityInfo result and
+        // both output values are writable.
+        if unsafe {
+            GetSecurityDescriptorControl(self.descriptor.0, &raw mut control, &raw mut revision)
+        } == 0
+        {
+            return Err(StorageError::io(
+                "inspect private path DACL control",
+                path,
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
 }
 
 fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageError> {
-    let SecurityInfo {
-        owner,
-        dacl,
-        descriptor,
-    } = SecurityInfo::read(
+    let security = SecurityInfo::read(
         path,
         handle,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
     )?;
+    let SecurityInfo { owner, dacl, .. } = security;
     let (current, system) = current_sids(path)?;
     // SAFETY: owner and current are valid SIDs owned by live descriptors.
     if owner.is_null() || unsafe { EqualSid(owner, current.as_ptr()) } == 0 {
@@ -516,20 +533,7 @@ fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageErro
             SecurityViolation::WindowsDaclMissing,
         ));
     }
-    let mut control = 0_u16;
-    let mut revision = 0_u32;
-    // SAFETY: descriptor is a successful GetSecurityInfo result and both
-    // output values are writable.
-    if unsafe { GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision) }
-        == 0
-    {
-        return Err(StorageError::io(
-            "inspect private path DACL control",
-            path,
-            io::Error::last_os_error(),
-        ));
-    }
-    if control & SE_DACL_PROTECTED == 0 {
+    if !security.has_its_own_list(path)? {
         return Err(StorageError::security(
             path,
             SecurityViolation::WindowsDaclUnprotected,

@@ -40,6 +40,8 @@
 //! caller's to decide.
 
 mod account_folder;
+#[cfg(windows)]
+mod close;
 mod entry;
 mod left_folders;
 pub mod names;
@@ -61,6 +63,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use account_folder::is_this_accounts_folder;
+#[cfg(windows)]
+pub use close::{Closed, close_entries};
 pub use entry::{Entry, FileId, open_without_following, replace_file, sync_folder};
 pub use left_folders::LeftFolders;
 pub use names::{
@@ -72,7 +76,8 @@ pub use owned_read::read_owned_file;
 #[cfg(unix)]
 pub use owner_only::owner_only;
 pub use owner_only::{
-    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
+    NotOwnerOnly, assert_only_owner_writes, assert_owner_directory, assert_owner_regular_file,
+    ensure_owner_subdirectory,
 };
 pub use space::{FREE_SPACE_FLOOR, free_space, has_room_for, leaves_the_floor};
 #[cfg(unix)]

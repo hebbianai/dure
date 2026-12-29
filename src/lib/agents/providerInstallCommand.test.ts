@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	INSTALLABLE_PROVIDER_IDS,
 	missingProviderInstallCommands,
-	offeredProviderInstallCommand,
 	providerInstallCommand,
 	providerInstallExecutionCommand,
 	providerInstallGuidanceForRun,
@@ -267,6 +267,7 @@ describe("providerInstallCommand", () => {
 		).map(({ provider }) => provider);
 		expect(offered).toEqual([
 			"claude",
+			"codex",
 			"kimi",
 			"gemini",
 			"pi",
@@ -274,10 +275,6 @@ describe("providerInstallCommand", () => {
 			"qwen-code",
 			"antigravity",
 		]);
-		expect(offeredProviderInstallCommand("codex", "windows")).toBeUndefined();
-		expect(offeredProviderInstallCommand("codex", "macos")).toBe(
-			providerInstallCommand("codex", "macos"),
-		);
 	});
 
 	it("offers the installer on Windows when a start misses the program, Codex's for its cloud too", () => {
@@ -397,4 +394,21 @@ describe("providerInstallCommand", () => {
 			`^&^& ${verification}`,
 		);
 	});
+});
+
+it("offers no installer after shutdown even with a stale visible list", () => {
+	expect(INSTALLABLE_PROVIDER_IDS).not.toContain("codebuff");
+	expect(missingProviderInstallCommands(["codebuff"], [], "linux")).toEqual([]);
+	expect(providerInstallCommand("codebuff", "linux")).toBeUndefined();
+});
+
+it("withdraws existing installers when another provider shuts down", () => {
+	const original = PROVIDERS.claude;
+	try {
+		PROVIDERS.claude = { ...original, shutdownDate: "2026-12-02" };
+		expect(providerInstallCommand("claude", "linux")).toBeUndefined();
+		expect(missingProviderInstallCommands(["claude"], [], "windows")).toEqual([]);
+	} finally {
+		PROVIDERS.claude = original;
+	}
 });

@@ -21,12 +21,27 @@ const message = (seq: number, author: string, body = "hello") => ({
 	createdAtMs: 1_000 + seq,
 });
 
-function calls(overrides: Partial<PersonalCalls> = {}): Required<PersonalCalls> {
+const recent = (parties: unknown[], next?: { atMs: number; conversation: string }) => ({
+	schemaVersion: 1,
+	answer: {
+		answer: "recent",
+		with: {
+			items: parties.map((party, index) => ({
+				conversation: `cnv-${index}`,
+				kind: "dm",
+				with: [party],
+				newest: { seq: 1, atMs: 5, author: "prn-me" },
+			})),
+			next,
+		},
+	},
+});
+
+function calls(overrides: Partial<PersonalCalls> = {}): PersonalCalls {
 	return {
 		query: vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "granted", with: [] } })),
 		command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "done" } })),
 		watch: vi.fn(() => new Promise<unknown>(() => {})),
-		agents: vi.fn(async () => ({ schemaVersion: 1, agents: [] })),
 		...overrides,
 	};
 }
@@ -75,21 +90,13 @@ describe("the personal workspace's client", () => {
 		expect(given.query).toHaveBeenCalledWith(asked);
 	});
 
-	it("does not ask who an agent is when that is known already", async () => {
+	it("uses the principals Work already read without asking the backend again", async () => {
 		const given = calls();
-		const known = [
-			{ id: "agent-a", name: "login-fix", principal: "prn-a" },
-			{ id: "agent-b", name: "docs" },
-		];
-		const people = async (from: PersonalCalls) => {
-			const read = await client(from, known).query("org-mine", { read: "people" });
-			if (!("answer" in read) || read.answer !== "people") throw new Error(`no people: ${JSON.stringify(read)}`);
-			return read.people.map((each) => each.id);
-		};
-		expect(await people(given)).toEqual(["prn-me", "prn-a"]);
-		expect(given.agents).toHaveBeenCalledExactlyOnceWith({ agents: ["agent-b"], principals: [] });
-		// A server is not asked at all.
-		expect(await people({ ...given, agents: undefined })).toEqual(["prn-me", "prn-a"]);
+		const known = [{ id: "agent-a", name: "login-fix", principal: "prn-a" }];
+		const read = await client(given, known).query("org-mine", { read: "people" });
+		if (!("answer" in read) || read.answer !== "people") throw new Error("Missing people");
+		expect(read.people.map((each) => each.id)).toEqual(["prn-me", "prn-a"]);
+		expect(given.query).not.toHaveBeenCalled();
 	});
 
 	it("counts the open questions of a conversation, and reads what a message asks and answers", async () => {
@@ -198,39 +205,43 @@ describe("the personal workspace's client", () => {
 		]);
 	});
 
-	it("names the person and the agents of this backend that are in, by the app's names, each with its id here", async () => {
-		const given = calls({
-			agents: vi.fn(async () => ({
-				schemaVersion: 1,
-				agents: [
-					{ agentId: "ag-lead", principal: "prn-lead" },
-					// One the app no longer knows is not named.
-					{ agentId: "ag-gone", principal: "prn-gone" },
-					// Nor is the person, whatever the backend says.
-					{ agentId: "ag-odd", principal: "prn-me" },
-				],
-			})),
-		});
+	it("names recent DM agents by their app names, backend names or IDs, without asking for a roster", async () => {
+		const agents = vi.fn();
+		const given = {
+			...calls(),
+			agents,
+			query: vi.fn(async () => recent([
+				{ kind: "agent", agentId: "ag-lead", principal: "prn-lead", name: "Old" },
+				{ kind: "agent", agentId: "ag-gone", principal: "prn-gone", name: "Scout" },
+				{ kind: "agent", agentId: "ag-other", principal: "prn-other" },
+				{ kind: "agent", agentId: "ag-odd", principal: "prn-me" },
+				{ kind: "person", agentId: "ag-person", principal: "prn-person" },
+				{ kind: "agent", agentId: "ag-missing" },
+				{ kind: "agent", principal: "prn-missing" },
+			])),
+		};
 		const known: KnownAgent[] = [
-			{ id: "ag-lead", name: "You", provider: "claude", state: "working" },
+			{ id: "ag-lead", name: "Lead", handle: "You", provider: "claude", state: "working" },
 			{ id: "ag-odd", name: "Odd" },
 		];
 		const read = await client(given, known).query("org-mine", { read: "people" });
-		expect(given.agents).toHaveBeenCalledWith({ agents: ["ag-lead", "ag-odd"], principals: [] });
+		expect(agents).not.toHaveBeenCalled();
 		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
 		expect(read.people).toEqual([
 			{ kind: "person", id: "prn-me", name: "You", handle: "you", role: "owner" },
-			// The same name gets a handle of its own.
+			// The same handle gets a number of its own.
 			{
 				kind: "agent",
 				id: "prn-lead",
-				name: "You",
+				name: "Lead",
 				handle: "you-2",
 				owner: "prn-me",
 				agentId: "ag-lead",
 				provider: "claude",
 				state: "working",
 			},
+			{ kind: "agent", id: "prn-gone", name: "Scout", handle: "scout", owner: "prn-me", agentId: "ag-gone" },
+			{ kind: "agent", id: "prn-other", name: "ag-other", handle: "ag-other", owner: "prn-me", agentId: "ag-other" },
 		]);
 	});
 
@@ -243,21 +254,46 @@ describe("the personal workspace's client", () => {
 		expect(read.people[1]).toMatchObject({ name: "Fix the phone login", handle: "claude-resume-2" });
 	});
 
-	it("asks about an app's many agents in pages the backend takes, and names those of every page", async () => {
-		// More than one ask takes: the backend refuses a longer one.
-		const known: KnownAgent[] = Array.from({ length: 1_030 }, (_, index) => ({ id: `ag-${index}`, name: `Agent ${index}` }));
-		const given = calls({
-			agents: vi.fn(async ({ agents }: { agents: readonly string[] }) => {
-				if (agents.length > 512) return { schemaVersion: 1, refused: { code: "team_request_invalid" } };
-				// In: the first and the last of the app's agents.
-				const standing = agents.filter((id) => id === "ag-0" || id === "ag-1029");
-				return { schemaVersion: 1, agents: standing.map((id) => ({ agentId: id, principal: `prn-${id}` })) };
-			}),
+	it("reads DM pages with the negotiated features, merging each agent once and keeping known principals", async () => {
+		const next = { atMs: 5, conversation: "cnv-1" };
+		const first = { kind: "agent", agentId: "ag-first", principal: "prn-first" };
+		const query = vi.fn()
+			.mockResolvedValueOnce(recent([first], next))
+			.mockResolvedValueOnce(recent([first, { kind: "agent", agentId: "ag-last", principal: "prn-last" }]));
+		const known = [{ id: "ag-known", name: "Known", principal: "prn-known" }, { id: "ag-last", name: "Last" }];
+		const mine = createPersonalTeamClient({ ...WORKSPACE, reads: ["files"] }, calls({ query }), {
+			known: () => known, personName: "You",
 		});
+		const read = await mine.query("org-mine", { read: "people" });
+		const ask = { read: "recent", kinds: ["dm"], limit: 100 };
+		expect(query.mock.calls).toEqual([[ask, ["files"]], [{ ...ask, after: next }, ["files"]]]);
+		if (!("answer" in read) || read.answer !== "people") throw new Error("Missing people");
+		expect(read.people.map((each) => each.name)).toEqual(["You", "Known", "ag-first", "Last"]);
+	});
+
+	it("stops at a repeated cursor even when the app knows no agents", async () => {
+		const query = vi.fn(async () => recent([{ kind: "agent", agentId: "ag-1", principal: "prn-1" }], {
+			atMs: 1, conversation: "cnv-1",
+		}));
+		const read = await client(calls({ query })).query("org-mine", { read: "people" });
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(read).toMatchObject({ answer: "people", people: [{ id: "prn-me" }, { id: "prn-1", agentId: "ag-1" }] });
+	});
+
+	it("lets the store retry a failed page instead of replacing unread senders with a partial list", async () => {
+		const query = vi.fn()
+			.mockResolvedValueOnce(recent([{ kind: "agent", agentId: "ag-a", principal: "prn-a" }], { atMs: 1, conversation: "dm" }))
+			.mockRejectedValueOnce({ code: "team_unreachable" });
+		expect(await client(calls({ query })).query("org-mine", { read: "people" })).toEqual({
+			refused: { reason: "unavailable" },
+		});
+	});
+
+	it.each([null, { refused: { refused: "unsupported" } }])("keeps known people when recent is unavailable: %j", async (answer) => {
+		const given = calls({ query: vi.fn(async () => answer) });
+		const known = [{ id: "ag-a", principal: "prn-a", name: "A" }, { id: "ag-b", name: "B" }];
 		const read = await client(given, known).query("org-mine", { read: "people" });
-		expect(vi.mocked(given.agents).mock.calls.map(([asked]) => asked.agents.length)).toEqual([512, 512, 6]);
-		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
-		expect(read.people.map((each) => each.name)).toEqual(["You", "Agent 0", "Agent 1029"]);
+		expect(read).toMatchObject({ answer: "people", people: [{ id: "prn-me" }, { id: "prn-a" }] });
 	});
 
 	it("sends the core's command without what only the view uses", async () => {
@@ -275,15 +311,6 @@ describe("the personal workspace's client", () => {
 		});
 		expect(given.command).toHaveBeenCalledWith({ do: "edit", conversation: "cnv-ops", seq: 1, body: "again" });
 		expect(reply).toEqual({ reply: "posted", seq: 3, notDelivered: [] });
-	});
-
-	it("reads an agent's principal from bringing it in", async () => {
-		const given = calls({
-			command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "agent", principal: "prn-lead" } })),
-		});
-		const reply = await client(given).command("org-mine", { do: "register_agent", agent: "ag-lead", managers: [] });
-		expect(given.command).toHaveBeenCalledWith({ do: "register_agent", agent: "ag-lead", managers: [] });
-		expect(reply).toEqual({ reply: "agent", principal: "prn-lead" });
 	});
 
 	it("tells the host's refusal, the home's, and why the backend wasn't reached, each by its reason", async () => {
@@ -822,10 +849,7 @@ describe("the personal workspace in the client store", () => {
 		const given = calls({
 			watch: vi.fn(() => pages.shift() ?? new Promise<unknown>(() => {})),
 			// The backend knows it in the workspace only once it wrote.
-			agents: vi.fn(async () => ({
-				schemaVersion: 1,
-				agents: registered ? [{ agentId: "ag-scout", principal: "prn-scout" }] : [],
-			})),
+			query: vi.fn(async () => recent(registered ? [{ kind: "agent", agentId: "ag-scout", principal: "prn-scout" }] : [])),
 		});
 		const store = createTeamClientStore(client(given, [{ id: "ag-scout", name: "Scout" }]));
 		await store.start();

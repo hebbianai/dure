@@ -378,7 +378,7 @@ async fn stands(
         Ok(_) => return Err("hmux_descriptor_mismatch"),
         Err(error) => {
             return Ok((
-                json!({"state": "unavailable", "session": session, "errorCode": error.code()}),
+                json!({"state": "unavailable", "session": session, "permissionMode": selection.permission_mode, "errorCode": error.code()}),
                 None,
             ));
         }
@@ -386,11 +386,11 @@ async fn stands(
     let signed_out = observed.is_signed_out();
     let Some(runtime) = &observed.agent_runtime_state else {
         return Ok((
-            json!({"state": "unavailable", "session": session, "errorCode": "hmux_agent_runtime_state_unavailable"}),
+            json!({"state": "unavailable", "session": session, "permissionMode": selection.permission_mode, "errorCode": "hmux_agent_runtime_state_unavailable"}),
             None,
         ));
     };
-    let mut value = json!({"state": "observed", "session": session,
+    let mut value = json!({"state": "observed", "session": session, "permissionMode": selection.permission_mode,
         "lifecycle": runtime.lifecycle, "activity": runtime.activity, "attention": runtime.attention});
     // Beside its input request, so a client that predates it still reads
     // the occurrence as waiting for input.

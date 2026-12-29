@@ -80,12 +80,28 @@ fn clear_hooks(command: &mut Command) {
 }
 
 fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
-    use std::io::Write;
-
     let search = hebbian_bounded_process::person_launch::search_path();
     let (program, script) = starting(Path::new(launch.program), search.as_deref())?;
-    let mut command = Command::new(&program);
-    command.args(&script);
+    let driver = launch.hook.map(Path::new).filter(|entry| {
+        step_of(entry).is_some_and(|step| step.activation == ManagedHookActivationV1::Driver)
+    });
+    let mut command = if let Some(entry) = driver {
+        let mut command = under_driver(entry).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Dure can't start Codex without {}: {error}",
+                    entry.display()
+                ),
+            )
+        })?;
+        command.arg(launch.program);
+        command
+    } else {
+        let mut command = Command::new(&program);
+        command.args(&script);
+        command
+    };
     clear_hooks(&mut command);
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
@@ -109,15 +125,101 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
     } else {
         Err(io::ErrorKind::NotFound.into())
     };
-    if let Some(entry) = launch.hook
+    if let Some(entry) = launch.hook.filter(|_| driver.is_none())
         && let Err(error) = apply_hook(&mut command, Path::new(entry), node)
     {
-        let _ = writeln!(
-            io::stderr(),
-            "Dure: starting without activity reporting ({entry}): {error}"
-        );
+        without_reports(entry, &error);
     }
-    command.args(launch.arguments);
+    command.args(approval_arguments(launch, &command));
+    Ok(command)
+}
+
+/// Windows launches the program directly, including when replaying a recipe.
+/// Check the executable, since other programs share the same bypass spelling.
+fn approval_arguments<'a>(launch: &WindowsLaunch<'a>, command: &Command) -> &'a [String] {
+    use dure_provider_adapter as adapter;
+    use hebbian_bounded_process::{CommandSpec, run};
+
+    let args = launch.arguments;
+    let Some(argument) = args.first() else {
+        return args;
+    };
+    let Some(name) = Path::new(launch.program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+    else {
+        return args;
+    };
+    if !adapter::reviewed_native_provider_ids()
+        .filter(|id| adapter::terminal_approval_argument(id) == Some(argument.as_str()))
+        .filter_map(|id| dure_app::ProviderIdV1::new(id).ok())
+        .any(|id| {
+            adapter::native_provider_preflight_plan(&id)
+                .is_some_and(|plan| name.eq_ignore_ascii_case(&plan.executable))
+        })
+    {
+        return args;
+    }
+    // Use the same executable, script and environment as the actual launch.
+    let mut probe = CommandSpec::new(command.get_program());
+    probe
+        .args(command.get_args())
+        .arg("--version")
+        .capture_stderr(true)
+        .clear_env();
+    for (key, value) in std::env::vars_os() {
+        if !command
+            .get_envs()
+            .any(|(name, _)| name.eq_ignore_ascii_case(&key))
+        {
+            probe.env(key, value);
+        }
+    }
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            probe.env(key, value);
+        }
+    }
+    probe.env("NO_COLOR", "1");
+    let supported = run(&probe, std::time::Duration::from_secs(5), 4096)
+        .ok()
+        .filter(|output| output.status.success() && !output.exceeded_limit)
+        .and_then(|mut output| {
+            output.stdout.push(b'\n');
+            output.stdout.extend(output.stderr);
+            adapter::oh_my_pi_supports_approvals(std::str::from_utf8(&output.stdout).ok()?)
+        });
+    match supported {
+        Some(true) => args,
+        Some(false) => {
+            eprintln!("{}", adapter::managed_environment::APPROVAL_LEGACY);
+            &args[1..]
+        }
+        None => {
+            eprintln!("{}", adapter::managed_environment::APPROVAL_UNCHECKED);
+            args
+        }
+    }
+}
+
+fn without_reports(entry: &str, error: &io::Error) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        io::stderr(),
+        "Dure: starting without activity reporting ({entry}): {error}"
+    );
+}
+
+/// This program as Codex's driver, before the Codex it starts.
+fn under_driver(entry: &Path) -> io::Result<Command> {
+    let entry = dunce::simplified(entry);
+    checked_step(entry)?;
+    let driver: dure_app::CodexDriverV1 = serde_json::from_slice(&std::fs::read(entry)?)?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["codex-native-driver", "--runtime"])
+        .arg(driver.hmux_runtime)
+        .arg("--");
     Ok(command)
 }
 
@@ -136,6 +238,7 @@ fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
 fn step_of(entry: &Path) -> Option<ManagedHookStepV1> {
     dure_app::MANAGED_HOOK_PROVIDERS_V1
         .into_iter()
+        .chain(["codex"])
         .filter_map(dure_app::managed_hook_step_v1)
         .find(|step| entry.file_name() == Some(step.entry.as_ref()))
 }
@@ -165,23 +268,33 @@ fn see_to_node(
     Ok(())
 }
 
-/// Only change the agent's argv or activate a reporter after all checks
-/// succeed. The installer's stderr belongs to the agent's terminal.
-fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
-    use dure_private_files::{assert_owner_directory, assert_owner_regular_file};
-    use std::process::Stdio;
+/// The published folder and step of `entry`, whose files only this account can
+/// have written.
+fn checked_step(entry: &Path) -> io::Result<(&Path, ManagedHookStepV1)> {
+    use dure_private_files::{assert_only_owner_writes, assert_owner_regular_file};
 
-    let entry = dunce::simplified(entry);
     let directory = entry
         .parent()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("expected an absolute hook path"))?;
     let step = step_of(entry).ok_or_else(|| io::Error::other("unknown hook file"))?;
-    assert_owner_directory(directory).map_err(io::Error::other)?;
+    assert_only_owner_writes(directory).map_err(io::Error::other)?;
     for file in step.files() {
         assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
     }
+    Ok((directory, step))
+}
+
+/// Only change the agent's argv or activate a reporter after all checks
+/// succeed. The installer's stderr belongs to the agent's terminal.
+fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
+    use std::process::Stdio;
+
+    let entry = dunce::simplified(entry);
+    let (directory, step) = checked_step(entry)?;
     match step.activation {
+        // The agent's own command (`under_driver`).
+        ManagedHookActivationV1::Driver => {}
         ManagedHookActivationV1::Argument(flag) => {
             agent.arg(flag).arg(entry);
         }
@@ -208,6 +321,62 @@ fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn approval_version_is_checked_again_for_each_windows_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("omp");
+        let args = [
+            "--approval-mode=always-ask".to_owned(),
+            "--resume".into(),
+            "saved".into(),
+        ];
+        let launch = WindowsLaunch {
+            channel: "stable",
+            command_directory: None,
+            hook: None,
+            setup: None,
+            program: program.to_str().unwrap(),
+            arguments: &args,
+        };
+        for (reply, skip) in [
+            ("sleep 0.6; echo omp/15.4.3 >&2", 1),
+            ("echo omp/15.5.0", 0),
+            ("exit 2", 0),
+            ("echo omp/15.4.bad", 0),
+            ("exec sleep 9", 0),
+        ] {
+            crate::fixture_executable::write_fixture_executable(
+                &program,
+                format!("#!/bin/sh\n[ \"$1\" = --version ] && [ $# = 1 ] || exit 1\n{reply}\n"),
+            );
+            let before = std::time::Instant::now();
+            let agent = command(&launch).unwrap();
+            if reply == "exec sleep 9" {
+                assert!((4.8..8.0).contains(&before.elapsed().as_secs_f64()));
+            }
+            assert_eq!(
+                agent.get_args().collect::<Vec<_>>(),
+                args[skip..]
+                    .iter()
+                    .map(std::ffi::OsStr::new)
+                    .collect::<Vec<_>>()
+            );
+        }
+        crate::fixture_executable::write_fixture_executable(
+            &program,
+            "#!/bin/sh\ntouch \"$0.probed\"\necho omp/15.4.3\n",
+        );
+        let bypass = ["--approval-mode=yolo".to_owned()];
+        let agent = command(&WindowsLaunch {
+            arguments: &bypass,
+            ..launch
+        })
+        .unwrap();
+        assert_eq!(agent.get_args().next().unwrap(), "--approval-mode=yolo");
+        assert!(!program.with_extension("probed").exists());
+    }
 
     #[test]
     fn an_existing_windows_extension_finds_a_node_even_without_a_publication() {
@@ -237,6 +406,53 @@ mod tests {
             let node = |folder: &PathBuf| folder.join("node.exe").is_file();
             assert!(!file.ends_with(".js") || folders.iter().any(node));
         }
+    }
+
+    #[test]
+    fn codex_starts_under_its_driver_only_with_the_channels_own_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("channel & hooks");
+        dure_private_files::create_private_directory(&folder).unwrap();
+        let hook = folder.join("managed-codex-driver.json");
+        let driver = dure_app::CodexDriverV1 {
+            hmux_runtime: temp.path().join("hmux runtime.exe"),
+        };
+        let written = serde_json::to_vec(&driver).unwrap();
+        crate::private_record::write_bytes(&hook, &written).unwrap();
+        let codex = temp.path().join("codex.exe");
+        let arguments = ["--".to_owned(), "a & b".to_owned()];
+        let launch = WindowsLaunch {
+            channel: "stable",
+            command_directory: None,
+            hook: hook.to_str(),
+            setup: None,
+            program: codex.to_str().unwrap(),
+            arguments: &arguments,
+        };
+        let words = |command: &Command| {
+            let program = std::iter::once(command.get_program());
+            program
+                .chain(command.get_args())
+                .map(|word| word.to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let own = std::env::current_exe().unwrap();
+        let expected = [
+            own.as_os_str(),
+            "codex-native-driver".as_ref(),
+            "--runtime".as_ref(),
+            driver.hmux_runtime.as_os_str(),
+            "--".as_ref(),
+            codex.as_os_str(),
+            "--".as_ref(),
+            "a & b".as_ref(),
+        ];
+        assert_eq!(words(&command(&launch).unwrap()), expected);
+
+        crate::fixture_files::open_too_far(&folder);
+        let refused = command(&launch).err().unwrap().to_string();
+        assert!(refused.contains("managed-codex-driver.json"), "{refused}");
     }
 
     #[test]
@@ -338,7 +554,7 @@ mod tests {
             &input,
             b"import fs from 'node:fs'; fs.writeFileSync(process.argv[1] + '.ran', '')",
         );
-        crate::fixture_files::share_directory(&folder);
+        crate::fixture_files::open_too_far(&folder);
         assert!(prepare(&input).1.is_err());
         assert!(!folder.join("managed-qwen-extension.mjs.ran").exists());
     }

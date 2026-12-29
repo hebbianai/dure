@@ -505,6 +505,7 @@ async fn the_mcp_bridge_reads_once_and_returns_a_forwarding_request_only_as_data
     // A new agent need not open a direct conversation first.
     let path = crate::fixture_stream::endpoint(root.path(), "mail.sock");
     let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let mut profile = dure_backend_client::test_support::local_profile(&path);
     profile["deadlineMs"] = json!(10000);

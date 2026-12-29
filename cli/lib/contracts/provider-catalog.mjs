@@ -38,6 +38,7 @@ export const PROVIDERS = {
     // Its Chat runtime records when a refused turn's usage limit resets, so
     // the backend can continue that turn once after the reset.
     limitResetContinuation: true,
+    takesMovedChat: true,
     takesMovedTerminal: true,
     loginCmd: "claude auth login",
     backendSignIn: true,
@@ -309,6 +310,7 @@ export const PROVIDERS = {
   },
   codebuff: {
     label: "Codebuff",
+    shutdownDate: "2026-12-01",
     cmd: "codebuff",
     credentialFiles: [],
     logo: "codebuff",
@@ -454,3 +456,54 @@ export const PROVIDERS = {
 };
 
 export const PROVIDER_IDS = /** @type {import("./provider-catalog.mjs").Provider[]} */ (Object.keys(PROVIDERS));
+
+/** Saved identities use PROVIDER_IDS. Only actions use this subset.
+ * @param {Record<string, import("./provider-catalog.mjs").ProviderSpec>} catalog */
+export function activeProviderIds(catalog = PROVIDERS) {
+  return Object.keys(catalog).filter((id) => !catalog[id].shutdownDate);
+}
+
+export const ACTIVE_PROVIDER_IDS = activeProviderIds();
+
+/** @param {unknown} id */
+function catalogEntry(id) {
+  const key = PROVIDER_IDS.find((candidate) => candidate === id);
+  return key && PROVIDERS[key];
+}
+
+/** @param {string} id */
+export function isActiveProvider(id) {
+  const spec = catalogEntry(id);
+  return !!spec && !spec.shutdownDate;
+}
+
+/** @param {unknown} id */
+export function isShutdownProvider(id) {
+  return !!catalogEntry(id)?.shutdownDate;
+}
+
+/** Unknown providers can come from a newer backend. Only a declared shutdown
+ * withdraws one. Keep a calendar date on the same day in every time zone.
+ * @param {string | undefined} id */
+export function providerShutdown(id, language = "en") {
+  const spec = catalogEntry(id);
+  if (!spec?.shutdownDate) return undefined;
+  const date = new Intl.DateTimeFormat(language, { dateStyle: "long", timeZone: "UTC" })
+    .format(new Date(spec.shutdownDate));
+  return { provider: spec.label, date };
+}
+
+/** @param {string | undefined} id */
+export function shutdownRefusal(id) {
+  const ended = providerShutdown(id);
+  if (!ended) return undefined;
+  return { code: "provider_service_ended", message: `${ended.provider} shut down on ${ended.date}. Choose another agent.` };
+}
+
+/** Occurrences keep only a bounded code, including the original provider
+ * even when the person changes the schedule later.
+ * @param {string | undefined} code */
+export function scheduledShutdownProvider(code) {
+  const prefix = "provider_service_ended.";
+  return code?.startsWith(prefix) ? code.slice(prefix.length) : undefined;
+}

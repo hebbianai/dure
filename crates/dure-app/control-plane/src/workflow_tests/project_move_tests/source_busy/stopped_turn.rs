@@ -271,6 +271,8 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
 /// (#4681): one in a process session of its own that outlived the provider,
 /// neither one that ended nor a helper that shares the provider's session.
 /// Its arguments are told nowhere.
+// The process it leaves behind is told apart by its Unix process session.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -310,6 +312,7 @@ async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
 /// still reads cut-off workflows even after the old generation is stale (#4645).
 /// An unchanged-login edit on the same signed-out generation does not continue.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
     let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
@@ -374,10 +377,9 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let profile_dir = root.path().join("accounts/claude-move");
     let retired_dir = root.path().join("accounts/claude-move-retired");
     fs::rename(&profile_dir, &retired_dir).unwrap();
-    fs::create_dir(&profile_dir).unwrap();
-    fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
-        fs::canonicalize(root.path().join(".claude/projects")).unwrap(),
+    dure_private_files::create_private_directory(&profile_dir).unwrap();
+    link_directory(
+        dunce::canonicalize(root.path().join(".claude/projects")).unwrap(),
         profile_dir.join("projects"),
     )
     .unwrap();
@@ -439,6 +441,7 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
 /// fix, and a source that did not stop continue nothing, and their new
 /// session is sent nothing.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
     for (case, runtime, attempt) in [
         ("same account", settled_on("rate_limit"), "model-change"),
@@ -478,6 +481,7 @@ async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
 /// with a move to another account, the person's move tells its new session,
 /// with the wakeup the first move dropped.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
     for (case, attempt_stops, tells) in [
         ("recovery still runs", false, 0),
@@ -628,9 +632,8 @@ async fn to_another_account(
         },
     ));
     let profile = root.join("accounts/claude-person");
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
+    dure_private_files::create_private_directory(&profile).unwrap();
+    link_directory(
         dunce::canonicalize(root.join(".claude/projects")).unwrap(),
         profile.join("projects"),
     )

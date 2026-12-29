@@ -482,17 +482,20 @@ export function settleFileTimes(root, record, { log = console.log, fetch = true 
  * Puts `archive` into the workspaces' Cargo targets, which must not exist yet,
  * then gives the unchanged files their old time (see settleFileTimes). An
  * archive built with another toolchain is left out. An archive with anything
- * outside the targets but its record is refused whole. It is
- * extracted beside the archive first, and each target moves into place only
- * once all of it is there, so a failed or stopped extraction leaves no target
- * behind: Cargo then compiles every crate, as without it.
+ * outside the targets (and any explicitly `allowed` sibling workspace targets,
+ * left behind when unpacking one workspace from a combined fallback archive)
+ * besides its record is refused whole. It is extracted beside the archive
+ * first, and each target moves into place only once all of it is there, so a
+ * failed or stopped extraction leaves no target behind: Cargo then compiles
+ * every crate, as without it.
  */
 export function unpack(
   archive,
   workspaces,
-  { root = process.cwd(), run = execFileSync, settle = settleFileTimes, toolchain = buildToolchain() } = {},
+  { root = process.cwd(), run = execFileSync, settle = settleFileTimes, toolchain = buildToolchain(), allowed = [] } = {},
 ) {
   const targets = workspaces.map((workspace) => `${workspace}/target`);
+  const allowedTargets = [...new Set([...workspaces, ...allowed])].map((workspace) => `${workspace}/target`);
   const present = targets.filter((target) => fs.existsSync(path.join(root, target)));
   if (present.length > 0) {
     console.log(`Not unpacking compiled dependencies: ${present.join(", ")} exists already`);
@@ -504,7 +507,7 @@ export function unpack(
   const outside = members.find(
     (member) =>
       member !== RECORD &&
-      (member.split("/").includes("..") || !targets.some((target) => member.startsWith(`${target}/`))),
+      (member.split("/").includes("..") || !allowedTargets.some((target) => member.startsWith(`${target}/`))),
   );
   if (outside !== undefined) throw new Error(`the archive holds ${outside}, outside the Cargo targets`);
   const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(archive)), "unpacked-"));
@@ -570,33 +573,50 @@ function producerRefusal(run, { read, readSelection, repository, workflowSha }) 
 
 /**
  * The newest release run of main, other than `runId`, that keeps the artifact
- * `name`, as { runId, artifactId }, or null. See producerRefusal for which runs
- * count: nothing a pull request, another workflow or another source built is
- * ever used. `read` reads GitHub's REST API, `readSelection` a run's
- * release-selection record; both throw when they cannot.
+ * `name` (or one of `fallbacks`, checked in order when no run keeps `name`),
+ * as { runId, artifactId } (plus `fallback: true` when a fallback matched), or
+ * null. See producerRefusal for which runs count: nothing a pull request,
+ * another workflow or another source built is ever used. `read` reads GitHub's
+ * REST API, `readSelection` a run's release-selection record; both throw when
+ * they cannot.
  */
-export function releaseDependencies({ name, read, readSelection, repository, runId, workflowSha, log = console.log }) {
+export function releaseDependencies({
+  name,
+  fallbacks = [],
+  read,
+  readSelection,
+  repository,
+  runId,
+  workflowSha,
+  log = console.log,
+}) {
   const runs = read(
     `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=${RUNS}`,
   )?.workflow_runs;
   if (!Array.isArray(runs)) throw new Error("the release run listing is not a list");
-  for (const run of runs) {
-    const id = String(run?.id);
-    if (id === String(runId) || !/^[1-9]\d*$/.test(id)) continue;
-    const artifacts = read(`repos/${repository}/actions/runs/${id}/artifacts?name=${encodeURIComponent(name)}`)?.artifacts;
-    const artifact = Array.isArray(artifacts)
-      ? artifacts.find((entry) => entry?.name === name && entry.expired === false && String(entry.workflow_run?.id) === id)
-      : undefined;
-    if (!artifact || !/^[1-9]\d*$/.test(String(artifact.id))) continue;
-    const why = producerRefusal(run, { read, readSelection, repository, workflowSha });
-    if (why !== null) {
-      log(`Not using ${name} of run ${id}: ${why}`);
-      continue;
+  const candidates = [name, ...fallbacks];
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    for (const run of runs) {
+      const id = String(run?.id);
+      if (id === String(runId) || !/^[1-9]\d*$/.test(id)) continue;
+      const artifacts = read(`repos/${repository}/actions/runs/${id}/artifacts?name=${encodeURIComponent(candidate)}`)?.artifacts;
+      const artifact = Array.isArray(artifacts)
+        ? artifacts.find((entry) => entry?.name === candidate && entry.expired === false && String(entry.workflow_run?.id) === id)
+        : undefined;
+      if (!artifact || !/^[1-9]\d*$/.test(String(artifact.id))) continue;
+      const why = producerRefusal(run, { read, readSelection, repository, workflowSha });
+      if (why !== null) {
+        log(`Not using ${candidate} of run ${id}: ${why}`);
+        continue;
+      }
+      log(`Using ${candidate} of release run ${id}`);
+      return index === 0
+        ? { runId: id, artifactId: String(artifact.id) }
+        : { runId: id, artifactId: String(artifact.id), fallback: true };
     }
-    log(`Using ${name} of release run ${id}`);
-    return { runId: id, artifactId: String(artifact.id) };
   }
-  log(`No release run of main keeps ${name}; Cargo compiles every crate`);
+  log(`No release run of main keeps ${candidates.join(" or ")}; Cargo compiles every crate`);
   return null;
 }
 
@@ -608,25 +628,41 @@ function workspaceArguments(values) {
   return values;
 }
 
+function parseUnpackArguments(args) {
+  const split = args.indexOf("--allow");
+  if (split === -1) return { workspaces: workspaceArguments(args), allowed: [] };
+  return {
+    workspaces: workspaceArguments(args.slice(0, split)),
+    allowed: workspaceArguments(args.slice(split + 1)),
+  };
+}
+
 function main([command, ...args]) {
-  if (command === "find" && args.length === 1 && ARTIFACT.test(args[0])) {
+  if (command === "find" && args.length >= 1 && args.every((name) => ARTIFACT.test(name))) {
     const repository = process.env.GITHUB_REPOSITORY;
     const found = releaseDependencies({
       name: args[0],
+      fallbacks: args.slice(1),
       read: gitHubApi,
       readSelection: selectionReader(repository),
       repository,
       runId: process.env.GITHUB_RUN_ID,
       workflowSha: process.env.GITHUB_SHA,
     });
-    if (found) fs.appendFileSync(process.env.GITHUB_OUTPUT, `run-id=${found.runId}\nartifact-id=${found.artifactId}\n`);
+    if (found) {
+      fs.appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `run-id=${found.runId}\nartifact-id=${found.artifactId}\n${found.fallback ? "fallback=true\n" : ""}`,
+      );
+    }
   } else if (command === "pack" && args.length >= 2) {
     pack(args[0], workspaceArguments(args.slice(1)));
   } else if (command === "unpack" && args.length >= 2) {
-    unpack(args[0], workspaceArguments(args.slice(1)));
+    const { workspaces, allowed } = parseUnpackArguments(args.slice(1));
+    unpack(args[0], workspaces, { allowed });
   } else {
     throw new Error(
-      "usage: release-dependencies.mjs find <release-dependencies-…> | pack <archive> <workspace>... | unpack <archive> <workspace>...",
+      "usage: release-dependencies.mjs find <release-dependencies-…> [fallback...] | pack <archive> <workspace>... | unpack <archive> <workspace>... [--allow <workspace>...]",
     );
   }
 }

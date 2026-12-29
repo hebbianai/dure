@@ -1,3 +1,4 @@
+import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -44,7 +45,7 @@ import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openH
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
-import { permissionNotice, permissionRefusal } from "./permission-override.mjs";
+import { approvalRefusal, permissionNotice, permissionRefusal } from "./permission-override.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
@@ -235,6 +236,11 @@ export async function collectRunsCommand({
     // backend runtime projection still owns their account and recovery.
     const selected = resolved.run ?? resolved.agent;
     const owner = (agent = selected) => ({ ...asked, ...(resolved.run ? { run: agent } : { agent }) });
+    const shutdownFor = (runtime) => shutdownRefusal(runtime?.result?.receipt?.providerId ?? selected.providerId);
+    if (["resume", "switch-account"].includes(action)) {
+      const ended = shutdownFor(resolved.runtime);
+      if (ended) return failure(ended, owner());
+    }
     // Only an Agent with a Run record gets here without a runtime.
     if (resolved.runtime?.result?.state === "unmanaged") {
       return failure({ code: NO_RUNTIME_CODES[action],
@@ -299,7 +305,8 @@ export async function collectRunsCommand({
     }
     if (action === "resume") {
       const { permissionOverride } = opts;
-      const problem = permissionRefusal(selected.providerId, permissionOverride, action);
+      const problem = permissionRefusal(selected.providerId, permissionOverride, action) ??
+        approvalRefusal(backend.profile, selected.providerId, permissionOverride);
       if (problem) return failure(problem, owner());
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
         { changesPermission: permissionOverride !== undefined });
@@ -348,7 +355,8 @@ export async function collectRunsCommand({
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch, ...(accountSwitch.supersededBy && { supersededBy: accountSwitch.supersededBy }), ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
     if (action === "show") {
-      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
+      const ended = shutdownFor(runtime);
+      const refused = ended ?? await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
@@ -358,7 +366,7 @@ export async function collectRunsCommand({
         ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
         ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
         ...(supersededBy && { supersededBy }), ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
-        ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
+        ...(!ended && runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -381,6 +389,8 @@ const NO_AGENT = "none";
 
 async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native, wait }) {
+  const ended = shutdownRefusal(opts.provider);
+  if (ended) return failure(ended);
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -521,6 +531,7 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  if (report.error?.code === "provider_service_ended") return report.error.message;
   const { backendProfileId } = report.conversationResume ?? report;
   return [runsReportText(report, nowMs), ...startWaitLines(report.startWait, backendProfileId)].join("\n");
 }
@@ -614,7 +625,7 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(report.supersededBy ? [openHolder(report.supersededBy, reference)] : hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-      ...nativeRehostLines(runtime.pendingNativeRehost, report.continuation),
+      ...(report.resumeRefusal?.code === "provider_service_ended" ? [] : nativeRehostLines(runtime.pendingNativeRehost, report.continuation)),
       ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
         `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
         ...(applying ? [] : [`Recover: ${runCommandLine(reference, "resume")}`]),

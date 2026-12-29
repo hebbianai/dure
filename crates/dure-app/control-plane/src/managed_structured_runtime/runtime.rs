@@ -87,8 +87,8 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         self.configuration.new_session_availability()
     }
 
-    /// Codex first (#2857): a new Codex conversation goes on with the
-    /// Agent's work.
+    /// Codex alone here (#2857): a new Codex conversation goes on with the
+    /// Agent's work. Claude Code has a runtime of its own.
     fn starts_moved_conversations(&self) -> bool {
         self.configuration.provider.kind == ManagedProviderKind::Codex
     }

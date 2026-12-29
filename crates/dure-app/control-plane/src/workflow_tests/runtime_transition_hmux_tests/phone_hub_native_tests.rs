@@ -144,12 +144,8 @@ exec cat > "$typed"
     assert_eq!(saved.len(), 1, "{saved:?}");
     let picture = saved[0].join("0-image.png");
     assert_eq!(fs::read(&picture).unwrap(), PICTURE);
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&saved[0]), 0o700);
-        assert_eq!(mode(&picture), 0o600);
-    }
+    crate::fixture_files::assert_private_directory(&saved[0]);
+    crate::fixture_files::assert_private_file(&picture);
     let reference = format!(
         "Read the attached image 1 before starting: {}",
         picture.display()
@@ -435,12 +431,8 @@ async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
     assert_eq!(folder.parent().unwrap(), std::env::temp_dir(), "{path}");
     assert_eq!(pasted.file_name().unwrap(), "0-pasted-image.png");
     assert_eq!(fs::read(pasted).unwrap(), PICTURE);
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(folder), 0o700);
-        assert_eq!(mode(pasted), 0o600);
-    }
+    crate::fixture_files::assert_private_directory(folder);
+    crate::fixture_files::assert_private_file(pasted);
     fs::remove_file(pasted).unwrap();
     fs::remove_dir(folder).unwrap();
     let stale = paste("another-terminal").await.unwrap();

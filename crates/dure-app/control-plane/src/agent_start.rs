@@ -253,14 +253,11 @@ pub(crate) async fn start(
     let mut prompt = prompt(&incoming.note, &incoming.attachments)?;
     let nonce = nonce(&authority.backend_id, &incoming.idempotency_key);
     let agent_id = AgentIdV1::new(format!("agent-{nonce}")).map_err(|_| invalid())?;
-    if incoming
+    let provider = incoming
         .launch
         .get("providerId")
         .and_then(Value::as_str)
-        .is_none()
-    {
-        return Err(invalid().with_message("Choose a provider before starting the agent."));
-    }
+        .ok_or_else(|| invalid().with_message("Choose a provider before starting the agent."))?;
     let names = state.agent_start_names.lock().await;
     let existing = state
         .store
@@ -268,6 +265,7 @@ pub(crate) async fn start(
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
     if existing.is_none() {
+        crate::agent_spawn_preview::require_active_provider(provider)?;
         attachments::validate(&incoming.attachments)?;
     }
     // A start already planned under this key is this one only as the same

@@ -44,7 +44,7 @@ impl UncheckedStream {
         #[cfg(windows)]
         let mut stream = self.0;
         #[cfg(windows)]
-        stream.wait_for_first_byte().await?;
+        stream.wait_until_named().await?;
         comes_from_this_account(&stream)
             .map_err(|refused| io::Error::new(io::ErrorKind::PermissionDenied, refused))?;
         Ok(stream)

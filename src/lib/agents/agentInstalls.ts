@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
-import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { ACTIVE_PROVIDER_IDS } from "@/lib/agents/providers";
 import { providersForInterfaceMode } from "@/lib/agents/providerCatalog";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { homeDir, providerPreflight } from "@/lib/ipc";
@@ -19,7 +19,7 @@ const WINDOWS_PREFLIGHT_CONCURRENCY = 4;
  * report an empty result even when a native CLI is already on PATH. */
 async function detectWindowsInstalledProviders(): Promise<Provider[]> {
   const cwd = await homeDir();
-  const queue = [...PROVIDER_IDS];
+  const queue = [...ACTIVE_PROVIDER_IDS];
   const installed = new Set<Provider>();
   const failures: unknown[] = [];
 
@@ -52,7 +52,7 @@ async function detectWindowsInstalledProviders(): Promise<Provider[]> {
     ),
   );
   if (failures.length > 0) throw failures[0];
-  return PROVIDER_IDS.filter((provider) => installed.has(provider));
+  return ACTIVE_PROVIDER_IDS.filter((provider) => installed.has(provider));
 }
 
 /** PATH에 실제로 있는 에이전트 CLI를 한 번에 훑는다(로그인 셸 PATH 기준).
@@ -63,7 +63,7 @@ export async function detectInstalledProviders(
   platform: DesktopPlatform = detectDesktopPlatform(),
 ): Promise<Provider[]> {
   if (platform === "windows") return detectWindowsInstalledProviders();
-  const binaries = PROVIDER_IDS.map((id) => [id, PROVIDERS[id].cmd.split(" ")[0]] as const);
+  const binaries = ACTIVE_PROVIDER_IDS.map((id) => [id, PROVIDERS[id].cmd.split(" ")[0]] as const);
   const script = binaries
     .map(([id, bin]) => `printf '%s\\t%s\\n' ${id} "$(command -v -- ${bin} 2>/dev/null)"`)
     .join("; ");
@@ -78,7 +78,7 @@ export async function detectInstalledProviders(
       .filter(([, path]) => path?.startsWith("/"))
       .map(([id]) => id),
   );
-  return PROVIDER_IDS.filter((id) => found.has(id));
+  return ACTIVE_PROVIDER_IDS.filter((id) => found.has(id));
 }
 
 let refreshesStarted = 0;

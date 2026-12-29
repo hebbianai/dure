@@ -1,7 +1,7 @@
 import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { startStepFailure } from "@/lib/agents/startStepFailure";
 import { startStepSentence } from "@/lib/agents/startStepWords";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
 /** The most specific machine code a spawn failure carries: the refused
@@ -75,7 +75,7 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName, page: t("settings.nav.servers") });
 	}
-	if (step) return startStepSentence(step, hostName, t);
+	if (step) return startStepSentence(step, hostName, t, currentLang());
 	// Only a code came: it is for the details, not for the person.
 	return message === code ? t("agents.startFailure.general") : message;
 }

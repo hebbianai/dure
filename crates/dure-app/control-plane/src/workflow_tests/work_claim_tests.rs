@@ -556,6 +556,15 @@ async fn ambiguous_pull_requests_are_unknown_even_when_all_records_were_read() {
 }
 
 #[tokio::test]
+async fn a_merge_before_several_unbranched_claims_leaves_none_of_them_unknown() {
+    let hosts = claimed_pr("/repo/.git", &[None, None], Some(122), None).await;
+    let result = read_progress(&hosts.state).await;
+    let items = result["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i["state"] == "no_worker"), "{result}");
+}
+
+#[tokio::test]
 async fn a_single_unbranched_claim_ignores_a_merge_before_its_claim_time() {
     for (at, expected) in [(122, "no_worker"), (123, "merged")] {
         let hosts = claimed_pr("/repo/.git", &[None], Some(at), None).await;

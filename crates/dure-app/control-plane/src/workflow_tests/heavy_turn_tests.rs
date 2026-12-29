@@ -1,5 +1,5 @@
+use dure_backend_client::local_stream::LocalStream;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
 
 use super::*;
@@ -9,7 +9,7 @@ async fn turn_request(state: &Arc<ServiceState>, operation: &str, body: Value) -
 }
 
 struct TurnClient {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     served: tokio::task::JoinHandle<io::Result<()>>,
 }
 
@@ -33,7 +33,7 @@ impl TurnClient {
             "body": body,
             "connection": { "mode": "persistent_v1" }
         });
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = crate::fixture_stream::pair().await;
         let served = tokio::spawn(handle_connection(Arc::clone(state), server.into()));
         let mut reader = BufReader::new(client);
         reader

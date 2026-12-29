@@ -542,7 +542,7 @@ impl Secrets {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn slot_count(&self) -> usize {
         self.0.kept().0.len()
     }

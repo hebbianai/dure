@@ -58,15 +58,18 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
   }
 });
 
-test("the macOS build stages the CLI after the sidecars it carries, then the dictation helper and the frontend, beside the programs for SSH hosts", () => {
+test("the macOS build stages macOS remote tools after the sidecars and CLI so shared intermediates are reused, beside the Linux SSH host programs", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  // The frontend follows the CLI rather than running in a lane of its own:
-  // its typecheck needs about 2 GB, which the 7 GB hosted Mac then shares
-  // with one compiler, not two.
+  // macOS remote tools run after hmux:runtime:stage:release and stage-dure-cli
+  // in the same lane so they reuse hmux/target intermediates and the already
+  // compiled dure-git-checkout-helper instead of compiling both workspaces
+  // twice in parallel. The frontend follows the CLI rather than running in a
+  // lane of its own: its typecheck needs about 2 GB, which the 7 GB hosted Mac
+  // then shares with one compiler, not two.
   expect(scripts["build:implementation"]).toBe([
     "node scripts/side-by-side.mjs",
-    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && node scripts/stage-dictation-helper.mjs && pnpm typecheck && pnpm build:frontend'",
-    "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && node scripts/stage-macos-remote-tools.mjs release --reuse-built-helper && node scripts/stage-dictation-helper.mjs && pnpm typecheck && pnpm build:frontend'",
+    "--lane 'Linux SSH host programs' 'node scripts/linux-desktop-supply.mjs ssh-programs'",
   ].join(" "));
 });
 

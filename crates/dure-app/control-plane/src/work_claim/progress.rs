@@ -244,10 +244,11 @@ impl AgentClaims<'_> {
             Attribution::Matches
         } else if !branches.is_empty() || self.named.contains(head) {
             Attribution::Other
+        } else if fact.merged_at_ms.is_some_and(|at| at < claimed_at_ms) {
+            // It was in before this issue was claimed.
+            Attribution::Other
         } else if self.by_issue.len() > 1 {
             Attribution::Ambiguous
-        } else if fact.merged_at_ms.is_some_and(|at| at < claimed_at_ms) {
-            Attribution::Other
         } else {
             Attribution::Matches
         }
