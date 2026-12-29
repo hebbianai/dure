@@ -256,7 +256,6 @@ pub(crate) fn company(id: &str) -> Option<ProviderOrganizationV1> {
 
 /// Has `state` read both providers' logins as one person's own, from the
 /// account folders under `root`.
-#[cfg(unix)]
 pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) -> Arc<Trust> {
     let trust = Trust::given();
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -440,6 +439,7 @@ pub(crate) async fn record_in_claude(
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -720,6 +720,7 @@ async fn a_terminal_goes_on_with_no_other_provider() {
 /// conversation, but before the move committed, finishes it on Codex when
 /// it starts again, and never stops the source a second time.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     fixture
@@ -840,6 +841,7 @@ pub(crate) async fn stopped_at_a_limit_with_codex_allowed(
 /// sent again, since the handover goes on with it, also when the backend
 /// ended before the handover was given.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     for cut in [false, true] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;

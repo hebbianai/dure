@@ -258,3 +258,14 @@ describe("provider rollout", () => {
 		expect(result.current.available).toContain("gemini");
 	});
 });
+
+it("hides a shutdown provider even on hosts that have its binary", async () => {
+  useStore.setState({ installedAgents: ["codebuff", "gemini"] });
+  expect(availableProviders()).toContain("gemini");
+  expect(availableProviders()).not.toContain("codebuff");
+  mocks.runShell.mockResolvedValue({ stdout: "codebuff\t/bin/codebuff\n", code: 0 });
+  await expect(detectInstalledProviders("linux")).resolves.toEqual([]);
+  expect(mocks.runShell.mock.calls[0][0]).not.toContain("codebuff");
+  await detectInstalledProviders("windows");
+  expect(mocks.providerPreflight).not.toHaveBeenCalledWith(expect.objectContaining({ provider: "codebuff" }));
+});

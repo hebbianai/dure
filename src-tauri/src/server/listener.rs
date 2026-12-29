@@ -22,9 +22,8 @@ const PROBE_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// What the listener knows about its current accept thread.
 ///
 /// tiny_http's accept thread can end without telling `recv()`: it panics when
-/// cloning an accepted connection or starting a worker thread fails. Linux
-/// reserves the descriptor for a waiting accept() in advance, so there running
-/// out of descriptors always ends the thread this way. Requests on connections
+/// starting a worker thread fails. (Since tiny_http 0.12.2 a connection that
+/// cannot be cloned fails on its worker and closes alone.) Requests on connections
 /// it accepted earlier keep arriving, so only a connection accepted now proves
 /// it still runs. The retained socket stays bound, so new connections queue
 /// unaccepted; on macOS, once the backlog is full, each new connection is
@@ -557,7 +556,7 @@ mod tests {
 
     /// accept() fails with EMFILE and tiny_http reports it to recv(). Linux
     /// takes a waiting accept()'s descriptor before any connection arrives, so
-    /// it reaches the panic below instead.
+    /// there accept() succeeds and the connection fails on its worker instead.
     #[cfg(all(unix, not(target_os = "linux")))]
     #[test]
     fn api_recovers_after_descriptor_exhaustion() {
@@ -593,13 +592,16 @@ mod tests {
         child.finish();
     }
 
-    /// accept() takes the last free descriptor, so tiny_http's accept thread
-    /// panics while cloning the connection instead of reporting an error to
-    /// recv(). Nothing accepts on the retained socket any more; on macOS the
-    /// backlog then fills and every new connection is reset.
+    /// accept() takes the last free descriptor, so cloning the connection
+    /// fails on its tiny_http worker and that connection closes unanswered.
+    /// While descriptors stay exhausted the listener must find that it no
+    /// longer serves, and resume once they return. Which check finds it first
+    /// is timing: the probe goes unanswered, the kernel drops the probe's
+    /// connection, or accept() reports EMFILE to recv(). Probes that go
+    /// unanswered are tested on their own below.
     #[cfg(unix)]
     #[test]
-    fn api_recovers_when_the_accept_thread_dies_after_accepting() {
+    fn api_recovers_when_an_accepted_connection_takes_the_last_descriptor() {
         if in_subprocess() {
             limit_descriptors();
             let listener = LocalApiListener::bind_supervised(0, FAST).unwrap();
@@ -609,7 +611,7 @@ mod tests {
             leave_one_descriptor_for_accept(&mut files);
             println!("ONE_FREE {address}");
             await_command("exhaust");
-            // Take what the dead accept thread released, then serve: its
+            // Take what the closed connection released, then serve: its
             // probes now have no descriptor but the spare.
             files.extend(exhaust_descriptors());
             serve_in_background(listener);
@@ -621,7 +623,7 @@ mod tests {
             return;
         }
         let mut child = Subprocess::start(
-            "server::listener::tests::api_recovers_when_the_accept_thread_dies_after_accepting",
+            "server::listener::tests::api_recovers_when_an_accepted_connection_takes_the_last_descriptor",
         );
         let address: SocketAddr = await_line(&child.output, "ONE_FREE ").parse().unwrap();
         let mut accepted = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
@@ -635,7 +637,15 @@ mod tests {
         await_line(&child.output, "SERVING");
         // Found while descriptors are still exhausted.
         let report = await_line(&child.errors, "Dure local API listener stopped: ");
-        assert!(report.contains("its own probe did not arrive"), "{report}");
+        let reasons = [
+            "its own probe did not arrive",
+            "its own probe could not connect",
+            "Too many open files",
+        ];
+        assert!(
+            reasons.iter().any(|reason| report.contains(reason)),
+            "{report}"
+        );
         assert_counts_reported(&report);
         child.send("release");
         await_line(&child.output, "RELEASED");

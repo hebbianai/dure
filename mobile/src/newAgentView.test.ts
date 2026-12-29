@@ -1185,3 +1185,32 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).not.toContain("refused the task");
 	});
 });
+
+it("hides a shutdown provider and its default from an older computer", async () => {
+	const { root } = setup({
+		offer: async () => answered({
+			...newOffer,
+			defaults: { providerId: "codebuff" },
+			providers: [{ providerId: "codebuff", label: "Codebuff" }, ...newOffer.providers],
+		}),
+	});
+	await settle();
+	expect(runLine(root).textContent).toBe("Laptop · Claude Code");
+	runLine(root).click();
+	choose(root, t("new.provider"));
+	expect(root.textContent).not.toContain("Codebuff");
+	expect(root.textContent).toContain("Codex");
+});
+
+it("checks a saved start after shutdown without replaying it on an older computer", async () => {
+	keepStart();
+	const saved = readNew(localStorage)!;
+	saved.attempt!.input.providerId = "codebuff";
+	keepNew(localStorage, saved);
+	const { root, ports } = setup();
+	await settle();
+	expect(ports.status).toHaveBeenCalled();
+	expect(ports.start).not.toHaveBeenCalled();
+	expect(root.textContent).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+	expect(root.textContent).toContain(t("new.cloud.newNote"));
+});

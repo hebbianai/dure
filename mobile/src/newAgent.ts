@@ -1,4 +1,5 @@
 /** The phone's closed adapter for agent_spawn.start.v1; no launch fallback. */
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
 import { keptNote, startSettled } from "@/lib/work/startOutcome";
 
 export const NEW_CAPABILITY = "agent_spawn.start.v1";
@@ -245,6 +246,16 @@ export function changedRunSettings(
 	);
 }
 
+/** A paired computer or cached offer can predate a service shutdown. Keep
+ * providers from newer computers that this phone has never heard of. */
+export function activeOffer(offer: NewOffer): NewOffer {
+	return {
+		...offer,
+		providers: offer.providers.filter(({ providerId }) => !isShutdownProvider(providerId)),
+		defaults: isShutdownProvider(offer.defaults.providerId) ? {} : offer.defaults,
+	};
+}
+
 /**
  * The provider a New starts with, so Send never waits on a choice: the one New
  * last used on this computer, else the computer's default, else the first it
@@ -363,6 +374,7 @@ export async function recoverNew(
 	const status = await askStatus(attempt, ports.status);
 	if (
 		"error" in status ||
+		isShutdownProvider(attempt.input.providerId) ||
 		(status.result.receipt && !inProgress(status.result.receipt))
 	)
 		return status;
