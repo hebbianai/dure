@@ -3334,6 +3334,7 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let trust = use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
     let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
     fixture.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    fixture.prepare_account().await;
     let (state, agent_id) = (&fixture.state, &fixture.agent_id);
     let store = &state.store;
     let on_claude = store.agent_runtime_selection(agent_id).await.unwrap();
@@ -3423,15 +3424,19 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
         stays();
     }
 
-    trust.given.store(false, Ordering::SeqCst);
+    trust.of_claude.store(false, Ordering::SeqCst);
     let refused = agent_runtime_transition_apply::apply(state, "back-untrusted", to_claude())
         .await
         .unwrap_err();
-    assert_eq!(refused.code, crate::folder_questions::WAITING);
+    assert_eq!(
+        refused.code,
+        crate::folder_questions::WAITING,
+        "{refused:?}"
+    );
     stays();
     let asked = folder_questions(state).await;
     assert_eq!(asked[0]["providerId"], "claude");
-    trust.given.store(true, Ordering::SeqCst);
+    trust.of_claude.store(true, Ordering::SeqCst);
     assert_eq!(answer(state, &asked[0], "go_on").await, "completed");
     RealHmux::assert_exited(&running).await;
 
@@ -3460,6 +3465,35 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let first = fs::read_to_string(first.join(format!("{CONVERSATION}.jsonl"))).unwrap();
     assert!(first.contains("Export as CSV with semicolons."));
     fixture.close("provider-back").await;
+}
+
+/// Trust given once a terminal's program has exited by itself starts no other.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_that_exits_takes_its_folder_question_with_it_uses_real_hmux() {
+    use super::super::provider_move_tests::{folder_questions, try_answer, use_personal_logins};
+
+    let mut fixture = claude_at_a_limit("provider-exit", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let root = fixture.account.ancestors().nth(2).unwrap().to_owned();
+    let trust = use_personal_logins(&mut fixture.state, &root);
+    trust.given.store(false, Ordering::SeqCst);
+    let state = &fixture.state;
+    fixture.write_records(&[asked_for_semicolons()]);
+    agent_runtime_transition_apply::apply(state, "move-untrusted", ask())
+        .await
+        .unwrap_err();
+    let asked = folder_questions(state).await;
+    assert_eq!(asked.len(), 1);
+    let running = fixture.hmux.session(&fixture.source);
+    super::native_conversation_resume_tests::kill(&running.provider_process);
+    RealHmux::assert_exited(&running).await;
+    trust.given.store(true, Ordering::SeqCst);
+    let late = try_answer(state, &asked[0], "go_on").await;
+    assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
+    assert!(folder_questions(state).await.is_empty());
+    assert_eq!(fixture.hmux.requests().len(), 1);
+    fixture.close("provider-exit").await;
 }
 
 /// After a change whose new session didn't start, a move to Codex (#2857) is

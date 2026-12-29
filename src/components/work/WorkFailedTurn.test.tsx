@@ -739,13 +739,13 @@ it("goes on with Codex in one press where no Claude account has room, and says t
 });
 
 it("goes on with Claude Code in one press from a Codex terminal, where the backend takes that way (#2857)", async () => {
-	const onCodex: Agent = { ...terminal, provider: "codex", credentialId: "acc-codex" };
+	const onCodex: Agent = { ...terminal, id: "codex-terminal", provider: "codex", credentialId: "acc-codex" };
 	const toClaude = t("agents.chat.recovery.goOnWith", { provider: "Claude Code" });
 	const claudeHasRoom = () => {
 		codexHasRoom();
 		usage = [read("acc-team", 10), read("acc-codex", 100)];
 	};
-	calls.move.mockReturnValue(new Promise(() => {}));
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
 	claudeHasRoom();
 	calls.movesTerminals.mockResolvedValueOnce(false);
 	failedInTerminal("usage_limit", true, 13_110, onCodex);
