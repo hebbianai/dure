@@ -20,7 +20,9 @@ export function providerMoveTarget(
 	// Terminals move only between the providers that also take one.
 	if (terminal && !PROVIDERS[provider].takesMovedTerminal) return undefined;
 	const takes = terminal ? "takesMovedTerminal" : "takesMovedChat";
-	return PROVIDER_IDS.find((id) => id !== provider && PROVIDERS[id][takes] === true);
+	const others = PROVIDER_IDS.filter((id) => id !== provider && PROVIDERS[id][takes] === true);
+	// Codex took moved agents first, so older backends know the way there.
+	return others.includes("codex") ? "codex" : others[0];
 }
 
 /** Whether an agent on `provider` that waits for its limit's reset may have a

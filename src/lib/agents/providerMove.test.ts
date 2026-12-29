@@ -14,6 +14,11 @@ describe("providerMoveTarget", () => {
 		expect(providerMoveTarget("codex", "default", false)).toBe("claude");
 	});
 
+	it("offers Codex to a Chat of any other provider, as before Claude Code took one", () => {
+		for (const provider of ["antigravity", "opencode", "pi"] as const)
+			expect(providerMoveTarget(provider, "default", false)).toBe("codex");
+	});
+
 	it("offers nothing to a terminal of a provider that moves nowhere yet", () => {
 		expect(providerMoveTarget("antigravity", "default", true)).toBeUndefined();
 	});
