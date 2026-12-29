@@ -127,6 +127,30 @@ pub(super) async fn missed(
     Ok(())
 }
 
+/// Whether `now` is the terminal the move committed. One that started a new
+/// conversation names it only once its agent runs, after the commit: that name
+/// is all that may have been added since.
+fn is_moved_terminal(
+    committed: Option<&AgentRuntimeBindingAuthorityV1>,
+    now: &AgentRuntimeBindingAuthorityV1,
+) -> bool {
+    let (
+        Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }),
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority: now },
+    ) = (committed, now)
+    else {
+        return false;
+    };
+    let mut committed = authority.clone();
+    if committed.binding.provider_conversation_id.is_none() {
+        committed
+            .binding
+            .provider_conversation_id
+            .clone_from(&now.binding.provider_conversation_id);
+    }
+    committed == *now
+}
+
 pub(super) async fn pending(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
@@ -137,8 +161,7 @@ pub(super) async fn pending(
         && intent.continues_turn_stopped_by.is_none()
         && !intent.moves_provider())
         || transition.state != AgentRuntimeTransitionStateV1::Committed
-        || transition.target_authority.as_ref() != Some(authority)
-        || !matches!(authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
+        || !is_moved_terminal(transition.target_authority.as_ref(), authority)
     {
         return Ok(None);
     }
