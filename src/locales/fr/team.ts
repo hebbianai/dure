@@ -68,6 +68,8 @@ export const team: Record<string, string> = {
 	"team.notDelivered.agentApproval": "Envoi en attente · {agent} demande votre accord",
 	"team.notDelivered.agentQuestion": "Envoi en attente · {agent} attend une réponse",
 	"team.notDelivered.waiting": "{agent} n’a pas encore reçu ce message.",
+	"team.notDelivered.limitMenu": "En attente de la fermeture du menu de limite d’Antigravity",
+	"team.notDelivered.limitMenuWithReset": "En attente de la fermeture du menu de limite d’Antigravity (la limite est réinitialisée à {time})",
 	"team.notDelivered.other": "{agent} ne l’a pas reçu.",
 	"team.notDelivered.until": "jusqu’à {time}",
 	"team.milestone.started": "a démarré",

@@ -197,7 +197,12 @@ describe("TeamAgentNow", () => {
 		);
 		const approvalBtn = showWork() as HTMLElement;
 		expect(approvalBtn.getAttribute("data-tone")).toBe("attention");
-		expect(approvalBtn.className).toContain("border-status-warn");
+		expect(approvalBtn.className).toContain("border-glass-hairline");
+		expect(approvalBtn.className).toContain("bg-glass-chrome");
+		expect(approvalBtn.className).not.toContain("border-status-warn");
+		expect(approvalBtn.className).not.toContain("bg-status-warn");
+		expect(approvalBtn.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-warn");
+		expect(approvalBtn.querySelector(".bg-status-warn\\/15")).toBeNull();
 		fireEvent.click(approvalBtn);
 		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
@@ -230,7 +235,13 @@ describe("TeamAgentNow", () => {
 		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
-		expect(errorBar?.className).toContain("border-status-error");
+		expect(errorBar?.className).toContain("border-glass-hairline");
+		expect(errorBar?.className).toContain("bg-glass-chrome");
+		expect(errorBar?.className).not.toContain("border-status-error");
+		expect(errorBar?.className).not.toContain("bg-status-error");
+		expect(errorBar?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-error");
+		expect(errorBar?.querySelector("[role=status]")?.className).toContain("text-foreground");
+		expect(errorBar?.querySelector("[role=status]")?.className).not.toContain("text-status-error");
 	});
 
 	it("says when an agent stopped at its limit continues by itself, with nothing to press, and names the limit and the time of a turn nothing continues (#4550)", () => {

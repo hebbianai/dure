@@ -5,7 +5,7 @@
 // build does not know still says something true.
 import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { DELIVERY_LIMIT_MENU, DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -34,6 +34,7 @@ const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
 	[DELIVERY_WAITING, "team.notDelivered.waiting"],
+	[DELIVERY_LIMIT_MENU, "team.notDelivered.limitMenu"],
 	[DELIVERY_UNCONFIRMED, "team.notDelivered.unconfirmed"],
 	// A first prompt its agent never got, by what the agent's Host says (#4363).
 	["delivery.person_prompt", "team.notDelivered.personPrompt"],
