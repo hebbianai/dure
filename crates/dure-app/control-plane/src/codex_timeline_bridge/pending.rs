@@ -1,13 +1,14 @@
 use serde_json::{Map, Value, json};
 
 use super::edited_files::{names_all_outside, stays_inside};
+use crate::agent_conversation::AgentProviderCommandErrorV1;
 
 const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
 const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
 const PERMISSIONS_APPROVAL: &str = "item/permissions/requestApproval";
 
 /// How long Codex keeps the permissions an approval grants.
-pub(super) const PERMISSION_GRANT_SCOPE: &str = "turn";
+const PERMISSION_GRANT_SCOPE: &str = "turn";
 
 /// The fields of an approval that Allow does not decide: Codex's identities
 /// and times, its own reading of the command, what other answers would save,
@@ -232,5 +233,67 @@ fn says_everything(method: &str, params: &Value, input: Option<&Value>) -> bool 
                 && says(params.pointer("/_meta/tool_name"))
         }
         _ => false,
+    }
+}
+
+pub(super) fn pending_response(
+    method: &str,
+    params: &Value,
+    answer: &Value,
+) -> Result<Value, AgentProviderCommandErrorV1> {
+    let decision = answer.get("decision").and_then(Value::as_str);
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(json!({
+            "decision": if decision == Some("allow") { "accept" } else { "decline" },
+        })),
+        "mcpServer/elicitation/request"
+            if is_mcp_tool_approval(params) || asks_to_reconnect(params) =>
+        {
+            Ok(json!({
+                "action": if decision == Some("allow") { "accept" } else { "decline" },
+            }))
+        }
+        "item/permissions/requestApproval" => {
+            let mut permissions = Map::new();
+            if decision == Some("allow") {
+                for key in ["network", "fileSystem"] {
+                    if let Some(value) = params.pointer(&format!("/permissions/{key}"))
+                        && !value.is_null()
+                    {
+                        permissions.insert(key.into(), value.clone());
+                    }
+                }
+            }
+            Ok(json!({ "permissions": permissions, "scope": PERMISSION_GRANT_SCOPE }))
+        }
+        "item/tool/requestUserInput" => {
+            let submitted = answer.get("answers").and_then(Value::as_object);
+            let mut answers = Map::new();
+            for question in params
+                .get("questions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(id) = question.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(text) = question.get("question").and_then(Value::as_str) else {
+                    continue;
+                };
+                let key = question.get("id").and_then(Value::as_str).unwrap_or(text);
+                let values = submitted
+                    .and_then(|submitted| submitted.get(key))
+                    .and_then(Value::as_str)
+                    .map(|value| vec![Value::String(value.into())])
+                    .unwrap_or_default();
+                answers.insert(id.into(), json!({ "answers": values }));
+            }
+            Ok(json!({ "answers": answers }))
+        }
+        _ => Err(AgentProviderCommandErrorV1::new(
+            "answer_invalid",
+            "unsupported Codex request",
+        )),
     }
 }
