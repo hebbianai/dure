@@ -46,7 +46,8 @@ use crate::structured_provider_runtime::{
 };
 
 use crate::managed_provider_connection::{
-    AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
+    AttachLogin, AttachedProviderConnection, ManagedProviderConnection, conflict, launch_failed,
+    running_provider_answered, safe_token, unavailable,
 };
 
 mod agy_cloud;
@@ -1849,14 +1850,6 @@ fn presentation_predecessor(
     .map_err(|_| conflict())
 }
 
-pub(crate) fn safe_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
-}
-
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -1954,28 +1947,8 @@ fn invalid() -> Error {
     )
 }
 
-pub(crate) fn unavailable() -> Error {
-    error(
-        ErrorKind::RuntimeUnavailable,
-        "managed_provider_unavailable",
-    )
-}
-
-pub(crate) fn conflict() -> Error {
-    error(
-        ErrorKind::RuntimeConflict,
-        "managed_provider_runtime_conflict",
-    )
-}
-
 fn source_busy() -> Error {
     error(ErrorKind::SourceBusy, "managed_provider_source_busy")
-}
-
-pub(crate) const LAUNCH_FAILED: &str = "managed_provider_launch_failed";
-
-pub(crate) fn launch_failed() -> Error {
-    error(ErrorKind::LaunchFailed, LAUNCH_FAILED)
 }
 
 fn recovery_pending() -> Error {

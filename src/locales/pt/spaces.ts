@@ -74,4 +74,5 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchComputerHint": "Pesquise pastas indexadas pelo nome ou insira um caminho completo. Até 100 resultados.",
 	"spaces.locations.searchServerHint": "Pressione Enter para se conectar a “{server}” e procurar lá.",
 	"spaces.locations.searchComputerFailed": "Não foi possível pesquisar neste computador. Insira um caminho ou use Abrir pasta local.",
+	"spaces.projectInfo.accountsLink": "Contas deste projeto…",
 };

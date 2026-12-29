@@ -263,7 +263,7 @@ impl HeadPullRequestQuery {
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository headRefOid {revision}statusCheckRollup{{state}} {reviews}\
+                 mergedAt mergeCommit{{oid}} closedAt isCrossRepository headRefOid {revision}statusCheckRollup{{state}} {reviews}\
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
                  ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
@@ -304,6 +304,7 @@ impl HeadPullRequestQuery {
             return Err(ForgeUnavailable::Failed);
         }
         // Discard denied optional fields even if the host supplied partial data.
+        let mut denied_merges = std::collections::BTreeSet::new();
         let mut denied_reviews = std::collections::BTreeSet::new();
         let mut denied = std::collections::BTreeSet::new();
         for error in errors {
@@ -317,6 +318,7 @@ impl HeadPullRequestQuery {
             }
             let fields = match field.as_str() {
                 Some("reviews" | "latestOpinionatedReviews" | "author") => &mut denied_reviews,
+                Some("mergeCommit") => &mut denied_merges,
                 Some("statusCheckRollup") => &mut denied,
                 _ => return Err(ForgeUnavailable::Failed),
             };
@@ -335,6 +337,11 @@ impl HeadPullRequestQuery {
             for (position, node) in nodes.iter().enumerate() {
                 let mut pull =
                     HeadPullRequest::deserialize(node).map_err(|_| ForgeUnavailable::Failed)?;
+                if pull.merged_at.is_some()
+                    && !denied_merges.contains(&(alias.as_str(), position as u64))
+                {
+                    pull.merge_commit = node["mergeCommit"]["oid"].as_str().map(str::to_owned);
+                }
                 if self.revision {
                     pull.revision = HeadRevision::deserialize(node).ok();
                 }
@@ -416,6 +423,8 @@ pub struct HeadPullRequest {
     pub created_at: String,
     #[serde(default)]
     pub merged_at: Option<String>,
+    #[serde(skip)]
+    pub merge_commit: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
     #[serde(default)]
@@ -613,7 +622,7 @@ mod tests {
     fn without_followers_the_query_is_byte_for_byte_the_checks_query() {
         assert_eq!(
             HeadPullRequestQuery::new(["a"]).text(true),
-            "query($owner:String!,$name:String!,$b0:String!){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name} b0:pullRequests(headRefName:$b0,first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state createdAt mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{state} timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt} ... on ReopenedEvent{createdAt}}}}}} rateLimit{limit remaining resetAt}}"
+            "query($owner:String!,$name:String!,$b0:String!){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name} b0:pullRequests(headRefName:$b0,first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state createdAt mergedAt mergeCommit{oid} closedAt isCrossRepository headRefOid statusCheckRollup{state} timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt} ... on ReopenedEvent{createdAt}}}}}} rateLimit{limit remaining resetAt}}"
         );
     }
 
@@ -771,7 +780,7 @@ mod tests {
         let answer = r#"{"data":{"repository":{"nameWithOwner":"example/app",
             "defaultBranchRef":{"name":"main"},
             "b0":{"nodes":[{"number":12,"url":"https://github.com/example/app/pull/12","state":"MERGED",
-              "createdAt":"2026-12-06T00:19:27Z","mergedAt":"2026-12-06T06:52:28Z",
+              "createdAt":"2026-12-06T00:19:27Z","mergedAt":"2026-12-06T06:52:28Z","mergeCommit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
               "closedAt":"2026-12-06T06:52:28Z","isCrossRepository":false}]},
             "b1":{"nodes":[]}},
           "rateLimit":{"limit":5000,"remaining":4546,"resetAt":"2026-12-06T09:25:46Z","cost":1}}}"#;
@@ -791,6 +800,7 @@ mod tests {
                             state: "MERGED".into(),
                             created_at: "2026-12-06T00:19:27Z".into(),
                             merged_at: Some("2026-12-06T06:52:28Z".into()),
+                            merge_commit: Some("a".repeat(40)),
                             closed_at: Some("2026-12-06T06:52:28Z".into()),
                             timeline_items: Default::default(),
                             is_cross_repository: false,

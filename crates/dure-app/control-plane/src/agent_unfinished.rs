@@ -60,9 +60,13 @@ const MAX_CACHED_AGENTS: usize = 2048;
 /// a late or failed check leaves it in place until a fresh reading replaces it
 /// (#4859).
 const WORKTREE_REFRESH_AFTER: Duration = Duration::from_secs(300);
-/// Whole-list wall-clock budget for git worktree probes so a full 128-agent
-/// `agent_unfinished.list` always finishes inside `REQUEST_DEADLINE`.
+/// Whole-list wall-clock budget for synchronous desktop `agent_unfinished.list`
+/// git worktree probes so a full 128-agent call finishes inside `REQUEST_DEADLINE`.
 const LIST_WORKTREE_BUDGET: Duration = Duration::from_secs(4);
+/// Per-worktree timeout for non-blocking background probes (`spawn_worktree_prober`).
+/// Nobody waits on the request path for these checks, so slow worktrees (>2 s)
+/// still obtain their first and refreshed readings (#4859).
+const BACKGROUND_WORKTREE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Minimum remaining budget needed to start a fresh git probe.
 const MIN_WORKTREE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 /// Base exponential backoff after a single Agent's Git probe exceeds `GIT_TIMEOUT`
@@ -87,8 +91,7 @@ pub(crate) struct AgentUnfinished {
     /// on age; replaced only by a fresh observed Git reading or runtime change.
     worktrees: Mutex<BTreeMap<AgentIdV1, CachedWorktree>>,
     /// Dedicated worktrees queued for non-blocking background Git inspection
-    /// (drained by a single-flight background task beside list reads and on the
-    /// shared 15 s Host pass, also when no desktop window is open).
+    /// (drained by a single-flight background task when someone reads the list).
     queued_worktree_probes: Mutex<BTreeMap<AgentIdV1, QueuedWorktreeProbe>>,
     /// True while the single-flight background worktree prober task is running.
     probing_worktrees: AtomicBool,
@@ -127,7 +130,6 @@ struct WorktreeTimeoutBackoff {
     attempts: u32,
     retry_after: Instant,
     announced: bool,
-    probe: QueuedWorktreeProbe,
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +224,15 @@ impl AgentUnfinished {
         })
     }
 
+    /// Work can refresh its claim projection on the same feed as unfinished
+    /// agents. A waiting start may not yet have an Agent ID.
+    pub(crate) fn claims_changed(&self, agent: Option<&AgentIdV1>) {
+        match agent {
+            Some(id) => self.changes.announce(id),
+            None => self.changes.announce_any(),
+        }
+    }
+
     fn worktree_generation(&self, agent_id: &AgentIdV1) -> u64 {
         self.worktree_generations
             .lock()
@@ -293,17 +304,16 @@ impl AgentUnfinished {
 
     /// Announces any quiet Chat or hibernated Agents whose 1 h rest deadline
     /// has passed, any cold Agents deferred by `LIST_WORKTREE_BUDGET`, and any
-    /// timed-out worktrees whose exponential backoff has elapsed, and queues
-    /// background refreshes for stale cached worktrees (also on a computer
-    /// with no desktop window open). Called at the end of the shared 15 s Host
-    /// pass (no extra loop).
-    pub(crate) fn sweep_due_rests(self: &Arc<Self>) {
+    /// timed-out worktrees whose exponential backoff has elapsed. Never starts
+    /// Git probes on its own: worktrees are probed only when someone reads the
+    /// list (#4859). Called at the end of the shared 15 s Host pass (no extra
+    /// loop).
+    pub(crate) fn sweep_due_rests(&self) {
         self.sweep_due_rests_at(Instant::now());
     }
 
-    fn sweep_due_rests_at(self: &Arc<Self>, now_instant: Instant) {
+    fn sweep_due_rests_at(&self, now_instant: Instant) {
         let mut announce = BTreeSet::new();
-        let mut to_probe = Vec::new();
         if let Ok(now) = now_ms() {
             let mut map = self
                 .rest_deadlines
@@ -326,7 +336,6 @@ impl AgentUnfinished {
                 .unwrap_or_else(PoisonError::into_inner);
             announce.extend(std::mem::take(&mut *deferred));
         }
-        let mut due_backoff_ids = BTreeSet::new();
         {
             let mut backoffs = self
                 .worktree_timeout_backoffs
@@ -336,46 +345,8 @@ impl AgentUnfinished {
                 if !entry.announced && now_instant >= entry.retry_after {
                     entry.announced = true;
                     announce.insert(id.clone());
-                    due_backoff_ids.insert(id.clone());
-                    to_probe.push((id.clone(), entry.probe.clone()));
                 }
             }
-        }
-        {
-            let worktrees = self
-                .worktrees
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let backoffs = self
-                .worktree_timeout_backoffs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for (id, entry) in worktrees.iter() {
-                if due_backoff_ids.contains(id) {
-                    continue;
-                }
-                let in_backoff = backoffs.get(id).is_some_and(|b| now_instant < b.retry_after);
-                if in_backoff {
-                    continue;
-                }
-                let stale = now_instant.saturating_duration_since(entry.observed_at)
-                    >= WORKTREE_REFRESH_AFTER;
-                if stale {
-                    to_probe.push((
-                        id.clone(),
-                        QueuedWorktreeProbe {
-                            root: entry.root.clone(),
-                            base_commit_sha: entry.base_commit_sha.clone(),
-                        },
-                    ));
-                }
-            }
-        }
-        if !to_probe.is_empty() {
-            for (id, probe) in to_probe {
-                self.queue_worktree_probe(&id, probe.root, probe.base_commit_sha);
-            }
-            self.spawn_worktree_prober();
         }
         for id in &announce {
             self.changes.announce(id);
@@ -427,12 +398,7 @@ impl AgentUnfinished {
         }
     }
 
-    fn record_worktree_timeout(
-        &self,
-        agent_id: &AgentIdV1,
-        probe: QueuedWorktreeProbe,
-        now: Instant,
-    ) -> Duration {
+    fn record_worktree_timeout(&self, agent_id: &AgentIdV1, now: Instant) -> Duration {
         let mut backoffs = self
             .worktree_timeout_backoffs
             .lock()
@@ -453,7 +419,6 @@ impl AgentUnfinished {
                 attempts,
                 retry_after: now + delay,
                 announced: false,
-                probe,
             },
         );
         delay
@@ -582,7 +547,7 @@ impl AgentUnfinished {
                         &unfinished,
                         job.root.clone(),
                         job.base_commit_sha.clone(),
-                        git::GIT_TIMEOUT,
+                        BACKGROUND_WORKTREE_TIMEOUT,
                     )
                     .await;
                     if unfinished.worktree_generation(&agent_id) != generation {
@@ -2020,14 +1985,7 @@ fn apply_worktree_probe(
         git::WorktreeProbe::TimedOut | git::WorktreeProbe::Failed => {
             *deferred = true;
             unfinished.clear_deferred_worktree(agent_id);
-            unfinished.record_worktree_timeout(
-                agent_id,
-                QueuedWorktreeProbe {
-                    root: root.clone(),
-                    base_commit_sha: base_commit_sha.to_owned(),
-                },
-                now,
-            );
+            unfinished.record_worktree_timeout(agent_id, now);
             (
                 unfinished
                     .cached_worktree(agent_id, &root, base_commit_sha)
@@ -2046,7 +2004,27 @@ async fn inspect_worktree_with_cache(
     mode: WorktreeRead,
     deferred: &mut bool,
 ) -> Option<AgentUnfinishedWorktreeV1> {
-    let now = Instant::now();
+    inspect_worktree_with_cache_at(
+        unfinished,
+        agent_id,
+        root,
+        base_commit_sha,
+        mode,
+        Instant::now(),
+        deferred,
+    )
+    .await
+}
+
+async fn inspect_worktree_with_cache_at(
+    unfinished: &AgentUnfinished,
+    agent_id: &AgentIdV1,
+    root: PathBuf,
+    base_commit_sha: &str,
+    mode: WorktreeRead,
+    now: Instant,
+    deferred: &mut bool,
+) -> Option<AgentUnfinishedWorktreeV1> {
     match mode {
         WorktreeRead::Fresh => {
             let probe = run_worktree_probe(
@@ -2387,12 +2365,8 @@ mod tests {
             Some(Some(sample.clone()))
         );
         // Reset backoff to single timeout attempt for the backoff progression check below.
-        let sample_probe = QueuedWorktreeProbe {
-            root: root.clone(),
-            base_commit_sha: sha.clone(),
-        };
         unfinished.clear_worktree_timeout(&agent);
-        unfinished.record_worktree_timeout(&agent, sample_probe.clone(), now);
+        unfinished.record_worktree_timeout(&agent, now);
         assert!(unfinished.worktree_in_timeout_backoff(&agent, now));
         // Sweeping before the 30 s backoff elapses does NOT announce prematurely.
         unfinished.sweep_due_rests_at(now + Duration::from_secs(15));
@@ -2421,23 +2395,23 @@ mod tests {
         assert!(!during_backoff_deferred);
         // Consecutive timeouts double backoff up to WORKTREE_TIMEOUT_MAX_BACKOFF (5 min).
         assert_eq!(
-            unfinished.record_worktree_timeout(&agent, sample_probe.clone(), now),
+            unfinished.record_worktree_timeout(&agent, now),
             Duration::from_secs(60)
         );
         assert_eq!(
-            unfinished.record_worktree_timeout(&agent, sample_probe.clone(), now),
+            unfinished.record_worktree_timeout(&agent, now),
             Duration::from_secs(120)
         );
         assert_eq!(
-            unfinished.record_worktree_timeout(&agent, sample_probe.clone(), now),
+            unfinished.record_worktree_timeout(&agent, now),
             Duration::from_secs(240)
         );
         assert_eq!(
-            unfinished.record_worktree_timeout(&agent, sample_probe.clone(), now),
+            unfinished.record_worktree_timeout(&agent, now),
             WORKTREE_TIMEOUT_MAX_BACKOFF
         );
         assert_eq!(
-            unfinished.record_worktree_timeout(&agent, sample_probe, now),
+            unfinished.record_worktree_timeout(&agent, now),
             WORKTREE_TIMEOUT_MAX_BACKOFF
         );
         // Once backoff elapses, sweep announces the agent once (and not twice).
@@ -2628,16 +2602,17 @@ mod tests {
             Some(sample.clone())
         );
 
-        // Even after >5 minutes, a background re-check triggered by the headless
-        // host pass (`sweep_due_rests`, with no desktop window or list call) that
-        // times out or fails leaves the known reading intact instead of dropping it.
+        // With nobody reading the list, sweeps over >5 minutes start NO Git checks.
+        let probe_calls = Arc::new(AtomicUsize::new(0));
         let next_probe = Arc::new(Mutex::new(git::WorktreeProbe::TimedOut));
         {
+            let probe_calls = Arc::clone(&probe_calls);
             let next_probe = Arc::clone(&next_probe);
             *unfinished
                 .test_probe
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(move |_, _, _| {
+                probe_calls.fetch_add(1, Ordering::SeqCst);
                 let probe = next_probe
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -2648,9 +2623,142 @@ mod tests {
         let base = Instant::now();
         let past_five_minutes = base + WORKTREE_REFRESH_AFTER + Duration::from_secs(60);
         unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample.clone()), base);
-        unfinished.sweep_due_rests_at(past_five_minutes);
+        for elapsed in [
+            Duration::from_secs(15),
+            WORKTREE_REFRESH_AFTER,
+            WORKTREE_REFRESH_AFTER + Duration::from_secs(60),
+            WORKTREE_REFRESH_AFTER + Duration::from_secs(300),
+        ] {
+            unfinished.sweep_due_rests_at(base + elapsed);
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 0);
+        assert!(!unfinished.has_queued_worktree_probes());
+
+        // The next list read after >5 minutes immediately returns the last reading
+        // AND starts a background check. When that check times out, the reading stays.
+        assert_eq!(
+            inspect_worktree_with_cache_at(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                WorktreeRead::CachedOnly,
+                past_five_minutes,
+                &mut deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+        unfinished.spawn_worktree_prober();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
         assert!(unfinished.worktree_in_timeout_backoff(&agent, Instant::now()));
+        assert_eq!(
+            inspect_worktree_with_cache_at(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                WorktreeRead::CachedOnly,
+                past_five_minutes,
+                &mut deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+
+        // Failed re-check past 5 minutes also leaves the known reading untouched.
+        unfinished.clear_worktree_timeout(&agent);
+        *next_probe.lock().unwrap_or_else(PoisonError::into_inner) = git::WorktreeProbe::Failed;
+        assert_eq!(
+            inspect_worktree_with_cache_at(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                WorktreeRead::CachedOnly,
+                past_five_minutes,
+                &mut deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+        unfinished.spawn_worktree_prober();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            unfinished.cached_worktree(&agent, &root, &sha),
+            Some(Some(sample.clone()))
+        );
+
+        // Once a fresh Observed reading arrives on a later list read, it replaces the
+        // cached value and announces the change.
+        unfinished.clear_worktree_timeout(&agent);
+        *next_probe.lock().unwrap_or_else(PoisonError::into_inner) =
+            git::WorktreeProbe::Observed(None);
+        assert_eq!(
+            inspect_worktree_with_cache_at(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                WorktreeRead::CachedOnly,
+                past_five_minutes,
+                &mut deferred,
+            )
+            .await,
+            Some(sample)
+        );
+        unfinished.spawn_worktree_prober();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), feed.next())
+                .await
+                .unwrap()
+                .unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(unfinished.cached_worktree(&agent, &root, &sha), Some(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_worktree_probe_allows_checks_longer_than_two_seconds() {
+        let unfinished = AgentUnfinished::new();
+        let mut feed = unfinished.feed();
+        let agent = AgentIdV1::new("agent-slow-bg").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let sha = "c".repeat(40);
+        let sample = AgentUnfinishedWorktreeV1 {
+            uncommitted_files: 2,
+            unpushed_commits: 1,
+            branch: Some("agent/slow-bg".into()),
+        };
+
+        let sample_for_probe = sample.clone();
+        *unfinished
+            .test_probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(move |_, _, timeout| {
+            let sample_for_probe = sample_for_probe.clone();
+            Box::pin(async move {
+                assert!(
+                    timeout >= BACKGROUND_WORKTREE_TIMEOUT && timeout > git::GIT_TIMEOUT,
+                    "background probe must allow >2s checks (got {timeout:?})"
+                );
+                // Simulates a 3-second Git check bounded by the caller-supplied timeout:
+                // fails under the old 2 s GIT_TIMEOUT and succeeds under 10 s.
+                tokio::time::timeout(timeout, async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    git::WorktreeProbe::Observed(Some(sample_for_probe))
+                })
+                .await
+                .unwrap_or(git::WorktreeProbe::TimedOut)
+            })
+        }));
+
+        let mut deferred = false;
         assert_eq!(
             inspect_worktree_with_cache(
                 &unfinished,
@@ -2661,34 +2769,27 @@ mod tests {
                 &mut deferred,
             )
             .await,
-            Some(sample.clone())
+            None
         );
-
-        // Failed re-check past 5 minutes also leaves the known reading untouched.
-        unfinished.clear_worktree_timeout(&agent);
-        *next_probe.lock().unwrap_or_else(PoisonError::into_inner) = git::WorktreeProbe::Failed;
-        unfinished.sweep_due_rests_at(past_five_minutes);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        unfinished.spawn_worktree_prober();
         assert_eq!(
-            unfinished.cached_worktree(&agent, &root, &sha),
-            Some(Some(sample))
-        );
-
-        // Once a fresh Observed reading arrives, it replaces the cached value and announces.
-        unfinished.clear_worktree_timeout(&agent);
-        *next_probe.lock().unwrap_or_else(PoisonError::into_inner) =
-            git::WorktreeProbe::Observed(None);
-        unfinished.sweep_due_rests_at(past_five_minutes);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), feed.next())
+            tokio::time::timeout(Duration::from_secs(5), feed.next())
                 .await
                 .unwrap()
                 .unwrap(),
             agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
         );
         assert_eq!(
-            unfinished.cached_worktree(&agent, &root, &sha),
-            Some(None)
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                WorktreeRead::CachedOnly,
+                &mut deferred,
+            )
+            .await,
+            Some(sample)
         );
     }
 }

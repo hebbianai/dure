@@ -18,6 +18,7 @@ import { ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration
 import { launchOrchestrationFirstRelease } from "./orchestration-launch-integration.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { hasNoSendBackend, isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { supportsBatch, requestWakePolicy } from "./inbox-wake-policy.mjs";
 import { SendFailure } from "./send-failure.mjs";
 
 /** Whether the backend behind `profile` runs on Windows: a local one on a
@@ -41,13 +42,16 @@ function backendOnWindows(profile, platform) {
 export async function sendDeliveryUnsupported({
   providerId,
   sendDelivery,
+  notifyBatchMs,
   backend,
   deadlineMs,
   platform = process.platform,
   observeRelease = observeBackendRelease,
 }) {
-  if (sendDelivery === undefined) return null;
-  const refuse = (message) => ({ code: "run_send_delivery_unsupported", message: `${message} Nothing was started.` });
+  if (sendDelivery === undefined && notifyBatchMs === undefined) return null;
+  const refuse = (message) => ({ code: "run_send_delivery_unsupported", message: notifyBatchMs === undefined
+    ? `${message} Nothing was started.`
+    : `--notify-batch needs a durable inbox, which ${providerId} cannot use on this backend.` });
   if (!ORCHESTRATION_INTEGRATION_PROVIDERS.includes(providerId)) {
     return refuse(
       `--send-delivery ${sendDelivery} needs a provider with Dure's durable inbox ` +
@@ -129,7 +133,7 @@ export async function sendTargetDelivery({
   // No Run on a backend this machine does not have recorded a choice.
   if (hasNoSendBackend(backend)) return null;
   requireSendBackend(backend);
-  if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
+  if (!supportsBatch(backend) && !backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   let current = backend;
   const trackBackend = (next) => {
     current = next;
@@ -138,11 +142,18 @@ export async function sendTargetDelivery({
   const read = async (within) => {
     if (hasNoSendBackend(within)) return null;
     requireSendBackend(within);
-    if (!within.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
+    if (!supportsBatch(within) && !within.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
     const agentIds = (typeof target === "string"
       ? await sessionAgentIds({ sessionId: target, backend: within, requestBackend }) ?? []
       : [target.id]).filter(isDureDomainIdV1);
-    return await recordedSendDelivery({ agentIds, backend: within, requestBackend });
+    if (supportsBatch(within) && !target.chat) {
+      for (const agentId of agentIds) {
+        const { wakePolicy } = await requestWakePolicy({ backend: within, requestBackend, agentId });
+        if (wakePolicy.batchMs) return "inbox";
+      }
+    }
+    return within.profile.expected.capabilities.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)
+      ? await recordedSendDelivery({ agentIds, backend: within, requestBackend }) : null;
   };
   const asking = askingAgain({ deadlineMs: backend.transportOptions?.deadlineMs ?? backend.profile?.deadlineMs });
   try {

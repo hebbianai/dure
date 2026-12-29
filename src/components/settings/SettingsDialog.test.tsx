@@ -34,6 +34,7 @@ vi.mock("@/lib/ipc/dureAccountRecovery",async original=>({
   createAccountRecoveryClient:(profile:string)=>({get:(provider:string,...args:unknown[])=>reads.get(profile,provider,...args)}),
 }));
 vi.mock("./useTrustedFolders",()=>({useTrustedFolders:()=>{reads.trust();return {places:[]}}}));
+vi.mock("./useProjectAccountsSettings",()=>({useProjectAccountsSettings:()=>({places:[],save:vi.fn(),clear:vi.fn(),refresh:vi.fn()})}));
 beforeEach(()=>{
   reads.get.mockReset().mockImplementation(async (profileId,providerId)=>({
     providerId,profiles:[],policy:null,routeAuthority:{profileId},agentRan:null,

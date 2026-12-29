@@ -22,6 +22,7 @@ import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, resolveText, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
@@ -343,6 +344,7 @@ const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	unlisted: "agents.chat.recovery.heldUnlisted",
 	outside_group: "agents.chat.recovery.heldOutsideGroup",
 	other_organization: "agents.chat.recovery.heldOtherOrganization",
+	project_accounts: "agents.chat.recovery.heldProjectAccounts",
 };
 
 interface RecoveryAction {
@@ -542,13 +544,28 @@ export function ChatTurnFailureActions({
 		clientMessageId && surface?.heldDeleted === clientMessageId
 			? t("agents.chat.turnFailure.heldDeleted")
 			: undefined;
+	const projectAccountsHold = held?.reason === "project_accounts";
+	const heldProject = held?.project ?? t("automations.project");
+	const projectAccountsNote = projectAccountsHold
+		? recovery?.continuesAtMs !== undefined
+			? t("agents.chat.recovery.heldProjectAccountsAt", {
+					project: heldProject,
+					time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
+				})
+			: t("agents.chat.recovery.heldProjectAccounts", {
+					project: heldProject,
+				})
+		: undefined;
 	const notes = [
-		held &&
+		projectAccountsNote,
+		!projectAccountsHold &&
+			held &&
 			recovery?.continuesAtMs !== undefined &&
 			(held.detail
 				? `${t(HELD_CHAT_TEXT[held.reason], { account: held.account })} ${held.detail}`
 				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
-		recovery?.continuesAtMs !== undefined &&
+		!projectAccountsHold &&
+			recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
@@ -557,10 +574,27 @@ export function ChatTurnFailureActions({
 		!recovery?.answered && moveFailure,
 		!recovery?.answered && heldDeleted,
 	].filter((note): note is string => typeof note === "string");
-	const actionNotes = actions.flatMap((action: RecoveryAction) =>
+	const projectAccountsAction: (RecoveryAction & { readonly kind: string })[] =
+		projectAccountsHold && !recovery?.answered
+			? [
+					{
+						kind: "project_accounts",
+						label: t("settings.projectAccounts.link"),
+						run: () =>
+							openSettingsPage("agents", {
+								...(held.profileId ? { server: held.profileId } : {}),
+								...(held.projectId
+									? { projectAccountsProject: held.projectId }
+									: {}),
+							}),
+					},
+				]
+			: [];
+	const allActions = [...actions, ...projectAccountsAction];
+	const actionNotes = allActions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
 	);
-	if (actions.length === 0 && notes.length === 0 && !children) return null;
+	if (allActions.length === 0 && notes.length === 0 && !children) return null;
 	return (
 		<div
 			data-turn-failure-actions
@@ -573,13 +607,18 @@ export function ChatTurnFailureActions({
 					key={note}
 					className={cn(
 						"text-muted-foreground",
-						(note === withModel?.waits || note === moveFailure || note === heldDeleted || recovery?.continuesAtMs !== undefined) && "basis-full",
+						(note === withModel?.waits ||
+							note === moveFailure ||
+							note === heldDeleted ||
+							note === projectAccountsNote ||
+							recovery?.continuesAtMs !== undefined) &&
+							"basis-full",
 					)}
 				>
 					{note}
 				</span>
 			))}
-			{actions.map((action: RecoveryAction & { readonly kind: string }) => (
+			{allActions.map((action: RecoveryAction & { readonly kind: string }) => (
 				<Button
 					key={action.kind}
 					type="button"

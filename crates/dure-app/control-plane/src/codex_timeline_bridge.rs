@@ -22,12 +22,12 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, oneshot, watch};
 use tokio::time::{Duration, timeout};
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
 use crate::codex_app_server_protocol::{provider_catalog_from_model_list, skipped_hooks};
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::{
     ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
     JsonRpcSocketIncomingV1,
@@ -710,7 +710,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
-    use crate::hmux_session_inspection::AgentBusyReason;
+    use crate::activity::AgentBusyReason;
     use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
         conversation_fixture, newest_page, outlive_the_first_receipt, replace_runtime,

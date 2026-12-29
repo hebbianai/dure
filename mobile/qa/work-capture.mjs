@@ -56,6 +56,10 @@ const WORK = [
 	["open", "work.html?scene=open"],
 	["incoming", "work.html?scene=incoming"],
 	["incoming-plain", "work.html?scene=incoming-plain"],
+	["incoming-approval", "work.html?scene=incoming-approval"],
+	["incoming-terminal", "work.html?scene=incoming-terminal"],
+	["incoming-question", "work.html?scene=incoming-question"],
+	["incoming-long", "work.html?scene=incoming-long"],
 	["pr-menu", "home.html?menu=qa-1&at=qa-1&follow=off&pr=failed"],
 	["pr-menu-largest", "home.html?menu=qa-1&at=qa-1&follow=off&pr=failed&text=largest"],
 ];

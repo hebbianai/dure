@@ -24,7 +24,7 @@ const PROVIDER_PREFLIGHT_UNNAMED =
   "then retry this request to see which check failed and how to fix it.";
 
 /** A backend failure's detail with the reviewed guidance for this request. */
-export function spawnFailureDetail(detail, request) {
+export function spawnFailureDetail(detail, request, profile, { explicitAccount = false } = {}) {
   if (detail.remoteCode === "cloud_cli_missing" || detail.remoteCode === "cloud_cli_old") {
     const action = detail.remoteCode === "cloud_cli_missing" ? "Install" : "Update to";
     detail.message = `${action} Codex CLI 0.179.0 or later on the execution host to run on Codex Cloud.`;
@@ -44,7 +44,20 @@ export function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode, detail.otherAccount), accountRefusal(detail.remoteCode, detail.message));
+  Object.assign(
+    detail,
+    projectRootRefusal(detail.remoteCode, detail.otherAccount),
+    accountRefusal(detail.remoteCode, detail.message, {
+      accountId: detail.accountId ?? (
+        explicitAccount && request?.executionProfile?.kind === "credential_reference"
+          ? request.executionProfile.reference_id
+          : undefined
+      ),
+      providerId: request?.providerId,
+      backendId: profile?.id,
+      alternative: detail.alternative,
+    }),
+  );
   if (detail.remoteCode === "agent_spawn_setup_git_for_windows_missing") {
     detail.message = `${GIT_FOR_WINDOWS_MISSING} Nothing was started.`;
   }

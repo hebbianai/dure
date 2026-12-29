@@ -10,6 +10,15 @@ use std::collections::BTreeMap;
 use super::{LinkedChild, LinkedParent, Observation, interaction_id};
 use crate::{BackendDispatchError, ServiceState, now_ms, orchestration_store_error};
 
+// An error needs attention too, but it cannot be answered. Its original
+// report stays readable after the child moves on.
+const ERROR: &str = "error.";
+
+fn pending_run(key: &str) -> Option<&str> {
+    key.strip_prefix(REQUEST)
+        .filter(|run| !run.starts_with(ERROR))
+}
+
 /// The retry task can start before delivery after a crash. Give delivery
 /// one chance to settle old requests first, without charging a retry or
 /// holding any other kind of notice. A failed lookup permits the attempt.
@@ -33,7 +42,8 @@ pub(crate) async fn awaiting_first_pass(
         let sender = message.interaction.common().sender.as_ref();
         sender
             .and_then(|from| from.replace_key.as_deref())
-            .is_some_and(|key| key.starts_with(REQUEST))
+            .and_then(pending_run)
+            .is_some()
     })
 }
 
@@ -67,7 +77,7 @@ pub(super) async fn unread(
             .sender
             .as_ref()
             .and_then(|from| from.replace_key.as_deref())
-            .and_then(|key| key.strip_prefix(REQUEST))
+            .and_then(pending_run)
         {
             batch.entry(run.to_owned()).or_default().push(request);
         }
@@ -138,18 +148,42 @@ pub(super) fn sender(
 ) -> Option<InteractionSender> {
     if !matches!(
         outcome,
-        ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
+        ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired | ChildOutcomeV1::Error
     ) {
         return None;
     }
     // If attribution cannot be represented, send the ordinary notice.
     let sender = InteractionSender {
         agent: Some(SenderAgentRef::new(child.as_str()).ok()?),
-        replace_key: Some(format!("{REQUEST}{run}")),
+        replace_key: Some(if outcome == ChildOutcomeV1::Error {
+            format!("{REQUEST}{ERROR}{run}")
+        } else {
+            format!("{REQUEST}{run}")
+        }),
         label: None,
         remote: None,
         origin: None,
     };
     sender.validate().ok()?;
     Some(sender)
+}
+
+#[cfg(test)]
+#[test]
+fn only_attention_outcomes_carry_the_child_request_wake_key() {
+    let child = AgentIdV1::new("child").unwrap();
+    let run = OperationIdV1::new("run-1").unwrap();
+    assert!(sender(&child, &run, ChildOutcomeV1::TurnCompleted).is_none());
+    for outcome in [
+        ChildOutcomeV1::InputRequired,
+        ChildOutcomeV1::ApprovalRequired,
+        ChildOutcomeV1::Error,
+    ] {
+        let from = sender(&child, &run, outcome).unwrap();
+        assert!(crate::inbox_wake_policy::attention(Some(&from)));
+        assert_eq!(
+            from.replace_key.as_deref().and_then(pending_run).is_some(),
+            outcome != ChildOutcomeV1::Error
+        );
+    }
 }

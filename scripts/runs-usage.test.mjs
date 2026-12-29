@@ -144,7 +144,7 @@ describe("a dure runs command that can't be read", () => {
 
 describe("the help of one runs action", () => {
   const options = {
-    list: ["cursor"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
+    list: ["cursor"], notify: ["batch"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
     resume: ["permission-override", "confirm-restart", "conversation", "provider", "agent", "account", "share-conversations",
       "new-agent", "project", "path", "worktree", "name", "idempotency-key"],
     move: ["project", "move-plan", "confirm-restart"],

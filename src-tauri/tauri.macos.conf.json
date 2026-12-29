@@ -33,7 +33,8 @@
       },
       "files": {
         "Resources/resources/dictation": "resources/dictation",
-        "Resources/resources/dure-cli": "resources/dure-cli"
+        "Resources/resources/dure-cli": "resources/dure-cli",
+        "Resources/resources/session-starter": "resources/session-starter"
       }
     },
     "targets": [

@@ -13,53 +13,12 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
-import { AccountMenuLabel } from "@/components/usage/AccountMenuLabel";
-import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { type AccountRow, AccountRowLabel, useAccountRowLimit } from "@/components/agents/AccountRowLabel";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import {
-	type AccountMenuLimit,
-	accountMenuLimit,
-	accountMenuLimitDescription,
-} from "@/lib/usage/accountMenuLimit";
-import {
-	providerAccountMeter,
-	registeredLoginMeter,
-} from "@/lib/usage/accountUsageMeter";
-import {
-	accountSignInExpiryText,
-	accountSignedOutText,
-} from "@/lib/usage/usageLabels";
 import { PROVIDERS, type Provider } from "@/types";
-
-/** A row, the provider's default login (`id` null) among them. */
-type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
-
-/** The status line of a login a backend observed, when its windows say
- * nothing: signed out, or nothing known yet. While the backend is still
- * observing (`checking`), a row it has not answered for says so. A row of
- * this computer (`localUsage`) takes only "signed out" from the reading
- * (#2658): its numbers are this computer's, and a login nobody could check
- * shows what was known. */
-function loginStatus(
-	row: MenuRow,
-	provider: Provider,
-	limit: AccountMenuLimit | null,
-	checking: boolean,
-	localUsage: boolean,
-): string | undefined {
-	if (row.id === null) return undefined;
-	if (row.blocked) return t("agents.status.hasOwnFiles");
-	if (row.reading?.signedIn === false)
-		return accountSignedOutText(row.reading.signedOut, provider);
-	if (row.reading && !localUsage)
-		return accountMenuLimitDescription(limit) === ""
-			? t("usage.account.notCheckedYet")
-			: undefined;
-	return checking ? t("common.checking") : undefined;
-}
 
 /** One account menu for pane and shared conversations. Runtime changes remain
  * with the caller. A row a remote backend observed shows that reading, and
@@ -117,33 +76,14 @@ export function CredentialAccountMenu({
 	onSwitch(id: string | null): void;
 	onManageAccounts?: () => void;
 }) {
-	const usage = useAccountUsageReport(provider, open && localUsage);
+	const limitOf = useAccountRowLimit(provider, { open, localUsage });
 	// Opening the menu lists the logins registered from the CLI too; the
 	// caller's `accounts` follow the app's account list.
 	useRegisteredAccountSync(open);
-	const choices: MenuRow[] = [
+	const choices: AccountRow[] = [
 		{ id: null, name: t("agents.account.defaultCli") },
 		...accounts,
 	];
-	const limit = (account: MenuRow) => {
-		const nowSec = Date.now() / 1000;
-		const targetModel = currentAccountId === account.id ? undefined : model;
-		return accountMenuLimit(
-			account.reading && !localUsage
-				? registeredLoginMeter(account.reading.usage, nowSec, targetModel)
-				: usage
-					? providerAccountMeter(
-							provider,
-							usage,
-							account.id ?? undefined,
-							account.dir,
-							nowSec,
-							targetModel,
-						)
-					: null,
-			nowSec,
-		);
-	};
 	const settled = !loading && !loadFailure;
 	const Menu = submenu ? DropdownMenuSub : DropdownMenu;
 	const Trigger = submenu ? DropdownMenuSubTrigger : DropdownMenuTrigger;
@@ -183,7 +123,6 @@ export function CredentialAccountMenu({
 					</DropdownMenuLabel>
 				)}
 				{choices.map((account) => {
-					const rowLimit = limit(account);
 					const named =
 						account.id === null
 							? { name: account.name }
@@ -211,21 +150,12 @@ export function CredentialAccountMenu({
 										)
 									)}
 								</span>
-								<AccountMenuLabel
-									label={named.name}
-									secondary={named.id}
-									limit={rowLimit}
-									detail={loginStatus(account, provider, rowLimit, checking, localUsage)}
-									detailTone={
-										account.blocked || account.reading?.signedIn === false
-											? "warn"
-											: undefined
-									}
-									expiry={
-										account.id !== null && account.reading?.signedIn !== false
-											? (accountSignInExpiryText(account.reading?.loginExpiresAtMs) ?? undefined)
-											: undefined
-									}
+								<AccountRowLabel
+									account={account}
+									provider={provider}
+									limit={limitOf(account, currentAccountId === account.id ? undefined : model)}
+									checking={checking}
+									localUsage={localUsage}
 								/>
 								{followsGlobal && currentAccountId === account.id && (
 									<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">

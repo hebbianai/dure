@@ -343,6 +343,10 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Listed accounts the source is signed in to itself, by any login.
     pub(crate) own: Vec<ProviderCredentialProfileV1>,
+    /// Subset of `own` that are not themselves signed out or exhausted for the
+    /// requested model, eligible when leaving an occupied folder that is not
+    /// at a usage limit (#5218).
+    pub(crate) own_usable: Vec<ProviderCredentialProfileV1>,
     /// Read-only predictions cannot prepare a launch to verify a target.
     /// Keep the listing's sign-out result alongside the room it reported.
     pub(crate) listed_signed_out: Vec<ProviderCredentialProfileV1>,
@@ -866,29 +870,14 @@ impl ResolvedProviderCredentialProfileV1 {
     }
 }
 
-/// The provider's own state directory for a resolved launch: the selected
-/// account's profile, or the provider default under `HOME`. Antigravity keeps
-/// its CLI state under `.gemini` in both cases.
 pub(crate) fn provider_state_directory(
     provider_id: &ProviderIdV1,
     resolved: Option<&ResolvedProviderCredentialProfileV1>,
 ) -> Option<PathBuf> {
-    if provider_id.as_str() == "antigravity" {
-        return resolved
-            .map(|profile| profile.directory().join(".gemini"))
-            .or_else(|| {
-                std::env::var_os(crate::person_home::VARIABLE)
-                    .map(PathBuf::from)
-                    .map(|home| home.join(".gemini"))
-            });
-    }
-    resolved
-        .map(|profile| profile.directory().to_path_buf())
-        .or_else(|| {
-            std::env::var_os(crate::person_home::VARIABLE)
-                .map(PathBuf::from)
-                .map(|home| home.join(format!(".{}", provider_id.as_str())))
-        })
+    dure_provider_profile::provider_state_directory(
+        provider_id,
+        resolved.map(ResolvedProviderCredentialProfileV1::directory),
+    )
 }
 
 impl fmt::Debug for ResolvedProviderCredentialProfileV1 {
@@ -1040,6 +1029,14 @@ impl ProviderCredentialLaunchFailureV1 {
         public_check_in(self.detail.as_deref()?)
     }
 
+    /// A refused launch as a spawn error. Show an actionable check when one
+    /// exists, otherwise return the credential error code.
+    pub(crate) fn spawn_preparation_error(&self) -> String {
+        self.public_check()
+            .unwrap_or_else(|| self.error.code())
+            .to_string()
+    }
+
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
         self.detail = self.detail.map(|check| {
             format!(
@@ -1106,6 +1103,50 @@ fn public_preparation_check(error: &str) -> String {
     }
 }
 
+impl From<ProviderCredentialProfileErrorV1> for crate::BackendDispatchError {
+    fn from(error: ProviderCredentialProfileErrorV1) -> Self {
+        use crate::BackendFailureDispositionV1;
+        let disposition = match error {
+            ProviderCredentialProfileErrorV1::RequestInvalid
+            | ProviderCredentialProfileErrorV1::Conflict => BackendFailureDispositionV1::Terminal,
+            ProviderCredentialProfileErrorV1::StaleGeneration => {
+                BackendFailureDispositionV1::StaleGeneration
+            }
+            ProviderCredentialProfileErrorV1::Unavailable
+            | ProviderCredentialProfileErrorV1::StoreFailed => {
+                BackendFailureDispositionV1::RetrySame
+            }
+        };
+        Self {
+            code: error.code().into(),
+            message: error.code().into(),
+            details: None,
+            disposition,
+        }
+    }
+}
+
+/// A login a switch would launch on and can't prepare, refused before
+/// anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733). A check from the closed
+/// list the clients word goes beside the code as `reasonCheck` too, so a
+/// client that reads it says what to fix in its own words (#2662).
+impl From<ProviderCredentialLaunchFailureV1> for crate::BackendDispatchError {
+    fn from(failure: ProviderCredentialLaunchFailureV1) -> Self {
+        let mut refused = Self::from(failure.error.code());
+        if let Some(check) =
+            crate::runtime_login_failures::preparation_check(failure.detail.as_deref())
+        {
+            refused = refused.with_details(serde_json::json!({ "reasonCheck": check }));
+        }
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
+    }
+}
+
 impl ProviderCredentialProfileErrorV1 {
     pub fn code(self) -> &'static str {
         match self {
@@ -1151,11 +1192,11 @@ impl ProviderCredentialProfileRegistry<dure_app_sqlite::SqliteDomainStore> {
             }
             let login = profile.execution_profile();
             let reading = self.observe_login(provider, &registered, &login, now).await;
-            if crate::agent_start::measured(reading.as_ref(), now)
+            if crate::provider_login_observation::measured(reading.as_ref(), now)
                 && reading.is_some_and(|r| {
                     r.signed_in != Some(false)
                         && !r.pay_by_use
-                        && r.has_included_room(crate::agent_start::ROOM_PERCENT)
+                        && r.has_included_room(crate::provider_login_observation::ROOM_PERCENT)
                 })
                 && !self
                     .store
@@ -2517,33 +2558,31 @@ where
                 login: &target,
                 organization: login.as_ref().and_then(|login| login.organization.as_ref()),
             };
-            let may_move = crate::project_accounts::check_move_boundary(
-                dure_app::AccountMoveBoundaryRequestV1 {
-                    set: project_set,
-                    source_provider,
-                    source: dure_app::CrossProviderMoveSideV1 {
-                        policy: Some(source_policy),
-                        registered: if same_provider {
-                            &registered
-                        } else {
-                            &source_registered
-                        },
-                        identities: if same_provider {
-                            &identities
-                        } else {
-                            &source_identities
-                        },
-                        login: from,
+            let may_move = dure_app::decide_account_move(dure_app::AccountMoveBoundaryRequestV1 {
+                set: project_set,
+                source_provider,
+                source: dure_app::CrossProviderMoveSideV1 {
+                    policy: Some(source_policy),
+                    registered: if same_provider {
+                        &registered
+                    } else {
+                        &source_registered
                     },
-                    target_provider: provider_id,
-                    target: dure_app::CrossProviderMoveSideV1 {
-                        policy: Some(policy),
-                        registered: &registered,
-                        identities: &identities,
-                        login: to,
+                    identities: if same_provider {
+                        &identities
+                    } else {
+                        &source_identities
                     },
+                    login: from,
                 },
-            )
+                target_provider: provider_id,
+                target: dure_app::CrossProviderMoveSideV1 {
+                    policy: Some(policy),
+                    registered: &registered,
+                    identities: &identities,
+                    login: to,
+                },
+            })
             .is_allowed();
             if !may_move {
                 pool.set_aside
@@ -2584,7 +2623,11 @@ where
             if own {
                 pool.own.push(account.profile.clone());
             }
-            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
+            let login_unusable = login.signed_in == Some(false) || login.exhausted_for_model(model);
+            if own && !login_unusable {
+                pool.own_usable.push(account.profile.clone());
+            }
+            if own || login_unusable {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
@@ -2944,6 +2987,7 @@ where
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
                 organization: login.organization.clone(),
+                provider_identity: login.group_identity.clone(),
             }
         };
         // A check that found the login signed out needs no question.
@@ -3415,17 +3459,6 @@ fn trust_not_carried(provider_id: &ProviderIdV1) -> &'static str {
         provider_id.as_str(),
     )));
     "workspace_trust_unavailable"
-}
-
-/// Takes back the trust of worktrees removed outside Dure, and what the person
-/// took back in agy, at the backend's start and hourly.
-pub(crate) async fn prune_worktree_trust_hourly(state: Arc<crate::ServiceState>) {
-    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        hourly.tick().await;
-        state.credential_profiles.prune_worktree_trust().await;
-    }
 }
 
 #[cfg(test)]

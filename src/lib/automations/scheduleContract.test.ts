@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	automaticPauseText,
 	foldSkippedRuns,
 	isScheduleDraftValid,
+	lastBlocker,
 	newScheduleDraft,
 	occurrenceStatus,
 	parseOccurrence,
@@ -330,6 +332,25 @@ describe("schedule contracts", () => {
 			parseOccurrence({ ...occurrence, operationId: undefined }),
 		).toThrow();
 	});
+	it("formats project_accounts automatic pause sentence with account and project names (#4643)", () => {
+		expect(
+			automaticPauseText("project_accounts", "5m ago", {
+				account: "Personal",
+				project: "Client App",
+			}),
+		).toBe(
+			t("automations.autoPause", {
+				time: "5m ago",
+				last: t("automations.autoPause.projectAccounts", {
+					account: "Personal",
+					project: "Client App",
+				}),
+			}),
+		);
+		expect(lastBlocker("project_accounts")).toBe(
+			t("automations.autoPause.row.projectAccounts"),
+		);
+	});
 });
 
 it("preserves explicit project-root schedules and rejects Git options on that policy", () => {
@@ -630,6 +651,35 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 		errorCode: "antigravity_first_setup_open" });
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
+});
+
+it("keeps pausedByRemoval on disabled schedules and strips invalid or enabled values", () => {
+	const paused = parseSchedule({
+		...schedule,
+		enabled: false,
+		pausedByRemoval: true,
+	});
+	expect(paused.pausedByRemoval).toBe(true);
+	expect(
+		parseSchedule({ ...schedule, enabled: true, pausedByRemoval: true })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: "yes" })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: false })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({
+			...schedule,
+			enabled: false,
+			autoPause: { reason: "usage_limit", atMs: 1 },
+			pausedByRemoval: true,
+		}).pausedByRemoval,
+	).toBeUndefined();
 });
 
 it("keeps a shutdown schedule editable and explains its failed occurrence", () => {

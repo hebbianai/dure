@@ -2658,3 +2658,12 @@ ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;
 
 -- step 124 -> 125 (oldest reader 53, oldest writer 53)
 ALTER TABLE work_claims ADD COLUMN other_issues_json TEXT;
+
+-- step 125 -> 126 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_wake_policies (
+    agent_id TEXT PRIMARY KEY,
+    batch_ms INTEGER NOT NULL CHECK(batch_ms BETWEEN 30000 AND 7200000)
+);
+
+-- step 126 -> 127 (oldest reader 53, oldest writer 53)
+ALTER TABLE schedules ADD COLUMN removal_pause_revision INTEGER;

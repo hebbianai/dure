@@ -23,6 +23,7 @@ pub(super) async fn admit(
     immediate: bool,
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
+    manual_override: Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
 ) -> Result<AgentRuntimeLaunchSelectionV1, crate::BackendDispatchError> {
     // Another provider runs one of its own logins, never the source's.
     let Some(target_execution_profile) = &body.target_execution_profile else {
@@ -151,7 +152,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    match crate::project_accounts::check_move_boundary(dure_app::AccountMoveBoundaryRequestV1 {
+    match dure_app::decide_account_move(dure_app::AccountMoveBoundaryRequestV1 {
         set: &project_set,
         source_provider: &source.provider_id,
         source: dure_app::CrossProviderMoveSideV1 {
@@ -180,10 +181,27 @@ pub(super) async fn admit(
     }) {
         dure_app::AccountMoveBoundaryV1::Allowed => {}
         dure_app::AccountMoveBoundaryV1::OutsideProjectSet => {
-            return Err(crate::project_accounts::not_allowed_for_set(
-                &project_set,
+            let target = dure_provider_profile::ManualMovePermitTargetV1::Account {
+                provider_id: target_provider.clone(),
+                account_id: target_execution_profile
+                    .reference_id()
+                    .unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                    .to_owned(),
+            };
+            if !crate::project_accounts::verify_manual_move_override(
+                state,
+                &source.agent_id,
+                &target,
+                manual_override,
                 false,
-            ));
+            )
+            .await?
+            {
+                return Err(crate::project_accounts::not_allowed_for_set(
+                    &project_set,
+                    false,
+                ));
+            }
         }
         dure_app::AccountMoveBoundaryV1::OutsideGroup => {
             let source_name = crate::agent_recovery::display_account_name(

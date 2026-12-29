@@ -29,6 +29,7 @@ use crate::agent_inbox::{InboxMessageIds, withdraw_all};
 use crate::workflow_tests::agent_conversation_recovery_tests::{
     headless_chat_fixture, provider_ends,
 };
+use crate::workflow_tests::child_result_delivery_tests::parent_message;
 use crate::workflow_tests::inbox_digest_tests::worker_read;
 use crate::workflow_tests::team_personal_route_tests::{Mentioned, Turns, counted};
 
@@ -58,6 +59,10 @@ const CASES: &[(&str, &[&str])] = &[
     ("a turn holds it and gives it back", &[NEXT_TURN]),
     ("the turn that took it failed", &[RETRY]),
     ("it is in a terminal agent's inbox", &[INBOX]),
+    (
+        "it waits for a digest in a terminal agent's inbox",
+        &[INBOX],
+    ),
 ];
 
 /// Every table and column that keeps a message's words in one of the cases,
@@ -148,6 +153,7 @@ async fn case(name: &str, deleted: bool) -> Seen {
         "a turn holds it and gives it back" => given_back(deleted, true).await,
         "the turn that took it failed" => failed_turn(deleted).await,
         "it is in a terminal agent's inbox" => terminal_inbox(deleted).await,
+        "it waits for a digest in a terminal agent's inbox" => terminal_digest(deleted).await,
         other => unreachable!("{other}"),
     }
 }
@@ -515,6 +521,80 @@ async fn terminal_inbox(deleted: bool) -> Seen {
     let message = mentioned.message_of(&id).await.to_string();
     kept.extend(places(&root).await);
     let given = vec![(INBOX, message)];
+    Seen { kept, given }
+}
+
+/// A terminal agent holds other agents' messages for a digest. The sender
+/// takes one back before the digest fires. What the agent is given is both
+/// the digest wake handoff and what its inbox answers when it reads the
+/// message.
+async fn terminal_digest(deleted: bool) -> Seen {
+    let (root, state, _, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed]).await;
+    let (context, mut body) = prepare_exact_session_message(&state).await;
+    crate::inbox_wake_policy::invoke(
+        &state,
+        crate::inbox_wake_policy::PUT,
+        &json!({
+            "schemaVersion": 1,
+            "agentId": "coordinator-1",
+            "batchMs": 60_000,
+            "caller": Value::Null,
+        }),
+        None,
+    )
+    .await
+    .unwrap();
+    let now = now_ms().unwrap();
+    for (offset, (id, text)) in [
+        ("digest-word", format!("{WORD}, please")),
+        ("digest-other", "follow-up".to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        body["idempotencyKey"] = json!(id);
+        body["interactionId"] = json!(id);
+        body["descriptionMarkdown"] = json!(text);
+        body["openedAtMs"] = json!(now + offset as i64);
+        body["sender"] = json!({ "label": "worker" });
+        invoke_orchestration(
+            &state,
+            id,
+            "interaction.message.open.exact-session",
+            body.clone(),
+        )
+        .await;
+    }
+    let mut kept = places(root.path()).await;
+    if deleted {
+        let agent = AgentIdV1::new("coordinator-1").unwrap();
+        let ids = InboxMessageIds {
+            interaction_id: "digest-word".into(),
+            input_id: "digest-word".into(),
+        };
+        withdraw_all(&state, &agent, &ids, true).await.unwrap();
+    }
+    crate::interaction_wake::retry_queued_wakes(
+        &state,
+        now + 60_005,
+        &mut std::collections::HashMap::new(),
+    )
+    .await;
+    let mut given: Vec<(&'static str, String)> = deliverer
+        .requests()
+        .into_iter()
+        .map(|request| (INBOX, request.handoff))
+        .collect();
+    assert_eq!(given.len(), 1);
+    if deleted {
+        assert!(!given[0].1.contains("2 unread messages"));
+    }
+    let message = parent_message(&state, &context, "digest-word")
+        .await
+        .to_string();
+    given.push((INBOX, message));
+    kept.extend(places(root.path()).await);
     Seen { kept, given }
 }
 

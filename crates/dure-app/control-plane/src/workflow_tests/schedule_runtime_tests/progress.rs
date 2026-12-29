@@ -1156,3 +1156,45 @@ async fn the_whole_review_has_one_deadline_and_the_due_minute_still_fires() {
     assert_eq!(runs[0].trigger.scheduled_for_ms(), Some(13 * MINUTE));
     assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
 }
+
+#[tokio::test]
+async fn schedule_list_shows_only_removal_pauses_to_clients_that_read_them() {
+    let (root, state, _, _) = fixture(vec![]).await;
+    prepare_project(&root, &state).await;
+    let form = ScheduleForm::of(&[
+        "schedule.removal_pause_v1".into(),
+        "schedule.progress_v1".into(),
+    ]);
+    three_failures(&state, "auto").await;
+    tick(&state, 13 * MINUTE).await.unwrap();
+    let mut put = serde_json::to_value(schedule("daily")).unwrap();
+    let list = json!({"schemaVersion":1,"maxItems":10});
+    for (rev, on) in [true, false, true, false, true].into_iter().enumerate() {
+        put["expectedRevision"] = rev.into();
+        put["idempotencyKey"] = format!("daily-{rev}").into();
+        put["enabled"] = on.into();
+        if rev == 3 {
+            put["pausedByRemoval"] = true.into();
+        } else {
+            put.as_object_mut().unwrap().remove("pausedByRemoval");
+        }
+        schedule_runtime::invoke(&state, form, "schedule.put", &put)
+            .await
+            .unwrap();
+        let rows = schedule_runtime::invoke(&state, form, "schedule.list", &list)
+            .await
+            .unwrap();
+        let auto = &rows["schedules"][0];
+        assert!(auto.get("autoPause").is_some());
+        assert!(auto.get("pausedByRemoval").is_none());
+        let daily = &rows["schedules"][1];
+        assert_eq!(daily["enabled"], on);
+        assert_eq!(
+            daily.get("pausedByRemoval"),
+            (rev == 3).then_some(&Value::Bool(true))
+        );
+        assert!(daily.get("autoPause").is_none());
+        let older = read(&state, "schedule.list", list.clone(), true).await;
+        assert!(older["schedules"][1].get("pausedByRemoval").is_none());
+    }
+}

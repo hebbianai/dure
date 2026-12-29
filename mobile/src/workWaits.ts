@@ -113,9 +113,13 @@ export function rowRequestKey(
 	]);
 }
 
-export function needsYouKey({ view: { row }, approval, question, chatRequest, failure }: NeedsYouCard): string {
+export function requestIdOf({ approval, question, chatRequest, failure }: NeedsYouCard): string | undefined {
 	const failed = failure ? `failure:${failure.sequence}` : undefined;
-	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed);
+	return (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed;
+}
+
+export function needsYouKey(card: NeedsYouCard): string {
+	return rowRequestKey(card.view.row, requestIdOf(card));
 }
 
 /** What a press on the card is for: another offer of a model is another press,

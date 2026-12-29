@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BackendTransportError } from "./backend-transport-error.mjs";
 
 export const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
@@ -43,4 +44,47 @@ export function createPreviewWait({ deadlineMs, generatedKey = false, json, warn
   }
 
   return { deadlineMs: deadlineMs ?? DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, waitFor, timeout };
+}
+
+export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
+
+function promptDigest(prompt) {
+  return typeof prompt === "string" && prompt.length > 0
+    ? `sha256:${createHash("sha256").update(prompt).digest("hex")}`
+    : null;
+}
+
+export function previewRequest(options) {
+  return {
+    schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
+    idempotencyKey: options.idempotencyKey,
+    ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
+    ...(options.projectPath === undefined
+      ? {}
+      : { projectPath: options.projectPath }),
+    providerId: options.providerId,
+    ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
+    ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
+    ...(options.interactionPreference === undefined ? {} : { interactionPreference: options.interactionPreference }),
+    ...(options.providerConversationRef === undefined ? {} : { providerConversationRef: options.providerConversationRef }),
+    ...options.parentFields,
+    ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
+    agentName: options.agentName,
+    ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
+    worktree: options.worktree,
+    ...(options.permissionOverride === undefined
+      ? {}
+      : { permissionOverride: options.permissionOverride }),
+    ...(options.includePresentationProject
+      ? { includePresentationProject: true }
+      : {}),
+    ...(options.includeStartFolder
+      ? { includeStartFolder: true }
+      : {}),
+    promptDigest: promptDigest(options.prompt),
+    ...(options.setupCommand === undefined
+      ? {}
+      : { setupCommand: options.setupCommand }),
+  };
 }
