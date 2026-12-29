@@ -1152,7 +1152,8 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         "hello",
         None,
     );
-    let agents = agents(&general, 2, "on it");
+    let mut agents = agents(&general, 2, "on it");
+    agents.choices = vec!["The host's words".into()];
     let author = dure_team::identity::PersonRef {
         principal: posted.author.clone(),
         person_key: *organization.member.keys.person(),
@@ -1194,6 +1195,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         let mut written = serde_json::to_value(dure_team::conversation::Message {
             signed: None,
             device: None,
+            choices: Vec::new(),
             ..message.clone()
         })
         .unwrap();

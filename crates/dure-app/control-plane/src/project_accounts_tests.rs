@@ -217,7 +217,7 @@ async fn register_project_on(state: &Arc<ServiceState>, root: &Path, id: &str) -
 async fn project_accounts_fixture() -> (TempDir, PathBuf, Arc<ServiceState>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     state.home = home.clone();
     state.agent_providers = Arc::new(provider_extension::test_local_agent_provider_registry());
     state.credential_profiles = Arc::new(
@@ -515,6 +515,7 @@ async fn get_reports_outside_agents_without_stopping_them_and_survives_catalog_r
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn preview_enforces_project_set_cloud_starts_and_cross_project_helper_intersection() {
     let (_root, home, state) = project_accounts_fixture().await;
     let _dir_a = register_project_on(&state, &home, "proj-a").await;
@@ -1546,7 +1547,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for CloudPreflightRu
 async fn cloud_choose_place_names_project_accounts_when_account_not_allowed() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
-    let home = _root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(_root.path()).unwrap();
     state.home = home.clone();
     state.agent_providers = Arc::new(provider_extension::test_local_agent_provider_registry());
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
@@ -1684,6 +1685,7 @@ async fn project_accounts_set_succeeds_without_outside_agents_if_store_read_fail
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn conversation_resume_into_wider_project_is_refused_in_preview_and_apply() {
     let (_root, home, state) = project_accounts_fixture().await;
     let _dir_a = register_project_on(&state, &home, "proj-a").await;
