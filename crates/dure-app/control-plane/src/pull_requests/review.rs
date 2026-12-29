@@ -74,8 +74,14 @@ const LISTED_FILES: usize = 50;
 
 fn said(name: &str, q: &Review) -> String {
     match &q.details.reason {
-        Some(reason) => format!("Not yet from {name}: {reason}"),
-        None => format!("{name} already said yes to this commit."),
+        Some(reason) => {
+            let who = if q.by_person { "the person" } else { name };
+            format!("Not yet from {who}: {reason}")
+        }
+        None => {
+            let who = if q.by_person { "The person" } else { name };
+            format!("{who} already said yes to this commit.")
+        }
     }
 }
 
@@ -779,6 +785,7 @@ pub(crate) async fn decide(
                     retried = current.delivery == "uncertain";
                 }
                 q.details.previous = current.details.previous;
+                q.details.previous_by_person = current.details.previous_by_person;
             }
         } else if let Some(old) = store
             .latest_yes(&event.event_id, reader, &rev.base_ref_name)
@@ -786,6 +793,7 @@ pub(crate) async fn decide(
             .map_err(failed)?
         {
             q.details.previous = Some(old.head.clone());
+            q.details.previous_by_person = old.by_person;
             if let Some(dir) = observation.checkout
                 && !rev.base_ref_name.is_empty()
             {
@@ -836,8 +844,15 @@ pub(crate) async fn decide(
 
 fn result(q: &Review, name: &str, retried: bool) -> Value {
     let d = &q.details;
-    json!({"schemaVersion":1,"id":q.id.to_string(),"number":d.number,"head":q.head,"reader":name,"state":q.state,
-        "reason":d.reason,"previous":d.previous,"proof":d.proof,"retried":retried})
+    let mut result = json!({"schemaVersion":1,"id":q.id.to_string(),"number":d.number,"head":q.head,"reader":name,"state":q.state,
+        "reason":d.reason,"previous":d.previous,"proof":d.proof,"retried":retried});
+    if q.by_person {
+        result["answeredBy"] = json!("person");
+    }
+    if d.previous_by_person {
+        result["previousAnsweredBy"] = json!("person");
+    }
+    result
 }
 
 fn message_ids(q: &Review, sequence: i64) -> InboxMessageIds {

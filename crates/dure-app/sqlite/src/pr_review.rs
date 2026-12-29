@@ -71,6 +71,9 @@ pub struct Details {
     pub reason: Option<String>,
     pub answered: Option<i64>,
     pub previous: Option<String>,
+    /// Whether the yes on `previous` was the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous_by_person: bool,
     pub proof: Option<serde_json::Value>,
 }
 
@@ -123,6 +126,7 @@ impl Review {
                 reason: None,
                 answered: None,
                 previous: None,
+                previous_by_person: false,
                 proof: None,
             },
         }

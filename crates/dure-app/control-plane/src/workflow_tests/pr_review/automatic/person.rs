@@ -186,6 +186,35 @@ async fn an_answer_the_person_has_not_seen_stands_and_their_own_can_be_revised()
 }
 
 #[tokio::test]
+async fn asking_again_names_the_person_for_their_answer_and_their_earlier_yes() {
+    let mut p = asked().await;
+    let yes = p.card().await;
+    let mut no = yes.clone();
+    no["answer"] = json!("not-yet");
+    no["reason"] = json!("Keep it.");
+    for (answer, refusal) in [
+        (&no, "Not yet from the person: Keep it."),
+        (&yes, "The person already said yes to this commit."),
+    ] {
+        assert_eq!(p.person(answer).await["answeredBy"], "person");
+        let again = p.manual().await;
+        assert_eq!(again["state"], answer["answer"], "{again}");
+        assert_eq!(again["answeredBy"], "person");
+        std::mem::swap(&mut p.reader, &mut p.next);
+        assert_eq!(p.manual().await["message"], refusal);
+        std::mem::swap(&mut p.reader, &mut p.next);
+    }
+    p.push("more");
+    for _ in 0..2 {
+        let next = p.manual().await;
+        assert_eq!(next["state"], "waiting", "{next}");
+        assert_eq!(next["previous"], yes["head"]);
+        assert_eq!(next["previousAnsweredBy"], "person");
+        assert!(next.get("answeredBy").is_none());
+    }
+}
+
+#[tokio::test]
 async fn simultaneous_answers_count_once_even_if_both_say_yes() {
     let mut p = asked().await;
     let card = p.card().await;
