@@ -61,6 +61,9 @@ pub(crate) async fn read(
         .map(|cause| json!({ "code": CODEX_SANDBOX_UNAVAILABLE, "cause": cause }))
         .into_iter()
         .collect();
+    if crate::gemini_extension::missing_for_run(state, &receipt).await {
+        warnings.push(json!({ "code": "gemini_extension_missing" }));
+    }
     if declines_code_mode(state, &receipt, body.unattended).await {
         warnings.push(json!({ "code": CODE_MODE_NOT_AGREED }));
     }

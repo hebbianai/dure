@@ -4,6 +4,7 @@ import {
 	managedBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
+import { pathKey } from "@/lib/files/paths";
 import {
 	exactGenerationConversationIdentity,
 	sameHmuxManagedGeneration,
@@ -78,6 +79,12 @@ export function withAgentRuntimeProjectionContext(
 		: result;
 }
 
+/** An older record can lack its folder; it is then in none of them. */
+function isAgentFolder(agent: Agent, path: string): boolean {
+	const own: string | undefined = agent.worktreePath;
+	return own !== undefined && pathKey(own) === pathKey(path);
+}
+
 /** A project change is authorized only by the committed journal's exact source
  * generation. Ordinary mismatched project observations still fail closed. */
 function matchesCommittedWorkspaceMove(
@@ -85,7 +92,7 @@ function matchesCommittedWorkspaceMove(
 	context: DureAgentRuntimeProjectionContextV1,
 ): boolean {
 	const move = context.workspaceMove;
-	if (!move || agent.worktreePath !== move.sourceRootPath) return false;
+	if (!move || !isAgentFolder(agent, move.sourceRootPath)) return false;
 	if (move.sourceStructuredBinding) {
 		const profile = agent.interactionProfile;
 		const source = move.sourceStructuredBinding;
@@ -104,7 +111,6 @@ function matchesCommittedWorkspaceMove(
 	const source = move.sourceAuthority;
 	if (!source || binding?.runtime !== "hmux_managed_v1") return false;
 	return (
-		agent.worktreePath === move.sourceRootPath &&
 		source.binding.agentId === agent.id &&
 		agent.conversationId === source.binding.providerConversationId &&
 		binding.sessionId === source.binding.sessionId &&
@@ -180,7 +186,7 @@ export function resolveAgentRuntimeProjectionProject(
 	const projectless = !assigned && agentRuntimeTransitionRoute(agent, undefined);
 	const moving = matchesCommittedWorkspaceMove(agent, context);
 	if (projectless && !moving) {
-		if (agent.worktreePath !== context.workspace.rootPath) return undefined;
+		if (!isAgentFolder(agent, context.workspace.rootPath)) return undefined;
 		const path = context.project.rootPath;
 		if ((agent.runtimeBinding?.source ?? routeAuthority.target.source) === "local")
 			return { id: agent.id, path, kind: "local" };
@@ -200,7 +206,7 @@ export function resolveAgentRuntimeProjectionProject(
 		(candidate) =>
 			candidate.id === context.project.projectId ||
 			(moving &&
-				candidate.path === context.project.rootPath &&
+				pathKey(candidate.path) === pathKey(context.project.rootPath) &&
 				(routeAuthority.target.source === "local"
 					? candidate.kind === "local"
 					: candidate.kind === "ssh" &&
@@ -270,11 +276,11 @@ export function assertAgentRuntimeProjectionContext(
 			? (projectionContext.project.projectId === project.id ||
 					agent.projectId === project.id ||
 					matchesCommittedWorkspaceMove(agent, projectionContext)) &&
-				projectionContext.project.rootPath === project.path
+				pathKey(projectionContext.project.rootPath) === pathKey(project.path)
 			: agent.projectId === project.id &&
 				typeof worktreePath === "string" &&
 				worktreePath.length > 0 &&
-				projectionContext.workspace.rootPath === worktreePath;
+				pathKey(projectionContext.workspace.rootPath) === pathKey(worktreePath);
 	if (!commonIdentityMatches || !projectIdentityMatches) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
@@ -587,7 +593,7 @@ export function projectRuntimeTransition(
 	}
 
 	const moving =
-		(agent.projectId !== project.id || agent.worktreePath !== projectionContext.workspace.rootPath) &&
+		(agent.projectId !== project.id || !isAgentFolder(agent, projectionContext.workspace.rootPath)) &&
 		matchesCommittedWorkspaceMove(agent, projectionContext);
 	if (
 		moving &&

@@ -1,6 +1,14 @@
 import { sessionExitEnglish } from "../../../cli/lib/contracts/agent-session-exit.mjs";
 
 export const agentsEnglishTranslations: Record<string, string> = {
+	"agents.geminiExtension.local": "Dure doesn't see when this agent works, finishes or asks for approval. For that, Gemini needs Dure's extension.",
+	"agents.geminiExtension.server": "Dure doesn't see when this agent works, finishes or asks for approval. For that, Gemini needs Dure's extension on {server}.",
+	"agents.geminiExtension.install": "Install extension",
+	"agents.geminiExtension.later": "Not now",
+	"agents.geminiExtension.title": "Install Dure's Gemini extension",
+	"agents.geminiExtension.serverTitle": "Install Dure's Gemini extension on {server}",
+	"agents.geminiExtension.installed": "Installed. This agent reports to Dure from its next start, and new ones do from now on.",
+	"agents.geminiExtension.settings": "Dure's extension isn't installed for Gemini here.",
 	"agents.handover.action": "Start fresh with a handover",
 	"agents.handover.title": "Start a fresh conversation?",
 	"agents.handover.body": "The agent first writes a handover: its goal, what's done, what's open and what it changed. A new conversation then starts from that handover, in the same folder with the same account and model. This conversation stays in History.",
@@ -318,6 +326,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.image.copy": "Copy image",
 	"agents.chat.image.saveFailed": "Could not save the image",
 	"agents.chat.queuedHint": "Sends when the current turn finishes",
+	"agents.chat.queuedWaiting": "{count} messages waiting",
+	"agents.chat.queuedWaitingFor": "{count} messages waiting, the oldest for {duration}",
 	"agents.chat.queuedUntilRunning": "Sends once this session runs again",
 	"agents.chat.queuedRemove": "Discard queued message",
 	"agents.chat.composerLabel": "Message the agent",

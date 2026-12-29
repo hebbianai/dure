@@ -5,13 +5,15 @@
 //! generation, then corroborate its UUID and cwd against the transcript. No
 //! latest-file or interactive-picker inference is accepted.
 
+use dure_provider_profile::claude_live_session::{
+    MAX_LIVE_SESSION_BYTES, decode_live_session, utc_proc_start_label,
+};
 use dure_provider_profile::transcript::claude_project_key;
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-const MAX_LIVE_SESSION_BYTES: u64 = 64 * 1024;
 /// Screenshot-heavy long-lived sessions organically exceed 64MiB (2026-08-05:
 /// a live pane hit 90MB and account switching hard-failed on this guard). The
 /// scan stays bounded — a few hundred ms per 100MB — and the per-record cap
@@ -190,19 +192,6 @@ fn read_live_session(path: &Path) -> Result<LiveSessionEvidence, String> {
     })
 }
 
-fn decode_live_session(payload: &[u8]) -> Option<LiveSession> {
-    serde_json::from_slice(payload).ok().or_else(|| {
-        // Claude 2.1.220 can overwrite a shorter status record without
-        // truncating the previous payload, leaving exactly one stale closing
-        // brace. Accept only that observed one-byte residue. The caller still
-        // requires the owner-bound process generation, exact transcript, and
-        // byte-identical registry reread before this evidence is authoritative.
-        payload
-            .strip_suffix(b"}")
-            .and_then(|candidate| serde_json::from_slice(candidate).ok())
-    })
-}
-
 fn validate_live_session(
     session: &LiveSession,
     provider_pid: u32,
@@ -351,13 +340,9 @@ fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidenc
 }
 
 fn utc_label(unix_ms: u64) -> Result<String, String> {
-    i64::try_from(unix_ms / 1_000)
-        .ok()
-        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
-        .map(|started| started.format("%a %b %e %H:%M:%S %Y").to_string())
-        .ok_or_else(|| {
-            "conversation_identity_process_unverified: provider start time is invalid".to_string()
-        })
+    utc_proc_start_label(unix_ms).ok_or_else(|| {
+        "conversation_identity_process_unverified: provider start time is invalid".to_string()
+    })
 }
 
 

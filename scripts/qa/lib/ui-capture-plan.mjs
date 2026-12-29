@@ -30,6 +30,12 @@ const chatContext = {
   about: "Chat composer with conversation context usage and its tooltip",
 };
 
+const chatQueue = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"],
+  about: "A conversation and its composer with three messages, a closed or open queue, a long queue and a notice",
+};
+
 const agentKeptMessages = {
   page: "scripts/qa/agent-kept-messages.fixture.html",
   about: "The line above a terminal agent's message box about messages behind a handover: how many wait, during it and after, one that may not have arrived, and those for another conversation",
@@ -108,6 +114,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
+    page: "scripts/qa/gemini-extension.fixture.html",
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["local", "server", "terminal", "cancelled", "installed", "settings"].map((state) => `${state}-${lang}`)),
+    viewport: { width, height: 640 },
+    about: "Gemini extension on this computer and a server, its setup terminal, confirmation and Settings",
+  }])),
   "shared-project": {
     page: "scripts/qa/shared-project.fixture.html",
     viewport: { width: 720, height: 480 },
@@ -143,9 +156,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "conversation-storage": {
     page: "scripts/qa/conversation-storage.fixture.html",
-    viewport: { width: 760, height: 560 },
-    scenes: ["empty", "few", "many", "stopped", "many-ko"],
-    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+    viewport: { width: 760, height: 640 },
+    scenes: ["empty", "few", "many", "stopped", "confirm", "removed", "many-ko", "confirm-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, inline removal confirmation, post-removal summary, and Korean",
   },
   "markdown-svg": {
     ...markdownSvg,
@@ -282,6 +295,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
+  "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },

@@ -197,14 +197,36 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
         })
     );
 
-    // A turn on a model without effort, or from a CLI that predates
-    // `requestedModel`, records nothing to carry for that setting.
+    // Older CLIs name the model only on the answer. Neither the model nor
+    // the effort of the preceding turn belongs to this one.
     fs::write(
         project.join(format!("{id}.jsonl")),
         format!(
             "{}\n{}\n",
             turn("claude-opus-5-5[1m]", "xhigh"),
             serde_json::json!({"type":"assistant","message":{"model":"claude-opus-5","content":"ok"}})
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        ),
+        Ok(ProviderSessionSettings {
+            model: Some("claude-opus-5".into()),
+            effort: None,
+        })
+    );
+    // A latest turn naming no model at all still drops the earlier turn's settings.
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            turn("claude-opus-5-5[1m]", "xhigh"),
+            serde_json::json!({"type":"assistant","message":{"content":"ok"}})
         ),
     )
     .unwrap();
@@ -365,11 +387,19 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
         ]),
         Ok(SessionModel::Recorded("claude-fable-5-2".into()))
     );
-    // A latest turn that records no model says nothing of an earlier one.
+    // Older CLIs record the model only on the answer.
     assert_eq!(
         model(&[
             turn("claude-fable-5-2"),
             serde_json::json!({"type":"assistant","message":{"model":"claude-opus-5","content":"ok"}})
+        ]),
+        Ok(SessionModel::Recorded("claude-opus-5".into()))
+    );
+    // A latest turn that records no model at all says nothing of an earlier one.
+    assert_eq!(
+        model(&[
+            turn("claude-fable-5-2"),
+            serde_json::json!({"type":"assistant","message":{"content":"ok"}})
         ]),
         Ok(SessionModel::Unrecorded)
     );
@@ -857,6 +887,11 @@ fn the_latest_turn_run_was_asked_when_its_call_began() {
         assert_eq!(asked("codex", &lines), Some(at(1)));
         let run = read("codex", &lines, false);
         assert_eq!((run.model.is_some(), run.asked_at), (true, None));
+        // A context repeated after a pick still describes the earlier turn.
+        assert_eq!(
+            read_session_settings_roots(&roots, "codex", id, unix_ms(&at(3))).unwrap(),
+            ProviderSessionSettings::default()
+        );
     }
     // A turn whose start was not recorded never stands for another's.
     let lines = [meta, started(1, "t1"), context(2, "t2")];
