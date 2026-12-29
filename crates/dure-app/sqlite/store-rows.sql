@@ -505,3 +505,9 @@ VALUES ('agents.agent_id', 'rest:term:spawn-1:1', 1699999980000);
 -- step 123 -> 124
 INSERT INTO pull_request_review_messages (slot, state, speaker, answered_by)
 VALUES (1, 'yes', 'agent-2', 'person');
+
+-- step 124 -> 125
+UPDATE work_claims SET other_issues_json = json_object(
+    'primary', record_json, 'agent', proven_agent_id,
+    'claims', json_array(json_set(record_json, '$.claim.issue', '3', '$.agentId', proven_agent_id)))
+WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';

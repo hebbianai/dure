@@ -842,13 +842,14 @@ where
     pub(crate) async fn start_recovery_turn(
         &self,
         record: &dure_app::AgentRecoveryRecordV1,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentRecoveryStore,
     {
         let commands = self.commands(&record.source.interaction_session_id).await?;
         self.service
-            .start_recovery_turn(commands.as_ref(), &record.attempt_id)
+            .start_recovery_turn(commands.as_ref(), &record.attempt_id, policy_override)
             .await
             .map_err(Into::into)
     }
