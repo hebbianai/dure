@@ -403,8 +403,8 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
 /// A provider that records the input of each turn it starts, and the
 /// runtime generation it started on.
 #[derive(Default)]
-struct RecordingCommands {
-    inputs: StdMutex<Vec<String>>,
+pub(super) struct RecordingCommands {
+    pub(super) inputs: StdMutex<Vec<String>>,
     started_on: StdMutex<Vec<String>>,
     /// Set for a provider that takes input into its running turn, which
     /// `steered` then records.
@@ -478,7 +478,7 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
 pub(super) struct RelaunchingRuntime {
     state_store: Arc<SqliteDomainStore>,
     registry: Arc<crate::agent_conversation_api::AgentConversationRuntimeRegistry>,
-    commands: Arc<RecordingCommands>,
+    pub(super) commands: Arc<RecordingCommands>,
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     failed_launches: AtomicUsize,
@@ -1695,7 +1695,11 @@ async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
 /// the registry and the conversation is told, as when a Codex provider's
 /// connection ends and the backend stops it. `turn` is false for a provider
 /// that ends between turns.
-async fn provider_ends(state: &ServiceState, binding: &AgentInteractionBindingV1, turn: bool) {
+pub(super) async fn provider_ends(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    turn: bool,
+) {
     if turn {
         state
             .store

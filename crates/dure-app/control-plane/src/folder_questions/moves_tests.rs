@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::Ordering};
 use dure_app::{AgentTimelineItemBodyV1, ProviderIdV1};
 use serde_json::json;
 
-use crate::workflow_tests::make_fixture_mutation_authority;
+use crate::service_fixture::make_fixture_mutation_authority;
 use crate::workflow_tests::provider_move_tests::{
     agent, answer, fixture, folder_questions, go_on_with_codex, personal, record_in_claude,
     selected_provider, sql, stopped_at_a_limit_with_codex_allowed, try_answer,

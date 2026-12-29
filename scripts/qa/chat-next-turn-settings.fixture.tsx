@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentQueuedInputV1, AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { setLang, t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -23,7 +23,9 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
 const claudeScene = scene.startsWith("claude-");
 const contextScene = scene.startsWith("context-");
+const queueScene = scene.startsWith("queue-");
 const turnRunning =
+	queueScene ||
 	scene.startsWith("turn") ||
 	scene === "claude-turn-menu" ||
 	scene === "claude-turn-picked" ||
@@ -100,7 +102,9 @@ function row(
 			turnId,
 			clientMessageId: null,
 			providerMessageId: null,
-			createdAtMs: Date.UTC(2026, 11, 20, 3, 0, sequence),
+			createdAtMs: queueScene
+				? Date.now() - 6 * 60_000 + sequence * 1_000
+				: Date.UTC(2026, 11, 20, 3, 0, sequence),
 			body,
 		},
 	};
@@ -160,6 +164,32 @@ if (contextScene && scene !== "context-none") {
 	}, "turn-1"));
 }
 
+const queuedMessages: AgentQueuedInputV1[] = [];
+if (queueScene) {
+	const count = scene === "queue-notice" ? 12 : Number(scene.split("-")[1]);
+	const since = Date.now() - 5 * 60_000;
+	for (let i = 0; i < count; i++) {
+		const clientMessageId = `follow-up-${i}`;
+		const event = row(clientMessageId, { type: "queued_input", state: "queued" });
+		event.item.clientMessageId = clientMessageId;
+		event.item.createdAtMs = since + i * 1_000;
+		rows.push(event);
+		queuedMessages.push({
+			clientMessageId,
+			sequence: event.cursor.sequence,
+			preview: ["Check the phone build", "Update the release notes", "Test the upgrade path"][i]
+				?? `Review package ${i + 1} in the release report`,
+			...(scene === "queue-notice" && i === 8 && {
+				notice: {
+					kind: "child_results",
+					parts: [{ agentId: "test", name: "Linux build", outcome: "input_required" }],
+					revision: "1",
+				},
+			}),
+		});
+	}
+}
+
 const noop = () => {};
 const done = async () => {};
 const noLiveText: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
@@ -176,7 +206,7 @@ const session: AgentChatSessionView = {
 	retryTurnAvailable: false,
 	interrupting: false,
 	loadingOlder: false,
-	queuedMessages: [],
+	queuedMessages,
 	...(turnRunning
 		? { activeTurn: { turnId: "turn-2", clientMessageId: "ask-2" } }
 		: {}),
@@ -248,9 +278,13 @@ function useLaunch(): AgentRuntimeLaunchSelectionView {
 	};
 }
 
-/** Opens the scene's menu, as a person does: effort during the turn. */
-function useOpenMenu() {
+/** Opens the queue, menu or tooltip through the same control a person uses. */
+function useOpenScene() {
 	useEffect(() => {
+		if (queueScene && scene.endsWith("-open")) {
+			document.querySelector<HTMLButtonElement>('[data-slot="queue-summary"]')?.click();
+			return;
+		}
 		if (scene === "context-tooltip") {
 			document.querySelector('[data-slot="chat-context"]')?.dispatchEvent(
 				new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
@@ -287,7 +321,7 @@ function Pane() {
 		launch,
 		busy: false,
 	});
-	useOpenMenu();
+	useOpenScene();
 	return (
 		<div
 			className="flex justify-center bg-background text-foreground"
@@ -295,7 +329,7 @@ function Pane() {
 		>
 			<div
 				className="border-x border-border"
-				style={{ height: "100%", width: contextScene ? "100%" : narrow ? 380 : 760 }}
+				style={{ height: "100%", width: contextScene || queueScene ? "100%" : narrow ? 380 : 760 }}
 				data-chat-fixture-pane
 			>
 				<AgentChatSurface
