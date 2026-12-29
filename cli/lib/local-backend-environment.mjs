@@ -64,8 +64,6 @@ export function localBackendServiceWorkingDirectory(
   return undefined;
 }
 
-export const SERVICE_LAUNCH_SOCKET_ENVIRONMENT = "HMUX_SERVICE_LAUNCH_SOCKET";
-
 /** Where the providers' own installers put their programs, below HOME. An
  * installer adds its folder to a shell profile, which a running backend read
  * before that, or never reads: a login shell skips `.zshrc` and `.bashrc`.
@@ -81,8 +79,8 @@ export function localBackendServiceEnvironment(environment, platform = process.p
     Object.entries(environment).filter(
       ([name]) => ![
         "DURE_HMUX_BIN", "DURE_HMUX_RUNTIME_BIN", "HEBBIAN_HMUX_RUNTIME",
-        "HMUX_DISCOVERY_ROOT", "HMUX_RUNTIME", SERVICE_LAUNCH_SOCKET_ENVIRONMENT,
-        CALLER_AGENT_ID_ENVIRONMENT, APP_PROCESS_ENVIRONMENT, APP_IS_OPEN_ENVIRONMENT,
+        "HMUX_DISCOVERY_ROOT", "HMUX_RUNTIME", CALLER_AGENT_ID_ENVIRONMENT,
+        APP_PROCESS_ENVIRONMENT, APP_IS_OPEN_ENVIRONMENT,
       ].includes(platform === "win32" ? name.toUpperCase() : name),
     ),
   );

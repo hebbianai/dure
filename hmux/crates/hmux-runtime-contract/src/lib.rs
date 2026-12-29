@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 mod client_session_environment;
 mod provider_exit_diagnostic;
 mod question_answers;
-mod service_launch;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
@@ -32,11 +31,6 @@ pub use standalone_create::{
 
 pub use provider_exit_diagnostic::{
     HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV, leave_provider_exit_diagnostic,
-};
-
-pub use service_launch::{
-    HMUX_SERVICE_LAUNCH_SOCKET_ENV, SERVICE_LAUNCH_SCHEMA_VERSION, ServiceLaunchExitNotice,
-    ServiceLaunchReply, ServiceLaunchRequest,
 };
 
 pub use question_answers::{

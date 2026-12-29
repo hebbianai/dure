@@ -861,9 +861,10 @@ async fn clean_up_releases(channel: &'static str) {
     }
 }
 
-/// Replaces a backend that an earlier app process left on this Mac. The app is
-/// open by then and works with that one until the new one is ready, so nobody
-/// waits for it to start. When it fails, the old one goes on.
+/// Replaces a backend that an earlier app process left on macOS (#4060) or that
+/// runs at a lowered priority on macOS or Linux (#4860). The app is open by
+/// then and works with that one until the new one is ready, so nobody waits for
+/// it to start. When it fails, the old one goes on.
 async fn replace_backend_of_a_gone_app(
     handle: ManagedBackendCoordinatorHandle,
     channel: &'static str,
@@ -975,7 +976,7 @@ async fn run(
     let giving_up = give_up_start_after(&handle, START_ALLOWED);
     prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
     drop(giving_up);
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
         tokio::spawn(replace_backend_of_a_gone_app(
             handle.clone(),
             &instance.channel().name,

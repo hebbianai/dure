@@ -54,7 +54,7 @@ import {
 import { hmuxCommand } from "./hmux-command.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { appThatStartedItIsGone, noteAppStart } from "./local-backend-app-start.mjs";
-import { SERVICE_LAUNCH_SOCKET_ENVIRONMENT, localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
+import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { identityPath, parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
@@ -649,7 +649,7 @@ function currentServiceAuthority(
 }
 
 // Starts a detached service; the result says whether it still runs.
-async function startService({
+function startService({
   activationSourceGeneration,
   claudeRuntime,
   controlPlaneIdentity,
@@ -692,9 +692,9 @@ async function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  return noteAppStart(root, environment, await spawnService(executable, argv, {
+  return noteAppStart(root, environment, spawnService(executable, argv, {
     cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
-  }, environment[SERVICE_LAUNCH_SOCKET_ENVIRONMENT]));
+  }));
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -772,7 +772,7 @@ async function recoverRecordedService(descriptor, root, options) {
     fail("recovering");
   }
   const runs = initialState === "running";
-  const started = runs ? ALREADY_RUNNING : await startService({
+  const started = runs ? ALREADY_RUNNING : startService({
     activationSourceGeneration: descriptor.activationSourceGeneration,
     claudeRuntime: claudeRuntimeForControlPlane({
       controlPlaneIdentity: recorded.controlPlaneIdentity,
@@ -1062,7 +1062,7 @@ async function ensureService(options) {
       hmuxIdentity,
       allowDowngrade: options.activation?.allowDowngrade,
     });
-    const started = await startService({
+    const started = startService({
       ...options,
       activationSourceGeneration: existingDescriptor.generation,
       controlPlaneIdentity: replacementIntent.target.controlPlaneIdentity,
@@ -1088,7 +1088,7 @@ async function ensureService(options) {
     await untilTakenOver(activated, options.environment);
     return profile;
   }
-  const started = await startService({
+  const started = startService({
     ...options,
     claudeRuntime,
     controlPlaneIdentity,

@@ -577,21 +577,6 @@ impl LaunchSpecification {
 
     fn spawn(self) -> Result<Child, RelayError> {
         self.command_identity.validate(&self.command)?;
-        #[cfg(unix)]
-        let host_launch_socket =
-            std::env::var_os(hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV);
-        self.build_command(
-            #[cfg(unix)]
-            host_launch_socket.as_deref(),
-        )
-        .spawn()
-        .map_err(|_| RelayError::contract("child_spawn_failed"))
-    }
-
-    pub(crate) fn build_command(
-        self,
-        #[cfg(unix)] host_launch_socket: Option<&std::ffi::OsStr>,
-    ) -> Command {
         let mut command = Command::new(self.command);
         command.args(self.args).current_dir(self.cwd).env_clear();
         // Windows' own libraries need these, and Node, which starts Claude
@@ -606,25 +591,9 @@ impl LaunchSpecification {
             .envs(self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // On Unix, a managed Host exposes its own normal-priority backend
-        // launcher socket to this relay; pass it through to Claude after
-        // `self.env` so `dure` commands run by the agent start the local
-        // backend at normal priority too (#4860), and `self.env` cannot supply
-        // a foreign socket.
-        #[cfg(unix)]
-        match host_launch_socket {
-            Some(socket) => {
-                command.env(
-                    hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV,
-                    socket,
-                );
-            }
-            None => {
-                command.env_remove(hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV);
-            }
-        }
-        command
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| RelayError::contract("child_spawn_failed"))
     }
 }
 

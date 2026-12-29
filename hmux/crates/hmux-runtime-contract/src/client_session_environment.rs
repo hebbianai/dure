@@ -2,7 +2,7 @@
 /// Authentication and provider configuration are separate from session identity:
 /// `CLAUDE_CODE_` also contains documented credentials and routing settings.
 fn is_launching_client_session_env_key(key: &str) -> bool {
-    const EXACT_KEYS: [&str; 8] = [
+    const EXACT_KEYS: [&str; 7] = [
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
         "CLAUDE_CODE_CHILD_SESSION",
@@ -11,9 +11,6 @@ fn is_launching_client_session_env_key(key: &str) -> bool {
         "CODEX_THREAD_ID",
         // Qwen marks commands inside its shell. A new terminal owns its own session.
         "QWEN_CODE",
-        // A managed Host's normal-priority backend launch socket belongs only
-        // to that managed session, never to processes or sessions started from it.
-        crate::HMUX_SERVICE_LAUNCH_SOCKET_ENV,
     ];
     const MESSAGING_PREFIX: &str = "CLAUDE_CODE_MESSAGING_";
     EXACT_KEYS

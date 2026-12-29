@@ -108,8 +108,7 @@ describe("Windows local backend", () => {
         .toThrow(expect.objectContaining({ code: "local_backend_executable_invalid" }));
     }
     expect(localBackendServiceEnvironment({
-      Path: "C:\\bin", dure_hmux_bin: "bad", Hmux_Discovery_Root: "bad",
-      Hmux_Service_Launch_Socket: "bad", Dure_App_Is_Open: "1",
+      Path: "C:\\bin", dure_hmux_bin: "bad", Hmux_Discovery_Root: "bad", Dure_App_Is_Open: "1",
     }, windows)).toEqual({ Path: "C:\\bin" });
     expect(() => syncDirectory("missing", windows)).not.toThrow();
   });

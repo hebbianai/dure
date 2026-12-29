@@ -8,7 +8,7 @@ use recovery_output::{
     until, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "default_checkpoint/app_restart.rs"]
 mod app_restart;
 #[path = "default_checkpoint/build_upgrade.rs"]
