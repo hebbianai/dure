@@ -19,7 +19,7 @@ function progressLabel(item: WorkClaimProgressV1): string {
 	switch (item.state) {
 		case "no_worker": return t("work.side.team.noWorker");
 		case "waiting_for_room": return t("work.side.team.waitingToStart");
-		case "running": return t("work.side.team.running");
+		case "running": return t("common.working");
 		case "in_review": return t("work.side.team.inReview");
 		case "merged": return t("work.side.team.merged");
 		case "released": {

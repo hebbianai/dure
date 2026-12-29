@@ -560,7 +560,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-unfinished": {
     page: "scripts/qa/work-unfinished.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-three", "claim-interrupted", "claim-ended", "claim-long", "claim-three-ko"],
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
     about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
   },
   "work-questions": {

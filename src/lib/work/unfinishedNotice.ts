@@ -79,31 +79,42 @@ function unfinishedHeadline(trigger: AgentUnfinishedTriggerV1): string {
 }
 
 function noWorkerReason({ evidence, lead }: WorkClaimProgressV1) {
-	if (evidence.some((entry) => entry.kind === "queued_start" && entry.interrupted)) return "start";
 	if (!evidence.some((entry) => entry.kind === "pull_request") &&
 		evidence.some((entry) => entry.kind === "run" && entry.agentId !== lead &&
 			(entry.status === "ended" || entry.status === "interrupted"))) return "worker";
+	if (evidence.some((entry) => entry.kind === "queued_start" && entry.interrupted)) return "start";
 	return "plain";
 }
 
 /** The row reads the whole sentence. The bar can link each issue in place,
  * even when two repositories have the same issue number. */
 export function claimNotice(claims: readonly WorkClaimProgressV1[] | undefined) {
-	const items = claims?.filter((item) => item.state === "no_worker");
-	if (!items?.length) return;
-	const many = items.length > 1;
-	const reason = noWorkerReason(items[0]);
-	const shared = items.every((item) => noWorkerReason(item) === reason);
+	if (!claims?.length) return;
+	const groups: Record<ReturnType<typeof noWorkerReason>, WorkClaimProgressV1[]> = {
+		worker: [], start: [], plain: [],
+	};
+	for (const claim of claims) {
+		if (claim.state === "no_worker") groups[noWorkerReason(claim)].push(claim);
+	}
+	const reason = (["worker", "start", "plain"] as const).find((key) => groups[key].length);
+	if (!reason) return;
+	const selected = groups[reason];
+	const items = selected.slice(0, 2);
 	const labels = items.map(({ issue }) => {
 		const number = parseClaimIssueNumber(issue);
 		return number ? `#${number}` : issue;
 	});
+	const count = selected.length - items.length;
+	if (count > 0) {
+		labels.push(count === 1 ? t("work.unfinished.moreOne") : t("work.unfinished.moreOther", { count }));
+	}
 	const issues = listOf(labels, { serialComma: false });
-	const text = shared && reason === "start"
-		? t(many ? "work.unfinished.startsInterrupted" : "work.unfinished.startInterrupted", { issues })
-		: shared && reason === "worker"
-			? t(many ? "work.unfinished.workersEnded" : "work.unfinished.workerEnded", { issues })
-			: t("work.unfinished.noWorker", { issues });
+	const one = selected.length === 1;
+	const text = reason === "worker"
+		? t(one ? "work.unfinished.workerEndedOne" : "work.unfinished.workerEndedOther", { issues })
+		: reason === "start"
+			? t(one ? "work.unfinished.startInterruptedOne" : "work.unfinished.startInterruptedOther", { issues })
+			: t(one ? "work.unfinished.noWorkerOne" : "work.unfinished.noWorkerOther", { issues });
 	let offset = 0;
 	const parts = items.map((item, index) => {
 		const label = labels[index];

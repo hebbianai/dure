@@ -292,15 +292,15 @@ useAgentUnfinished
 const selectedAgent =
 	base === "stopped" ? "agent-worktree-cleanup" : agents[0].id;
 if (base.startsWith("claim")) {
-	const count = base === "claim-long" ? 12 : base === "claim-three" ? 3 : 1;
+	const issues = base === "claim-four" || base === "claim-long" ? [5212, 5230, 5234, 5241] : [5212];
 	const evidence: WorkClaimProgressV1["evidence"] = base === "claim-interrupted"
 		? [{ kind: "queued_start", interrupted: true }]
-		: base === "claim-ended"
+		: base === "claim-ended" || base === "claim-long"
 			? [{ kind: "run", agentId: "worker", status: "ended" }]
 			: [{ kind: "run", agentId: selectedAgent, status: "resting" }];
 	useAgentUnfinished.getState().applyProgress(LOCAL_BACKEND_PROFILE,
-		Array.from({ length: count }, (_, i) => ({
-			repository: "/repo/.git", issue: `hebbianai/dure#${5212 + i}`,
+		issues.map((number, i) => ({
+			repository: "/repo/.git", issue: `hebbianai/dure#${number}`,
 			lead: selectedAgent, owner: null, state: "no_worker", claimedAtMs: NOW + i, evidence,
 		})),
 	);

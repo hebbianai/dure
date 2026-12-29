@@ -14,7 +14,7 @@ const repoRoot = resolve(import.meta.dirname, "../../..");
 describe("ui:capture arguments", () => {
   it("shows unstaffed issues and claimed jobs in Work in both themes", () => {
     for (const [fixture, scenes] of Object.entries({
-      "work-unfinished": ["claim", "claim-three", "claim-interrupted", "claim-ended", "claim-long", "claim-three-ko"],
+      "work-unfinished": ["claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
       "work-side": ["team-progress", "team-progress-narrow", "team-progress-ko", "team-solo"],
     })) {
       const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
