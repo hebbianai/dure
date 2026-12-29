@@ -46,8 +46,9 @@ use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentQueuedInputRouteV1,
     AgentQueuedTurnStore as _, AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, OperationIdV1, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
+    OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
+    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use dure_provider_profile::background_work::{CutOffWorkflow, PendingWakeup};
 use sha2::{Digest, Sha256};
@@ -714,8 +715,8 @@ fn within(text: &str, bytes: usize) -> String {
 
 /// Queues the handover of a move to another provider ahead of what already
 /// waits in the Chat, such as the person's message: the provider would answer
-/// it without knowing the work. It takes the place of an earlier move's that
-/// no provider read, since it says that work too. The queue starts nothing
+/// it without knowing the work. It carries the handover of an earlier move
+/// that no provider read, and takes its place. The queue starts nothing
 /// before: the move holds the Agent's operation lock until it is told.
 async fn hand_over_first(
     state: &ServiceState,
@@ -745,7 +746,7 @@ async fn queue_handover(
 ) -> Option<()> {
     let chat_notice = notice.chat_notice.take()?;
     let message = inbox_message(notice, operation_id);
-    let intent = input_intent(binding, message.ids.input_id, message.markdown).ok()?;
+    let mut intent = input_intent(binding, message.ids.input_id, message.markdown).ok()?;
     let session = &binding.interaction_session_id;
     let conversations = &state.agent_conversations;
     let kept = conversations.kept(session, &intent.client_message_id).await;
@@ -754,26 +755,49 @@ async fn queue_handover(
     }
     // An earlier handover went first too, so the first page has it.
     let waiting = state.store.read_queued_agent_turns(session, 0).await.ok()?;
-    let route = AgentQueuedInputRouteV1::First(&chat_notice);
-    let queued = conversations.service().enqueue_turn(&intent, None, route);
-    queued.await.ok()?;
+    let mut carried = Vec::new();
     for earlier in waiting.inputs {
-        if earlier
+        if !earlier
             .notice
             .is_some_and(|notice| notice.from_provider.is_some())
         {
-            let request = AgentCancelQueuedTurnV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: session.clone(),
-                client_message_id: earlier.client_message_id,
-                notice_revision: None,
-            };
-            // Left waiting, it is only read after this one.
-            let _ = conversations.cancel_queued(&request).await;
+            continue;
         }
+        let id = earlier.client_message_id;
+        let Ok(Some(unread)) = conversations.kept(session, &id).await else {
+            continue;
+        };
+        // What ended or still runs since that move is in its text alone. One
+        // that doesn't fit stays in the queue, behind this one.
+        let text = &unread.intent().input;
+        if intent.input.len() + EARLIER_HANDOVER.len() + text.len()
+            <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1
+        {
+            intent.input.push_str(EARLIER_HANDOVER);
+            intent.input.push_str(text);
+            carried.push(id);
+        }
+    }
+    let route = AgentQueuedInputRouteV1::First(&chat_notice);
+    let queued = conversations.service().enqueue_turn(&intent, None, route);
+    queued.await.ok()?;
+    for client_message_id in carried {
+        let request = AgentCancelQueuedTurnV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            client_message_id,
+            notice_revision: None,
+        };
+        // Left waiting, it is only read twice.
+        let _ = conversations.cancel_queued(&request).await;
     }
     Some(())
 }
+
+/// Comes before the handover of an earlier move that no provider read.
+const EARLIER_HANDOVER: &str = "\n\nThe move before this one had a handover too, which nobody read. \
+    You run where it is said above, but what it says of the work, of what ended and of what \
+    still runs holds:\n\n";
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice
 /// when it has one; the backend's log says when it could not.

@@ -179,11 +179,24 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
         ProviderIdV1::new("claude").unwrap(),
         None,
     );
-    // Codex never read the handover of the move to it: this one says it all.
     let [told, waiting] = inputs.as_slice() else {
         panic!("{inputs:?}");
     };
     assert_eq!(told.notice, Some(handover));
+    // Codex never read the handover of the move to it: this one carries it,
+    // up to its end, which says what may still run.
+    let told = state
+        .agent_conversations
+        .kept(session, &told.client_message_id)
+        .await;
+    let told = told.unwrap().unwrap().intent().input.clone();
+    let to_claude = told.find("the person moved it to Claude Code").unwrap();
+    let to_codex = told.find("the person moved it to Codex").unwrap();
+    assert!(to_claude < to_codex, "{told}");
+    assert!(
+        told.ends_with(agent_runtime_transition_apply::left_work::NOT_KNOWN),
+        "{told}"
+    );
     assert_eq!(waiting.client_message_id.as_str(), "person-1");
     assert_eq!(waiting.preview, "Then add the totals.");
 }
