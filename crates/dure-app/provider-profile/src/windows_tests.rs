@@ -280,30 +280,35 @@ fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
     assert_eq!(std::fs::read_dir(account).unwrap().count(), 0);
 }
 
+/// The person's trust in a project counts for their own login although a folder
+/// lies there of an account that can't start yet. That one stays as it is.
 #[test]
-fn trusting_a_project_in_several_homes_is_refused_before_writing_any_of_them() {
+fn trusting_a_project_leaves_an_account_that_cannot_start_as_it_is() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let app = home.join(".dure");
     let account = app.join("accounts/claude-work");
     std::fs::create_dir_all(&account).unwrap();
+    std::fs::create_dir(app.join("accounts/codex-work")).unwrap();
     let folder = home.join("workspace");
     std::fs::create_dir(&folder).unwrap();
     for directory in [home, &account] {
         std::fs::write(directory.join(".claude.json"), "{}").unwrap();
     }
-    assert_eq!(
-        trust_project(&app, home, &folder),
-        platform::multiple_accounts_of("claude")
+    assert_eq!(trust_project(&app, home, &folder), Ok(()));
+    let own: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join(".claude.json")).unwrap()).unwrap();
+    let projects = own["projects"].as_object().unwrap();
+    assert!(
+        projects
+            .values()
+            .all(|project| project["hasTrustDialogAccepted"] == true)
     );
-    for directory in [home, &account] {
-        assert_eq!(
-            std::fs::read(directory.join(".claude.json")).unwrap(),
-            b"{}"
-        );
+    assert!(!projects.is_empty());
+    assert_eq!(std::fs::read(account.join(".claude.json")).unwrap(), b"{}");
+    for (folder, left) in [(&account, 1), (&app.join("accounts/codex-work"), 0)] {
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), left);
     }
-    assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(app.join("accounts")).unwrap().count(), 1);
 }
 
 #[test]
