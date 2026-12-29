@@ -97,8 +97,8 @@ pub struct UnsentAnswer {
     uncertain: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     conversation_changed: bool,
-    /// Its name, where it may have arrived after all: sent again with it, it
-    /// posts once.
+    /// Chat and kept messages retry with this ID. A terminal box uses it
+    /// only to recognize another tap on the same returned reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -600,7 +600,9 @@ pub fn answer_from_alert(
                     let body = match why {
                         ChatNotice::Unconfirmed => words.unconfirmed,
                         ChatNotice::Gone => words.gone,
-                        ChatNotice::Changed | ChatNotice::Failed => words.failed,
+                        ChatNotice::Changed | ChatNotice::Rejected | ChatNotice::Failed => {
+                            words.failed
+                        }
                     };
                     FailureNotice::about(&context, body)
                 }));
@@ -686,6 +688,7 @@ async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimeline
 #[derive(Debug, PartialEq, Eq)]
 enum ChatNotice {
     Changed,
+    Rejected,
     Failed,
     Gone,
     Unconfirmed,
@@ -772,6 +775,9 @@ async fn background_reply(
                 ) =>
             {
                 Err(Gone)
+            }
+            AgentChatActionState::Refused if result.code == Some(AgentChatRefusal::Rejected) => {
+                Err(ChatNotice::Rejected)
             }
             AgentChatActionState::Refused => Err(Failed),
             AgentChatActionState::Unknown | AgentChatActionState::Unrecognized => Err(Unconfirmed),
@@ -976,9 +982,8 @@ impl AnswerPress {
             text,
             uncertain: why == ChatNotice::Unconfirmed,
             conversation_changed: why == ChatNotice::Changed,
-            client_id: interaction_session_id
-                .as_ref()
-                .map(|_| self.action_id.clone()),
+            client_id: (!matches!(why, ChatNotice::Changed | ChatNotice::Rejected))
+                .then(|| self.action_id.clone()),
             interaction_session_id,
         });
         Some(notice)
@@ -2311,14 +2316,11 @@ pub(super) mod tests {
         assert!(reply_to(&context, &hubs).is_none());
     }
 
-    #[tokio::test]
-    async fn review_a_confirmed_replacement_releases_the_old_target() {
+    async fn refused_chat_reply(code: AgentChatRefusal) -> serde_json::Value {
         use serde_json::json;
-        let (relay, hub, served) = crate::alert_content::tests::serve(json!({}), 1, |_| {
-            let result = dure_hub_protocol::agent_chat::HubAgentChatActionResult::refused(
-                AgentChatRefusal::ConversationChanged,
-                "The conversation changed",
-            );
+        let (relay, hub, served) = crate::alert_content::tests::serve(json!({}), 1, move |_| {
+            let result =
+                dure_hub_protocol::agent_chat::HubAgentChatActionResult::refused(code, "Refused");
             (
                 "press".into(),
                 dure_hub_protocol::agent_chat::encode_action(&result).unwrap(),
@@ -2349,10 +2351,26 @@ pub(super) mod tests {
                 "Next".into(),
             )
             .unwrap();
+        notice.user_info()["unsent"].clone()
+    }
+
+    #[tokio::test]
+    async fn review_a_confirmed_replacement_releases_the_old_target() {
         assert_eq!(
-            notice.user_info()["unsent"],
-            json!({"text":"Next","conversationChanged":true})
+            refused_chat_reply(AgentChatRefusal::ConversationChanged).await,
+            serde_json::json!({"text":"Next","conversationChanged":true})
         );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_chat_reply_releases_only_the_press_id() {
+        assert_eq!(
+            refused_chat_reply(AgentChatRefusal::Rejected).await,
+            serde_json::json!({"text":"Next","interactionSessionId":"one"})
+        );
+        let missing = refused_chat_reply(AgentChatRefusal::AgentNotFound).await;
+        assert!(missing["clientId"].is_string());
+        assert_eq!(missing["interactionSessionId"], "one");
     }
 
     #[tokio::test]
@@ -2439,6 +2457,7 @@ pub(super) mod tests {
                 assert_eq!(notice.body, "The answer could not be confirmed.");
                 assert_eq!(notice.user_info()["unsent"]["text"], "Next");
                 assert_eq!(notice.user_info()["unsent"]["uncertain"], true);
+                assert_eq!(notice.user_info()["unsent"]["clientId"], press.action_id);
             }
             let another = AnswerPress::read(&context, &bytes, "request-2").unwrap();
             let request = another.request(&probe, "Next").unwrap();

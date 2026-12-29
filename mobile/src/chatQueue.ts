@@ -416,6 +416,13 @@ export function reopenPrompt(
  * Retire only the replies actually shown, once the terminal has them. */
 export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStorage | undefined, key: string) {
   const box = owner && agentDraft(owner);
+  // The terminal sends ordinary prompt text. These IDs stay with the local
+  // draft only, so another tap cannot insert an already displayed reply.
+  const initial = storage && readStored(storage).prompts[key];
+  const presses = new Set<string>();
+  if (initial?.kind === "returned" && Array.isArray(initial.pressIds)) {
+    for (const id of initial.pressIds) if (typeof id === "string") presses.add(id);
+  }
   let shown = 0;
 
   function retire() {
@@ -428,26 +435,32 @@ export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStora
     restore(giveBack: (text: string, why: Returned) => void, reason?: ReturnReason) {
       const waiting = box?.read()?.replies;
       if (!waiting || shown >= waiting.length) return;
-      const text = waiting.slice(shown).map((reply) => reply.text).join(QUEUE_JOINER);
-      const uncertain = reason === "uncertain" || waiting.some((reply) => reply.uncertain);
+      const fresh = waiting.slice(shown).filter(({ clientId }) => !clientId || !presses.has(clientId));
       shown = waiting.length;
+      if (!fresh.length) return retire();
+      for (const reply of fresh) if (reply.clientId) presses.add(reply.clientId);
+      const text = fresh.map((reply) => reply.edited ?? reply.text).filter(Boolean).join(QUEUE_JOINER);
+      const uncertain = reason === "uncertain" || fresh.some((reply) => reply.uncertain);
       giveBack(text, { reason: uncertain ? "uncertain" : "unknown" });
     },
     save(text: string, why: Returned, pictures: readonly PromptPicture[], queued: boolean) {
+      if (!text.trim()) presses.clear();
       if (queued) {
         if (!shown) return;
         if (!text.trim()) return retire();
-        const rest = box?.read()?.replies?.slice(shown) ?? [];
-        box?.write({ text: "", replies: [{ text, uncertain: why.reason === "uncertain" }, ...rest] });
-        shown = 1;
+        // Keep every press for putBack, with one edit for the combined text.
+        const replies = box?.read()?.replies?.map((reply, i) =>
+          i < shown ? { ...reply, edited: i === 0 ? text : "", uncertain: why.reason === "uncertain" } : reply);
+        box?.write({ text: "", replies });
         return;
       }
-      saveReturnedDraft(storage, key, text, why.reason, pictures, why.retryAtMs);
+      saveReturnedDraft(storage, key, text, why.reason, pictures, why.retryAtMs, [...presses]);
       if (!shown) return;
       const saved = loadChatEntry(storage, key);
       if (!text.trim() || (saved?.kind === "returned" && saved.text === text)) retire();
     },
     queued(prompt: QueuedPrompt) {
+      presses.clear();
       if (!shown) return;
       const saved = loadChatEntry(storage, key);
       if (saved?.kind === "queued" && saved.prompt.text === prompt.text) retire();
@@ -466,7 +479,7 @@ type StoredEntry =
       /** The ids of the pictures it holds (`held`); an older build kept a count. */
       pictures?: readonly string[] | number;
     }
-  | { kind: "returned"; text: string; reason: string; retryAtMs?: number; pictures?: readonly string[] | number };
+  | { kind: "returned"; text: string; reason: string; pressIds?: readonly string[]; retryAtMs?: number; pictures?: readonly string[] | number };
 
 interface StoredQueue {
   readonly version: 1;
@@ -750,7 +763,10 @@ export function saveReturnedDraft(
   reason: ReturnReason,
   pictures: readonly PromptPicture[] = [],
   retryAtMs?: number,
+  pressIds?: readonly string[],
 ): void {
   const empty = text.trim() === "" && pictures.length === 0;
-  writeEntry(storage, key, empty ? undefined : { kind: "returned", text, ...returnedOf({ reason, retryAtMs }) }, pictures);
+  writeEntry(storage, key, empty ? undefined : {
+    kind: "returned", text, ...returnedOf({ reason, retryAtMs }), ...(pressIds?.length ? { pressIds } : {}),
+  }, pictures);
 }

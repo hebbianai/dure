@@ -209,6 +209,28 @@ describe("an alert about an agent on a full Host's account", () => {
 		expect(activatedRow(elsewhere, { hub: "hub-1", sessionId: "managed_a" }, onHost)).toBeUndefined();
 	});
 
+	it.each([false, true])("returns a second pairing's reply to the account's box (already open: %s)", async (already) => {
+		localStorage.clear();
+		const own = { ...session, session_id: "local", box_id: "this-laptop", ready: true };
+		const listed = row(own.session_id, { hubId: "second", account: HOST, session: own });
+		const hubs = new Map([[HOST.hubId, HOST], ["second", HOST]]);
+		const agent = {
+			kind: "terminal", session: own,
+			source: { kind: "hub", id: "second", place: HOST.hubId, boxId: own.box_id },
+		};
+		let screen: object = already ? agent : { kind: "home" };
+		const restored: string[] = [];
+		const tap = createAlertTaps(() => { throw new Error("unexpected approval"); }, {
+			listing: () => ({ ...onHost, held: { ...onHost.held, hubs } }),
+			rows: () => already ? [] : [listed], screen: () => screen,
+			openAgent: async () => { screen = agent; },
+			restoreTerminalReply: () => restored.push(keptDraft(localStorage, HOST.hubId, agentBox(own.session_id))?.replies?.[0]?.text ?? ""),
+		} as unknown as Parameters<typeof createAlertTaps>[1]);
+		await tap({ hub: "second", sessionId: own.session_id, unsent: { text: "Next" } });
+		expect(restored).toEqual(["Next"]);
+		expect(keptDraft(localStorage, "second", agentBox(own.session_id))).toBeUndefined();
+	});
+
 	it("returns the reply to the route home selected for the same Host", async () => {
 		const listed = fromHub("hub-1");
 		const screen = { kind: "terminal", source: { kind: "hub", id: "hub-1" }, session };

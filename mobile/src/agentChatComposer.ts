@@ -47,21 +47,15 @@ export function bindAgentComposer(view: Composer) {
 
   /** A recovery action has its own words and cannot settle the box's reply. */
   async function sendWords(text: string, reply?: Unsent) {
-    // Editing the words or deliberately sending to the replacement starts
-    // a new press. Persist that identity before its receipt can be lost.
-    if (reply && (reply.text !== text || !reply.clientId)) {
-      reply = { text, clientId: view.actionId() };
-      const draft = box?.read();
-      if (draft) box?.write({ ...draft, replies: [reply, ...(draft.replies?.slice(1) ?? [])] });
-    }
     const outcome = await view.submit(text, reply);
     if (!outcome) return;
     const { result, giveBack } = outcome;
     if (reply) {
-      // Only a confirmed replacement releases the old press. A missing
-      // agent or a lost answer must retry against the original conversation.
+      // A provider rejection settles the press but not the conversation.
       if (result?.state === "refused" && result.code === "conversation_changed") {
         settleReply({ text, conversationChanged: true });
+      } else if (result?.state === "refused" && result.code === "rejected") {
+        settleReply({ text, interactionSessionId: reply.interactionSessionId });
       } else if (!result || result.state === "unknown") {
         settleReply({ ...reply, uncertain: true });
       } else settleReply(giveBack ? reply : undefined);
@@ -77,8 +71,20 @@ export function bindAgentComposer(view: Composer) {
   send.addEventListener("click", () => {
     const text = input.value;
     if (!view.canSend(text)) return;
+    // Move a stored draft into the same queue as returned presses before
+    // sending. Closing the view can lose the receipt but must keep the ID.
+    const draft = box?.read();
+    let reply = returned;
+    if ((returned || draft?.text) && (!returned?.clientId || returned.text !== text)) {
+      const interactionSessionId = returned?.text === text ? returned.interactionSessionId : undefined;
+      reply = { text, clientId: view.actionId(), interactionSessionId };
+      if (draft) {
+        const rest = draft.replies?.slice(returned ? 1 : 0) ?? [];
+        box?.write({ text: returned ? draft.text : "", replies: [reply, ...rest] });
+      }
+    }
     input.value = "";
-    void sendWords(text, returned);
+    void sendWords(text, reply);
   });
   input.addEventListener("input", () => {
     const draft = box?.read();

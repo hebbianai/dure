@@ -12,6 +12,7 @@ import type { SessionSource, UnifiedRow, UnifiedSource } from "./allSessions";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
+import { accountId } from "./hostAccounts";
 import { OWN_BOX } from "./hostListing";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
@@ -85,11 +86,16 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 	async function openAgent(activation: PushActivation): Promise<void> {
 		const tap = taps;
 		if (activation.unsent) {
-			putBack(localStorage, activation.hub, agentBox(activation.sessionId), activation.unsent);
-			// An existing box can still take the draft while the catalog is away.
+			// Both pairings of a reinstalled Host share the account's box. An open
+			// screen knows its place even while the listing is unavailable.
+			const place = accountId(activation.hub, app.listing().held?.hubs);
 			const screen = app.screen();
-			if (screen?.source?.kind === "hub" && screen.source.id === activation.hub &&
-				screen.source.boxId === OWN_BOX && screen.session?.session_id === activation.sessionId) {
+			const source = screen?.source;
+			const here = screen?.session?.session_id === activation.sessionId && source?.kind === "hub" &&
+				source.boxId === OWN_BOX && (source.id === activation.hub || source.place === place);
+			const openPlace = here ? source.place : undefined;
+			putBack(localStorage, openPlace ?? place, agentBox(activation.sessionId), activation.unsent);
+			if (here) {
 				if (screen.kind === "agent-chat") return app.restoreChatReply();
 				if (screen.kind === "terminal") return app.restoreTerminalReply();
 			}

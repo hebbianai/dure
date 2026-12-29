@@ -34,6 +34,8 @@ pub enum HubTrouble {
     /// as one from before such messages does, so it went once more as the
     /// service's own sentence: the phone shows no words (#1297).
     NoticeSentPlain,
+    /// A damaged terminal reply record was set aside after all reservations expired.
+    TerminalRepliesSetAside,
 }
 
 /// How far a phone's terminal had come.
@@ -73,6 +75,9 @@ impl fmt::Display for HubTrouble {
             ),
             Self::TeamCallNotJudged => formatter.write_str("A team's device could not be judged"),
             Self::TeamStoreRecovered => formatter.write_str("A team's store works again"),
+            Self::TerminalRepliesSetAside => {
+                formatter.write_str("Set aside a damaged terminal reply record")
+            }
             Self::NoticeSentPlain => {
                 formatter.write_str("A command's message went to a phone without its words")
             }

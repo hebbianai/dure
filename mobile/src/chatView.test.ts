@@ -531,6 +531,41 @@ describe("the chat view", () => {
     expect(composer(open().container).value).toBe("Next");
   });
 
+  it.each([false, true])("keeps one copy of a terminal press across edits and reopening (queued: %s)", async (queued) => {
+    const replyKey = { hubId: "computer", agentId: "one" };
+    const deliver = () => putBack(localStorage, "computer", agentBox("one"), { text: "Next", clientId: "press", uncertain: true });
+    const show = async () => {
+      const view = open({ replyKey });
+      view.controller.observe(runtime({ activity: "working" }));
+      view.controller.setVisible(true);
+      await flush();
+      return view;
+    };
+    const first = await show();
+    if (queued) type(first.container, "Waiting");
+    deliver();
+    deliver();
+    first.controller.restoreReply();
+    const input = composer(first.container);
+    expect(input.value).toBe("Next");
+    input.value += " edited";
+    input.dispatchEvent(new Event("input"));
+    leave(first);
+    deliver();
+    const second = await show();
+    expect(composer(second.container).value).toBe("Next edited");
+    second.container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    expect(loadChatEntry(localStorage, key)).toMatchObject({
+      kind: "queued", prompt: { text: queued ? "Waiting\n\nNext edited" : "Next edited" },
+    });
+    second.controller.observe(runtime({ turnCompletedCount: "2" }));
+    await flush();
+    expect(second.options.send).toHaveBeenCalledExactlyOnceWith(queued ? "Waiting\n\nNext edited" : "Next edited", {
+      terminalEpoch: "terminal-2",
+      conversationId: "conversation-1",
+    }, []);
+  });
+
   it("keeps a returned alert until the terminal queue is free", async () => {
     const view = open({ replyKey: { hubId: "computer", agentId: "one" } });
     view.controller.observe(runtime({ activity: "working" }));
