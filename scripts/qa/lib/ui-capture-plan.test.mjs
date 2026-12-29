@@ -12,18 +12,6 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
-  it("shows unstaffed issues and claimed jobs in Work in both themes", () => {
-    for (const [fixture, scenes] of Object.entries({
-      "work-unfinished": ["claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
-      "work-side": ["team-progress", "team-progress-narrow", "team-progress-ko", "team-solo"],
-    })) {
-      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
-      for (const scene of scenes) {
-        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
-      }
-    }
-  });
-
   it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
     for (const scene of ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"]) {
@@ -205,6 +193,18 @@ describe("ui:capture fixtures", () => {
         ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"]
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
+    }
+  });
+
+  it("shows unstaffed issues and claimed jobs in Work in both themes", () => {
+    for (const [fixture, scenes] of Object.entries({
+      "work-unfinished": ["claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+      "work-side": ["team-progress", "team-progress-narrow", "team-progress-ko", "team-solo"],
+    })) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
     }
   });
 
