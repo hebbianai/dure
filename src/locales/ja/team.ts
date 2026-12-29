@@ -33,6 +33,7 @@ export const team: Record<string, string> = {
 	"team.message.react": "リアクションを追加",
 	"team.message.reply": "スレッドで返信",
 	"team.message.answer": "返信",
+	"team.message.suggestedReplies": "返信候補",
 	"team.message.quote": "{name}: {words}",
 	"team.message.quoteEarlier": "以前のメッセージ",
 	"team.message.edit": "編集",
