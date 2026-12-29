@@ -339,8 +339,6 @@ mod tests {
             let mut framed = answer(&request, json!({ "removed": 1 }));
             framed.push(b'\n');
             stream.get_mut().write_all(&framed).await.unwrap();
-            let mut end = String::new();
-            stream.read_line(&mut end).await.unwrap();
         })
         .await;
     }

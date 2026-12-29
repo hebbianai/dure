@@ -134,7 +134,10 @@ async fn only_the_question_about_the_sent_request_is_answered() {
             app.read_exact(&mut byte).await.unwrap();
             let line = AppCheckV1::ask(about).unwrap().line().unwrap();
             app.write_all(&line).await.unwrap();
-            let given = tokio::time::timeout(Duration::from_millis(200), app.read(&mut byte)).await;
+            // The whole answer: closing on unread bytes resets the connection.
+            let mut given = vec![0; line.len() + "answer".len() - "check".len()];
+            let given = app.read_exact(&mut given);
+            let given = tokio::time::timeout(Duration::from_millis(200), given).await;
             assert_eq!(given.is_ok(), answered);
             app.write_all(b"done").await.unwrap();
         };

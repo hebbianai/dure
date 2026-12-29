@@ -57,7 +57,9 @@ impl Removal {
 impl Sent {
     async fn line(&mut self) -> Value {
         let mut line = Vec::new();
-        first_line(&mut self.app, &mut line, 65_536).await.unwrap();
+        // A backend that closes on what it refused to read resets the
+        // connection behind its reply.
+        let _ = first_line(&mut self.app, &mut line, 65_536).await;
         serde_json::from_slice(&line).unwrap()
     }
 
