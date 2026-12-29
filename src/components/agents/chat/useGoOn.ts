@@ -44,7 +44,7 @@ export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefine
 		return {
 			stop,
 			told,
-			...(refused?.stop === stop && { note: noticeText(refused.notice, undefined) }),
+			...(refused?.stop === stop && { note: noticeText(refused.notice) }),
 			run: () => {
 				if (useToldStops.getState()[place] === stop) return Promise.resolve(undefined);
 				useToldStops.setState({ [place]: stop });

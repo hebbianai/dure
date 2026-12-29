@@ -4,7 +4,7 @@ import { FlatRow } from "@/components/settings/FlatRow";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import {
 	useFlowRequest,
 	useOptionalTeamFlows,
@@ -27,7 +27,6 @@ import {
 	workspaceControls,
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
-import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
@@ -282,45 +281,6 @@ function useSwitchRequest(
 	return { busy, notice, wanted, turn };
 }
 
-/** Whether this window follows the personal workspace for unread counts and
- * shared read state. The workspace itself is there either way: what an agent
- * sends the person is kept whether this is on or off, so turning it off asks
- * nothing. */
-export function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
-	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => personalSpace.turn(next));
-	const title = t("team.personal.channelsTab");
-	return (
-		<div className="flex flex-col gap-3 pt-2">
-			<FlatRow
-				title={title}
-				badge={<Badge size="sm" variant="secondary">{t("team.space.beta")}</Badge>}
-				desc={t("team.personal.channelsTabDescription")}
-			>
-				<Switch checked={on} disabled={busy} aria-label={title} onCheckedChange={turn} />
-			</FlatRow>
-			{notice ? (
-				<TeamInlineNotice notice={notice} />
-			) : (
-				on && unavailable && <TeamInlineNotice notice={{ reason: "hosting.storage" }} />
-			)}
-			{/* Refused, and the switch shows off already: pressing it would turn
-			    it on. */}
-			{!on && !wanted && notice && (
-				<Button
-					type="button"
-					size="xs"
-					variant="outline"
-					className="self-start"
-					disabled={busy}
-					onClick={() => turn(false)}
-				>
-					{t("common.retry")}
-				</Button>
-			)}
-		</div>
-	);
-}
-
 /** Team chat's switch for this computer. Turning it off asks only where
  * this computer hosts a workspace: its members lose their way in. The row
  * stays as it is and asks in its description's place. */
@@ -439,15 +399,12 @@ function TeamChatSwitch({
 export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 	const flows = useOptionalTeamFlows();
 	const space = useTeamSpace();
-	const personal = usePersonalSpace();
 	return (
 		<>
 			<PageTitle
 				title={t("team.flows.settings.title")}
-				desc={t(personal?.offered ? "team.flows.settings.descriptionPersonal" : "team.flows.settings.description")}
+				desc={t("team.flows.settings.description")}
 			/>
-			{/* First: the team workspaces then follow the switch they belong to. */}
-			{personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
 			{space?.offered && (
 				<TeamChatSwitch
 					on={space.link}
