@@ -355,6 +355,81 @@ describe("workStartQueueActions", () => {
 		);
 	});
 
+	it("re-reads queue after a lost removal answer: does nothing if still there, keeps task in pendingRestores without auto-enqueueing if gone or unreadable", async () => {
+		const detail: QueuedStartDetail = {
+			...summary,
+			note: "Run smoke suite",
+			restore,
+		};
+
+		// Case 1: removal answer lost, re-read shows the item is STILL in the queue -> nothing changed.
+		mocks.removeQueuedAgentStart.mockRejectedValueOnce(new Error("socket dropped"));
+		mocks.listQueuedAgentStarts.mockResolvedValueOnce({
+			items: [summary],
+			room: {
+				workingAgents: 4,
+				maxWorking: 4,
+				configuredMaxWorking: null,
+				autoMaxWorking: 4,
+				loadLevel: "normal",
+				memoryLevel: "normal",
+			},
+			routeAuthority: route,
+		});
+		await expect(
+			replaceQueuedWorkItemField("local", detail, { kind: "model", model: "opus" }),
+		).resolves.toBeNull();
+		expect(mocks.enqueueAgentStart).not.toHaveBeenCalled();
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(0);
+		expect(mocks.showErrorToast).toHaveBeenCalledWith("socket dropped");
+
+		// Case 2: removal answer lost, re-read shows the item is GONE -> keep in pendingRestores,
+		// do NOT auto-enqueue, tell the person it may already have started.
+		vi.clearAllMocks();
+		mocks.removeQueuedAgentStart.mockRejectedValueOnce(new Error("socket dropped"));
+		mocks.listQueuedAgentStarts.mockResolvedValueOnce({
+			items: [],
+			room: {
+				workingAgents: 4,
+				maxWorking: 4,
+				configuredMaxWorking: null,
+				autoMaxWorking: 4,
+				loadLevel: "normal",
+				memoryLevel: "normal",
+			},
+			routeAuthority: route,
+		});
+		await expect(
+			replaceQueuedWorkItemField("local", detail, { kind: "model", model: "opus" }),
+		).resolves.toBeNull();
+		expect(mocks.enqueueAgentStart).not.toHaveBeenCalled();
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(1);
+		const savedGone = useWorkStartQueueStore.getState().pendingRestores[0];
+		expect(savedGone.restore.start.note).toBe("Run smoke suite");
+		expect(savedGone.patch).toEqual({ kind: "model", model: "opus" });
+		expect(savedGone.error).toBe(t("work.queue.removeAnswerLost"));
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			t("work.queue.removeAnswerLost"),
+			expect.objectContaining({
+				action: expect.objectContaining({ label: t("common.retry") }),
+			}),
+		);
+
+		// Case 3: removal answer lost AND re-read fails -> also keep in pendingRestores without auto-enqueueing.
+		useWorkStartQueueStore.getState().reset();
+		vi.clearAllMocks();
+		mocks.removeQueuedAgentStart.mockRejectedValueOnce(new Error("socket dropped"));
+		mocks.listQueuedAgentStarts.mockRejectedValueOnce(new Error("offline"));
+		await expect(
+			replaceQueuedWorkItemField("local", detail, { kind: "model", model: "opus" }),
+		).resolves.toBeNull();
+		expect(mocks.enqueueAgentStart).not.toHaveBeenCalled();
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(1);
+		expect(useWorkStartQueueStore.getState().pendingRestores[0].error).toBe(
+			t("work.queue.removeAnswerLost"),
+		);
+	});
+
 	it("shows folder trust guidance instead of a started toast when Start now parks on folder trust", async () => {
 		mocks.startQueuedAgentNow.mockResolvedValueOnce({
 			queueId: "queue-1",

@@ -190,6 +190,12 @@ describe("dureAgentStartQueue IPC", () => {
 			invoke,
 		);
 		expect(enqueued.kind).toBe("queued");
+		expect(invoke.mock.calls[0]?.[1]).toEqual(
+			expect.objectContaining({
+				operation: "agent_spawn.queue.enqueue",
+				body: expect.not.objectContaining({ permissionInherited: true }),
+			}),
+		);
 
 		const started = await startQueuedAgentNow(
 			"local",
@@ -238,5 +244,28 @@ describe("dureAgentStartQueue IPC", () => {
 		await expect(readWorkingAgentsLimit("local", invoke)).rejects.toMatchObject({
 			code: "agent_start_queue_response_invalid",
 		});
+	});
+
+	it("forwards permissionInherited only when requested", async () => {
+		const invoke = vi
+			.fn()
+			.mockResolvedValue(envelope({ item: sampleSummary, room: sampleRoom }));
+		await enqueueAgentStart(
+			"local",
+			{
+				idempotencyKey: "key-inherit",
+				start: sampleRestore.start,
+				permissionInherited: true,
+			},
+			authority,
+			invoke,
+		);
+		expect(invoke).toHaveBeenCalledWith(
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "agent_spawn.queue.enqueue",
+				body: expect.objectContaining({ permissionInherited: true }),
+			}),
+		);
 	});
 });

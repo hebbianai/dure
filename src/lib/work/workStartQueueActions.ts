@@ -331,8 +331,52 @@ export async function replaceQueuedWorkItemField(
 			routeAuthorityFor(profileId),
 		);
 	} catch (error) {
-		refreshWorkStartQueue(profileId);
-		showErrorToast(error instanceof Error ? error.message : String(error));
+		const message = error instanceof Error ? error.message : String(error);
+		if (
+			error instanceof DureBackendRequestError &&
+			(error.code === "agent_start_queue_not_found" ||
+				error.code === "agent_start_queue_starting")
+		) {
+			refreshWorkStartQueue(profileId);
+			showErrorToast(message);
+			return null;
+		}
+		// Removal answer may have been lost after the backend already removed the
+		// entry. Re-read the queue before deciding whether anything changed.
+		const latest = await listQueuedAgentStarts(profileId).catch(() => undefined);
+		if (latest) {
+			useWorkStartQueueStore.getState().setProfileSnapshot(profileId, {
+				supported: true,
+				items: latest.items,
+				room: latest.room,
+				routeAuthority: latest.routeAuthority,
+			});
+			if (latest.items.some((item) => item.queueId === detail.queueId)) {
+				showErrorToast(message);
+				return null;
+			}
+		} else {
+			refreshWorkStartQueue(profileId);
+		}
+		// Entry is gone or unreadable: keep the task without enqueueing by itself,
+		// and tell the person it may already have started.
+		const replaceId = crypto.randomUUID();
+		const uncertain = t("work.queue.removeAnswerLost");
+		useWorkStartQueueStore.getState().upsertPendingRestore({
+			id: replaceId,
+			profileId,
+			title: detail.title,
+			previousPosition: detail.position,
+			restore: detail.restore,
+			patch,
+			error: uncertain,
+		});
+		showErrorToast(uncertain, {
+			action: {
+				label: t("common.retry"),
+				run: () => void retryPendingQueueRestore(replaceId),
+			},
+		});
 		return null;
 	}
 	const restore = removed.restore ?? detail.restore;

@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "클라우드 시작은 대기열에 둘 수 없습니다.",
 	"work.queue.undo": "되돌리기",
 	"work.queue.recoveryUnavailable": "저장된 시작 항목은 여기에서 바꿀 수 없습니다. 대기열에서 뺀 뒤 새 에이전트에서 다시 시작하세요.",
+	"work.queue.removeAnswerLost":
+		"대기열에서 뺐는지 확인하지 못했습니다. 이미 시작되었을 수 있으니 에이전트를 확인한 뒤 다시 시도하세요.",
 	"work.queue.action.startNow": "지금 시작",
 	"work.queue.action.moveUp": "위로 올리기",
 	"work.queue.action.moveToFront": "맨 앞으로",

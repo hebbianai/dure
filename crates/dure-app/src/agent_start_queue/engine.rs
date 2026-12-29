@@ -490,6 +490,8 @@ pub struct QueueEnqueueBodyV1 {
     pub idempotency_key: String,
     pub start: Value,
     #[serde(default)]
+    pub permission_inherited: bool,
+    #[serde(default)]
     pub source: QueuedStartSourceV1,
     #[serde(default)]
     pub notify: Option<String>,
@@ -950,6 +952,7 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
         &incoming.idempotency_key,
         &core.provider_id,
         core.permission_override,
+        incoming.permission_inherited,
         defaults.as_ref(),
     )
     .map_err(|_| QueueError::Invalid(None))?;
@@ -2118,16 +2121,19 @@ pub fn build_queued_start_body_with_permission(
     idempotency_key: &str,
     provider_id: &ProviderIdV1,
     permission_override: Option<ProviderLaunchPermissionOverrideV1>,
+    permission_inherited: bool,
     defaults: Option<&ProviderLaunchDefaultsV1>,
 ) -> Result<(Value, bool), &'static str> {
     let mut start_obj = start.as_object().cloned().ok_or("invalid_start_body")?;
     start_obj.insert("idempotencyKey".into(), json!(idempotency_key));
     start_obj.remove("prepareOnly");
-    let inherited = if permission_override.is_some() {
+    let inherited = if provider_id.as_str() == "auto" {
+        if permission_override.is_none() {
+            start_obj.insert("permissionOverride".into(), json!("require_approvals"));
+        }
         false
-    } else if provider_id.as_str() == "auto" {
-        start_obj.insert("permissionOverride".into(), json!("require_approvals"));
-        false
+    } else if permission_override.is_some() {
+        permission_inherited
     } else {
         let defaults = defaults.ok_or("missing_launch_defaults")?;
         let concrete = defaults.resolve_permission_mode(provider_id, None);

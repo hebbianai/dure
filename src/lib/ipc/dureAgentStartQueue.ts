@@ -171,6 +171,7 @@ export interface QueuedStartRemoveOutcome {
 export interface EnqueueAgentStartInput {
 	readonly idempotencyKey: string;
 	readonly start: Readonly<Record<string, unknown>>;
+	readonly permissionInherited?: boolean;
 	readonly source?: QueuedStartSource;
 	readonly notify?: string | null;
 	readonly noRecovery?: boolean;
@@ -462,6 +463,7 @@ export async function enqueueAgentStart(
 		schemaVersion: 1,
 		idempotencyKey: input.idempotencyKey,
 		start: input.start,
+		...(input.permissionInherited ? { permissionInherited: true } : {}),
 		source: input.source ?? "desktop_or_cli",
 		...(input.notify ? { notify: input.notify } : {}),
 		...(input.noRecovery ? { noRecovery: true } : {}),

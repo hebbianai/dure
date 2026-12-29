@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "クラウド開始は順番待ちにできません。",
 	"work.queue.undo": "元に戻す",
 	"work.queue.recoveryUnavailable": "保存済みの開始項目はここでは変更できません。取り出してから新規でやり直してください。",
+	"work.queue.removeAnswerLost":
+		"待機列から取り出せたか確認できませんでした。すでに開始されている可能性があります。エージェントを確認してからもう一度お試しください。",
 	"work.queue.action.startNow": "今すぐ開始",
 	"work.queue.action.moveUp": "上へ移動",
 	"work.queue.action.moveToFront": "先頭へ移動",

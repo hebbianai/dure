@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "Inícios na nuvem não podem aguardar na fila.",
 	"work.queue.undo": "Desfazer",
 	"work.queue.recoveryUnavailable": "Este início salvo não pode ser alterado aqui. Remova-o e inicie novamente em Novo.",
+	"work.queue.removeAnswerLost":
+		"Não foi possível confirmar a remoção da fila. Ele pode já ter começado. Verifique seus agentes antes de tentar novamente.",
 	"work.queue.action.startNow": "Iniciar agora",
 	"work.queue.action.moveUp": "Subir",
 	"work.queue.action.moveToFront": "Mover para o início",

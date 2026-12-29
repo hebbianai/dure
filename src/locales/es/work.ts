@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "Los inicios en la nube no pueden esperar en cola.",
 	"work.queue.undo": "Deshacer",
 	"work.queue.recoveryUnavailable": "Este inicio guardado no se puede cambiar aquí. Quítalo e inícialo de nuevo en Nuevo.",
+	"work.queue.removeAnswerLost":
+		"No se pudo confirmar si se quitó de la cola. Puede que ya haya comenzado. Comprueba tus agentes antes de volver a intentarlo.",
 	"work.queue.action.startNow": "Iniciar ahora",
 	"work.queue.action.moveUp": "Subir",
 	"work.queue.action.moveToFront": "Mover al frente",

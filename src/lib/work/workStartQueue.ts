@@ -338,6 +338,9 @@ export function patchQueuedStartRestore(
 	return {
 		idempotencyKey: freshIdempotencyKey,
 		start: nextStart,
+		...(patch.kind !== "permission" && restore.permissionInherited
+			? { permissionInherited: true }
+			: {}),
 		source: restore.source,
 		notify: restore.notify,
 		noRecovery: restore.noRecovery,

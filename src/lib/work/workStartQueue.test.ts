@@ -409,6 +409,49 @@ describe("workStartQueue domain helpers", () => {
 		);
 		expect(permissionPatched.start.permissionOverride).toBeUndefined();
 		expect(permissionPatched.start.model).toBe("sonnet");
+		expect(permissionPatched.permissionInherited).toBeUndefined();
+
+		// When the original row inherited its permission, Undo / account / model send
+		// permissionInherited: true back; Choose permission… never sends it.
+		const inheritedRestore: QueuedStartRestore = {
+			...restore,
+			permissionInherited: true,
+		};
+		expect(
+			patchQueuedStartRestore(inheritedRestore, { kind: "undo" }, "k-u")
+				.permissionInherited,
+		).toBe(true);
+		expect(
+			patchQueuedStartRestore(
+				inheritedRestore,
+				{
+					kind: "account",
+					executionProfile: { kind: "provider_default" },
+				},
+				"k-a",
+			).permissionInherited,
+		).toBe(true);
+		expect(
+			patchQueuedStartRestore(
+				inheritedRestore,
+				{ kind: "model", model: "opus" },
+				"k-m",
+			).permissionInherited,
+		).toBe(true);
+		expect(
+			patchQueuedStartRestore(
+				inheritedRestore,
+				{ kind: "permission", permission: "inherit" },
+				"k-p1",
+			).permissionInherited,
+		).toBeUndefined();
+		expect(
+			patchQueuedStartRestore(
+				inheritedRestore,
+				{ kind: "permission", permission: "bypass_approvals" },
+				"k-p2",
+			).permissionInherited,
+		).toBeUndefined();
 	});
 
 	it("matches search across title, project, account, provider, and preview", () => {

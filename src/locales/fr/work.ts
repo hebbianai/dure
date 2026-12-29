@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "Les démarrages cloud ne peuvent pas attendre en file.",
 	"work.queue.undo": "Annuler",
 	"work.queue.recoveryUnavailable": "Ce démarrage enregistré ne peut pas être modifié ici. Retirez-le et relancez-le dans Nouveau.",
+	"work.queue.removeAnswerLost":
+		"Impossible de confirmer le retrait de la file. Le démarrage a peut-être déjà commencé. Vérifiez vos agents avant de réessayer.",
 	"work.queue.action.startNow": "Démarrer maintenant",
 	"work.queue.action.moveUp": "Monter",
 	"work.queue.action.moveToFront": "Placer en tête",

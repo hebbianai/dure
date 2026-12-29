@@ -406,6 +406,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.queue.cloudUnsupported": "Cloud starts can't wait in line.",
 	"work.queue.undo": "Undo",
 	"work.queue.recoveryUnavailable": "This saved start can't be changed here. Take it out and start it again in New.",
+	"work.queue.removeAnswerLost":
+		"Couldn't confirm taking this out of line. It may already have started. Check your agents before trying again.",
 	"work.queue.action.startNow": "Start now",
 	"work.queue.action.moveUp": "Move up",
 	"work.queue.action.moveToFront": "Move to front",

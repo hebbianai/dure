@@ -405,6 +405,8 @@ export const work: Record<string, string> = {
 	"work.queue.cloudUnsupported": "云端启动无法排队等待。",
 	"work.queue.undo": "撤销",
 	"work.queue.recoveryUnavailable": "无法在此修改已保存的启动项。请将其移出队列，然后在新建中重新启动。",
+	"work.queue.removeAnswerLost":
+		"无法确认是否已移出队列，该任务可能已经开始。请先检查代理列表再重试。",
 	"work.queue.action.startNow": "立即启动",
 	"work.queue.action.moveUp": "上移",
 	"work.queue.action.moveToFront": "移到最前",

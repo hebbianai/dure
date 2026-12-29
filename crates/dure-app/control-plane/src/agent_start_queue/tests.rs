@@ -1704,3 +1704,135 @@ async fn start_now_retries_after_terminal_launch_failure_and_disables_when_retri
     assert_eq!(refused.code, "agent_start_queue_start_blocked");
     assert_eq!(launcher2.requests().len(), 9);
 }
+
+#[tokio::test]
+async fn undo_and_field_recovery_preserve_inherited_permission_when_default_tightens() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let codex = ProviderIdV1::new("codex").unwrap();
+
+    // Queue while busy under an inherited BypassApprovals default.
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(
+        &state,
+        [AgentIdV1::new("agent-busy-inherit").unwrap()].into(),
+    );
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-wide-inherit".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo",
+            "start": start_body("q-inherit-undo", "codex", "Stay inherited after undo"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Remove and Undo with permissionInherited: true while default is still BypassApprovals.
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["restore"]["permissionInherited"], true);
+    assert_eq!(
+        removed["restore"]["start"]["permissionOverride"],
+        "bypass_approvals"
+    );
+
+    let mut restored_start = removed["restore"]["start"].clone();
+    restored_start["idempotencyKey"] = json!("q-inherit-undo-restored");
+    let restored = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo-restored",
+            "start": restored_start,
+            "permissionInherited": true,
+            "source": removed["restore"]["source"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored["item"]["permissionMode"], "bypass_approvals");
+
+    // Tighten default to RequireApprovals and free room: the restored row must still be
+    // held as permission_removed instead of starting with bypass_approvals.
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "defaults-tighten-after-undo".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+    set_working_terminals(&state, BTreeSet::new());
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "permission_removed"
+    );
+    assert_eq!(listed["items"][0]["canStartNow"], false);
+
+    // Late Try again with the saved bypass_approvals + permissionInherited: true is also held.
+    let mut late_start = removed["restore"]["start"].clone();
+    late_start["idempotencyKey"] = json!("q-inherit-undo-late");
+    let late = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo-late",
+            "start": late_start,
+            "permissionInherited": true,
+            "source": removed["restore"]["source"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late["item"]["waitReason"]["kind"], "permission_removed");
+    assert_eq!(late["item"]["canStartNow"], false);
+
+    agent_start_queue::tick(&state, 300).await.unwrap();
+    assert!(launcher.requests().is_empty());
+}
