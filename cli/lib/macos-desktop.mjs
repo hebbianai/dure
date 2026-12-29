@@ -1,6 +1,8 @@
 // What `dure computer` reads of the macOS desktop: the displays, and where the
 // windows of one app are.
 
+import { jxaPermissionHelpersSource } from "./macos-computer-permissions.mjs";
+
 // The window level of the Dock. Normal, floating and panel windows are below
 // it; the menu bar, its items and open menus above.
 const DOCK_LEVEL = 20;
@@ -43,40 +45,96 @@ function readDesktopFacts(request) {
     });
   }
   // All windows of these processes with their titles, shown now or not, each
-  // process's front to back. Needs Accessibility.
+  // process's front to back. Needs Accessibility / System & App Protection Override.
   function titledWindows(processes, pids) {
     var list = [];
-    pids.forEach(function (pid) {
-      var windows = processes.whose({ unixId: pid })[0].windows;
-      // By index: the windows of windows() are found by title, so of two with
-      // one title it answers the first twice.
-      for (var index = 0, count = windows.length; index < count; index++) {
-        var entry = windows[index].properties();
-        list.push({ title: entry.name || "", x: entry.position[0], y: entry.position[1], width: entry.size[0], height: entry.size[1] });
+    try {
+      pids.forEach(function (pid) {
+        var windows = processes.whose({ unixId: pid })[0].windows;
+        // By index: the windows of windows() are found by title, so of two with
+        // one title it answers the first twice.
+        for (var index = 0, count = windows.length; index < count; index++) {
+          var entry = windows[index].properties();
+          list.push({ title: entry.name || "", x: entry.position[0], y: entry.position[1], width: entry.size[0], height: entry.size[1] });
+        }
+      });
+    } catch (error) {
+      var detail = jxaErrorDetail(error);
+      var code = jxaAppleEventErrorCode(error);
+      if (code === -25211 || /assistive access/i.test(detail)) {
+        ObjC.import("ApplicationServices");
+        var page = jxaMacosControlPermissionPage();
+        if ($.AXIsProcessTrusted()) {
+          throw new Error("computer_permission_denied: " + formatAppControlDenied(page));
+        }
+        throw new Error("computer_permission_denied: " + formatControlPermissionRequired(page, "", detail));
       }
-    });
+      throw error;
+    }
     return list;
   }
 
   var facts = { displays: displays() };
   if (request.sub === "screenshot" && request.app === undefined) return facts;
-  var processes = Application("System Events").applicationProcesses;
-  var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
-  facts.pids = request.pid !== undefined ? [request.pid]
-    : request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
-  facts.onScreen = windowsOnScreen(facts.pids);
-  if (front) {
-    facts.frontmost = front.name();
-    facts.windows = titledWindows(processes, facts.pids);
+  var needsSystemEvents = request.sub === "state" || request.pid === undefined;
+  if (!needsSystemEvents) {
+    facts.pids = [request.pid];
+    facts.onScreen = windowsOnScreen(facts.pids);
+    return facts;
+  }
+  try {
+    jxaCheckSystemEventsAutomation();
+    var processes = Application("System Events").applicationProcesses;
+    var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
+    facts.pids = request.pid !== undefined ? [request.pid]
+      : request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
+    facts.onScreen = windowsOnScreen(facts.pids);
+    if (front) {
+      facts.frontmost = front.name();
+      facts.windows = titledWindows(processes, facts.pids);
+    }
+  } catch (error) {
+    if (error && (error.code === "computer_permission_denied" || error.code === "computer_permission_prompt_open")) {
+      throw new Error(error.code + ": " + (error.message || error));
+    }
+    if (jxaAppleEventErrorCode(error) === -1743) {
+      throw new Error("computer_permission_denied: " + formatAutomationDenied(jxaErrorDetail(error)));
+    }
+    throw error;
   }
   return facts;
+}
+
+function readVisibleApps() {
+  try {
+    jxaCheckSystemEventsAutomation();
+    return Application("System Events").applicationProcesses.whose({ backgroundOnly: false }).name();
+  } catch (error) {
+    if (error && (error.code === "computer_permission_denied" || error.code === "computer_permission_prompt_open")) {
+      throw new Error(error.code + ": " + (error.message || error));
+    }
+    if (jxaAppleEventErrorCode(error) === -1743) {
+      throw new Error("computer_permission_denied: " + formatAutomationDenied(jxaErrorDetail(error)));
+    }
+    throw error;
+  }
+}
+
+/** Visible running apps (`dure computer apps`), using the non-blocking
+ *  System Events Automation check so an open prompt never hangs until timeout. */
+export function visibleApps(osa) {
+  const names = JSON.parse(osa(
+    `${jxaPermissionHelpersSource()}\n${readVisibleApps.toString()}\nJSON.stringify(readVisibleApps());`,
+    ["-l", "JavaScript"],
+  ));
+  return names.join("\n");
 }
 
 /** The desktop as `request` (the parsed state or capture command) needs
  * it, read in one go. `osa` runs an osascript script and answers its output. */
 function readDesktop({ sub, app, pid }, osa) {
   const facts = JSON.parse(osa(
-    `${readDesktopFacts.toString()}\nJSON.stringify(readDesktopFacts(${JSON.stringify({ sub, app, pid })}));`,
+    `${jxaPermissionHelpersSource()}\n${readDesktopFacts.toString()}\nJSON.stringify(readDesktopFacts(${JSON.stringify({ sub, app, pid })}));`,
     ["-l", "JavaScript"],
   ));
   if (facts.pids?.length === 0) {
@@ -153,7 +211,13 @@ export function captureOptions(request, osa) {
 // native references local. Only the bounded descriptions cross back to Node.
 export function macAccessibility(pid) {
   ObjC.import("ApplicationServices");
-  if (!$.AXIsProcessTrusted()) throw new Error("Accessibility permission is required to inspect controls.");
+  var controlPage = jxaMacosControlPermissionPage();
+  function appControlDenied(actionNotExecuted) {
+    return jxaPermissionError(formatAppControlDenied(controlPage), false, actionNotExecuted);
+  }
+  if (!$.AXIsProcessTrusted()) {
+    throw jxaPermissionError(formatControlPermissionRequired(controlPage, "to inspect controls"), false);
+  }
   // Bind CF types as objects so JXA can read the arrays and preserve AX handles.
   ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]]);
   ObjC.bindFunction("AXUIElementCopyAttributeValue", ["int", ["id", "id", "id *"]]);
@@ -169,11 +233,19 @@ export function macAccessibility(pid) {
   }
   function get(element, name) {
     var result = Ref();
-    return $.AXUIElementCopyAttributeValue(element, $(name), result) === 0 ? scalar(result[0]) : null;
+    var error = $.AXUIElementCopyAttributeValue(element, $(name), result);
+    if (error === -25211) throw appControlDenied();
+    return error === 0 ? scalar(result[0]) : null;
+  }
+  function verifyAccess() {
+    var result = Ref();
+    var error = $.AXUIElementCopyAttributeValue(app, $("AXRole"), result);
+    if (error === -25211) throw appControlDenied();
   }
   function list(element, name, count) {
     var result = Ref();
     var error = $.AXUIElementCopyAttributeValues(element, $(name), 0, count, result);
+    if (error === -25211) throw appControlDenied();
     // An empty collection can return illegalArgument for start index zero.
     if (error === -25201 || error === -25205 || error === -25212) return [];
     if (error !== 0) return null;
@@ -183,7 +255,9 @@ export function macAccessibility(pid) {
   }
   function describe(element, path) {
     var result = Ref();
-    if ($.AXUIElementCopyMultipleAttributeValues(element, attributes, 0, result) !== 0) return null;
+    var error = $.AXUIElementCopyMultipleAttributeValues(element, attributes, 0, result);
+    if (error === -25211) throw appControlDenied();
+    if (error !== 0) return null;
     function field(index) { return scalar(result[0].objectAtIndex(index)); }
     var role = field(0);
     if (!role) return null;
@@ -258,7 +332,7 @@ export function macAccessibility(pid) {
     if (!point || !size || size[0] <= 0 || size[1] <= 0) return null;
     return { x: point[0] + size[0] / 2, y: point[1] + size[1] / 2 };
   }
-  return { app: app, get: get, walk: walk, select: select, pressState: pressState, position: position };
+  return { app: app, get: get, verifyAccess: verifyAccess, appControlDenied: appControlDenied, walk: walk, select: select, pressState: pressState, position: position };
 }
 
 export function describeTree({ elements, truncated, full }, target) {

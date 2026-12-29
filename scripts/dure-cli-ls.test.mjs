@@ -29,6 +29,7 @@ import {
   sessionQueryExitCode,
 } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
+import { heldColumn } from "../cli/lib/session-activity.mjs";
 import { attachChatRuntimes } from "../cli/lib/session-chat-runtime.mjs";
 import {
   withBackendProjections,
@@ -2329,11 +2330,26 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       .toEqual(["sessions.list", "sessions.list"]);
   });
 
+  it("marks a Chat wait from two hours, independently of queue progress or terminal drafts", () => {
+    const hour = 3_600_000;
+    const liveness = { observedAtMs: 36 * hour };
+    const oldest = { count: 2, sinceMs: 33 * hour };
+    const next = { count: 1, sinceMs: 34 * hour };
+    const chat = (queuedInputs) => heldColumn({ liveness, chatRuntime: { queuedInputs } });
+    expect(chat(oldest)).toBe("2 for 3h 0m (long wait)");
+    expect(chat(next)).toBe("1 for 2h 0m (long wait)");
+    expect(chat({ ...next, turnCompletedWhileWaiting: true }))
+      .toBe("1 for 2h 0m (long wait, still queued after turn)");
+    expect(chat({ ...next, sinceMs: next.sinceMs + 1 })).toBe("1 for 1h 59m");
+    expect(heldColumn({ liveness, heldPrompts: oldest })).toBe("2 for 3h 0m");
+  });
+
   it("shows a finished turn beside a continuing Chat wait only when the host observed it", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
     const queued = { count: 2, sinceMs: Date.now() - 20 * 60_000 };
     const marked = { ...queued, turnCompletedWhileWaiting: true };
+    const longWait = { count: 120, sinceMs: Date.now() - 32 * 3_600_000 };
     const chat = (index, queuedInputs, overrides = {}) => hmuxSession(index, {
       provider_id: "claude",
       chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, queuedInputs, ...overrides }),
@@ -2344,6 +2360,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       chat(3, { ...queued, turnCompletedWhileWaiting: "true" }),
       chat(4, marked, { lifecycle: "starting" }),
       chat(5, marked, { turnCompletedSequence: "0" }),
+      chat(6, longWait, { turnCompletedSequence: "0" }),
     ]);
     const env = remoteEnvironment(root, remote);
     const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
@@ -2355,8 +2372,9 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     for (const index of [2, 3, 4, 5]) {
       expect(rowOf(table.stdout, `session-${index}`)[held]).toMatch(/^2 for 20m \d+s$/);
     }
+    expect(rowOf(table.stdout, "session-6")[held]).toBe("120 for 1d 8h (long wait)");
     expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime }) => chatRuntime.queuedInputs))
-      .toEqual([marked, queued, queued, queued, queued]);
+      .toEqual([marked, queued, queued, queued, queued, longWait]);
   });
 
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {

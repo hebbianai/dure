@@ -2652,3 +2652,6 @@ CREATE TABLE IF NOT EXISTS agent_unfinished_dismissals (
     episode TEXT NOT NULL CHECK (length(episode) > 0),
     dismissed_at_ms INTEGER NOT NULL CHECK (dismissed_at_ms >= 0)
 );
+
+-- step 123 -> 124 (oldest reader 53, oldest writer 53)
+ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;

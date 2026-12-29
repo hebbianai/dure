@@ -17,6 +17,9 @@ import { cn } from "@/lib/utils";
 
 const Dictating = createContext(false);
 
+/** An explicit request to write in the box, once it is ready for input. */
+export const ComposerFocus = createContext<((field: HTMLTextAreaElement) => void) | undefined>(undefined);
+
 type ChatComposerInputProps = Omit<
 	ComponentProps<"textarea">,
 	| "value"
@@ -105,6 +108,10 @@ export function ChatComposerShell({
 	const { ref, ...field } = textarea;
 	const draft = useDictatedDraft({ value, onValueChange, onDraftCaret, onSubmit, holdSubmit, locked, inputRef: ref });
 	const { dictation } = draft;
+	const focus = useContext(ComposerFocus);
+	useEffect(() => {
+		if (!locked && draft.field.current) focus?.(draft.field.current);
+	}, [focus, locked, draft.field]);
 	const mirror = useRef<HTMLDivElement>(null);
 	const preview = draft.parts?.some((p) => p.kind === "provisional");
 	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {

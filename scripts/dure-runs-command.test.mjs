@@ -7448,7 +7448,9 @@ describe("one reader for an observed pull request", () => {
   it.each([
     [{ state: "waiting" }, "PR #42 waits for Finch's yes on 7ac412e. Don't merge yet."],
     [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33) }, "Finch's yes was for 6ae32d9. PR #42 now waits for its yes on 7ac412e."],
+    [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33), previousAnsweredBy: "person" }, "The person's yes was for 6ae32d9. PR #42 now waits for Finch's yes on 7ac412e."],
     [{ state: "not-yet", reason: '이전 "결제"\n기록' }, 'Not yet from Finch: 이전 "결제"\n기록'],
+    [{ state: "not-yet", reason: "Keep it.", answeredBy: "person" }, "Not yet from the person: Keep it."],
     [{ state: "yes" }, head],
   ])("shows %j and only lets an approved head through", async (reply, expected) => {
     const { report, text, code, requests, author } = await run(review, reply);

@@ -42,6 +42,7 @@ vi.mock("@/store", async () => {
 	return { useStore: mocks.store };
 });
 
+import { waitingReview } from "@/test/waitingReviewFixture";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
@@ -63,6 +64,20 @@ beforeEach(() => {
 });
 
 describe("waitingCount", () => {
+	it("updates when just a project reader's question changes", () => {
+		const changed = vi.fn();
+		const stop = followWaitingCount(changed);
+		try {
+			useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, authorId: "a" }] });
+			expect(changed).toHaveBeenCalled();
+			expect(waitingCount()).toBe(1);
+			useAgentAttention.setState({ waitingReviews: [] });
+			expect(waitingCount()).toBe(0);
+		} finally {
+			stop();
+		}
+	});
+
 	it("adds the agents a person is needed for to the unread channels and agents, an agent of both once", () => {
 		useAgentAttention.setState({ displayStates: { a: "blocked", b: "input" } });
 		useTeamUnread.setState({ channels: 3, agents: 1, unreadFrom: ["a"] });
