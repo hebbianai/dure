@@ -3343,7 +3343,10 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let to_codex = codex_to_go_on_with(&mut fixture).await;
     let accounts = fixture.account.parent().unwrap().to_owned();
     let trust = use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
-    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    let prompts = FakePromptDeliverer::new([
+        DeliveryOutcome::Succeed,
+        DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+    ]);
     fixture.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     fixture.prepare_account().await;
     let (state, agent_id) = (&fixture.state, &fixture.agent_id);
@@ -3351,6 +3354,9 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let on_claude = store.agent_runtime_selection(agent_id).await.unwrap();
     let claude_login = on_claude.unwrap().execution_profile;
     fixture.write_records(&[asked_for_semicolons()]);
+    let first = fixture.account.join("projects").join("-work-project");
+    let first = first.join(format!("{CONVERSATION}.jsonl"));
+    let first_was = fs::read(&first).unwrap();
     agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex())
         .await
         .unwrap();
@@ -3492,9 +3498,55 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     ] {
         assert!(typed[1].handoff.contains(told), "{}", typed[1].handoff);
     }
-    let first = fixture.account.join("projects").join("-work-project");
-    let first = fs::read_to_string(first.join(format!("{CONVERSATION}.jsonl"))).unwrap();
-    assert!(first.contains("Export as CSV with semicolons."));
+    assert_eq!(fs::read(&first).unwrap(), first_was);
+
+    // "Tell the agent again" goes by the conversation Claude was started with,
+    // which was never told anything: its Host takes the handover, once.
+    let target = latest_session(&fixture.hmux);
+    let selection = store.agent_runtime_selection(agent_id).await.unwrap();
+    let selection = selection.unwrap();
+    let authority = store.agent_checkpoint_binding_authority(agent_id).await;
+    let authority = authority.unwrap().unwrap();
+    let new = authority.binding.provider_conversation_id.clone();
+    state_reporter::report_conversation(
+        &fixture.hmux,
+        &target,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+        Some(
+            new.as_deref()
+                .expect("Claude's launch names its conversation"),
+        ),
+    );
+    let notice = async |state: &ServiceState| {
+        inspect(state, agent_id).await["receipt"]["scheduleNotice"].clone()
+    };
+    assert_eq!(
+        notice(state).await,
+        json!({ "state": "uncertain", "revision": 1, "handover": true })
+    );
+    fixture.state.workflow_prompt_deliverer =
+        Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
+            fixture.hmux.discovery.clone(),
+            fixture.state.agent_providers.clone(),
+        ));
+    let state = &fixture.state;
+    let again = async || {
+        agent_runtime_transition_apply::schedule_notice::retry(state, &selection, &authority, 1)
+            .await
+    };
+    let told = again().await.unwrap();
+    assert_eq!(told["receipt"]["state"], "written_to_pty");
+    assert_eq!(
+        told["receipt"]["terminalEpoch"],
+        target.terminal_epoch.as_str()
+    );
+    assert!(notice(state).await.is_null());
+    assert_eq!(
+        again().await.unwrap_err().code,
+        "agent_runtime_native_changed"
+    );
     fixture.close("provider-back").await;
 }
 
