@@ -1932,14 +1932,22 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
         &state.projects_catalog_path,
         "proj-a".into(),
         "Project A".into(),
-        dir_a.canonicalize().unwrap().to_str().unwrap().into(),
+        dunce::canonicalize(&dir_a)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
     )
     .unwrap();
     crate::project_catalog::register_project(
         &state.projects_catalog_path,
         "proj-b".into(),
         "Project B".into(),
-        dir_b.canonicalize().unwrap().to_str().unwrap().into(),
+        dunce::canonicalize(&dir_b)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
     )
     .unwrap();
 
