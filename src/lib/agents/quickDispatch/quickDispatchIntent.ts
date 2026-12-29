@@ -18,6 +18,10 @@ import { serverSignInRefusalKey } from "@/lib/agents/serverSignIn";
 import { supportsCanonicalAgentName } from "@/lib/agents/agentName";
 import { isAgentCredentialReferenceV1 } from "@/lib/agents/chat/agentConversationContract";
 import { nonNegativeInteger, asRecord as record } from "@/lib/payloadGuards";
+import {
+	clientStorage,
+	isNativeClientStorageActive,
+} from "@/lib/persistence/clientStorage";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -138,8 +142,9 @@ export interface NewQuickDispatchIntent {
 }
 
 function browserStorage(): QuickDispatchIntentStorage | undefined {
+	if (isNativeClientStorageActive()) return clientStorage;
 	if (typeof globalThis.localStorage === "undefined") return undefined;
-	return globalThis.localStorage;
+	return clientStorage;
 }
 
 function exactKeys(

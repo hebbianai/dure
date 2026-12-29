@@ -2,6 +2,13 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { PersistStorage, StorageValue } from "zustand/middleware";
 import { t } from "@/lib/i18n";
 import {
+	clientStorage,
+	flushClientStorage,
+	isNativeClientStorageActive,
+	setGranularAppStateValue,
+} from "@/lib/persistence/clientStorage";
+import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
+import {
 	convergePersistedStorageValues,
 	type DurableStateConvergence,
 	type DurableWriteCoordinator,
@@ -20,7 +27,7 @@ const RETIRED_INTERACTION_INBOX_PROJECTION_KEY =
 
 /** Removes the browser-only cache left by the retired Decision Inbox. */
 export function removeRetiredInteractionInboxProjection(
-	storage: Pick<Storage, "removeItem"> = localStorage,
+	storage: Pick<Storage, "removeItem"> = clientStorage,
 ): void {
 	try {
 		storage.removeItem(RETIRED_INTERACTION_INBOX_PROJECTION_KEY);
@@ -236,10 +243,16 @@ function pruneTimestampedRejectedEmptyCopies(
 	storage: Pick<Storage, "removeItem">,
 	prefix: string,
 ): void {
-	if (typeof localStorage === "undefined" || storage !== localStorage) return;
+	const iterable =
+		storage === clientStorage
+			? clientStorage
+			: typeof localStorage !== "undefined" && storage === localStorage
+				? localStorage
+				: undefined;
+	if (!iterable) return;
 	const timestamped: string[] = [];
-	for (let index = 0; index < localStorage.length; index += 1) {
-		const key = localStorage.key(index);
+	for (let index = 0; index < iterable.length; index += 1) {
+		const key = iterable.key(index);
 		if (
 			key?.startsWith(prefix) &&
 			/\d{4}-\d\d-\d\dT/.test(key.slice(prefix.length))
@@ -256,7 +269,9 @@ export function createReferenceAwareLocalStorage<
 	options: ReferenceAwareLocalStorageOptions<S> = {},
 ): ReferenceAwarePersistStorage<S> {
 	const coordinator = options.coordinator ?? durableWriteCoordinator;
-	const storage = options.storage ?? localStorage;
+	const storage = options.storage ?? clientStorage;
+	const usesNativeStorage = () =>
+		storage === clientStorage && isNativeClientStorageActive();
 	const convergeState = options.convergeState;
 	const userClearFlag = options.userClearFlag ?? (() => false);
 	const notifyCommitted = (name: string): void => {
@@ -306,10 +321,10 @@ export function createReferenceAwareLocalStorage<
 		return { value: parsed.value, serialized };
 	};
 
-	const commitProjection = (
+	const commitProjection = async (
 		name: string,
 		candidate: LocalProjection<S>,
-	): void => {
+	): Promise<void> => {
 		const remote = readStoredValue(name);
 		let committed = candidate.value;
 		let serialized = candidate.serialized;
@@ -402,8 +417,21 @@ export function createReferenceAwareLocalStorage<
 		}
 
 		if (serialized !== remote.serialized) {
-			if (serialized === null) storage.removeItem(name);
-			else storage.setItem(name, serialized);
+			if (serialized === null) {
+				storage.removeItem(name);
+			} else if (
+				usesNativeStorage() &&
+				name === DURABLE_APP_STORE_NAME &&
+				committed &&
+				setGranularAppStateValue(committed, serialized)
+			) {
+				// Stored granularly via setGranularAppStateValue.
+			} else {
+				storage.setItem(name, serialized);
+			}
+			if (usesNativeStorage()) {
+				await flushClientStorage(name);
+			}
 			notifyCommitted(name);
 		}
 		confirmedValue = committed;
@@ -434,9 +462,9 @@ export function createReferenceAwareLocalStorage<
 		return coordinator
 			.run(
 				name,
-				() => {
+				async () => {
 					refreshProjectionAncestor(candidate);
-					commitProjection(name, candidate);
+					await commitProjection(name, candidate);
 					localAncestorValue = candidate.value;
 					localAncestorSerialized = candidate.serialized;
 					localAncestorKnown = true;
@@ -626,9 +654,9 @@ export function createReferenceAwareLocalStorage<
 			const candidate = dirtyProjection;
 			await coordinator.run(
 				name,
-				() => {
+				async () => {
 					if (candidate && dirtyProjection?.id === candidate.id) {
-						commitProjection(name, candidate);
+						await commitProjection(name, candidate);
 						localAncestorValue = candidate.value;
 						localAncestorSerialized = candidate.serialized;
 						localAncestorKnown = true;
@@ -727,7 +755,7 @@ export function createReferenceAwareLocalStorage<
 			barrierEpoch += 1;
 			return coordinator.run(
 				name,
-				() => {
+				async () => {
 					const remote = readStoredValue(name);
 					const current = remote.value;
 					const transaction = mutation(current);
@@ -737,8 +765,21 @@ export function createReferenceAwareLocalStorage<
 						? JSON.stringify(transaction.value)
 						: null;
 					if (nextSerialized !== remote.serialized) {
-						if (nextSerialized === null) storage.removeItem(name);
-						else storage.setItem(name, nextSerialized);
+						if (nextSerialized === null) {
+							storage.removeItem(name);
+						} else if (
+							usesNativeStorage() &&
+							name === DURABLE_APP_STORE_NAME &&
+							transaction.value &&
+							setGranularAppStateValue(transaction.value, nextSerialized)
+						) {
+							// Stored granularly via setGranularAppStateValue.
+						} else {
+							storage.setItem(name, nextSerialized);
+						}
+						if (usesNativeStorage()) {
+							await flushClientStorage(name);
+						}
 						notifyCommitted(name);
 					}
 					confirmedValue = transaction.value;

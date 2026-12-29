@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { followDurableStore } from "@/lib/persistence/followDurableStore";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
@@ -109,8 +110,8 @@ export function initialPopoutDesktopId(): string | null {
 export function rememberedMainDesktopId(): string | null {
   try {
     return (
-      localStorage.getItem(LAST_MAIN_DESKTOP_KEY) ??
-      localStorage.getItem(LEGACY_PRODUCT_COMPATIBILITY.mainDesktopStorageKey)
+      clientStorage.getItem(LAST_MAIN_DESKTOP_KEY) ??
+      clientStorage.getItem(LEGACY_PRODUCT_COMPATIBILITY.mainDesktopStorageKey)
     );
   } catch {
     return null;
@@ -120,9 +121,9 @@ export function rememberedMainDesktopId(): string | null {
 export function rememberMainDesktopId(desktopId: string): void {
   if (!desktopId) return;
   try {
-    localStorage.setItem(LAST_MAIN_DESKTOP_KEY, desktopId);
+    clientStorage.setItem(LAST_MAIN_DESKTOP_KEY, desktopId);
   } catch {
-    /* localStorage unavailable — keep the runtime selection only */
+    /* clientStorage unavailable — keep the runtime selection only */
   }
 }
 

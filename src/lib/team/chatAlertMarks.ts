@@ -10,6 +10,7 @@
 // stable app's marks. Lost, cleared or unreadable, a workspace has no marks,
 // which is a first run: every conversation is marked at its newest message
 // and nothing alerts.
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { frontendAppChannel } from "@/lib/platform/appChannel";
 import type { ConversationId, OrganizationId } from "@/lib/team/teamModel";
 
@@ -46,11 +47,7 @@ const PREFIX = "dure.team.alertMarks.v1";
 const prefixOf = (channel: string) => `${PREFIX}:${channel}:`;
 
 function localMarkStorage(): MarkStorage | undefined {
-	try {
-		return globalThis.localStorage;
-	} catch {
-		return undefined;
-	}
+	return clientStorage;
 }
 
 function placeOf({

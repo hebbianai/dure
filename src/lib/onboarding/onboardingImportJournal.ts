@@ -1,6 +1,10 @@
 import { nanoid } from "nanoid";
 import type { OnboardingImportDraft } from "@/lib/onboarding/onboardingImportDraft";
 import { validClientViewToken } from "@/lib/ipc/clientViewToken";
+import {
+	clientStorage,
+	isNativeClientStorageActive,
+} from "@/lib/persistence/clientStorage";
 import { createPaneId } from "@/lib/workspace/pane/paneIdentity";
 
 const JOURNAL_KEY = "dure:first-run-session-import:v1";
@@ -35,7 +39,8 @@ export interface OnboardingImportJournalStorage {
 }
 
 function browserStorage(): OnboardingImportJournalStorage | undefined {
-	return typeof localStorage === "undefined" ? undefined : localStorage;
+	if (isNativeClientStorageActive()) return clientStorage;
+	return typeof localStorage === "undefined" ? undefined : clientStorage;
 }
 
 function stringField(value: unknown, maximum = 4096): value is string {

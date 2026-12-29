@@ -180,6 +180,11 @@
           sessions: hmuxSessionCreated ? [hmuxSession] : [],
           protectedBuildIds: [],
         };
+      case "client_storage_load_all":
+      case "client_storage_sync_since":
+      case "client_storage_commit":
+      case "client_storage_migrate_from_webview":
+        return null;
       case "git_status":
         return { branch: "agent/perf", ahead: 0, behind: 0, dirty: false, staged: 0 };
       default:

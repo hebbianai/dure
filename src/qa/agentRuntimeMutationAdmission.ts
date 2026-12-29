@@ -2,6 +2,7 @@ import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStorePro
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import { convertFileSrc } from "@/lib/ipc/core";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
 import { createRuntimeMutationAdmissionFixture } from "@/test/agentRuntimeMutationAdmissionFixtures";
 
@@ -68,7 +69,7 @@ export async function probeRuntimeMutationAdmission() {
 		}
 		await durableAppStorage.flush();
 		const stored = JSON.parse(
-			localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null",
+			clientStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null",
 		);
 		return {
 			converged,

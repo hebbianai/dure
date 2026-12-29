@@ -9,6 +9,8 @@
 // 반영하게 한다. storage 이벤트는 쓴 창에서는 발화하지 않으므로 자기 자신의
 // push는 받지 않는다.
 
+import { clientStorage } from "@/lib/persistence/clientStorage";
+
 export interface LayoutPushNotice {
   desktopIds: string[];
   at: number;
@@ -37,7 +39,7 @@ export function publishLayoutPush(
   if (desktopIds.length === 0) return;
   const notice = { desktopIds: [...desktopIds], at: Date.now() };
   try {
-    localStorage.setItem(
+    clientStorage.setItem(
       KEY,
       // 같은 데스크탑 연속 push도 값이 바뀌어야 storage 이벤트가 난다 — 시각+난수.
       JSON.stringify({ ...notice, nonce: Math.random() }),

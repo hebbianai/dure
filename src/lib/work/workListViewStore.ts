@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import {
 	DEFAULT_WORK_LIST_VIEW_OPTIONS,
 	resetWorkListViewOptions,
@@ -71,6 +72,7 @@ export const useWorkListViewStore = create<WorkListViewStore>()(
 		{
 			name: STORAGE_KEY,
 			version: 1,
+			storage: createJSONStorage(() => clientStorage),
 			partialize: (state): WorkListViewOptions => ({
 				organizeBy: state.organizeBy,
 				sortBy: state.sortBy,

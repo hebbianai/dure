@@ -121,6 +121,7 @@ pub mod plugin_native_apply_executor;
 pub mod plugin_native_cli_inspect;
 pub mod plugin_native_cli_state;
 pub mod plugin_native_target_binding;
+mod client_storage;
 #[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
 mod plugin_native_provider_route_conformance_tests;
 pub mod plugin_catalog;
@@ -2368,6 +2369,7 @@ pub fn run() {
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = window_visibility::configure(builder);
+    let builder = client_storage::configure(builder);
     let builder = webview_recovery::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
@@ -2525,6 +2527,10 @@ pub fn run() {
             window_visibility::window_visibility_lease_set,
             window_visibility::window_visibility_lease_remove,
             window_visibility::window_visibility_leases_list,
+            client_storage::client_storage_load_all,
+            client_storage::client_storage_sync_since,
+            client_storage::client_storage_commit,
+            client_storage::client_storage_migrate_from_webview,
             full_window::open_desktop_window,
             full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
@@ -2848,6 +2854,7 @@ pub fn run() {
         // Every window is already closed at `Exit`; a bounded final flush
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
+            client_storage::shutdown(app);
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
             dictation::end(app);
