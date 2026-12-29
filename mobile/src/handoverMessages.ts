@@ -40,10 +40,10 @@ export function waitingRow(text: string, copy: CopyText, caption?: string) {
   return queuedLook(messageRow("user", text, false, copy), caption ?? t("agentChat.held"));
 }
 
-/** The hub types each person_message separately. InboxMessage.typed replaces
- * tabs with spaces. Match the entire framed entry, never a quote inside it. */
+/** The hub types each held message separately, under this title and an empty
+ * line. Only an entry that begins with both is one, never a quote inside it. */
 function receiptMatches(page: ChatTranscript | undefined, text: string) {
-  return userMatches(page, text, `Message from the person\n\n${text.replaceAll("\t", " ")}`);
+  return userMatches(page, text, "Message from the person\n\n");
 }
 
 /** The terminal has no transcript entry until the hub releases the message.

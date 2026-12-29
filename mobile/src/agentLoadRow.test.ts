@@ -57,6 +57,15 @@ describe("one row above the composer", () => {
     expect(held.texts()).toEqual([]);
   });
 
+  it("settles a titled message whose spacing the terminal changed", () => {
+    const held = terminalReceipts();
+    held.add("Run\tthe tests\n\nthen stop");
+    held.read({ conversationId: "new", historyComplete: true, entries: [
+      { role: "user", text: "Message from the person\n\nRun the tests\nthen stop\n" },
+    ] });
+    expect(held.texts()).toEqual([]);
+  });
+
   it("settles identical held messages one at a time in the replacement terminal", () => {
     const held = terminalReceipts();
     held.add("continue");
