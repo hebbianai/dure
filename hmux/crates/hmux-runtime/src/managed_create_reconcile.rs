@@ -762,20 +762,21 @@ fn same_create_retry_fails_closed_when_host_probe_errors() {
     };
     let request = reserve_spawn_reserved_for_test(&root, &host);
 
-    let error = reconcile_started_with_timeout(
+    let Err(error) = reconcile_started_with_timeout(
         root.path(),
         &request,
         AbandonedCreateTransition::Reopen,
         Duration::from_millis(60),
         |_| panic!("the launch packet was never released"),
         |_| {
-            Err(hmux_client::ClientError::transport(
-                "hmux_process_probe_failed",
-                "probe unavailable",
-            ))
+            Err(hmux_client::ClientError::Transport {
+                code: "hmux_process_probe_failed",
+                message: "probe unavailable".to_string(),
+            })
         },
-    )
-    .unwrap_err();
+    ) else {
+        panic!("expected probe error");
+    };
     assert!(error.contains("managed create reconcile process authority is unavailable"));
     assert!(matches!(
         managed_create_ledger::reconcile_identity(root.path(), &request).unwrap(),
