@@ -408,7 +408,10 @@ describe("Apps › Add by address", () => {
 			fireEvent.change(section.getByRole("textbox"), { target: { value: custom.address } });
 			action.mockRejectedValueOnce(code);
 			fireEvent.click(section.getByRole("button", { name: t("settings.issues.connect") }));
-			expect((await section.findByRole("alert")).textContent).toBe(t(key));
+			const notice = await section.findByRole("status");
+			expect(notice.textContent).toBe(t(key));
+			expect(notice.className).toContain("text-status-warn");
+			expect(section.queryByRole("alert")).toBeNull();
 			expect(section.queryByText(t("settings.mail.add"))).toBeNull();
 		});
 });
@@ -427,8 +430,9 @@ it("keeps expired custom services private through reconnect and disconnect", asy
 	expect(action).toHaveBeenCalledWith("mail_reconnect", { id: custom.id });
 	press("settings.mail.disconnect");
 	expect(screen.getByRole("alertdialog").textContent).toContain("library.example");
-	action.mockResolvedValueOnce({ connections: [] });
+	action.mockResolvedValueOnce({ connections: [], missingSignIn: true });
 	press("settings.mail.disconnect");
-	await waitFor(() => expect(screen.queryByText(custom.name)).toBeNull());
+	await screen.findByText(t("settings.custom.missingSignIn", { host: "library.example" }));
+	expect(screen.queryByText(custom.name)).toBeNull();
 	expect(action).toHaveBeenLastCalledWith("mail_disconnect", { id: renewed.id });
 });

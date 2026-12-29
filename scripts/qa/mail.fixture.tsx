@@ -71,7 +71,7 @@ if (scene.startsWith("custom-")) {
 			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, custom.address);
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			return;
-		} else if (scene === "custom-refused" && !section.querySelector('[role="alert"]')) {
+		} else if (scene === "custom-refused" && !section.querySelector('[role="status"], [role="alert"]')) {
 			section.querySelector<HTMLButtonElement>("button:enabled")?.click();
 			return;
 		}

@@ -14,6 +14,7 @@ import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const DESKTOP_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
+const CUSTOM_REFUSAL_KEYS = new Set(["settings.custom.registration", "settings.custom.noTools"]);
 
 function Setup({ busy, connect, cancel }: {
 	busy: boolean;
@@ -266,7 +267,7 @@ export function AppsPage() {
 				)}
 			</div>
 			{!tracker && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{t("settings.issues.browser", { host: apps.issuesHost })}</span>}
-			<p className="text-sm text-muted-foreground">{t("settings.issues.description")}</p>
+			<p className="text-sm text-muted-foreground">{t("settings.issues.description", { aiData: t("settings.apps.aiData") })}</p>
 			{tracker && row(tracker)}
 		</section>
 	);
@@ -274,7 +275,9 @@ export function AppsPage() {
 	return (
 		<div data-section="apps" className="flex flex-col gap-5">
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
-			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(missing.service === "custom" ? "settings.custom.missingSignIn" : missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
+			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{missing.service === "custom"
+				? t("settings.custom.missingSignIn", { host: parseCustomAppAddress(missing.address)?.host ?? missing.address })
+				: t(missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
 			<ErrorText>{error && t(error)}</ErrorText>
 			{projectError && <ErrorText>{t("settings.mail.projectsFailed")}</ErrorText>}
 			{(!connections && error || projectError) && (
@@ -302,7 +305,7 @@ export function AppsPage() {
 			{connections && (
 				<section className="flex min-w-0 flex-col gap-3 border-t pt-5 [overflow-wrap:anywhere]" aria-label={t("settings.custom.title")}>
 					<PageTitle title={t("settings.custom.title")} />
-					<p className="text-sm text-muted-foreground">{t("settings.custom.description")}</p>
+					<p className="text-sm text-muted-foreground">{t("settings.custom.description", { aiData: t("settings.apps.aiData") })}</p>
 					<FormField label={t("settings.custom.address")} className="min-w-0">
 						<Input type="url" autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp"
 							value={address} disabled={busy}
@@ -322,7 +325,9 @@ export function AppsPage() {
 							if (parsed) void change({ command: "custom_connect", address: parsed.address });
 						}}>{t("settings.issues.connect")}</Button>
 					</div>
-					<ErrorText>{customError ? t(customError) : (addressBlurred || address.includes("://")) && address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>
+					{customError && CUSTOM_REFUSAL_KEYS.has(customError)
+						? <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(customError)}</p>
+						: <ErrorText>{customError ? t(customError) : (addressBlurred || address.includes("://")) && address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>}
 					{connections.filter(connection => connection.service === "custom").map(row)}
 				</section>
 			)}
