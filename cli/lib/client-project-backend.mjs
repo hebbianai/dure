@@ -161,7 +161,7 @@ export async function clientProjectBackendGuidance(registration, {
         ? error.details.code
         : undefined);
     const reason = remoteCode ?? (typeof error?.code === "string" ? error.code : "backend_unavailable");
-    const refusal = projectRootRefusal(remoteCode);
+    const refusal = projectRootRefusal(remoteCode, error?.details?.otherAccount);
     return {
       ...guidance,
       state,
