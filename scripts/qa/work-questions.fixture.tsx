@@ -5,7 +5,8 @@
 // with one question answered, `sent` its answers
 // once the Host took them, `not-taken` the same question still open 5 seconds
 // later, `answered` a question that was answered elsewhere, and `kept` one whose
-// Host takes no answers any more, with what the person gave.
+// Host takes no answers any more, with what the person gave. The choices
+// scenes show an ordinary agent message with suggested replies instead.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -18,19 +19,23 @@ import {
 	useNativeAgentQuestionAnswering,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
-import { withAppAgents } from "@/lib/work/directConversationView";
+import { withAppAgents, withBackend } from "@/lib/work/directConversationView";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
 import "@/index.css";
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "one";
-setLang("en");
+const scene = (new URLSearchParams(location.search).get("scene") ?? "one").replace(/-narrow$/, "");
+const suggested = scene.startsWith("choices");
+const lang = scene.endsWith("-ko") ? "ko" : "en";
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
@@ -92,7 +97,7 @@ const OUTCOMES: Record<string, NativeAgentQuestionAnswering["outcome"]> = {
 useStore.setState({
 	projects: [project],
 	agents: [agent],
-	sessionAgentRuntimeState: {
+	sessionAgentRuntimeState: suggested ? {} : {
 		[agent.sessionId]: {
 			terminalEpoch: EPOCH,
 			revision: "1",
@@ -106,8 +111,8 @@ useStore.setState({
 		},
 	},
 });
-useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
-if (scene !== "one") {
+if (!suggested) useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
+if (!suggested && scene !== "one") {
 	useNativeAgentQuestionAnswering.setState({
 		byAgent: new Map([
 			[
@@ -141,6 +146,19 @@ const message = (seq: number, author: string, body: string) => ({
 	replies: 0,
 	reactions: [],
 });
+const long = scene === "choices-long";
+const choices = long ? [
+	"Use a single index shared by all the notebooks in this project",
+	"Create a separate index in each notebook so it can move with the notes",
+	"Save the index in the cache and rebuild it when the cache is cleared",
+	"Keep the index in memory and rebuild it every time the app starts",
+	"Use the existing NotesApplicationSearchIndexStorageDirectory setting",
+	"Compare the time and disk space each approach needs before deciding",
+] : lang === "ko" ? ["노트와 같은 폴더", "서버"] : ["Next to the notes", "On the server"];
+const question = lang === "ko" ? "검색 색인을 어디에 저장할까요?" : index.question;
+const body = [question, ...choices.map((choice, i) => (i + 1) + ". " + choice)].join("\n");
+const sent = scene === "choices-sent";
+const lastSeq = sent ? 3 : 2;
 const host = createFakeTeamHost([
 	{
 		workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
@@ -151,13 +169,16 @@ const host = createFakeTeamHost([
 		],
 		conversations: [
 			{
-				conversation: { id: CONVERSATION, kind: "dm", visibility: "private", name: agent.name, lastSeq: 2 },
+				conversation: { id: CONVERSATION, kind: "dm", visibility: "private", name: agent.name, parties: ["prn-me", AGENT_PRINCIPAL], lastSeq },
 				members: ["prn-me", AGENT_PRINCIPAL],
 				messages: [
-					message(1, "prn-me", "Add search to the notes app."),
-					message(2, AGENT_PRINCIPAL, "I read how notes are stored. Before I start, I need to know a few things."),
+					message(1, "prn-me", lang === "ko" ? "노트 앱에 검색 기능을 추가해 주세요." : "Add search to the notes app."),
+					suggested
+						? { ...message(2, AGENT_PRINCIPAL, body), choices }
+						: message(2, AGENT_PRINCIPAL, "I read how notes are stored. Before I start, I need to know a few things."),
+					...(sent ? [{ ...message(3, "prn-me", choices[1]), answers: { seq: 2 }, receipt: "sent" as const }] : []),
 				],
-				lastReadSeq: 2,
+				lastReadSeq: lastSeq,
 				granted: ["conversation.read", "message.post"],
 			},
 		],
@@ -171,16 +192,19 @@ await new Promise((done) => setTimeout(done, 50));
 
 const ROW: WorkRow = {
 	key: `local\n${agent.id}`,
-	waits: true,
-	agent: { id: agent.id, profile: "local", managed: false, leads: false, needsPerson: true, session: "live", app: agent },
+	waits: !suggested,
+	agent: { id: agent.id, profile: "local", managed: false, leads: false, needsPerson: !suggested, session: "live", app: agent },
 	direct: {
 		key: `local\n${CONVERSATION}`,
 		conversation: CONVERSATION,
 		kind: "dm",
 		with: [{ principal: AGENT_PRINCIPAL, kind: "agent", agentId: agent.id, name: agent.name }],
-		newest: { seq: 2, atMs: NOW - 8 * MINUTE, author: AGENT_PRINCIPAL, text: "Before I start", files: 0 },
+		newest: {
+			seq: lastSeq, atMs: NOW - (10 - lastSeq) * MINUTE, author: sent ? "prn-me" : AGENT_PRINCIPAL,
+			text: sent ? choices[1] : suggested ? question : "Before I start", files: 0,
+		},
 		unread: 0,
-		lastReadSeq: 2,
+		lastReadSeq: lastSeq,
 		source: { profile: "local" },
 		notSent: false,
 	},
@@ -191,14 +215,20 @@ function WorkQuestionsFixture() {
 		(listener) => store.subscribe(listener),
 		() => store.getState(),
 	);
-	const actions = useMemo(() => channelsActions(store, host.client), []);
+	const actions = useMemo(() => {
+		const live = channelsActions(store, host.client);
+		if (scene === "choices-refused") live.post = async () => ({ taken: false, notice: { reason: "conversation.posts" } });
+		return live;
+	}, []);
 	const appAgents = useMemo(() => new Map([[agent.id, { provider: agent.provider, title: agent.name }]]), []);
-	const snapshot = useMemo(() => withAppAgents(channelsSnapshot(state, ORG, false), appAgents), [state, appAgents]);
+	const snapshot = useMemo(() => withBackend(withAppAgents(channelsSnapshot(state, ORG, false), appAgents), {
+		answers: suggested,
+	}), [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return (
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">
-				<div className="pane-card-surface flex min-h-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+				<div className="pane-card-surface flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
 					<TeamChannelsProvider source={source}>
 						<WorkDirectConversation row={ROW} />
 					</TeamChannelsProvider>
@@ -209,4 +239,14 @@ function WorkQuestionsFixture() {
 }
 
 const root = document.getElementById("root");
+if (root && scene === "choices-refused") {
+	const observer = new MutationObserver(() => {
+		const label = t("team.message.suggestedReplies");
+		const reply = root.querySelector<HTMLButtonElement>('[role="group"][aria-label="' + label + '"] button');
+		if (!reply) return;
+		observer.disconnect();
+		reply.click();
+	});
+	observer.observe(root, { childList: true, subtree: true });
+}
 if (root) createRoot(root).render(<WorkQuestionsFixture />);

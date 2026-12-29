@@ -207,12 +207,7 @@ pub(crate) fn writable_only_by_owner(entry: &Entry, accounts: &impl AccountDirec
 }
 
 #[cfg(all(test, unix))]
-pub(crate) mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
-    use tempfile::tempdir;
-
+pub(crate) mod account_fixture {
     use super::*;
 
     /// An account database holding one owner and the group under test.
@@ -220,9 +215,9 @@ pub(crate) mod tests {
     pub(crate) struct Accounts {
         uid: u32,
         gid: u32,
-        owner: Option<Account>,
-        group: Option<Group>,
-        primary_group_holders: Option<Vec<u32>>,
+        pub(super) owner: Option<Account>,
+        pub(super) group: Option<Group>,
+        pub(super) primary_group_holders: Option<Vec<u32>>,
     }
 
     impl Accounts {
@@ -266,6 +261,17 @@ pub(crate) mod tests {
                 .filter(|_| gid == self.gid)
         }
     }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use tempfile::tempdir;
+
+    use super::account_fixture::Accounts;
+    use super::*;
 
     /// Fails any lookup, for permission bits that need none.
     struct Unreachable;

@@ -6,6 +6,20 @@
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 
+/** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
+export type AgentChatRefusal =
+  | "agent_not_found"
+  | "conversation_changed"
+  | "remote_unsupported"
+  | "invalid_request"
+  | "turn_changed"
+  | "not_running"
+  | "request_not_found"
+  | "runtime_unavailable"
+  | "rejected"
+  | "unavailable"
+  | "unknown";
+
 /**
  * The conversation's latest turn failed at this status row and nothing has
  * started since. `user_input`: the person's message that opened it, whole,

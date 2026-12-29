@@ -21,6 +21,7 @@ import {
 	providerCatalogStatusText,
 } from "@/lib/agents/providerModels";
 import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
+import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
 import { ChevronDown } from "lucide-react";
 import {
@@ -126,6 +127,11 @@ export function WorkNewRunLine({
 		server: host,
 		accounts: accountChoices,
 	});
+	const addAccount = choices.hostId
+		? signIn.actions?.add
+		: keepsToSystemLogin(choices.provider)
+			? undefined
+			: () => setManageOpen(true);
 	const weekly = state.weeklyPercent;
 	const accountName = account
 		? accountChoiceLabel(account)
@@ -387,9 +393,7 @@ export function WorkNewRunLine({
 							setAccountsOpen(open);
 							if (open) state.logins.retry();
 						}}
-						onManageAccounts={
-							choices.hostId ? signIn.actions?.add : () => setManageOpen(true)
-						}
+						onManageAccounts={addAccount}
 						signInAgain={signIn.actions?.again}
 						loadFailure={
 							state.logins.failed

@@ -27,6 +27,7 @@ pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentia
 mod marker;
 
 pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
+pub(crate) const MULTIPLE_ACCOUNTS_UNSUPPORTED: &str = "credential_multiple_accounts_unsupported";
 
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
@@ -3736,6 +3737,30 @@ mod tests {
 
     fn owner_directory_at(path: &Path) {
         dure_private_files::create_private_directory(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_profile_preparation_reports_a_terminal_account_refusal() {
+        let root = crate::fixture_files::private_root();
+        let home = root.path().to_path_buf();
+        let folder = home.join("accounts/codex-work");
+        let preparer = NativeProviderCredentialProfileLaunchPreparer::new(home.clone(), Some(home));
+        let Err(failure) = preparer.prepare(&ProviderIdV1::new("codex").unwrap(), &folder) else {
+            panic!("a second account was prepared");
+        };
+        let refused =
+            crate::agent_spawn_preview::account_refusal(failure.spawn_preparation_error());
+        assert_eq!(refused.code, "credential_multiple_accounts_unsupported");
+        assert_eq!(
+            refused.message,
+            crate::runtime_login_failures::WINDOWS_ACCOUNT_REFUSAL
+        );
+        assert_eq!(
+            refused.disposition,
+            crate::BackendFailureDispositionV1::Terminal
+        );
+        assert!(!folder.exists());
     }
 
     fn profile_generation_path(profile_path: &Path) -> PathBuf {

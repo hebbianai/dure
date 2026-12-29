@@ -245,7 +245,10 @@ pub struct ClaudeDch1Client {
 
 pub(crate) type LiveCompactions = BTreeMap<ClaudeDch1QueryIdentity, u64>;
 
+static NEXT_CONNECTION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct ClientInner {
+    connection_id: u64,
     // Updated in socket order. Unlike a replay cursor this dies with the connection.
     compactions: watch::Sender<LiveCompactions>,
     events: broadcast::Sender<ClaudeDch1EventFrame>,
@@ -321,6 +324,7 @@ impl ClaudeDch1Client {
         let (terminal, terminal_receiver) = watch::channel(None);
         let (reading, client_gone) = oneshot::channel();
         let inner = Arc::new(ClientInner {
+            connection_id: NEXT_CONNECTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             compactions: watch::Sender::new(BTreeMap::new()),
             events,
             host_generation: host_generation.into(),
@@ -335,6 +339,10 @@ impl ClaudeDch1Client {
         tokio::spawn(read_loop(reader, Arc::downgrade(&inner), client_gone));
         let client = Self { inner };
         (client, event_receiver, terminal_receiver)
+    }
+
+    pub(crate) fn connection_id(&self) -> u64 {
+        self.inner.connection_id
     }
 
     pub(crate) fn compactions(&self) -> watch::Receiver<LiveCompactions> {

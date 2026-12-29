@@ -15,8 +15,8 @@ pub use unix::{pidfd_process_id, socket_peer_pidfd};
 #[cfg(windows)]
 pub use windows::{
     UnixSocketPeer, WindowsNamedPipePeerIdentity, current_user_identity,
-    peer_identity_for_named_pipe, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
-    verify_unix_socket_same_user,
+    named_pipe_client_is_restricted, peer_identity_for_named_pipe, verify_named_pipe_same_user,
+    verify_named_pipe_server_same_user, verify_unix_socket_same_user,
 };
 
 use crate::peer_attestation::{ColocatedSameUserPeer, SessionScope};
