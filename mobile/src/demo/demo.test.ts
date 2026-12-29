@@ -139,7 +139,17 @@ describe("demo backend", () => {
   it("keeps New unavailable on a demo computer without its capability", async () => {
     const before = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
     expect(before.agent_spawn).toBeUndefined();
-    for (const command of ["hub_agent_spawn_offer", "hub_agent_spawn_start", "hub_agent_spawn_status"]) {
+    for (const command of [
+      "hub_agent_spawn_offer",
+      "hub_agent_spawn_start",
+      "hub_agent_spawn_status",
+      "hub_agent_spawn_queue_list",
+      "hub_agent_spawn_queue_get",
+      "hub_agent_spawn_queue_start_now",
+      "hub_agent_spawn_queue_reorder",
+      "hub_agent_spawn_queue_remove",
+      "hub_agent_spawn_queue_undo",
+    ]) {
       await expect(demoInvoke(command, { id: STUDIO_HUB_ID })).resolves.toMatchObject({
         hub_agent_spawn_version: 1,
         error: { code: "backend_expectation_mismatch", disposition: "terminal" },
