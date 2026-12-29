@@ -168,7 +168,7 @@ fn main() {
             let stale = stale().collect::<Vec<_>>();
             assert!(
                 stale.is_empty(),
-                "Stale frontend projections {stale:?}; run cargo run --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --bin export_frontend_projections -- --write"
+                "Stale frontend projections {stale:?}; run pnpm contracts:providers"
             );
         }
         _ => panic!("usage: export_frontend_projections [--check|--write]"),
@@ -177,5 +177,9 @@ fn main() {
 
 #[test]
 fn frontend_projections_match_the_reviewed_adapter_table() {
-    assert_eq!(stale().collect::<Vec<_>>(), Vec::<&str>::new());
+    assert_eq!(
+        stale().collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "run pnpm contracts:providers"
+    );
 }

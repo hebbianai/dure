@@ -59,6 +59,12 @@ beforeEach(() => {
 });
 
 describe("remote account launch preflight", () => {
+	it("refuses a shutdown provider before running any command on the host", async () => {
+		await expect(preflightRemoteAccountLaunch(host, "codebuff", "/srv/repo"))
+			.rejects.toMatchObject({ code: "provider_service_ended" });
+		expect(mocks.sshExecOnce).not.toHaveBeenCalled();
+	});
+
 	/** Run the Host check in a real /bin/sh with a bare PATH. The login shell
 	 *  is a stand-in that reads no profile, so the test computer's own
 	 *  installs stay out. It resets PATH as a Debian /etc/profile does, so the

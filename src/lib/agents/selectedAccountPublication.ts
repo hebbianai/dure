@@ -7,7 +7,7 @@
  * phone and the backend's own usage check read.
  */
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
-import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { forgetDureProviderCredentialProfile } from "@/lib/ipc/dureAccountNames";
 import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
 import {
@@ -69,7 +69,7 @@ function selectedAccounts({
 	activeAccounts,
 }: AccountSelectionState): Partial<Record<Provider, string>> {
 	return Object.fromEntries(
-		PROVIDER_IDS.flatMap((provider) => {
+		ACTIVE_PROVIDER_IDS.flatMap((provider) => {
 			const accountId = activeAccounts[provider];
 			return accountId && providerSupportsAccountProfiles(provider)
 				? [[provider, accountId]]

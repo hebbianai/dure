@@ -940,6 +940,9 @@ async fn authorize_wake_locked(
     wake_operation_id: OperationIdV1,
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
     let intent = &current.intent;
+    if current.is_dormant() {
+        crate::agent_spawn_preview::require_active_provider(intent.target_provider_id().as_str())?;
+    }
     if current.is_dormant()
         && let Some(error) = state
             .first_setup_on_resume(intent, true)
