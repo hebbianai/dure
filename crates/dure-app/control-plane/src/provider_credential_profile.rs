@@ -25,8 +25,6 @@ mod forget;
 pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
-#[path = "provider_credential_profile_servers.rs"]
-pub(crate) mod servers;
 
 pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
 

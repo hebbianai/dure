@@ -460,6 +460,7 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
                             accounts: vec![source_ref.clone(), "claude-backup".into()],
                         }],
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     10,
                 )
@@ -487,6 +488,7 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
                             accounts: vec![codex_ref, "codex-backup".into()],
                         }],
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     10,
                 )
@@ -600,6 +602,7 @@ async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_
                         accounts: vec!["claude-grouped".into(), "claude-backup".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 10,
             )
@@ -1054,6 +1057,7 @@ async fn stopped_at_a_limit_with_codex_allowed(
                     },
                     name: "Codex".into(),
                 }]),
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -1241,6 +1245,7 @@ async fn a_permission_taken_back_leaves_the_wait_for_the_reset() {
                 continue_after_reset: policy.continue_after_reset,
                 groups: policy.groups,
                 go_on_with: Some(Vec::new()),
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -1295,6 +1300,7 @@ async fn at_a_limit_an_account_in_a_group_goes_to_no_other_provider() {
                         continue_after_reset: false,
                         groups: group(fixture.codex_login.reference_id().unwrap()),
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     10,
                 )

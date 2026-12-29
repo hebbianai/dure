@@ -26,6 +26,7 @@ interface Agent {
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
+	readonly turnFailure?: NonNullable<HubProbeSession["presentation"]>["turnFailure"];
 	/** Its usage limit stopped it, with or without a reset time (#4724). */
 	readonly atLimit?: true;
 	/** Its usage limit stopped it, and resets in this many minutes. */
@@ -292,6 +293,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
+			...(agent.turnFailure && { turnFailure: agent.turnFailure }),
 			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
 			...(agent.heavyTurnWait
@@ -400,8 +402,10 @@ export const RECOVERY_GROUP: Readonly<Record<string, Partial<Agent>>> = {
  * time, at a limit with a reset time under a long name, one its computer
  * continues, and one it moves. */
 export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
-	"login-fix": { state: "error" },
-	"release-notes": { state: "error", atLimit: true },
+	"login-fix": { state: "error", turnFailure: { reason: "authentication_failed" } },
+	"search-index": { state: "error", turnFailure: { reason: "provider_error", status: 503 } },
+	"token-tests": { state: "error", turnFailure: { reason: "context_window_exceeded" } },
+	"release-notes": { state: "error", atLimit: true, turnFailure: { reason: "rate_limit" } },
 	"docs-lead": { state: "error", atLimit: true, resetsIn: 95, name: "release-review-and-publishing-assistant" },
 	"help-ko": { state: "waiting", continuesIn: 70 },
 	"certificate-check": { state: "connecting", switching: true },

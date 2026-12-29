@@ -33,7 +33,7 @@ import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
-import { agentNow } from "@/lib/work/agentNow";
+import { agentNow, createReportedFailures } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
 import { missedNotice, surelyUntold, useDismissedNotices } from "@/lib/work/scheduleNotice";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
@@ -176,6 +176,10 @@ export function useHubSidebarLayoutForSpaces(
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
 	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const reportedFailures = useMemo(createReportedFailures, []);
+	const failures = useMemo(() => reportedFailures(agents, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}), [reportedFailures, agents, runtimeStates, tiers]);
 	const chatCompactionTimes = useMemo(createChatCompactionTimes, []);
 	const compactingSince = useMemo(
 		() => chatCompactionTimes(agents, tiers),
@@ -249,6 +253,9 @@ export function useHubSidebarLayoutForSpaces(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
 			);
+			if (isFailedDisplayState(displayState)) {
+				return { displayState, now: agentNow(displayState, { error: failures.get(agent.id) }) };
+			}
 			if (displayState !== "working" && displayState !== "waiting") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
@@ -267,6 +274,7 @@ export function useHubSidebarLayoutForSpaces(
 			activity,
 			restingAfterFailure,
 			runtimeStates,
+			failures,
 			observers,
 			directs,
 			sessionActivity,

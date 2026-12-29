@@ -35,6 +35,9 @@ const MAX_LOGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Organization names longer than this are not shown.
 const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 
+/// The length of the shorter window that providers limit a login by.
+pub(crate) const FIVE_HOURS_MS: i64 = 5 * 60 * 60 * 1000;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) usage: LoginUsageV1,
@@ -84,6 +87,26 @@ impl ProviderLoginObservationV1 {
     /// When the login's limiting window resets, as the provider reported it.
     pub(crate) fn limit_resets_at_ms(&self) -> Option<i64> {
         self.usage.limiting_window()?.resets_at_ms
+    }
+
+    /// When the limit that stopped an agent at `stopped_at_ms` ended or will
+    /// end, where the reading names no window used up now. One that has reset
+    /// since is taken for that limit: its login can be used again. A newer
+    /// reading shows that by a 5-hour window that began after the stop.
+    pub(crate) fn stopped_limit_ends_at_ms(&self, stopped_at_ms: i64) -> Option<i64> {
+        let reset = self.usage.reset_windows.iter();
+        let began_since = self.usage.five_hour.filter(|window| {
+            window.captured_at_ms > stopped_at_ms
+                && window
+                    .resets_at_ms
+                    .is_none_or(|resets_at_ms| resets_at_ms - FIVE_HOURS_MS > stopped_at_ms)
+        });
+        reset
+            .map(|window| window.reset_at_ms)
+            .filter(|reset_at_ms| *reset_at_ms > stopped_at_ms)
+            .min()
+            .or(began_since.map(|window| window.captured_at_ms))
+            .or_else(|| self.limit_resets_at_ms())
     }
 
     /// When the login's used-up limit window resets, if the app's latest
@@ -931,4 +954,55 @@ fn grok_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
 fn group_identity_pair(first: Option<&str>, second: Option<&str>) -> Option<String> {
     let (first, second) = (first?, second?);
     serde_json::to_string(&(first, second)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_provider_profile::login_usage::ResetUsageWindowV1;
+
+    /// An agent that stopped while no backend ran: a window that has reset
+    /// since was its limit, though the reading still names a later one (#2857).
+    #[test]
+    fn a_window_reset_since_the_stop_ends_its_limit() {
+        let reading = ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                weekly: Some(UsageWindowV1 {
+                    used_percent: 60.0,
+                    resets_at_ms: Some(9_000),
+                    captured_at_ms: 100,
+                }),
+                reset_windows: vec![ResetUsageWindowV1 {
+                    kind: ResetWindowKindV1::FiveHour,
+                    name: None,
+                    reset_at_ms: 500,
+                    captured_at_ms: 100,
+                }],
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+        assert_eq!(reading.stopped_limit_ends_at_ms(400), Some(500));
+        assert_eq!(reading.stopped_limit_ends_at_ms(500), Some(9_000));
+        let nothing = ProviderLoginObservationV1::default();
+        assert_eq!(nothing.stopped_limit_ends_at_ms(400), None);
+
+        // Read again after the reset, the 5-hour window is a new one.
+        let five_hours = |resets_at_ms| ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                five_hour: Some(UsageWindowV1 {
+                    used_percent: 10.0,
+                    resets_at_ms,
+                    captured_at_ms: 800,
+                }),
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+        let ends_at_ms = |resets_at_ms| five_hours(resets_at_ms).stopped_limit_ends_at_ms(400);
+        assert_eq!(ends_at_ms(Some(FIVE_HOURS_MS + 500)), Some(800));
+        assert_eq!(ends_at_ms(None), Some(800));
+        let same_window = Some(FIVE_HOURS_MS + 300);
+        assert_eq!(ends_at_ms(same_window), same_window);
+    }
 }

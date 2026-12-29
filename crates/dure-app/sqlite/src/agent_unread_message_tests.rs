@@ -4,6 +4,8 @@
 use super::*;
 use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_deleted_message_tests.rs"]
+mod deleted;
 #[path = "agent_unread_notice_tests.rs"]
 mod notices;
 
