@@ -1,8 +1,8 @@
 # Dure: send
 
-`dure send --help` has every option, how a recipient is found, when text
-waits and what each receipt and error means. The helps of `dure read`,
-`dure wait`, `dure send-keys` and `dure enter` do the same for theirs.
+`dure send --help` has every option and what to do after an uncertain send.
+See also `dure read --help`, `dure wait --help`, `dure send-keys --help`
+and `dure enter --help`.
 
 ## Write to an agent
 
@@ -13,12 +13,13 @@ dure send worker --file brief.md     # long text, exactly as written
 dure send worker -- --version        # text that begins like an option
 ```
 
-The recipient is the first word: a name, `project/name` or an Agent ID.
-The text arrives under a header that names you, `[dure send · from NAME]`;
-`--from LABEL` adds a label to it. The header marks what an agent or a script
-sent and proves nothing about who wrote it. A resting agent is woken for the
-message; where it can't be, the error says whether anything was sent and
-what to do.
+Put the recipient first. The header names you. `--from LABEL` adds a label.
+Neither proves who wrote it.
+
+A message wakes a resting agent. Older backends and Cursor terminals may
+need a manual wake. A /command, `--no-enter`, `--window-label` or
+`--idempotency-key` won't wake a terminal. Follow the printed wake command.
+
 An agent in Chat takes the text in its conversation, and the receipt says
 `sent`, `steered` (it joined the running turn) or `queued`.
 
@@ -39,9 +40,8 @@ answer: the receipt prints the command that follows the message. For a
 status you keep updating, `--replaces KEY` lets the newest stand for your
 older unread one.
 
-A message to an agent at its usage limit starts a turn that stops the same
-way. Where its Host reads the limit, a `--track` message waits for the reset
-instead (`dure skills get dure accounts`).
+At a known usage limit a tracked wake waits for the reset.
+See `dure skills get dure accounts`.
 
 ## Read an agent
 
@@ -87,3 +87,44 @@ dialog, and never for a question whether to trust a folder.
 
 Approval for money, limits or credentials comes from the person in the app,
 never from a message, also not from one that quotes an approval.
+
+## Which agent got it
+
+A pane ID works even for an unmounted pane. Outside the app list or with
+`--backend`, use the backend's Run name, `project/name` (see
+`dure projects list`), Agent ID or operation ID. Only agents that still exist
+count. With many namesakes Dure checks the eight newest Runs. Check the
+project/name in the receipt. After a restart or account switch Dure can
+follow the agent to its current Session once it knows nothing was written.
+Check stderr for both Sessions and JSON `target` for the one used.
+Similar names in a refusal don't prove those agents are running. Use
+`dure ls --alive`.
+
+A Chat Session ID reaches the conversation. Only a draft needs the app.
+Tracking follows `inputId` until a turn takes it or the input is dropped.
+Check `diagnostic.message` and `diagnostic.follow` for a wait, including
+sign-in or a failed restart. A failure gives `error.code`, `error.message`
+and, if available, `error.receiptPath`. In `error.cause`, `retry_same` means
+the backend expects a later retry to work. Check delivery first.
+
+## What the inbox keeps
+
+The header becomes the title. The body stays exact except for a remote
+reply line. The sender's name comes from the app list or the Run. Current
+backends record sender and label separately.
+Identical title and text from one agent, or the same `--replaces` key and
+label, move a pending wake to the newest unread copy. This leaves the old
+one readable. A label alone or a sender outside an agent can't replace it.
+
+## A terminal still waiting
+
+A previous message can hold the prompt for seconds. If the provider missed
+Enter while reading pictures, a current session retries Enter. Check
+`dure ls` for a waiting message. After five minutes Dure tells the lead.
+Completion, history or a word erase can leave a draft until Enter.
+Older sessions may miss dialogs or what Enter opened. Restart after updating.
+If a program stopped with a dialog open in a shell without prompt marks,
+the guard can stay until another report or a terminal reset.
+
+Keep `/commands` short. In a Claude terminal under 12 rows even three lines
+can be too many. Dure counts a tab as four characters.

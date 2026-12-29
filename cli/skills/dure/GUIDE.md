@@ -49,6 +49,8 @@ the person. Read what it printed, and don't start it again. `dure runs` also
 renames an agent, puts it under another one, follows its pull request's checks
 and chooses which of its results reach you. → run, children
 
+`dure run --cloud` starts a text task on the provider's cloud. → cloud
+
 `dure run --lead "goal"` starts a lead that splits a goal across workers. They
 merge their own green pull requests unless you add `--merge-policy review`
 (`dure skills get dure-lead`).

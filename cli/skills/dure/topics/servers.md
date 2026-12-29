@@ -96,3 +96,21 @@ messages from your backend are off there or the line would make it too long.
 yours waits, was delivered or was not; one that was not isn't tried again.
 Put what the other agent needs in your answer too: a child result quotes its
 first paragraph, and `dure runs response` prints the rest.
+
+## Relay through a computer
+
+A remote header can name `AGENT_ID on client COMPUTER_ID`. Where both ends
+read short IDs, the reply uses the first eight characters. Otherwise use
+`dure send --to-client AGENT_ID --client COMPUTER_ID "reply"`. Once the
+backend accepts a message, Dure records the introduction so replies can reach
+the sender under the person's `introduced` scope.
+
+`--to-client` leaves plain text here until that computer reads it and puts
+it in the inbox. The backend identifies the sending agent. To reach another
+server through that computer, use `dure send --to-client --via PROFILE AGENT_ID "text"`.
+Use the ID there. A computer without relay support reports unsupported.
+
+Inside the sending agent, six initial characters of the entry ID suffice
+for `--status`. Failure reasons stay private to the computer. Check the
+suggested alternatives (`nextStep` in JSON). Settled entries disappear
+within seven days.
