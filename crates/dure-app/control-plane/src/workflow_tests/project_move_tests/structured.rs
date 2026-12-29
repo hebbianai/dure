@@ -876,7 +876,9 @@ mod manual_move_hold_tests {
     use super::*;
     use crate::project_accounts::ProjectAccountsManualMoveOverrideV1::LocalPermit;
     use base64::Engine as _;
-    use dure_app::{AgentRecoveryStore as _, ProviderRecoveryStore as _};
+    use dure_app::{
+        AgentRecoveryStore as _, ProviderCredentialProfileStore as _, ProviderRecoveryStore as _,
+    };
     use dure_provider_profile::{
         MANUAL_MOVE_PERMIT_TTL_MS as TTL, write_manual_move_permit as wr_perm,
         write_project_accounts as wr_pa,
@@ -962,12 +964,7 @@ mod manual_move_hold_tests {
         aid: &AgentIdV1,
         want: &AgentExecutionProfileV1,
     ) {
-        let b = st
-            .store
-            .agent_interaction_by_agent(aid)
-            .await
-            .unwrap()
-            .unwrap();
+        let b = st.store.agent_interaction(aid).await.unwrap().unwrap();
         super::super::super::agent_recovery_tests::fail_chat(st, b, None, now_ms().unwrap()).await;
         assert_eq!(
             crate::agent_recovery::advance(st, aid).await,
@@ -995,6 +992,7 @@ mod manual_move_hold_tests {
     async fn confirmed_manual_moves_complete_and_hold_on_usage_limit() {
         let aid = AgentIdV1::new("coordinator-1").unwrap();
         let dst = json!({"kind":"project","projectId":"destination"});
+        let pinned = |p: Option<dure_app::AgentRecoveryPinV1>| p.is_some_and(|x| x.pinned);
         // 1. Confirmed account switch outside set -> pinned -> usage limit holds.
         let (_r1, _d1, st, rt, _w, out, src) = setup_set(Some("outside")).await;
         let out = out.unwrap();
@@ -1005,7 +1003,7 @@ mod manual_move_hold_tests {
             json!({"kind":"account","providerId":"codex","accountId":"outside"}),
         );
         let body = serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","expectedSourceRevision":1,"targetInteractionProfile":"structured_protocol","targetExecutionProfile":out,"sourceStopPolicy":"preserve","requestedAtMs":now_ms().unwrap()})).unwrap();
-        let rec = agent_runtime_transition_apply::apply_with_override(
+        agent_runtime_transition_apply::apply_with_override(
             &st,
             "sw-hold",
             body,
@@ -1015,8 +1013,7 @@ mod manual_move_hold_tests {
         )
         .await
         .unwrap();
-        assert_eq!(rec.selection.execution_profile, out);
-        assert!(st.store.agent_recovery_pin(&aid).await.unwrap());
+        assert!(pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
         assert_held(&st, &rt, &aid, &out).await;
         // 2. Disjoint project move -> account_not_allowed before widens -> completes, pins, holds.
         let (_r2, _d2, st, rt, wk, _t, src) = setup_set(Some("target-only")).await;
@@ -1028,7 +1025,7 @@ mod manual_move_hold_tests {
         );
         perm(&st.home, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dst.clone());
         move_with(&st, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "pm-ok").await;
-        assert!(st.store.agent_recovery_pin(&aid).await.unwrap());
+        assert!(pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
         assert_held(&st, &rt, &aid, &wk).await;
         // 3. Widening project move where current account is allowed -> completes without pin.
         let (_r3, _d3, st, _rt, _w, _n, src) = setup_set(None).await;
@@ -1039,6 +1036,6 @@ mod manual_move_hold_tests {
         );
         perm(&st.home, "cccccccccccccccccccccccccccccccc", dst);
         move_with(&st, "cccccccccccccccccccccccccccccccc", "w-ok").await;
-        assert!(!st.store.agent_recovery_pin(&aid).await.unwrap());
+        assert!(!pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
     }
 }
