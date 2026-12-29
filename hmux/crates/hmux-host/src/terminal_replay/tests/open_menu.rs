@@ -67,6 +67,7 @@ fn after_a_turn(attention: AgentRuntimeAttention) -> TerminalReplay {
         ends_turn: |_| false,
         silenced: false,
         menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
+        startup_dialog: |_| None,
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(

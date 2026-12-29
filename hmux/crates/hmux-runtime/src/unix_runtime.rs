@@ -2593,6 +2593,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: false,
             menu_row: dure_provider_hooks::program_status::menu_row,
+            startup_dialog: dure_provider_hooks::program_status::startup_dialog,
         },
     )?;
     let start = provider_start::expected(
@@ -5994,6 +5995,12 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 });
                 if process_state.is_some() {
                     runtime_state = process_state;
+                } else if agent_changed {
+                    runtime_state = host
+                        .expire_agent_runtime_state(&state.fence, Instant::now())
+                        .ok()
+                        .flatten()
+                        .or(runtime_state);
                 }
             }
             let changed = inspection_failed || metadata_changed || runtime_state.is_some();

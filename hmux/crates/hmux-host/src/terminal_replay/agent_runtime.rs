@@ -1261,7 +1261,9 @@ impl TerminalReplay {
     pub fn record_controller_interrupt_request(
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        self.record_controller_write();
+        if !self.startup_dialog_open() {
+            self.record_controller_write();
+        }
         self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
@@ -1373,8 +1375,8 @@ impl TerminalReplay {
                 .pending_controller_input
                 .unacknowledged_submit()
                 .is_none();
-        if self.program_reports_blocked()
-            && !answer_acknowledged
+        if ((self.program_reports_blocked() && !answer_acknowledged)
+            || self.startup_dialog_unanswered())
             && self.output_applied(ProgramStatusRead::Unsettled, now)
         {
             ProgramStatusRead::Settled
@@ -1716,17 +1718,25 @@ impl TerminalReplay {
         if let Some(active) = self.compaction.as_mut() {
             active.holds_submit = false;
         }
-        self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
+        let answered_startup_dialog = matches!(
+            submitted,
+            SubmittedInput::DialogAnswer | SubmittedInput::UncountedInDialog
+        ) && self.startup_dialog_open();
+        self.launch_conversation_in_doubt |=
+            !answered_startup_dialog && submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
         let provider_reports_turns = self.provider_reports_turns();
-        // Nor does an Enter that answers a dialog, where the provider
-        // reports any turn it does start (see
-        // `acknowledge_provider_report`). Elsewhere the submit becomes the
-        // runtime's working state, which no fresh brief waits through.
-        if !(submitted == SubmittedInput::DialogAnswer
-            && read == ProgramStatusRead::Settled
-            && provider_reports_turns)
+        // Nor does an Enter or choice key that answers a dialog, where the
+        // provider reports any turn it does start (see
+        // `acknowledge_provider_report`), or an unreported startup dialog
+        // whose answer enters the composer rather than starting a turn.
+        // Elsewhere the submit becomes the runtime's working state, which no
+        // fresh brief waits through.
+        if !answered_startup_dialog
+            && !(submitted == SubmittedInput::DialogAnswer
+                && read == ProgramStatusRead::Settled
+                && provider_reports_turns)
         {
             self.record_controller_write();
         }
@@ -1750,7 +1760,7 @@ impl TerminalReplay {
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
         }
         self.change_controller_draft(ControllerDraft::Empty);
-        if provider_reports_turns {
+        if provider_reports_turns || answered_startup_dialog {
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
         }

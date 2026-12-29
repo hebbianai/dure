@@ -374,6 +374,128 @@ fn a_message_never_reaches_a_menu_the_program_reports_nothing_of() {
     fixture.stop(label);
 }
 
+/// Codex 0.180.0 opens a startup model migration menu without reporting OSC
+/// 7501 `blocked` when a superseded model comes from the user's own config
+/// (#5173). The Host raises `input_required`, refuses `dure send` (normal and
+/// `--ignore-draft`) so nothing confirms option 1, and lets a waiting send
+/// through once the person answers `2` without leaving `2` as a draft.
+#[test]
+fn a_codex_model_migration_menu_raises_input_required_and_holds_dure_send_until_answered() {
+    let script = concat!(
+        "stty -echo -icanon min 1 time 0; ",
+        "printf '\\033[2J\\033[H\\r\\n  Meet GPT-6 Sol\\r\\n\\r\\n",
+        "  Our latest Sol is more intelligent.\\r\\n\\r\\n",
+        "› 1. Try new model\\r\\n  2. Use existing model\\r\\n\\r\\n",
+        "  enter/esc confirm · ctrl+c quit'; ",
+        "choice=$(dd bs=1 count=1 2>/dev/null); ",
+        "if [ \"$choice\" = \"2\" ]; then printf 'KEPT_EXISTING_MODEL\\n' >> \"$1\"; ",
+        "else printf 'UNEXPECTED_CHOICE:%s\\n' \"$choice\" >> \"$1\"; fi; ",
+        "stty icanon; ",
+        "printf '\\033]7501;state=idle:app=codex\\007\\033[2J\\033[H",
+        "› Ask Codex to do anything\\r\\n'; ",
+        "while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; ",
+        "printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done",
+    );
+    let label = "codex-migration";
+    let fixture = UnixAgentPromptFixture::with_launch(
+        label,
+        script,
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "codex",
+        |request| request,
+    );
+    // Matches codex-native-driver reporting ready on `initialize`.
+    assert_eq!(
+        fixture.report(fixture.waiting_report(None)),
+        AgentStateReportOutcome::Applied
+    );
+    wait_for_screen_text(fixture.created.session(), &["Use existing model"]);
+
+    let descriptor = fixture.created.session().descriptor();
+    let deadline = Instant::now() + STATE_WAIT;
+    let raised = loop {
+        let state = super::background_work::observe(&fixture.discovery_root, descriptor)
+            .agent_runtime_state
+            .unwrap();
+        if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+            || Instant::now() >= deadline
+        {
+            break state;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        raised.attention,
+        hmux_client::AgentRuntimeAttention::InputRequired
+    );
+    assert_eq!(
+        raised.input_reason,
+        Some(hmux_client::AgentInputReason::TerminalDialog)
+    );
+
+    // Both normal `dure send` and `--ignore-draft` refuse without writing a byte.
+    let mut writer = fixture.writer();
+    let refused = writer
+        .send_draft_guarded_command_input_confirmed(
+            "into migration".into(),
+            true,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .expect_err("draft-guarded send must refuse while migration menu is open");
+    assert_eq!(refused.code(), "hmux_input_draft_pending");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    let refused_over_draft = writer
+        .send_over_draft_command_input_confirmed(
+            "into migration".into(),
+            true,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .expect_err("--ignore-draft must still refuse while migration menu is open");
+    assert_eq!(refused_over_draft.code(), "hmux_input_draft_pending");
+    assert_eq!(refused_over_draft.delivery_state(), "not_written");
+
+    // Start a waiting guarded send, then answer `2` as the person.
+    let (done_tx, done_rx) = mpsc::channel();
+    let sender = thread::spawn(move || {
+        let outcome = writer
+            .send_draft_guarded_command_input_confirmed(
+                "after the menu".into(),
+                true,
+                Duration::from_secs(10),
+                Duration::from_secs(15),
+            )
+            .map(|receipt| receipt.draft_guarded());
+        let _ = done_tx.send(outcome);
+        let _ = writer.detach();
+    });
+    thread::sleep(Duration::from_millis(200));
+    fixture.created.session().send_input(b"2".to_vec()).unwrap();
+
+    let delivered = done_rx
+        .recv_timeout(STATE_WAIT)
+        .expect("waiting guarded send must deliver once the migration menu closes")
+        .expect("guarded send must succeed after answering 2");
+    sender.join().unwrap();
+    assert!(delivered);
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:after the menu"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "KEPT_EXISTING_MODEL\nafter the menu\n"
+    );
+    let settled = super::background_work::observe(&fixture.discovery_root, descriptor)
+        .agent_runtime_state
+        .unwrap();
+    assert_eq!(settled.attention, hmux_client::AgentRuntimeAttention::None);
+    assert_eq!(settled.input_reason, None);
+    fixture.stop(label);
+}
+
 /// The program closed its dialog and reported rest, but the Host's output
 /// reader has not applied that yet, so the Host still sees the dialog. The
 /// person's Up and Enter then reach the program's prompt and may start a

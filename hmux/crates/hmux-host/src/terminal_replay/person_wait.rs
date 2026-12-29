@@ -255,10 +255,14 @@ impl TerminalReplay {
 
     /// The state a Windows launch starts with only admits Dure's own message.
     /// Until the provider reports, nobody may take it for an agent at rest:
-    /// that one could be stopped or replaced in the middle of its work.
+    /// that one could be stopped or replaced in the middle of its work. An
+    /// unreported startup dialog (such as Codex's model migration menu) still
+    /// publishes its `input_required` wait so the person knows why the agent
+    /// is blocked; `ProcessLifecycle` never satisfies semantic quiescence.
     fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection) -> bool {
         self.launch_requires_editor
             && self.published_agent_runtime_state.is_none()
+            && !self.startup_dialog_open()
             && observed.lifecycle == AgentRuntimeLifecycle::Running
             && !matches!(
                 observed.source,

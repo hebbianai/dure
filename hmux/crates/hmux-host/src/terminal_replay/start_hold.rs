@@ -176,6 +176,7 @@ impl TerminalReplay {
         if let Some(expected) = expected {
             self.expect_start(Instant::now(), expected);
         }
+        self.follow_startup_dialog(true);
     }
 
     /// The runtime launched a provider that reports its start. One already
@@ -292,7 +293,7 @@ impl TerminalReplay {
                     .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent))
     }
 
-    fn program_status_past_start(&self) -> bool {
+    pub(super) fn program_status_past_start(&self) -> bool {
         self.program_state()
             .is_some_and(|state| state != ProgramStatusState::Blocked)
     }
