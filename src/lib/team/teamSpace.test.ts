@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
 import { HUB_TEAM_SPACE_ANSWER_MS, hubTeamSpace, turnTeamChat } from "@/lib/ipc/teamClient";
+import { channelsSnapshot } from "@/lib/team/client/channelsSource";
+import { emptyWorkspace } from "@/lib/team/client/workspaceState";
 import { channelsTabShown } from "@/lib/team/teamSpace";
 
 beforeEach(() => mocks.invoke.mockReset());
@@ -20,6 +22,19 @@ describe("the team space's one switch", () => {
 		expect(channelsTabShown({ ...on, hosted: 0 }, 0)).toBe(false);
 		expect(channelsTabShown({ ...off, hosted: 0 }, 0)).toBe(false);
 		expect(channelsTabShown({ offered: false, link: false, hosted: 2 }, 3)).toBe(false);
+	});
+
+	it("counts only team workspaces for the tab even when the personal workspace is open", () => {
+		const mine = emptyWorkspace({ id: "mine", principal: "me", personal: true });
+		const state = { read: true, workspaces: new Map([["mine", mine]]) };
+		const off = { offered: true, link: false, hosted: 0 };
+		const channels = () => channelsSnapshot(state, "mine", false, "team");
+		expect(channelsTabShown(off, channels().organizations.length)).toBe(false);
+		expect(channelsSnapshot(state, "mine").organizations[0].personal).toBe(true);
+		state.workspaces.set("team", emptyWorkspace({ id: "team", principal: "member" }));
+		expect(channels().organizations.map(({ id }) => id)).toEqual(["team"]);
+		expect(channels().viewer).toBe("member");
+		expect(channelsTabShown(off, channels().organizations.length)).toBe(true);
 	});
 
 	it("reads the hub's word from the app's native side", async () => {

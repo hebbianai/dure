@@ -42,13 +42,19 @@ fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
         ))
         .unwrap();
         response["backend"]["capabilities"] = json!(capabilities);
-        parse_response(
+        let reply = parse_response(
             &serde_json::to_vec(&response).unwrap(),
             "capability-bound",
             &selected,
             &[&capabilities[0]],
         )
         .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap()["commandApproval"],
+            capabilities
+                .iter()
+                .any(|capability| capability == "agent_spawn.command_approval.v1")
+        );
     }
     for extra in ["capability.extra", "capability.1", "invalid capability"] {
         let mut invalid = maximum.clone();

@@ -64,6 +64,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	 * person's press is out. */
 	readonly goOnWith: {
 		readonly provider: Provider;
+		/** The login's name, once another couldn't take the agent. */
+		readonly account?: string;
 		readonly moving: boolean;
 	} | null;
 	/** A model with room on the same login, by name, that the failed turn can
@@ -357,10 +359,15 @@ function parseGoOnWith(
 	if (value === null) return null;
 	const move = record(value);
 	return move &&
-		hasOnlyKeys(move, ["provider", "moving"]) &&
+		hasOnlyKeys(move, ["provider", "account", "moving"]) &&
 		provider(move.provider) &&
+		(move.account === undefined || identifier(move.account)) &&
 		typeof move.moving === "boolean"
-		? { provider: move.provider, moving: move.moving }
+		? {
+				provider: move.provider,
+				...(move.account !== undefined && { account: move.account as string }),
+				moving: move.moving,
+			}
 		: undefined;
 }
 

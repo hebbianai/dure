@@ -2115,7 +2115,6 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     use dure_hub_protocol::agent_spawn::{Ask, Failure};
     use dure_phone_hub::agent_spawn::AgentSpawnBackend;
     use dure_phone_hub::permission::{Asks, PhonePermission};
-    use std::sync::Weak;
 
     async fn ask_bridge(
         bridge: Arc<dyn AgentSpawnBackend>,
@@ -2141,7 +2140,6 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     }
 
     let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
-    state.phone_hub.host(Weak::new()).await.unwrap();
     let state = Arc::new(state);
     assert!(crate::phone_hub::test_support::new_agents(&state).queue_offered());
 

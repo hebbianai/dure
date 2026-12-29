@@ -1,7 +1,7 @@
 # Dure: person
 
 `dure notify --help` has every option and what each receipt means.
-`dure secret run --help` and `dure channel --help` do the same for theirs.
+`dure secret run --help` does the same for secrets.
 
 ## Tell the person something
 
@@ -87,18 +87,6 @@ again. A message that was rate limited and not kept is sent once more after
 the time the receipt gives. A mute, notifications that are off and this
 computer's limits are the person's: don't go around them, and never turn a
 report into a question to get past a limit.
-
-## Channels
-
-```sh
-dure channel list
-dure channel post notes "The tests pass; the report is in my pane"
-dure channel post notes --reply-to 12 "Fixed in the pull request"
-```
-
-Post in a channel what the person asked to read there. Only an agent they
-added comes in. If the workspace is off or you weren't added, that is theirs
-to change: say so instead of trying again.
 
 ## Notification limits
 

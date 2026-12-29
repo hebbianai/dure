@@ -4,7 +4,7 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -69,14 +69,11 @@ export function useProviderMoveLogins(
 			? target
 			: undefined;
 	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
-	return {
-		provider,
-		choiceOf,
-		pool:
-			provider && !own.inRecoveryGroup(currentCredentialId)
-				? choices.filter((account) => !inRecoveryGroup(account.id))
-				: [],
-	};
+	const pool =
+		provider && !own.inRecoveryGroup(currentCredentialId)
+			? choices.filter((account) => !inRecoveryGroup(account.id))
+			: [];
+	return { provider, choiceOf, pool };
 }
 
 /** The provider an agent can go on with and its logins, and the move there. */
@@ -111,6 +108,9 @@ interface ProviderMovePress {
 	/** Refused in a way another press can't change, such as the
 	 * organization rule: the offer doesn't come back for this failure. */
 	readonly final?: boolean;
+	/** Refused for that login's own folder: another login may take the
+	 * agent. */
+	readonly folderTaken?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -175,6 +175,7 @@ export function useProviderMovePress({
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
 				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				folderTaken: isOccupiedFolderFailure(error),
 			});
 			throw error;
 		}
@@ -185,7 +186,11 @@ export function useProviderMovePress({
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,
 		// Only a failure another press may get past (no answer, a busy backend,
 		// a move Dure couldn't learn of) offers the move again.
-		offer: pressed?.final ? undefined : move,
+		// After a taken folder, another login is the person's to choose, by name.
+		offer:
+			pressed?.final && !(pressed.folderTaken && move?.targetCredentialId !== pressed.offer.targetCredentialId)
+				? undefined
+				: move,
 		// Its line goes once the failure is answered.
 		failed:
 			pressed?.error === undefined || handled

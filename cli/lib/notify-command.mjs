@@ -9,7 +9,7 @@ import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admi
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
-import { TEAM_CAPABILITY } from "./channel-command.mjs";
+import { TEAM_CAPABILITY } from "./workspace-features.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { ASK_HELP, askFromValues, withdrawQuestion } from "./notify-ask.mjs";
 import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
