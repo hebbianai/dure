@@ -199,11 +199,12 @@ pub(crate) async fn server_project_accounts_set<R: tauri::Runtime>(
         send,
     )
     .await?;
-    Ok(response
+    let value = response
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| json!({ "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1 })))
+        .unwrap_or_else(|| json!({ "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1 }));
+    Ok(value)
 }
 
 /// Clears a project's allowed account set on a remote server, signed by this
@@ -250,11 +251,12 @@ pub(crate) async fn server_project_accounts_clear<R: tauri::Runtime>(
         send,
     )
     .await?;
-    Ok(response
+    let value = response
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| json!({ "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1 })))
+        .unwrap_or_else(|| json!({ "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1 }));
+    Ok(value)
 }
 
 /// Signs a one-time manual move outside a project's account set for a remote

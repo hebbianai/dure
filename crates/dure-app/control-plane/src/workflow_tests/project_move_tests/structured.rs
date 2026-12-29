@@ -910,7 +910,8 @@ mod manual_move_hold_tests {
         Option<AgentExecutionProfileV1>,
         String,
     ) {
-        let (r, d, st, rt) = fixture("codex", false, false).await;
+        let (r, d, mut st, rt) = fixture("codex", false, false).await;
+        make_fixture_mutation_authority(&mut st);
         auth(&st.home.join("accounts/codex-move"), "u-work");
         let cx = ProviderIdV1::new("codex").unwrap();
         let wk = st
@@ -970,7 +971,8 @@ mod manual_move_hold_tests {
             .await
             .unwrap()
             .unwrap();
-        super::super::super::agent_recovery_tests::fail_chat(st, b, None, now_ms().unwrap()).await;
+        super::super::super::agent_recovery_tests::fail_chat(st, b, None, now_ms().unwrap() + 10)
+            .await;
         assert_eq!(
             crate::agent_recovery::advance(st, aid).await,
             Err("agent_recovery_accounts_exhausted")
@@ -1007,7 +1009,7 @@ mod manual_move_hold_tests {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             json!({"kind":"account","providerId":"codex","accountId":"outside"}),
         );
-        let body = serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","expectedSourceRevision":1,"targetInteractionProfile":"structured_protocol","targetExecutionProfile":out,"sourceStopPolicy":"preserve","requestedAtMs":now_ms().unwrap()})).unwrap();
+        let body = serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","expectedSourceRevision":1,"targetInteractionProfile":"structured_protocol","targetExecutionProfile":out,"sourceStopPolicy":"preserve"})).unwrap();
         agent_runtime_transition_apply::apply_with_override(
             &st,
             "sw-hold",
