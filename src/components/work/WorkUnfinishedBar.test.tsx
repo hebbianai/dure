@@ -65,8 +65,10 @@ function rowFixture(
 		atMs: 1_700_000_000_000,
 		agent: {
 			id: agentId,
-			name: "auth-refactor",
 			profile: LOCAL_BACKEND_PROFILE,
+			managed: false,
+			leads: false,
+			needsPerson: false,
 			session,
 			app,
 		},
@@ -216,6 +218,7 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 				customSections: [],
 				unread: {},
 				hidden: {},
+				folded: {},
 			},
 			shortId: (id: string) => id,
 		};

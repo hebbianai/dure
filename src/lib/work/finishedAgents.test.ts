@@ -273,26 +273,9 @@ describe("finishedAgents", () => {
 	});
 
 	it("keeps unfinished agents and their leads out of Finished until dismissed", () => {
-		const choices = emptyChoices();
-		const lead = makeRow("lead", {
-			agent: {
-				id: "lead",
-				name: "lead",
-				profile: "local",
-				session: "ended",
-				app: managedAgentFixture({ id: "lead", name: "lead" }),
-			},
-		});
-		const child = makeRow("child", {
-			agent: {
-				id: "child",
-				name: "child",
-				profile: "local",
-				session: "ended",
-				lead: lead.key,
-				app: managedAgentFixture({ id: "child", name: "child" }),
-			},
-		});
+		const choices = noChoices();
+		const lead = makeRow("lead", { session: "ended" });
+		const child = makeRow("child", { session: "ended", lead: "lead" });
 		const rows = [lead, child];
 		const displayStates = { lead: "exited" as const, child: "exited" as const };
 		const withUnfinished = {

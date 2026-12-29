@@ -168,7 +168,8 @@ describe("dureAgentUnfinished", () => {
 		const missing = new DureBackendRequestError(
 			"backend_transport_capability_missing",
 			"missing",
-			{ kind: "capability", missingCapabilities: ["agent_unfinished.v1"] },
+			{ kind: "transport" },
+			{ capability: "agent_unfinished.v1" },
 		);
 		expect(agentUnfinishedUnsupported(missing)).toBe(true);
 		expect(agentUnfinishedRefused(missing)).toBe(false);

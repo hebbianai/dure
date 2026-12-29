@@ -116,10 +116,12 @@ describe("agentUnfinishedSync & store", () => {
 		const read = vi
 			.fn<AgentUnfinishedBackends["read"]>()
 			.mockRejectedValueOnce(
-				new DureBackendRequestError("missing", "missing", {
-					kind: "capability",
-					missingCapabilities: ["agent_unfinished.v1"],
-				}),
+				new DureBackendRequestError(
+					"backend_transport_capability_missing",
+					"missing",
+					{ kind: "transport" },
+					{ capability: "agent_unfinished.v1" },
+				),
 			)
 			.mockRejectedValueOnce(new Error("temporary disconnect"))
 			.mockResolvedValueOnce(

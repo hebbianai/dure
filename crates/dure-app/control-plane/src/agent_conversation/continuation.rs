@@ -497,9 +497,19 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 Ok(notification) => {
                     if notification.kinds.iter().all(|kind| *kind == AgentConversationNotificationKindV1::LiveText) { continue; }
                     let only_meta = notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery));
+                    let unfinished_relevant = notification.kinds.iter().any(|kind| {
+                        !matches!(
+                            kind,
+                            AgentConversationNotificationKindV1::LiveText
+                                | AgentConversationNotificationKindV1::Goal
+                                | AgentConversationNotificationKindV1::HistoryGap
+                        )
+                    });
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
                         Ok(Some(binding)) => {
-                            state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            if unfinished_relevant {
+                                state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            }
                             if !only_meta {
                                 pending.insert(binding.agent_id);
                             }

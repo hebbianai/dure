@@ -16,7 +16,7 @@ import {
 	subscribeDureAgentUnfinishedChanges,
 } from "@/lib/ipc/dureAgentUnfinished";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import type { DirectConversationRow } from "@/lib/team/direct/directConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { liveDirectAgentId } from "@/lib/team/recentConversations";
 import { useStore } from "@/store";
 
@@ -28,12 +28,12 @@ export interface AgentUnfinishedBackends {
 	/** Follows each backend's unfinished-change feed; returns the stop. */
 	watch(listener: AgentChangeListener): () => void;
 	/** Optional direct-conversation rows source (for unlisted remote/headless agents). */
-	directRows?(): readonly DirectConversationRow[];
+	directRows?(): readonly DirectConversation[];
 	subscribeDirect?(listener: () => void): () => void;
 }
 
 function collectProfileTargets(
-	directRows: readonly DirectConversationRow[],
+	directRows: readonly DirectConversation[],
 ): ReadonlyMap<string, ReadonlySet<string>> {
 	const byProfile = new Map<string, Set<string>>();
 	const add = (profileId: string | undefined, agentId: string | undefined) => {

@@ -54,13 +54,14 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_unfinished.changes.subscribe";
 pub(crate) const MAX_AGENTS: usize = 128;
 pub(crate) const REST_AFTER_MS: i64 = 60 * 60 * 1_000;
 const MAX_CACHED_AGENTS: usize = 2048;
-/// Short TTL for cached dedicated-worktree git readings during `list` calls
-/// so 128-agent desktop refreshes never stampede Git (#4859).
-const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(30);
-/// Whole-list wall-clock budget for uncached git worktree probes so a full
-/// 128-agent `agent_unfinished.list` always finishes inside `REQUEST_DEADLINE`.
+/// Retention window for the last dedicated-worktree git reading per Agent,
+/// reused as a fallback when a whole-list `agent_unfinished.list` call spends
+/// its `LIST_WORKTREE_BUDGET` (#4859).
+const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(300);
+/// Whole-list wall-clock budget for git worktree probes so a full 128-agent
+/// `agent_unfinished.list` always finishes inside `REQUEST_DEADLINE`.
 const LIST_WORKTREE_BUDGET: Duration = Duration::from_secs(4);
-/// Minimum remaining budget needed to start an uncached git probe.
+/// Minimum remaining budget needed to start a fresh git probe.
 const MIN_WORKTREE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Live terminal snapshots (from the shared Host pass), last-seen active turn
@@ -89,12 +90,13 @@ struct CachedWorktree {
 
 #[derive(Clone, Copy)]
 enum WorktreeRead {
-    /// Always run Git now (used by `child_result_delivery` stop/exit notices)
-    /// and refresh the short-TTL cache with the new reading.
+    /// Always run Git now with its full per-probe timeout (used by
+    /// `child_result_delivery`) and record the reading for fallback.
     Fresh,
-    /// Reuse a fresh cached reading within `WORKTREE_CACHE_TTL`, and skip
-    /// uncached Git probes once `deadline` is reached (used by `list`).
-    Cached { deadline: Instant },
+    /// Probe Git while the whole-list `deadline` leaves room, and reuse the
+    /// last cached reading (within `WORKTREE_CACHE_TTL`) when the list budget
+    /// is exhausted or cuts off a slow probe (used by `list`).
+    Bounded { deadline: Instant },
 }
 
 #[derive(Clone, Debug)]
@@ -500,7 +502,7 @@ pub(crate) async fn list(
         .into_iter()
         .map(|row| (row.agent_id, row.episode))
         .collect();
-    let worktree_read = WorktreeRead::Cached {
+    let worktree_read = WorktreeRead::Bounded {
         deadline: Instant::now() + LIST_WORKTREE_BUDGET,
     };
     let mut unfinished = Vec::new();
@@ -1492,13 +1494,12 @@ async fn inspect_worktree_with_cache(
             );
             result
         }
-        WorktreeRead::Cached { deadline } => {
-            if let Some(hit) = unfinished.cached_worktree(agent_id, &root, base_commit_sha, now) {
-                return hit;
-            }
+        WorktreeRead::Bounded { deadline } => {
             let remaining = deadline.saturating_duration_since(now);
             if remaining < MIN_WORKTREE_PROBE_TIMEOUT {
-                return None;
+                return unfinished
+                    .cached_worktree(agent_id, &root, base_commit_sha, now)
+                    .flatten();
             }
             let probe_timeout = git::GIT_TIMEOUT.min(remaining);
             let result = git::inspect_worktree_within(
@@ -1508,7 +1509,7 @@ async fn inspect_worktree_with_cache(
             )
             .await;
             let finished = Instant::now();
-            if finished < deadline {
+            if finished < deadline || result.is_some() {
                 unfinished.cache_worktree(
                     agent_id,
                     root,
@@ -1516,8 +1517,11 @@ async fn inspect_worktree_with_cache(
                     result.clone(),
                     finished,
                 );
+                return result;
             }
-            result
+            unfinished
+                .cached_worktree(agent_id, &root, base_commit_sha, finished)
+                .flatten()
         }
     }
 }
@@ -1726,8 +1730,8 @@ mod tests {
         let now = Instant::now();
         unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample.clone()), now);
 
-        // Within TTL, cached lookup succeeds even when the list budget is already expired.
-        let expired = WorktreeRead::Cached {
+        // Within TTL, cached fallback succeeds when the whole-list budget is already expired.
+        let expired = WorktreeRead::Bounded {
             deadline: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
         };
         assert_eq!(
@@ -1735,7 +1739,19 @@ mod tests {
             Some(sample.clone())
         );
 
-        // After TTL or runtime_changed invalidation, an expired budget skips uncached probes.
+        // While budget remains, a fresh probe runs and updates the cached reading
+        // (an empty tempdir is not a git worktree -> None).
+        let active_budget = WorktreeRead::Bounded {
+            deadline: Instant::now() + LIST_WORKTREE_BUDGET,
+        };
+        assert_eq!(
+            inspect_worktree_with_cache(&unfinished, &agent, root.clone(), &sha, active_budget)
+                .await,
+            None
+        );
+
+        // Re-populate cache to verify TTL expiry and runtime_changed invalidation.
+        unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample), now);
         assert_eq!(
             unfinished.cached_worktree(&agent, &root, &sha, now + WORKTREE_CACHE_TTL),
             None
