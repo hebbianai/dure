@@ -194,6 +194,9 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // The Dure home's read-only rule (libc only), by which a server finds
         // its own chat attachments for a phone's pictures (#1749).
         parent_edge("hmux-cli", "dure-private-files"),
+        // The small macOS program launchd starts a session through checks the
+        // program it starts by Dure's own signature rule (#4060).
+        parent_edge("hmux-session-starter", "dure-code-signature"),
         // The git and `gh` read shapes (numstat, commit log, revision and
         // branch guards, the review read), serde/serde_json/std only, shared
         // with the desktop so a repository reads the same on both.
@@ -284,6 +287,7 @@ fn workspace_members_are_explicit() {
         "hmux-runtime",
         "hmux-runtime-contract",
         "hmux-session-protocol",
+        "hmux-session-starter",
         "hmux-ssh-transport",
         "terminal-core-ghostty",
         "terminal-state-protocol",
