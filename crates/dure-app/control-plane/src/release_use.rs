@@ -125,6 +125,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_processes_that_name_a_release_are_answered_by_release() {
+        use std::time::{Duration, Instant};
+
         let roots = tempfile::tempdir().unwrap();
         let [own, recorded] = ["own", "recorded"].map(|name| roots.path().join(name));
         let named = format!("0.2.1+{}", std::process::id());
@@ -139,14 +141,27 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let answer = read(
-            Request {
-                schema_version: 1,
-                releases: vec![named.clone(), "0.2.2+nobody".into()],
-                hmux_discovery_roots: vec![recorded],
-            },
-            &LocalSessionCatalog::new(own),
-        );
+        let catalog = LocalSessionCatalog::new(own);
+        let request = || Request {
+            schema_version: 1,
+            releases: vec![named.clone(), "0.2.2+nobody".into()],
+            hmux_discovery_roots: vec![recorded.clone()],
+        };
+
+        // The process table can show the shell before it shows its arguments.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut answer = read(request(), &catalog);
+        while let Ok(usage) = &answer {
+            let seen = usage
+                .processes
+                .get(&named)
+                .is_some_and(|pids| pids.contains(&running.id()));
+            if seen || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            answer = read(request(), &catalog);
+        }
         running.kill().unwrap();
         running.wait().unwrap();
 

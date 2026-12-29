@@ -169,6 +169,8 @@ export const work: Record<string, string> = {
 	"work.cloud.setup": "環境を設定",
 	"work.cloud.invalidId": "公開済み環境の完全な ID を貼り付けてください。",
 	"work.cloud.textOnly": "クラウドに送れるのはテキストのみです。添付ファイルを削除してください。",
+	"work.cloud.loginWithRoom": "アカウント「{account}」には空きがあります。",
+	"work.cloud.taskLimit": "現在、このアカウントでは Codex Cloud にこれ以上タスクを送れません。",
 	"work.cloud.notResumable": "クラウドのスレッド ID がないため、このエージェントを再開できません。{provider} でスレッドを確認してください。",
 	"work.cloud.review": "{name} は GitHub にプッシュされたコードから開始します。変更内容は {provider} で確認してください。",
 	"work.new.computer": "実行先",

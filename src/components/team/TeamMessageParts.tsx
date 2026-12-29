@@ -36,7 +36,7 @@ import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentNow } from "@/components/team/useAgentNow";
 import { readClipboardFiles } from "@/lib/ipc";
-import { AGENT_STEP, canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, DELIVERY_LIMIT_MENU, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -425,16 +425,24 @@ export function NotDeliveredLines({
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
 					<span>
-						{each.reason === AGENT_STEP ? <StepWords agent={each.agent} /> : t(notDeliveredKey(each.reason), {
-							agent: nameInWords(principalName(snapshot.directory, each.agent)),
-						})}
+						{each.reason === AGENT_STEP ? (
+							<StepWords agent={each.agent} />
+						) : each.reason === DELIVERY_LIMIT_MENU ? (
+							each.untilMs !== undefined && each.untilMs > Date.now()
+								? t("team.notDelivered.limitMenuWithReset", { time: momentLabel(each.untilMs, Date.now()) })
+								: t("team.notDelivered.limitMenu")
+						) : (
+							t(notDeliveredKey(each.reason), {
+								agent: nameInWords(principalName(snapshot.directory, each.agent)),
+							})
+						)}
 					</span>
-					{each.untilMs !== undefined && (
+					{each.untilMs !== undefined && each.reason !== DELIVERY_LIMIT_MENU && (
 						<span className="shrink-0 tabular-nums">
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
 					)}
-					{each.reason === DELIVERY_WAITING && openTerminal && (
+					{(each.reason === DELIVERY_WAITING || each.reason === DELIVERY_LIMIT_MENU) && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
 						</Button>

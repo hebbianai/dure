@@ -93,6 +93,7 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 }));
 
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
@@ -601,6 +602,41 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(within(stepLine).queryByRole("button", openTerminal)).toBeNull();
 	});
 
+	it("names Antigravity's limit menu and reset time on the Work line, keeping Open terminal (#5049)", async () => {
+		const app = agent("solo", { provider: "antigravity", worktreePath: "/app" });
+		const resetAt = Date.now() + 30 * 60_000;
+		const withReset = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.limit_menu", untilMs: resetAt }],
+		});
+		const { unmount } = render(
+			<TeamChannelsProvider source={withReset}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const expected = t("team.notDelivered.limitMenuWithReset", {
+			time: momentLabel(resetAt, Date.now()),
+		});
+		const line = (await screen.findByText(expected)).closest("li")!;
+		expect(line.textContent).not.toContain(
+			t("team.notDelivered.until", { time: momentLabel(resetAt, Date.now()) }),
+		);
+		expect(within(line).getByRole("button", openTerminal)).toBeTruthy();
+		unmount();
+
+		const withoutReset = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.limit_menu" }],
+		});
+		render(
+			<TeamChannelsProvider source={withoutReset}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const plainLine = (await screen.findByText(t("team.notDelivered.limitMenu"))).closest("li")!;
+		expect(within(plainLine).getByRole("button", openTerminal)).toBeTruthy();
+	});
+
 	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {
 		const app = agent("solo", { worktreePath: "/app", nativeView: "conversation" });
 		useStore.setState({ agents: [app] });
@@ -695,6 +731,30 @@ describe("the terminal the agent runs in (#4106)", () => {
 			expect(useWindowSidebarStore.getState().tab).toBe("work");
 			expect(mocks.revealAgent).not.toHaveBeenCalled();
 			expect(useWorkConversationStore.getState().answerAsked).toBeNull();
+		});
+
+		it("keeps the corner above a request between the messages and the composer", async () => {
+			const [app] = useStore.getState().agents;
+			reads(terminalOnly);
+			vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+				if (this.closest(".fixed")) {
+					const lift = Number.parseFloat(this.style.marginBottom || "0");
+					return DOMRect.fromRect({ x: 600, y: 600 - lift, width: 380, height: 180 });
+				}
+				const asks = '[data-slot="work-agent-asks"]';
+				const top = this.matches(asks) || this.querySelector(asks) ? 550 : 700;
+				return DOMRect.fromRect({ y: top, width: 1000, height: 800 - top });
+			});
+			render(
+				<TeamChannelsProvider source={directSource(app, "dm")}>
+					<WorkDirectConversation row={directRow(app)} />
+					<CornerNotice><p>Corner</p></CornerNotice>
+				</TeamChannelsProvider>,
+			);
+			const request = await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+			const corner = screen.getByText("Corner").parentElement!;
+			const card = request.closest('[data-slot="work-agent-asks"]')!;
+			expect(corner.getBoundingClientRect().bottom).toBeLessThan(card.getBoundingClientRect().top);
 		});
 
 		it("comes up beside its conversation, each time it is asked for", async () => {
