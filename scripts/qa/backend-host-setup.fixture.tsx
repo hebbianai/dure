@@ -378,6 +378,43 @@ bridge.invoke = (cmd, args) => {
 	// This computer's backend keeps no consent yet, but where two Hosts share
 	// one: every row says messages from its agents are off.
 	const operation = (args as { operation?: string } | undefined)?.operation;
+	if (cmd === "dure_backend_request" && operation === "schedule.list") {
+		const routeAuthority = testDureBackendRouteAuthority(
+			"backend-build-box",
+			"build-qa",
+			"build-box",
+		);
+		const scheduleList = paused
+			? (paused[2] === "one" ? [1] : [1, 2, 3]).map((index) => ({
+					schemaVersion: 1,
+					scheduleId: `daily-review-${index}`,
+					revision: 7,
+					name: `Daily review ${index}`,
+					enabled: false,
+					pausedByRemoval: true,
+					expression: "0 9 * * 1-5",
+					timezone: "UTC",
+					createdAtMs: FOLLOWED_AT - 86_400_000,
+					updatedAtMs: FOLLOWED_AT,
+					runTemplate: {
+						projectId: "dure",
+						providerId: "claude",
+						prompt: "Review",
+					},
+				}))
+			: [];
+		return Promise.resolve({
+			schemaVersion: 1,
+			backendId: "backend-build-box",
+			backendGeneration: "build-qa",
+			routeAuthority,
+			result: {
+				schemaVersion: 1,
+				schedules: scheduleList,
+				complete: true,
+			},
+		});
+	}
 	if (
 		cmd === "dure_backend_request" &&
 		(operation === "client_link.consents" || operation === "workspace_environment.invoke")
@@ -553,20 +590,6 @@ function seed() {
 			sshHosts: [build],
 			uiPrefs: { ...uiPrefs, interfaceMode: paused[1] === "pro" ? "pro" : "basic" },
 		}));
-		useBackendActionStore.setState({
-			runs: {
-				[hostRunKey(build.id)]: {
-					action: "setup",
-					basis: "absent",
-					phase: "done",
-					version: VERSION,
-					removalPausedSchedules: {
-						profileId: "build-box",
-						...(paused[2] === "one" ? { count: 1, scheduleId: "daily-review", revision: 7 } : { count: 3 }),
-					},
-				},
-			},
-		});
 	}
 	if (scene === "page")
 		useBackendActionStore.setState({

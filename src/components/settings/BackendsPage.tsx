@@ -10,6 +10,7 @@ import {
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
+import { BackendRemovalPausedSchedules } from "@/components/settings/BackendRemovalPausedSchedules";
 import {
 	KeptBackendNote,
 	LeaveButton,
@@ -17,7 +18,6 @@ import {
 	RemovalLines,
 	RemovalNotBegun,
 	SchedulesStillPaused,
-	SetupPausedSchedules,
 } from "@/components/settings/BackendRemovalLines";
 import {
 	BackendForgetDialog,
@@ -262,6 +262,7 @@ export function BackendsPage({
 											read={read}
 											onChanged={reload}
 										/>
+										<BackendRemovalPausedSchedules backend={row.backend} />
 									</>
 								)}
 								{/* One switch for every Host of the backend, so only
@@ -511,10 +512,6 @@ function BackendRow({
 		backend,
 		useBackendActionStore((state) => state.runs[backend.profileId]),
 	);
-	// The setup still belongs to the Host when this row replaces its offer.
-	const setupRun = useBackendActionStore((state) =>
-		host ? state.runs[hostRunKey(host.id)] : undefined,
-	);
 	const kind = shownBackendStatusKind(backend, run);
 	// A backend being checked anew has no release to show yet.
 	const version =
@@ -644,7 +641,6 @@ function BackendRow({
 				<KeptBackendNote profileId={backend.profileId} lost={latest.lost} />
 			)}
 			{step && <StepLine step={step} />}
-			{!removal && !run && <SetupPausedSchedules run={setupRun} profileId={backend.profileId} />}
 			{!removal && !step && backend.kind === "waiting" && kind === "waiting" && (
 				<WaitingLine backend={backend} server={title} />
 			)}
@@ -791,7 +787,6 @@ function HostRow({
 			) : (
 				step && <StepLine step={step} />
 			)}
-			<SetupPausedSchedules run={run} />
 			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
 			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (

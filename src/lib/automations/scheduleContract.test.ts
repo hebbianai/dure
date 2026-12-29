@@ -622,3 +622,20 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
 });
+
+it("keeps pausedByRemoval on disabled schedules and strips invalid or enabled values", () => {
+	const paused = parseSchedule({
+		...schedule,
+		enabled: false,
+		pausedByRemoval: true,
+	});
+	expect(paused.pausedByRemoval).toBe(true);
+	expect(
+		parseSchedule({ ...schedule, enabled: true, pausedByRemoval: true })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: "yes" })
+			.pausedByRemoval,
+	).toBeUndefined();
+});

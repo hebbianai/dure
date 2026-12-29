@@ -18,7 +18,8 @@ pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, schedule_progress, turn_notice, window_may_send,
+    declared_form, operation_body_capability, schedule_progress, schedule_removal_pause,
+    turn_notice, window_may_send,
     WindowRefusal,
 };
 pub(crate) use proven_servers::ProvenServer;
@@ -203,6 +204,9 @@ impl<'a> SupportedOperation<'a> {
         }
         if let Some(progress) = schedule_progress(self.name, declared) {
             required.push(progress);
+        }
+        if let Some(removal_pause) = schedule_removal_pause(self.name, declared) {
+            required.push(removal_pause);
         }
         if let Some(notice) = turn_notice(self.name, declared) {
             required.push(notice);
