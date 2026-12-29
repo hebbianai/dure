@@ -101,12 +101,13 @@ describe("phone New", () => {
 	});
 
 	it.each([
-		[true, false, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
-		[true, true, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
-		[false, false, "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
-	] as const)("shows Oh My Pi with backend support %s and saved bypass %s", async (commandApprovalSupported, bypass, label, warning) => {
+		["asks", false, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
+		["asks", true, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
+		["does_not_ask", false, "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
+		[undefined, false, "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
+	] as const)("shows Oh My Pi when the computer says %s, with saved bypass %s", async (commandApproval, bypass, label, warning) => {
 		const { root } = setup({ offer: async () => answered({
-			...newOffer, commandApprovalSupported, commandApproval: "asks",
+			...newOffer, commandApproval, commandApprovalInTerminal: commandApproval === "asks" || undefined,
 			providers: [{ providerId: "oh-my-pi", label: "Oh My Pi" }],
 			defaults: { providerId: "oh-my-pi", permissionOverride: bypass ? "bypass_approvals" : "require_approvals" },
 			permissions: ["require_approvals", "bypass_approvals"],

@@ -171,11 +171,10 @@ fn offer_permissions(
     result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
         provider
     ));
-    result["commandApprovalSupported"] = json!(
-        crate::control_plane_capabilities()
-            .iter()
-            .any(|cap| cap == crate::agent_spawn_api::COMMAND_APPROVAL)
-    );
+    // Present only while the questions stay in the provider's own terminal.
+    if dure_provider_adapter::terminal_approval_option(provider.as_str()).is_some() {
+        result["commandApprovalInTerminal"] = json!(true);
+    }
 }
 
 async fn offer(
@@ -577,18 +576,22 @@ mod tests {
     }
 
     #[test]
-    fn approval_offer_preserves_saved_choices_without_a_version_check() {
+    fn approval_offer_preserves_saved_choices_and_says_where_questions_appear() {
         use ProviderLaunchPermissionOverrideV1::*;
-        for saved in [RequireApprovals, BypassApprovals] {
+        for (id, saved, in_terminal) in [
+            ("oh-my-pi", RequireApprovals, json!(true)),
+            ("oh-my-pi", BypassApprovals, json!(true)),
+            ("cline", RequireApprovals, Value::Null),
+        ] {
             let mut offer = json!({});
-            offer_permissions(&mut offer, &ProviderIdV1::new("oh-my-pi").unwrap(), saved);
+            offer_permissions(&mut offer, &ProviderIdV1::new(id).unwrap(), saved);
             assert_eq!(offer["defaults"]["permissionOverride"], json!(saved));
             assert_eq!(offer["commandApproval"], "asks");
             assert_eq!(
                 offer["permissions"],
                 json!([RequireApprovals, BypassApprovals])
             );
-            assert_eq!(offer["commandApprovalSupported"], true);
+            assert_eq!(offer["commandApprovalInTerminal"], in_terminal, "{id}");
         }
     }
 

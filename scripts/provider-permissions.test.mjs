@@ -56,7 +56,7 @@ describe("permission choices projected from the adapter", () => {
     expect(Boolean(commandApprovalHint(provider)?.includes("runs commands without asking"))).toBe(runsWithoutAsking);
     expect(capability.detail).toBe(policy.skipArgument);
     expect(providerLaunchPermissionOverrides(provider)).toEqual(overrides);
-    const choices = runChoices("permissions", { permissions: overrides, commandApproval, commandApprovalSupported: true }, provider);
+    const choices = runChoices("permissions", { permissions: overrides, commandApproval }, provider);
     expect(choices.map((choice) => choice.change.permissionOverride)).toEqual([undefined, ...overrides]);
     const ordinary = choices.find((choice) => choice.change.permissionOverride === "require_approvals");
     if (ordinary) expect(ordinary.label).toBe(commandApproval === "asks" ? "Ask for approval" : "Provider rules");

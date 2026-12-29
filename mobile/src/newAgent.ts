@@ -124,8 +124,9 @@ export interface NewOffer {
 	}[];
 	models: { id: string; label: string }[];
 	efforts: string[];
+	/** The provider's questions appear only in its own terminal. */
+	commandApprovalInTerminal?: boolean;
 	/** Absent on computers predating provider-specific permission offers. */
-	commandApprovalSupported?: boolean;
 	commandApproval?: "asks" | "does_not_ask" | "unknown";
 	permissions: NonNullable<NewInput["permissionOverride"]>[];
 	/** Absent fields mean inherited. Only backend owners supply defaults. */

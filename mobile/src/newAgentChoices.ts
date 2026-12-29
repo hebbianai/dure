@@ -25,11 +25,10 @@ export const accountName = (account: Account): string =>
 
 const policiesByProvider = new Map(Object.entries(policies));
 
+/** The computer says it. One from before it did starts these without their switch. */
 function approval(offer: NewOffer | undefined, provider: string | undefined) {
 	const policy = provider && policiesByProvider.get(provider);
-	if (offer && policy && "approvalCapability" in policy)
-		return offer.commandApprovalSupported ? policy.commandApproval : "does_not_ask";
-	return offer?.commandApproval;
+	return offer?.commandApproval ?? (offer && policy && "approvalCapability" in policy ? "does_not_ask" : undefined);
 }
 
 export function permissionLabel(value: NewInput["permissionOverride"], offer?: NewOffer, id = offer?.defaults?.providerId): string {
@@ -45,9 +44,8 @@ function permissionDescription(offer: NewOffer | undefined, id: string | undefin
 	const agent = known
 		? PROVIDERS[known].label
 		: offer?.providers.find((provider) => provider.providerId === id)?.label ?? id;
-	const policy = policiesByProvider.get(id);
 	if (approval(offer, id) === "does_not_ask") return t("new.permission.withoutAsking", { agent });
-	if (offer?.commandApprovalSupported && policy && "terminalApprovalOption" in policy)
+	if (offer?.commandApprovalInTerminal)
 		return t("new.permission.terminalOnly", { agent });
 }
 
