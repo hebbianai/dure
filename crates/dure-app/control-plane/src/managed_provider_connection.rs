@@ -6,8 +6,8 @@ use std::sync::Arc;
 use dure_app::AgentInteractionBindingV1;
 use tokio::time::{Duration, Instant};
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::AgentProviderCommands;
-use crate::hmux_session_inspection::AgentActivityEvidence;
 pub(crate) use crate::json_rpc_socket_client::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{

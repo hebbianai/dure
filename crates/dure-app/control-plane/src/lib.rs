@@ -10,6 +10,7 @@ mod account_sharing_log;
 mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
+mod activity;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 mod agent_compaction;
@@ -178,6 +179,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+mod person_request;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -1338,11 +1340,13 @@ fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
 }
 
 fn descriptor_socket_path_is_valid(root: &Path, descriptor: &ServiceDescriptor) -> bool {
-    backend_runtime_root::from_durable(root)
-        .and_then(|runtime_root| {
-            runtime_root.control_plane_socket(descriptor.schema_version, &descriptor.generation)
-        })
-        .is_ok_and(|expected| descriptor.socket_path == expected)
+    backend_runtime_root::from_durable(root).is_ok_and(|runtime_root| {
+        runtime_root.may_serve_at(
+            descriptor.schema_version,
+            &descriptor.generation,
+            &descriptor.socket_path,
+        )
+    })
 }
 
 fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolchainIdentity> {
@@ -2788,7 +2792,13 @@ async fn apply_agent_spawn_once(
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
                 .await
-                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+                .map_err(|failure| {
+                    agent_spawn_preview::occupied_spawn_refusal_with_alternative(
+                        &request.execution_profile,
+                        failure,
+                        None,
+                    )
+                })?;
         }
     }
     let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;
@@ -4723,7 +4733,18 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
-        work_claim::PUT | "work_claim.list" | "work_claim.release" => {
+        work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
+            if request.operation == "work_claim.progress"
+                && !request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|c| c == dure_app::WORK_CLAIM_PROGRESS_CAPABILITY)
+            {
+                return Err(BackendDispatchError::terminal(
+                    "backend_capability_required",
+                ));
+            }
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }
@@ -5534,6 +5555,24 @@ fn backend_request_response(
     response
 }
 
+/// What `person_request` has confirmed.
+async fn serve_the_person(
+    state: &ServiceState,
+    request: &BackendRequest,
+) -> Result<Value, BackendDispatchError> {
+    match request.operation.as_str() {
+        pull_requests::review::PERSON_ANSWER => {
+            pull_requests::review::dispatch(state, request, None).await
+        }
+        storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+            storage_api::remove_conversations(state, &request.body).await
+        }
+        _ => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
+    }
+}
+
 /// Answers one client. This is the only place where an accepted client becomes
 /// a stream, so nobody else's request is ever acted on.
 async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) -> io::Result<()> {
@@ -5654,9 +5693,29 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let result = validate_request(&request, &state);
         let response = match result {
             Ok(authority) => {
-                let dispatched = match state
-                    .admit_request(&request_operation, state.slots_for(&request_operation))
-                {
+                let kept = dure_backend_client::kept_for_the_person(&request_operation);
+                let caller = person_request::Caller {
+                    opened: opened.as_ref(),
+                    peer: peer.as_ref(),
+                };
+                // Before it takes a slot: the app answers first.
+                let confirmed = match kept {
+                    Some(capability) => {
+                        person_request::confirm(
+                            &state,
+                            &mut reader,
+                            &caller,
+                            &request,
+                            capability,
+                            alone,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                };
+                let dispatched = match confirmed.and_then(|()| {
+                    state.admit_request(&request_operation, state.slots_for(&request_operation))
+                }) {
                     Err(refused) => Err(refused),
                     Ok(permit) => {
                         let policy = request_execution::policy_for(
@@ -5669,18 +5728,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
-                        let desktop_capability = match request.operation.as_str() {
-                            storage_api::CONVERSATIONS_REMOVE_OPERATION => {
-                                Some("storage.conversations.remove.v1")
-                            }
-                            pull_requests::review::PERSON_ANSWER => {
-                                Some(pull_requests::review::PERSON_ANSWER)
-                            }
-                            _ => None,
-                        };
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
-                                || desktop_capability.is_some()
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
@@ -5688,60 +5737,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        // Only operations reserved for the person inspect the desktop binary.
-                        let desktop_check = desktop_capability.map(|capability| {
-                            (
-                                capability,
-                                agent_process::check_local_desktop_peer(
-                                    &dispatch_state,
-                                    reader.get_ref(),
-                                    opened.as_ref(),
-                                    peer.as_ref(),
-                                ),
-                            )
+                        // Once more, right before it acts.
+                        let still = kept.map(|capability| {
+                            person_request::still_the_app(&state, &reader, &caller, capability)
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
-                                if let Some((capability, verified)) = desktop_check {
-                                    let already_verified =
-                                        verified.map_err(BackendDispatchError::terminal)?;
-                                    let required = &request.expected.required_capabilities;
-                                    if !dispatch_state.is_mutation_authority()
-                                        || !required.iter().any(|c| c == capability)
-                                        // Only a signature proves that Dure's own
-                                        // app speaks for the person (#4940).
-                                        || (capability == pull_requests::review::PERSON_ANSWER
-                                            && !already_verified)
-                                        || required
-                                            .iter()
-                                            .any(|c| c == "backend.transport.ssh_gateway")
-                                        || agent_process::verify_desktop_caller(
-                                            &dispatch_state,
-                                            already_verified,
-                                            peer.as_ref(),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
-                                        return Err(BackendDispatchError::terminal(
-                                            "backend_operation_unavailable",
-                                        ));
-                                    }
-                                    if capability == pull_requests::review::PERSON_ANSWER {
-                                        return boxed_operation(|| {
-                                            pull_requests::review::dispatch(
-                                                &dispatch_state,
-                                                &request,
-                                                None,
-                                            )
-                                        })
-                                        .await;
-                                    }
+                                if let Some(still) = still {
+                                    still?;
                                     return boxed_operation(|| {
-                                        storage_api::remove_conversations(
-                                            &dispatch_state,
-                                            &request.body,
-                                        )
+                                        serve_the_person(&dispatch_state, &request)
                                     })
                                     .await;
                                 }

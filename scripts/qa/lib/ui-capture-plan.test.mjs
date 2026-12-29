@@ -12,13 +12,11 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
-  it("captures Work suggested replies at both widths and in both themes", () => {
-    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
-    const views = uiCaptureViews(fixture);
-    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
-      for (const scene of [state, `${state}-narrow`]) {
-        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
-        expect(viewport.width).toBe(scene === state ? 900 : 400);
+  it("shows removal pauses after setup in both modes, languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
+    for (const lang of ["en", "ko"]) {
+      for (const state of ["pro-one", "pro-many", "basic-one", "basic-many"]) {
+        const scene = `setup-paused-${state}-${lang}`;
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
       }
     }
@@ -111,6 +109,13 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures given and declined secret replies in English and Korean", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-secret"]);
+    for (const scene of ["held", "declined", "held-ko", "declined-ko"]) {
+      expect(views).toContainEqual({ scene, theme: "dark" });
+    }
+  });
+
   it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
     for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
       const fixture = UI_CAPTURE_FIXTURES[name];
@@ -129,6 +134,18 @@ describe("ui:capture fixtures", () => {
     ]) {
       const views = uiCaptureViews(UI_CAPTURE_FIXTURES[name]);
       for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("captures Work suggested replies at both widths and in both themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
+    const views = uiCaptureViews(fixture);
+    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
+      for (const scene of [state, `${state}-narrow`]) {
+        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
+        expect(viewport.width).toBe(scene === state ? 900 : 400);
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
       }
     }

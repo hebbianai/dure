@@ -43,14 +43,18 @@ static BUILD_IDENTITY: LazyLock<BuildIdentityManifest> = LazyLock::new(|| {
 /// This build's list: the shared one, then its own platform's names.
 static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let list = capabilities_for(&BUILD_IDENTITY, std::env::consts::OS);
-    // Only macOS offers the person's answer. Unit tests stand in for the
-    // app's signature, so they reach it on every platform.
+    // Not every platform offers what is kept for the person. Unit tests stand
+    // in for the app there, so they reach it on each.
     #[cfg(test)]
     let list = {
-        let answer = "agent_runtime.pr_review.person_answer.v1";
         let mut list = list;
-        if !list.iter().any(|name| name == answer) {
-            list.push(answer.into());
+        for name in [
+            "agent_runtime.pr_review.person_answer.v1",
+            dure_backend_client::APP_ANSWERS_CAPABILITY,
+        ] {
+            if !list.iter().any(|listed| listed == name) {
+                list.push(name.into());
+            }
         }
         list
     };
@@ -84,15 +88,18 @@ static RELEASE_VERSION: LazyLock<String> = LazyLock::new(|| {
 fn parse_release_version(source: &str) -> Option<String> {
     let manifest: serde_json::Value = serde_json::from_str(source).ok()?;
     let version = manifest.get("version")?.as_str()?;
+    release_number(version).then(|| version.to_owned())
+}
+
+pub(crate) fn release_number(version: &str) -> bool {
     let parts = version.split('.').collect::<Vec<_>>();
-    (parts.len() == 3
+    parts.len() == 3
         && parts.iter().all(|part| {
             !part.is_empty()
                 && part.len() <= 9
                 && part.bytes().all(|byte| byte.is_ascii_digit())
                 && (part == &"0" || !part.starts_with('0'))
-        }))
-    .then(|| version.to_owned())
+        })
 }
 
 fn safe_token(value: &str) -> bool {

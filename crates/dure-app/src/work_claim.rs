@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{AgentIdV1, DomainStoreErrorV1};
 
 pub const WORK_CLAIM_SCHEMA_VERSION_V1: u16 = 1;
+pub const WORK_CLAIM_PROGRESS_CAPABILITY: &str = "work_claim.progress.v1";
 pub const MAX_WORK_CLAIM_PATHS_V1: usize = 32;
 /// Rows one list response carries; `complete` is false when more exist.
 pub const MAX_WORK_CLAIMS_LISTED_V1: usize = 256;

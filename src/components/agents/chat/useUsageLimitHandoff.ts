@@ -23,6 +23,7 @@ const HELD_HANDOFF_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	unlisted: "agents.recovery.heldUnlisted",
 	outside_group: "agents.recovery.heldOutsideGroup",
 	other_organization: "agents.recovery.heldOtherOrganization",
+	project_accounts: "agents.recovery.heldProjectAccounts",
 };
 
 export type UsageLimitHandoffView =
@@ -72,6 +73,7 @@ export function useUsageLimitHandoff({
 		readonly reason: RecoveryHold;
 		readonly account: string;
 		readonly detail?: string;
+		readonly project?: string;
 	};
 	/** Group boundary detail when recovery stopped without a `held` reason
 	 * (for example, every mate in its group is signed out or full). */
@@ -201,13 +203,19 @@ export function useUsageLimitHandoff({
 			const stopped =
 				recovery.stopped?.kind === "exhausted" ||
 				recovery.stopped?.kind === "failed";
+			const heldVars = held
+				? {
+						account: held.account,
+						project: held.project ?? t("automations.project"),
+					}
+				: undefined;
 			const error =
-				stopped && held
+				stopped && held && heldVars
 					? groupDetail && held.reason === "outside_group"
 						? groupDetail
 						: groupDetail
-							? `${t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })} ${groupDetail}`
-							: t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })
+							? `${t(HELD_HANDOFF_TEXT[held.reason], heldVars)} ${groupDetail}`
+							: t(HELD_HANDOFF_TEXT[held.reason], heldVars)
 					: stopped && groupDetail
 						? `${groupDetail} ${t("agents.recovery.chooseAccountToContinue")}`
 						: t(

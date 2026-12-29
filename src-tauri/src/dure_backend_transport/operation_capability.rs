@@ -43,6 +43,10 @@ const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 /// New-agent start queue and working-agent limit (#4858). A backend that
 /// predates it stays on the immediate launch path and hides the queue UI.
 const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
+/// Per-project allowed account sets (#4643, #3734). Older backends ignore them.
+const PROJECT_ACCOUNTS: &str = "project_accounts.v1";
+/// Person-confirmed manual-move overrides outside a project's account set.
+const PROJECT_ACCOUNTS_MANUAL_MOVE: &str = "project_accounts.manual_move.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -261,6 +265,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
+    // Person-confirmed manual move outside a project's allowed account set
+    // (#4643, #3734); older backends reject `projectAccountsOverride`. Placed
+    // before older `agent_runtime.transition` body rules so first-match-wins
+    // always requires `project_accounts.manual_move.v1` whenever present.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ],
+        applies: |body| body.get("projectAccountsOverride").is_some(),
+        capability: PROJECT_ACCOUNTS_MANUAL_MOVE,
+    },
     // A waiting change that tells its agent to go on once it applied (#4621).
     // A backend that takes the field also keeps a change for its agent's
     // rest. Before `atRest`, which holds it: the first match wins.
@@ -285,6 +302,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.transition"],
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
+    },
+    // Per-project allowed account sets on provider Auto suggestions (#4643):
+    // released backends reject unknown `projectId` on `suggest_provider`.
+    BodyCapability {
+        operations: &["agent_spawn.suggest_provider"],
+        applies: |body| body.get("projectId").is_some(),
+        capability: PROJECT_ACCOUNTS,
     },
     // Back to Claude's terminal: a backend with only the entry below moves
     // terminals to Codex alone. The first match wins.
@@ -521,6 +545,8 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | HEAVY_TURN
                     | GEMINI_EXTENSION
                     | AGENT_START_QUEUE
+                    | PROJECT_ACCOUNTS
+                    | PROJECT_ACCOUNTS_MANUAL_MOVE
             ) && enabled_in_build(capability)
         })
 }
@@ -536,6 +562,14 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
         "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
+}
+
+/// Removal-paused state is independent of the target and runtime forms of
+/// `schedule.list` (#5213). Older backends omit it.
+pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
+    (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
+        .then_some(REMOVAL_PAUSE)
 }
 
 /// The missed word to continue a stopped turn (#4621), in every answer that
@@ -1290,6 +1324,50 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn schedule_removal_pause_is_optional_and_adds_to_the_read_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let removal_pause = "schedule.removal_pause_v1";
+        assert!(!super::requestable_capabilities().any(|name| name == removal_pause));
+        for (name, body) in [
+            ("schedule.list", json!({})),
+            ("schedule.inspect", json!({})),
+            ("schedule.occurrences", json!({})),
+            ("schedule.put", json!({})),
+            ("schedule.run_once", json!({})),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            for primary in [operation.capability, super::AGENT_TARGETS] {
+                selected.profile.expected.capabilities.push(primary.into());
+                let mut expected = operation.required(&selected, &body).unwrap();
+                assert!(expected.contains(&primary));
+                assert!(!expected.contains(&removal_pause));
+                selected
+                    .profile
+                    .expected
+                    .capabilities
+                    .push(removal_pause.into());
+                if name == "schedule.list" {
+                    expected.push(removal_pause);
+                }
+                assert_eq!(
+                    operation.required(&selected, &body).unwrap(),
+                    expected,
+                    "{name} {body}"
+                );
+                selected.profile.expected.capabilities.pop();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
         use super::super::{ProfileEndpoint, SupportedOperation};
         use dure_backend_client::test_support::ssh_selected;
@@ -1852,5 +1930,81 @@ mod tests {
             !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
             "older SSH backends remain usable without agent_spawn.queue.v1"
         );
+    }
+
+    #[test]
+    fn project_accounts_operations_and_manual_move_override_negotiate_capabilities() {
+        assert_eq!(
+            operation_capability("project_accounts.get"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.list"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.set"),
+            Some("project_accounts.signed.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.clear"),
+            Some("project_accounts.signed.v1")
+        );
+        // Reads are screen-callable; signed writes stay app-only.
+        assert_eq!(
+            super::window_may_send("project_accounts.get", Some("server"), true, false),
+            Ok(())
+        );
+        assert_eq!(
+            super::window_may_send("project_accounts.list", Some("server"), true, false),
+            Ok(())
+        );
+        assert!(
+            super::window_may_send("project_accounts.set", Some("server"), true, false).is_err()
+        );
+        assert!(
+            super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
+        );
+        // suggest_provider only requires project_accounts.v1 when projectId is sent.
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1, "projectId": "proj-a"})
+            ),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1})
+            ),
+            Some("agent_spawn.suggest_provider.v1")
+        );
+        // Manual move override requires project_accounts.manual_move.v1 only when present.
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ] {
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "projectAccountsOverride": {"kind": "local_permit", "token": "tok"}
+                    })
+                ),
+                Some("project_accounts.manual_move.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1})
+                ),
+                Some(operation),
+                "{operation}"
+            );
+        }
     }
 }
