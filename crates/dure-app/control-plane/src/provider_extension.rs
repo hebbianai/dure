@@ -58,7 +58,7 @@ pub(crate) trait StructuredSessionSource: Send + Sync {
     fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl StructuredSessionSource for std::collections::BTreeSet<ProviderIdV1> {
     fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool {
         self.contains(provider_id)
@@ -628,13 +628,13 @@ pub(crate) fn test_left_out_integrations(
     Arc::new(source)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub(crate) struct StaticProviderRuntimeIntegrationSource {
     pub(crate) integrations: BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ProviderRuntimeIntegrationSource for StaticProviderRuntimeIntegrationSource {
     fn integration(
         &self,
@@ -648,7 +648,7 @@ impl ProviderRuntimeIntegrationSource for StaticProviderRuntimeIntegrationSource
 }
 
 /// What an app publishes for Codex: `elsewhere`, and on Windows its driver.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_codex_integration(
     elsewhere: ProviderRuntimeIntegrationV1,
 ) -> ProviderRuntimeIntegrationV1 {
@@ -660,7 +660,7 @@ pub(crate) fn test_codex_integration(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
     Arc::new(StaticProviderRuntimeIntegrationSource {
         integrations: BTreeMap::from([
@@ -712,7 +712,7 @@ pub(crate) fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSou
 }
 
 /// A host whose Chat runtimes serve exactly `providers`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_structured_sessions<'a>(
     providers: impl IntoIterator<Item = &'a str>,
 ) -> Arc<dyn StructuredSessionSource> {
@@ -820,7 +820,7 @@ pub(crate) fn test_integrated_provider_registry(
     registry
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_agent_provider_registry(executable: &str) -> AgentProviderRegistry {
     test_bundled_provider_registry("codex", executable, false)
 }
@@ -830,7 +830,7 @@ pub(crate) fn test_structured_agent_provider_registry(provider: &str) -> AgentPr
     test_bundled_provider_registry(provider, provider, true)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_bundled_provider_registry(
     provider: &str,
     executable: &str,
@@ -917,7 +917,7 @@ pub(crate) fn test_terminal_provider_registry(
     registry
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn test_provider_registry(
     provider: &str,
     executable: &str,
