@@ -3,74 +3,212 @@ use crate::{Captured, PhraseEnd};
 /// The rate speech engines take: 16 kHz, one channel.
 pub const SPEECH_RATE: u32 = 16_000;
 
-/// Below this the recording holds no voice: a room's noise floor, or a muted
+/// Below this the recording holds no voice: a quiet room's floor, or a muted
 /// microphone. An engine asked to read silence writes words nobody said.
 const SILENCE_RMS: f32 = 0.002;
+/// Voice must rise meaningfully above steady room hum (~8 dB above floor).
+const NOISE_MARGIN: f32 = 2.5;
+/// Upper bound on adaptive room noise so loud continuous speech or brief peaks
+/// never raise the floor into the voice range.
+const MAX_NOISE_FLOOR: f32 = 0.02;
+/// Minimum-statistics window (2 seconds) so a sudden persistent fan/AC onset
+/// gets absorbed into the noise floor without swallowing brief speech.
+const NOISE_FLOOR_WINDOW_FRAMES: usize = 100;
+const FLOOR_DECAY_ALPHA: f32 = 0.25;
+const FLOOR_ATTACK_ALPHA: f32 = 0.05;
+
 const FRAMES_PER_SECOND: usize = 50;
+const FRAME_SAMPLES: usize = SPEECH_RATE as usize / FRAMES_PER_SECOND;
+/// Consecutive 20 ms frames required to confirm voice onset in `Pause` (40 ms).
+/// Rejects single-frame clicks/pops while preserving 40 ms brief-gap resumes.
+const MIN_ONSET_FRAMES: usize = 2;
+/// Consecutive 20 ms frames required for a clip to count as spoken voice (60 ms).
+const MIN_VOICE_FRAMES: usize = 3;
 
 /// Shorter than this is a click on the button, not a word.
 pub(crate) const SHORTEST_SPEECH: std::time::Duration = std::time::Duration::from_millis(300);
 const SHORTEST_SPEECH_SAMPLES: usize =
     SPEECH_RATE as usize * SHORTEST_SPEECH.as_millis() as usize / 1000;
+const MIN_CLIP_FLOOR_FRAMES: usize = SHORTEST_SPEECH_SAMPLES / FRAME_SAMPLES;
 
 /// Mono 16 kHz samples in -1..1, the one shape every engine is handed.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Speech(Vec<f32>);
+pub struct Speech {
+    samples: Vec<f32>,
+    threshold: f32,
+}
 
 impl Speech {
     /// Mixes the channels down, resamples to [`SPEECH_RATE`] and leaves out the
     /// quiet before and after the voice.
     pub fn from_captured(captured: &Captured) -> Self {
-        Self::from_prefix(captured, captured.samples.len())
+        Self::from_captured_with_floor(captured, None)
     }
 
-    pub(crate) fn from_prefix(captured: &Captured, end: usize) -> Self {
-        Self::from_frames(captured, &captured.samples[..end])
+    pub(crate) fn from_captured_with_floor(captured: &Captured, floor: Option<f32>) -> Self {
+        Self::from_frames_with_floor(captured, &captured.samples, floor)
     }
 
-    fn from_frames(captured: &Captured, frames: &[f32]) -> Self {
+    pub(crate) fn from_prefix_with_floor(
+        captured: &Captured,
+        end: usize,
+        floor: Option<f32>,
+    ) -> Self {
+        Self::from_frames_with_floor(captured, &captured.samples[..end], floor)
+    }
+
+    fn mono_16k(captured: &Captured, frames: &[f32]) -> Vec<f32> {
         let channels = usize::from(captured.channels.max(1));
         let mono: Vec<f32> = frames
             .chunks_exact(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
             .collect();
-        Self(without_quiet_ends(resample(
-            &mono,
-            captured.sample_rate,
-            SPEECH_RATE,
-        )))
+        resample(&mono, captured.sample_rate, SPEECH_RATE)
+    }
+
+    fn from_frames_with_floor(captured: &Captured, frames: &[f32], floor: Option<f32>) -> Self {
+        let mono = Self::mono_16k(captured, frames);
+        let threshold = floor.map_or_else(|| estimate_clip_threshold(&mono), threshold_for_floor);
+        Self {
+            samples: without_quiet_ends(mono, threshold),
+            threshold,
+        }
     }
 
     // A short word after a pause belongs to a longer recording.
     // Restore enough quiet for the click filter and the engine's minimum input.
     pub(crate) fn after_pause(mut self) -> Self {
-        if !self.0.is_empty() && self.0.len() < SHORTEST_SPEECH_SAMPLES {
-            self.0.resize(SHORTEST_SPEECH_SAMPLES, 0.0);
+        if !self.samples.is_empty() && self.samples.len() < SHORTEST_SPEECH_SAMPLES {
+            self.samples.resize(SHORTEST_SPEECH_SAMPLES, 0.0);
         }
         self
     }
 
     pub fn samples(&self) -> &[f32] {
-        &self.0
+        &self.samples
     }
 
     /// Whether there is anything in it worth an engine's time.
     pub fn has_voice(&self) -> bool {
-        self.0.len() >= SHORTEST_SPEECH_SAMPLES && audible(&self.0)
+        self.samples.len() >= SHORTEST_SPEECH_SAMPLES
+            && has_sustained_voice(&self.samples, self.threshold, MIN_VOICE_FRAMES)
     }
 }
 
-/// Use the same complete 20 ms frames as the pause detector. Averaging a
-/// soft word with the quiet after it can silence it.
-fn audible(samples: &[f32]) -> bool {
-    samples
-        .chunks_exact(SPEECH_RATE as usize / FRAMES_PER_SECOND)
-        .any(voiced)
+fn threshold_for_floor(floor: f32) -> f32 {
+    (floor.clamp(0.0, MAX_NOISE_FLOOR) * NOISE_MARGIN).max(SILENCE_RMS)
 }
 
-fn voiced(frame: &[f32]) -> bool {
+fn frame_rms(frame: &[f32]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
+    }
     let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
-    power.sqrt() >= SILENCE_RMS
+    power.sqrt()
+}
+
+/// Estimates an ambient floor for a standalone clip when no streaming floor is
+/// available, using the 10th-percentile 20 ms frame RMS. Loud all-voice clips
+/// exceed `MAX_NOISE_FLOOR` and fall back to [`SILENCE_RMS`].
+fn estimate_clip_threshold(samples: &[f32]) -> f32 {
+    let mut energies: Vec<f32> = samples
+        .chunks_exact(FRAME_SAMPLES)
+        .map(frame_rms)
+        .filter(|rms| rms.is_finite())
+        .collect();
+    if energies.len() < MIN_CLIP_FLOOR_FRAMES {
+        return SILENCE_RMS;
+    }
+    let idx = energies.len() / 10;
+    let (_, percentile, _) = energies.select_nth_unstable_by(idx, f32::total_cmp);
+    if *percentile <= MAX_NOISE_FLOOR {
+        threshold_for_floor(*percentile)
+    } else {
+        SILENCE_RMS
+    }
+}
+
+/// Use complete 20 ms frames for trimming so a brief loud ending is preserved
+/// without averaging a soft word into surrounding quiet.
+fn has_voiced_frame(samples: &[f32], threshold: f32) -> bool {
+    samples
+        .chunks_exact(FRAME_SAMPLES)
+        .any(|frame| frame_rms(frame) >= threshold)
+}
+
+/// Require at least `required` consecutive 20 ms voiced frames so isolated
+/// clicks, pops, or momentary noise fluctuations do not trigger speech.
+fn has_sustained_voice(samples: &[f32], threshold: f32, required: usize) -> bool {
+    let mut run = 0usize;
+    for frame in samples.chunks_exact(FRAME_SAMPLES) {
+        if frame_rms(frame) >= threshold {
+            run += 1;
+            if run >= required {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+/// Adaptive estimate of the room's steady background noise floor in 20 ms RMS.
+///
+/// Tracks downward rapidly when the room quiets and upward gently on steady
+/// ambient frames, while ignoring loud speech and brief peaks above
+/// [`MAX_NOISE_FLOOR`]. Preserved across phrase releases in [`crate::live::Live`].
+#[derive(Clone, Debug, Default)]
+struct NoiseFloor {
+    level: Option<f32>,
+    window_min: f32,
+    window_frames: usize,
+}
+
+impl NoiseFloor {
+    fn level(&self) -> Option<f32> {
+        self.level
+    }
+
+    fn threshold(&self) -> f32 {
+        self.level.map_or(SILENCE_RMS, threshold_for_floor)
+    }
+
+    fn observe(&mut self, rms: f32) {
+        if !rms.is_finite() {
+            return;
+        }
+        let current = match self.level {
+            Some(level) => level,
+            None => {
+                if rms <= MAX_NOISE_FLOOR {
+                    self.level = Some(rms);
+                    self.window_min = rms;
+                    self.window_frames = 1;
+                }
+                return;
+            }
+        };
+
+        let threshold = threshold_for_floor(current);
+        if rms < current {
+            self.level = Some(current + FLOOR_DECAY_ALPHA * (rms - current));
+        } else if rms < threshold && rms <= MAX_NOISE_FLOOR {
+            self.level = Some(current + FLOOR_ATTACK_ALPHA * (rms - current));
+        }
+
+        if self.window_frames == 0 || rms < self.window_min {
+            self.window_min = rms;
+        }
+        self.window_frames += 1;
+        if self.window_frames >= NOISE_FLOOR_WINDOW_FRAMES {
+            if self.window_min <= MAX_NOISE_FLOOR && self.window_min > self.level.unwrap_or(0.0) {
+                self.level = Some(self.window_min);
+            }
+            self.window_frames = 0;
+            self.window_min = f32::INFINITY;
+        }
+    }
 }
 
 /// Scan complete 20 ms frames once, even if a device splits a frame across
@@ -79,10 +217,25 @@ fn voiced(frame: &[f32]) -> bool {
 pub(crate) struct Pause {
     scanned: usize,
     quiet: usize,
+    voiced_run: usize,
     waiting_for_voice: bool,
+    floor: NoiseFloor,
 }
 
 impl Pause {
+    pub fn noise_floor(&self) -> Option<f32> {
+        self.floor.level()
+    }
+
+    /// Reset phrase-local counters after draining audio, while retaining the
+    /// learned ambient noise floor for subsequent phrases and silence.
+    pub fn after_release(&mut self) {
+        self.scanned = 0;
+        self.quiet = 0;
+        self.voiced_run = 0;
+        self.waiting_for_voice = false;
+    }
+
     // Leave the reader free for a pause instead of starting a guess in quiet.
     pub fn quiet(&self) -> bool {
         self.waiting_for_voice || self.quiet >= 8
@@ -93,22 +246,38 @@ impl Pause {
             * usize::from(sound.channels.max(1));
         for moment in sound.samples[self.scanned..].chunks_exact(frame) {
             self.scanned += frame;
-            if voiced(moment) {
+            let rms = frame_rms(moment);
+            self.floor.observe(rms);
+            let threshold = self.floor.threshold();
+            if rms >= threshold {
+                self.voiced_run = self.voiced_run.saturating_add(1);
+                if self.voiced_run < MIN_ONSET_FRAMES {
+                    continue;
+                }
                 // Prefer a clear pause. If we are two thirds of the way
                 // through the model window, use even a 40 ms gap when
-                // speech resumes. Leave the resumed frame for the next read.
-                let gap = !self.waiting_for_voice
+                // sustained speech resumes. Leave the resumed frames for the
+                // next read.
+                let onset_start = self.scanned - MIN_ONSET_FRAMES * frame;
+                let gap = self.voiced_run == MIN_ONSET_FRAMES
+                    && !self.waiting_for_voice
                     && self.quiet >= 2
-                    && self.scanned >= frame * FRAMES_PER_SECOND * 20;
+                    && onset_start >= frame * FRAMES_PER_SECOND * 20;
                 self.waiting_for_voice = false;
                 self.quiet = 0;
                 // A signal present on just one channel can fall below
                 // the voice threshold in mono. Keep it with the phrase.
-                if gap && audible(Speech::from_frames(sound, moment).samples()) {
-                    return Some((self.scanned - frame, PhraseEnd::Cut));
+                if gap {
+                    let resumed =
+                        Speech::mono_16k(sound, &sound.samples[onset_start..self.scanned]);
+                    let required = (resumed.len() / FRAME_SAMPLES).clamp(1, MIN_ONSET_FRAMES);
+                    if has_sustained_voice(&resumed, threshold, required) {
+                        return Some((onset_start, PhraseEnd::Cut));
+                    }
                 }
                 continue;
             }
+            self.voiced_run = 0;
             if self.waiting_for_voice {
                 continue;
             }
@@ -131,13 +300,15 @@ impl Pause {
 
 /// An engine fills a long quiet with words nobody said. One quiet moment stays
 /// at each end, for a word that starts or ends softly.
-fn without_quiet_ends(mut samples: Vec<f32>) -> Vec<f32> {
+fn without_quiet_ends(mut samples: Vec<f32>, threshold: f32) -> Vec<f32> {
     // Keep a soft word even when a later word is much louder. A phrase
     // boundary can put either of them right at the edge of the recording.
     let mut moments = samples.chunks(SHORTEST_SPEECH_SAMPLES);
     let (Some(first), Some(last)) = (
-        moments.clone().position(audible),
-        moments.rposition(audible),
+        moments
+            .clone()
+            .position(|chunk| has_voiced_frame(chunk, threshold)),
+        moments.rposition(|chunk| has_voiced_frame(chunk, threshold)),
     ) else {
         return samples;
     };
@@ -189,6 +360,26 @@ mod tests {
         Captured {
             samples,
             channels,
+            sample_rate: rate,
+        }
+    }
+
+    fn fluctuating_noise(rate: u32, base_rms: f32, seconds: f32) -> Captured {
+        let frames = (seconds * FRAMES_PER_SECOND as f32) as usize;
+        let per_frame = rate as usize / FRAMES_PER_SECOND;
+        let mut samples = Vec::with_capacity(frames * per_frame);
+        // Deterministic modulation in [0.75, 1.35] * base_rms mimicking fan/AC hum.
+        for frame in 0..frames {
+            let factor = 1.0 + 0.3 * ((frame as f32) * 0.7).sin();
+            let amp = base_rms * factor;
+            for i in 0..per_frame {
+                let sign = if (i + frame) % 2 == 0 { 1.0 } else { -1.0 };
+                samples.push(amp * sign);
+            }
+        }
+        Captured {
+            samples,
+            channels: 1,
             sample_rate: rate,
         }
     }
@@ -264,5 +455,75 @@ mod tests {
             sample_rate: 48_000,
         };
         assert!(!Speech::from_captured(&nothing).has_voice());
+    }
+
+    #[test]
+    fn steady_room_noise_and_single_frame_spikes_hold_no_voice() {
+        for base_rms in [0.003, 0.006, 0.012] {
+            let room = fluctuating_noise(16_000, base_rms, 2.0);
+            assert!(
+                !Speech::from_captured(&room).has_voice(),
+                "steady {base_rms} RMS noise should not count as voice"
+            );
+        }
+        // An isolated 20 ms click surrounded by silence is not speech.
+        let mut click = vec![0.0005; 16_000];
+        click[8_000..8_000 + FRAME_SAMPLES].fill(0.15);
+        let captured = Captured {
+            samples: click,
+            channels: 1,
+            sample_rate: 16_000,
+        };
+        assert!(!Speech::from_captured(&captured).has_voice());
+    }
+
+    #[test]
+    fn speech_over_steady_room_noise_is_kept_and_surrounding_hum_is_trimmed() {
+        let hum = fluctuating_noise(16_000, 0.008, 3.0).samples;
+        let word = tone(16_000, 220.0, 0.6, 1).samples;
+        let speech = Speech::from_captured(&Captured {
+            samples: [hum.clone(), word.clone(), hum].concat(),
+            channels: 1,
+            sample_rate: 16_000,
+        });
+        assert!(speech.has_voice());
+        assert!(speech.samples().len() < 3 * 16_000);
+        assert!(
+            speech
+                .samples()
+                .windows(word.len())
+                .any(|part| part == word)
+        );
+    }
+
+    #[test]
+    fn noise_floor_adapts_to_room_hum_without_raising_on_loud_speech() {
+        let mut floor = NoiseFloor::default();
+        // Loud speech at start never raises the ambient floor.
+        for _ in 0..200 {
+            floor.observe(0.3);
+        }
+        assert_eq!(floor.level(), None);
+        assert_eq!(floor.threshold(), SILENCE_RMS);
+
+        // Quiet room sets the floor low so soft words pass.
+        floor.observe(0.0005);
+        assert_eq!(floor.threshold(), SILENCE_RMS);
+
+        // A brief peak does not raise the noise floor.
+        floor.observe(0.2);
+        assert_eq!(floor.threshold(), SILENCE_RMS);
+
+        // A persistent fan onset (0.008 RMS for 2 seconds) is absorbed.
+        for _ in 0..(NOISE_FLOOR_WINDOW_FRAMES * 2) {
+            floor.observe(0.008);
+        }
+        assert!(floor.threshold() >= 0.008 * NOISE_MARGIN * 0.95);
+
+        // When the room quiets again, the floor drops quickly back to SILENCE_RMS.
+        for _ in 0..20 {
+            floor.observe(0.0);
+        }
+        assert_eq!(floor.threshold(), SILENCE_RMS);
     }
 }
