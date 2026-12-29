@@ -394,11 +394,14 @@ function controlPlaneSourceViolations(root) {
     sizes[part] += fs.statSync(pathname).size;
   }
   const mib = 1024 * 1024;
-  return [[workflow, 6 * mib], [library, 11 * mib]].flatMap(([part, limit]) =>
-    sizes[part] > limit
-      ? [`The control plane's ${part} has ${sizes[part]} bytes of Rust source, over its ${limit}-byte budget. Move a group of tests to a separate test program so the library tests fit in memory (#3323).`]
-      : [],
-  );
+  return [[workflow, 6 * mib], [library, 11 * mib]].flatMap(([part, limit]) => {
+    if (sizes[part] <= limit) return [];
+    const area = part === workflow ? "workflow_<area>" : "<area>";
+    return [
+      `The control plane's ${part} has ${sizes[part]} bytes of Rust source, over its ${limit}-byte budget. `
+      + `Move cases into a separate test program. Start new cases with node scripts/new-control-plane-test.mjs ${area} <test_name> (#3323).`,
+    ];
+  });
 }
 
 function versionlessDtoViolations(root) {

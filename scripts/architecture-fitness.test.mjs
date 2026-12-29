@@ -801,14 +801,22 @@ describe("architecture fitness baseline", () => {
     expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
 
     write(root, `${source}/workflow_tests/nested/case.rs`, "é");
-    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+    const workflow = evaluateArchitectureFitness(root, committed);
+    expect(workflow).toEqual([
       expect.stringContaining(`workflow_tests has ${6 * mib + 1} bytes`),
     ]);
+    expect(workflow[0]).toContain(
+      "node scripts/new-control-plane-test.mjs workflow_<area> <test_name>",
+    );
     write(root, `${source}/workflow_tests/nested/case.rs`, "");
     write(root, `${source}/phone_hub/watch_tests.rs`, "b");
-    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+    const library = evaluateArchitectureFitness(root, committed);
+    expect(library).toEqual([
       expect.stringContaining(`library outside workflow_tests has ${11 * mib + 1} bytes`),
     ]);
+    expect(library[0]).toContain(
+      "node scripts/new-control-plane-test.mjs <area> <test_name>",
+    );
   });
 
   test("rejects versionless serializable extension DTOs", () => {

@@ -913,6 +913,8 @@ describe("dure projects CLI", () => {
       state: "succeeded",
       presentation: "headless",
       interactionProfile: "native_cli",
+      permissionMode: "default",
+      permissionOrigin: "backend_fallback",
       parent: null,
       parentAgent: null,
       sendDelivery: null,

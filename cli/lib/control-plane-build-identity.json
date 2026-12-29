@@ -61,6 +61,7 @@
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
       "agent_runtime.pr_review.v1",
+      "agent_runtime.pr_review.waiting.v1",
       "agent_runtime.projection.inspect",
       "agent_runtime.resting.list.v1",
       "agent_runtime.native_session.list.v1",
@@ -204,12 +205,15 @@
       "orchestration.dispatch.deadline_v1",
       "folder_trust.signed.v1",
       "folder_trust.projects.v1",
+      "project_accounts.v1",
+      "project_accounts.signed.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
+      "work_claim.per_issue.v1",
       "heavy_turn.v1",
       "storage.v1",
       "storage.time_limit.v1",
@@ -240,6 +244,7 @@
     ],
     "platformCapabilities": {
       "macos": [
+        "agent_runtime.pr_review.person_answer.v1",
         "apps.relay.v1"
       ],
       "linux": [

@@ -112,6 +112,30 @@ describe("dure run --issue", () => {
     expect(requestBackend).toHaveBeenCalledTimes(1);
   });
 
+  it("starts a worker for the lead's issue without warning or overwriting another worker issue", async () => {
+    using directory = mkdtempDisposableSync(join(tmpdir(), "handoff-lead-"));
+    execFileSync("git", ["init", "-q", directory.path]);
+    const repository = realpathSync(join(directory.path, ".git"));
+    const report = { receipt: succeededNativeReceipt() };
+    const worker = report.receipt.plan.launch.sessionId;
+    const claims = ["90", "91"].map((issue) => ({ ...held("agent-lead", { repository, issue }), agentId: "agent-lead" }));
+    const warn = vi.fn();
+    const requestBackend = vi.fn(async (_backend, request) => ({ result: request.operation === "work_claim.list"
+      ? { claims, complete: true } : { recorded: true } }));
+    const finish = await prepareIssue({ ...scope([row("lead")]), environment: { DURE_AGENT_ID: "agent-lead" },
+      backend: { profile: { ...backend.profile, expected: { capabilities: ["work_claim.v1", "work_claim.per_issue.v1"] } } },
+      requestBackend, issue: "91", root: directory.path, warn });
+    claims.push(held(worker, { issue: "92", repository }));
+    expect(await finish(report, true)).toEqual({ number: "91", owners: [], recorded: true });
+    expect(warn).not.toHaveBeenCalled();
+    expect(requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "work_claim.put", body: { keepOtherIssues: true, claim: { holder: worker, issue: "91" } },
+    });
+    claims.push(held(worker, { issue: "91", repository, paths: ["src/"] }));
+    expect(await finish(report, true)).toMatchObject({ recorded: true });
+    expect(requestBackend).toHaveBeenCalledTimes(4);
+  });
+
   it("records a successful new start only, never a replay or a failed start", async () => {
     using repository = mkdtempDisposableSync(join(tmpdir(), "handoff-test-"));
     execFileSync("git", ["init", "-q", repository.path]);
@@ -149,6 +173,19 @@ describe("dure run --hand-off", () => {
   const operation = "agent_runtime.hand_off.v1";
   const local = { profile: { ...backend.profile, expected: { capabilities: [operation] } } };
   const input = { opts: {}, backend: local, caller: { agentId: "parent" }, brief: "Review the tests\nDetails", retryKey: "key1" };
+
+  it("routes the requested issue to its one other owner even when the caller holds it too", async () => {
+    using directory = mkdtempDisposableSync(join(tmpdir(), "handoff-owners-"));
+    execFileSync("git", ["init", "-q", directory.path]);
+    const repository = realpathSync(join(directory.path, ".git"));
+    const claims = [held("third", { repository, issue: "92" }), held("agent-lead", { repository }),
+      held("worker", { repository }), held("agent-worker", { repository })];
+    const requestBackend = vi.fn().mockResolvedValueOnce({ result: { claims, complete: true } })
+      .mockResolvedValueOnce({ result: { state: "handed", agentId: "agent-worker", name: "worker" } });
+    await planHandOff({ ...scope([row("lead"), row("worker"), row("third")]), ...input, requestBackend,
+      caller: { agentId: "agent-lead" }, opts: { issue: "91" }, projectPath: directory.path });
+    expect(requestBackend.mock.calls[1][1].body).toMatchObject({ reuse: "agent-worker" });
+  });
 
   it("uses only the caller as parent, without a permission override, and accepts explicit reporters", () => {
     expect(parseLaunchArgs("run", ["--hand-off", "--reporter", "A", "--reporter", "B", "work"]).opts)

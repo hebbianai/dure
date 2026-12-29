@@ -97,10 +97,12 @@ struct QueueHost<'a> {
 
 fn auto_settings(
     c: &da::QueuedStartCoreV1,
+    project_id: Option<da::ProjectIdV1>,
     permission_override: Option<da::ProviderLaunchPermissionOverrideV1>,
 ) -> AutoSettings {
     AutoSettings {
         schema_version: 1,
+        project_id,
         model: c.model.clone(),
         effort: c.effort.clone(),
         interaction_preference: c.interaction_preference,
@@ -108,6 +110,26 @@ fn auto_settings(
         permission_override,
         has_setup_command: c.setup_command.is_some(),
     }
+}
+
+async fn resolve_queue_parent(
+    state: &ServiceState,
+    core: &da::QueuedStartCoreV1,
+) -> (
+    Option<da::AgentSpawnParentAgentV1>,
+    Option<da::AgentSpawnParentV1>,
+) {
+    if let Some(claim) = &core.parent_claim {
+        let claim = AgentSpawnParentClaimV1 {
+            agent_id: claim.agent_id.clone(),
+            session: claim.session.clone(),
+        };
+        if let Ok(fields) = crate::agent_spawn_parent_claim::for_preview(state, &claim, None).await
+        {
+            return (fields.parent_agent, fields.parent);
+        }
+    }
+    (core.effective_parent_agent(), core.effective_parent())
 }
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
@@ -314,12 +336,19 @@ impl QueuedStartHost for QueueHost<'_> {
     fn check_auto_room<'a>(
         &'a self,
         c: &'a da::QueuedStartCoreV1,
+        project_id: Option<&'a da::ProjectIdV1>,
     ) -> QueueFuture<'a, Result<(), (String, Option<Value>)>> {
         Box::pin(async move {
-            let s = auto_settings(c, c.permission_override);
-            agent_spawn_preview::check_auto_provider_room(self.state, s)
-                .await
-                .map_err(|e| (e.code, e.details))
+            let s = auto_settings(c, project_id.cloned(), c.permission_override);
+            let (parent_agent, parent) = resolve_queue_parent(self.state, c).await;
+            agent_spawn_preview::check_auto_provider_room(
+                self.state,
+                s,
+                parent_agent.as_ref(),
+                parent.as_ref(),
+            )
+            .await
+            .map_err(|e| (e.code, e.details))
         })
     }
 
@@ -331,7 +360,12 @@ impl QueuedStartHost for QueueHost<'_> {
         perm: Option<da::ProviderLaunchPermissionOverrideV1>,
     ) -> Option<bool> {
         (!self.state.credential_profiles.program_missing(id)).then(|| {
-            agent_spawn_preview::provider_plan_supported(self.state, id, p, auto_settings(c, perm))
+            agent_spawn_preview::provider_plan_supported(
+                self.state,
+                id,
+                p,
+                auto_settings(c, None, perm),
+            )
         })
     }
 
@@ -363,6 +397,9 @@ impl QueuedStartHost for QueueHost<'_> {
                 });
             };
             let key = da::AlternativeRoomKey {
+                project_id: i.project_id.clone(),
+                parent_agent: i.parent_agent.clone(),
+                parent: i.parent.clone(),
                 provider_id: i.provider_id.clone(),
                 execution_profile: i.execution_profile.clone(),
                 model: m.map(str::to_owned),
@@ -388,20 +425,39 @@ impl QueuedStartHost for QueueHost<'_> {
                 ObservedLoginRoom::Ready
             } else {
                 let mut earliest = lim.resets_at_ms;
-                if let Some(pol) = pol {
+                if let Some(pol) = pol
+                    && let Ok(start_set) = crate::project_accounts::effective_set_for_start(
+                        self.state,
+                        &i.project_id,
+                        i.parent_agent.as_ref(),
+                        i.parent.as_ref(),
+                    )
+                    .await
+                    && let Ok(effective) = if start_set.set.is_restricted() {
+                        crate::project_accounts::build_effective_policy(
+                            self.state,
+                            &start_set.set,
+                            &pol,
+                            now,
+                        )
+                        .await
+                    } else {
+                        Ok(pol)
+                    }
+                {
                     let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
                     if let Ok(pool) = cp
                         .observe_recovery_pool(
-                            (&pol, &i.execution_profile),
+                            (&effective, &i.execution_profile),
                             m,
                             None,
-                            &pol,
+                            (&effective, &start_set.set),
                             now,
                             term,
                         )
                         .await
                     {
-                        for a in pol.accounts {
+                        for a in effective.accounts {
                             let p = a.execution_profile();
                             if p == i.execution_profile
                                 || pool.own.contains(&a.profile)

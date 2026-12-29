@@ -27,6 +27,7 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { partyAgentId } from "@/lib/work/conversationList";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { hasRoomBeside } from "@/lib/work/openConversations";
@@ -46,6 +47,7 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
+	copyAgentId: Copy,
 	openBeside: Columns2,
 	mute: BellOff,
 	unmute: Bell,
@@ -140,6 +142,7 @@ function WorkRowMenuBody({
 	const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
 	const agent = row.agent?.app;
 	const sessionId = agent?.sessionId;
+	const agentId = agent?.id ?? row.child?.agentId ?? (row.direct?.kind === "dm" ? partyAgentId(row.direct) : undefined);
 	const name = useRowName(row);
 	const title = dropdown ? place.title : name;
 	const choices = dropdown ? noChoices : place.choices;
@@ -170,6 +173,9 @@ function WorkRowMenuBody({
 		copySessionId: () => {
 			if (sessionId) void copyTextToClipboard(sessionId);
 		},
+		copyAgentId: () => {
+			if (agentId) void copyTextToClipboard(agentId);
+		},
 		openBeside: () => openWorkRowBeside(row),
 		mute: notifications.toggle,
 		unmute: notifications.toggle,
@@ -193,6 +199,7 @@ function WorkRowMenuBody({
 		failedStart: failedStart && !dropdown ? (failedStart.onlyRemove ? "remove" : "retry") : undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
+		hasAgentId: Boolean(agentId),
 		pinned: row.agent?.pinned !== undefined,
 		notificationsMuted: notifications.muted,
 		hasWindow: !!agent && !!agentSessionWindowTarget(agent),
