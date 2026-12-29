@@ -280,6 +280,12 @@ pub struct CodexDriverV1 {
 }
 
 impl ManagedHookStepV1 {
+    /// Whether nothing may start without this step. Without its driver Dure
+    /// can neither read Codex nor send to it; the others' steps only report.
+    pub fn is_required(&self) -> bool {
+        self.activation == ManagedHookActivationV1::Driver
+    }
+
     /// A channel can publish many providers. Only accept this step's own
     /// file, including when reading a document written by another version.
     pub fn published_path<'a>(

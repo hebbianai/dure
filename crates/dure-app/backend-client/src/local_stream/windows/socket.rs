@@ -29,7 +29,9 @@ pub(super) struct SocketStream {
 }
 
 impl SocketStream {
-    /// Taken over right after it connected.
+    /// Taken over right after it connected or was accepted. An accepted client
+    /// may have waited in the line before, and a process that started in that
+    /// time would pass too; the socket's folder keeps strangers out.
     fn of(socket: Socket) -> io::Result<Self> {
         let connected = SystemTime::now();
         socket.set_nonblocking(true)?;

@@ -670,14 +670,7 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         context.path_supplement,
     );
     #[cfg(windows)]
-    let hook = dure_app::managed_hook_step_v1(provider_id)
-        .and_then(|_| managed_hook_executable(provider_id))
-        .filter(|name| command == *name || command.starts_with(&format!("{name} ")))
-        .and_then(|name| {
-            integrations::published_hook_path(provider_id, &channel)
-                .map_err(|error| eprintln!("starting {name} without activity reporting: {error}"))
-                .ok()
-        });
+    let hook = launch_hook(provider_id, &command, &channel)?;
     #[cfg(windows)]
     render_managed_exec_from(
         &command,
@@ -687,6 +680,36 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         hook.as_deref(),
         |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
+}
+
+/// The published step for a launch of `command`. One that only reports may be
+/// missing; a provider that can't run without its step doesn't start.
+#[cfg(windows)]
+fn launch_hook(
+    provider_id: &str,
+    command: &str,
+    channel: &crate::app_channel::AppChannel,
+) -> Result<Option<String>, String> {
+    let Some(step) = dure_app::managed_hook_step_v1(provider_id) else {
+        return Ok(None);
+    };
+    let own = managed_hook_executable(provider_id)
+        .is_some_and(|name| command == name || command.starts_with(&format!("{name} ")));
+    let published = if own {
+        integrations::published_hook_path(provider_id, channel)
+    } else {
+        Err(format!(
+            "managed_hook_command_unsupported: {provider_id} starts only with its own command"
+        ))
+    };
+    match published {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if step.is_required() => Err(error),
+        Err(error) => {
+            eprintln!("starting {provider_id} without activity reporting: {error}");
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -721,6 +744,59 @@ pub(crate) mod windows_tests {
         assert!(opens_for_this_account_only(&path));
         assert_eq!(std::fs::read(&path).unwrap(), b"newer");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn codex_starts_only_with_its_published_driver_and_the_others_without_a_step_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let control = folder.path().join("control");
+        dure_private_files::create_private_directory(&control).unwrap();
+        let channel = crate::app_channel::AppChannel {
+            name: "qa-codex".into(),
+            app_root: folder.path().into(),
+            control_dir: control.clone(),
+        };
+        let start = |provider: &str, command: &str| launch_hook(provider, command, &channel);
+        let refused = |provider: &str, command: &str| {
+            let error = start(provider, command).unwrap_err();
+            assert!(error.starts_with("managed_"), "{error}");
+        };
+        // Nothing is published.
+        refused("codex", "codex resume x");
+        assert_eq!(start("qwen-code", "qwen"), Ok(None));
+        assert_eq!(start("claude", "claude"), Ok(None));
+
+        let publish = |integration| {
+            let codex = ProviderIdV1::new("codex").unwrap();
+            let native = BTreeMap::from([(codex, integration)]);
+            integrations::publish_provider_runtime_integrations("qa-codex", &control, native)
+                .unwrap();
+        };
+        // Another version's entry, which this one has no step for.
+        publish(ProviderRuntimeIntegrationV1::NotificationCommand {
+            command: vec![control.join("notify.exe").to_str().unwrap().into()],
+        });
+        refused("codex", "codex");
+
+        let runtime = folder.path().join("hmux-runtime.exe");
+        publish(integrations::publish_managed_hook(&control, &runtime, "codex").unwrap());
+        let driver = control.join("managed-codex-driver.json");
+        assert_eq!(
+            start("codex", "codex resume x"),
+            Ok(Some(driver.to_str().unwrap().into()))
+        );
+        refused("codex", "another codex");
+
+        // The file fails its check.
+        let opened = std::process::Command::new("icacls")
+            .arg(&driver)
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()
+            .unwrap();
+        assert!(opened.status.success(), "{opened:?}");
+        refused("codex", "codex");
+        std::fs::remove_file(&driver).unwrap();
+        refused("codex", "codex");
     }
 }
 

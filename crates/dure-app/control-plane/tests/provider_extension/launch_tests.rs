@@ -118,7 +118,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
 /// agy launch is refused, while a provider whose integration only reports
 /// activity still starts.
 #[test]
-fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() {
+fn antigravity_and_codex_need_their_launcher_and_an_activity_only_one_does_not() {
     let registry = crate::provider_extension::test_unintegrated_provider_registry();
     let launch = |provider: &str| {
         registry.session_launch_plan(AgentProviderSessionLaunchRequestV1 {
@@ -132,10 +132,13 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
             launch_features: &BTreeSet::new(),
         })
     };
-    assert_eq!(
-        launch("antigravity").unwrap_err().code.as_str(),
-        "provider_runtime_integration_unavailable"
-    );
+    // Codex runs under Dure's launcher or driver, or not at all.
+    for provider in ["antigravity", "codex"] {
+        assert_eq!(
+            launch(provider).unwrap_err().code.as_str(),
+            "provider_runtime_integration_unavailable"
+        );
+    }
     assert!(launch("opencode").unwrap().is_some());
     let gemini = launch("gemini").unwrap().unwrap();
     assert_eq!(gemini.launch.executable, "gemini");
