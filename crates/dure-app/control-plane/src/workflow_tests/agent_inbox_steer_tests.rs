@@ -405,3 +405,88 @@ async fn a_later_send_never_passes_one_that_still_waits_in_a_person_turn() {
     );
     assert_eq!(chat.queue().await, ["inbox-agent-1"]);
 }
+
+#[tokio::test]
+async fn continuation_schedules_a_refused_steer_and_retries_when_the_pause_elapses() {
+    use crate::agent_conversation::continuation::advance;
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    let session = &binding.interaction_session_id;
+    let turn = chat.page().await.active_turn.unwrap().turn_id;
+    *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
+    send(&chat, true).await;
+    let id = AgentClientMessageIdV1::new("inbox-agent-1").unwrap();
+    let refused = chat
+        .state
+        .store
+        .agent_input_effect(session, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    *chat.provider.refusal.lock().unwrap() = None;
+    assert_eq!(
+        advance(&chat.state, &binding.agent_id, None).await.unwrap(),
+        Some(refused.updated_at_ms + 60_000)
+    );
+    assert!(chat.provider.heard().is_empty());
+    // Queue eligibility uses wall time. Age the durable refusal as it would
+    // look to a restarted continuation after one minute without a push.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_turn_effects SET updated_at_ms = updated_at_ms - 60000 \
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(id.as_str())
+    .execute(&db)
+    .await
+    .unwrap();
+    advance(&chat.state, &binding.agent_id, None).await.unwrap();
+    assert_eq!(chat.provider.heard(), ["yes"]);
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(chat.page().await.active_turn.unwrap().turn_id, turn);
+}
+
+#[tokio::test]
+async fn continuation_keeps_refused_steer_wake_when_a_later_queued_message_succeeds() {
+    use crate::agent_conversation::continuation::advance;
+    use dure_app::AgentQueuedTurnStore;
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    let session = &binding.interaction_session_id;
+    *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
+    send(&chat, true).await;
+    let first_id = AgentClientMessageIdV1::new("inbox-agent-1").unwrap();
+    let refused = chat
+        .state
+        .store
+        .agent_input_effect(session, &first_id)
+        .await
+        .unwrap()
+        .unwrap();
+    *chat.provider.refusal.lock().unwrap() = None;
+
+    // A second queued message arrives while the first is cooling down.
+    let second = chat.intent("inbox-agent-2", "second message");
+    chat.state
+        .store
+        .queue_agent_input(
+            &second,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+
+    // Delivering the second message must preserve the retry wake for the first.
+    assert_eq!(
+        advance(&chat.state, &binding.agent_id, None).await.unwrap(),
+        Some(refused.updated_at_ms + 60_000)
+    );
+    assert_eq!(chat.provider.heard(), ["second message"]);
+    assert_eq!(chat.queue().await, ["inbox-agent-1-queued"]);
+}

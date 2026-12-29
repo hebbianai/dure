@@ -513,6 +513,7 @@ fn app_server(
                             "pendingUi":[],"thinkingLevel":"off","model":{"provider":"fixture","id":"model"}
                         }}),
                         "get_entries" => json!({"id":id,"result":{"entries":[],"leafId":null}}),
+                        "prompt_status" => json!({"id":id,"result":{"status":"missing"}}),
                         "prompt" => {
                             running = true;
                             json!({"id":id,"result":{"accepted":true}})

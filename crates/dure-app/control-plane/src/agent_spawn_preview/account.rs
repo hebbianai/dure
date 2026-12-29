@@ -117,7 +117,11 @@ async fn source_exhausted_in_store(
     source: &AgentExecutionProfileV1,
     now: i64,
 ) -> bool {
-    match state.store.provider_recovery_exhausted(provider, now).await {
+    match state
+        .store
+        .provider_recovery_exhausted(provider, Some(now))
+        .await
+    {
         Ok(exhausted) => exhausted.iter().any(|profile| profile.is_login(source)),
         Err(_) => true,
     }

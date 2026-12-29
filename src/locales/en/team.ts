@@ -34,6 +34,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.react": "Add a reaction",
 	"team.message.reply": "Reply in thread",
 	"team.message.answer": "Reply",
+	"team.message.suggestedReplies": "Suggested replies",
 	"team.message.quote": "{name}: {words}",
 	"team.message.quoteEarlier": "An earlier message",
 	"team.message.edit": "Edit",

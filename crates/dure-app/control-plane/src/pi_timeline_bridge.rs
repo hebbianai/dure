@@ -59,6 +59,7 @@ struct PiTimelineBridge<S> {
     replies: crate::agent_conversation::TurnReplies,
     established: AtomicBool,
     compaction: crate::agent_conversation::CompactionClock,
+    idle: AtomicBool,
     connected: AtomicBool,
     accepting: AtomicBool,
 }
@@ -150,6 +151,7 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         replies: Default::default(),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
         compaction: Default::default(),
+        idle: AtomicBool::new(false),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     });
@@ -281,6 +283,10 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                     .await?,
             );
         }
+        self.idle.store(
+            !state.busy() && projection.active.is_none(),
+            Ordering::Release,
+        );
         for id in taken {
             if projection.unanswered.remove(&id) {
                 self.journal.commit(vec![accept_input(id)?]).await?;
@@ -358,6 +364,13 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 .await
                 .map_err(crate::pi_session_client::read_error)?;
             match status.get("status").and_then(Value::as_str) {
+                // A backend can stop after claiming a queued start, before
+                // sending it. An idle driver with no such prompt holds no
+                // active turn. Registration settles the durable claim.
+                Some("missing") => {
+                    projection.active = None;
+                    return Ok(None);
+                }
                 Some("rejected") => (
                     TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
                     false,
@@ -628,6 +641,14 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
 }
 
 impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
+    fn attached_idle(&self) -> bool {
+        self.idle.load(Ordering::Acquire)
+    }
+
+    fn connection_open(&self) -> bool {
+        self.is_connected()
+    }
+
     fn compacting_since_ms(&self) -> Option<u64> {
         self.connected
             .load(Ordering::SeqCst)

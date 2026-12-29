@@ -513,16 +513,25 @@ pub(crate) async fn ensure_direct_input_order_on(
         || awaits_handover_on(connection, &binding).await?
         || match delivery {
             DirectInput::Start => has_pending_on(connection, session).await?,
-            DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
-                next_on(connection, session, &intent.runtime, Waiting::Person)
-                    .await?
-                    .is_some()
-            }
-            DirectInput::Steer(None) => {
-                next_for_person_turn_on(connection, session, &intent.runtime)
-                    .await?
-                    .is_some()
-            }
+            DirectInput::Steer(Some(AgentInputOriginV1::Person)) => next_on(
+                connection,
+                session,
+                &intent.runtime,
+                &intent.turn_id,
+                Some(intent.requested_at_ms),
+                Waiting::Person,
+            )
+            .await?
+            .is_some(),
+            DirectInput::Steer(None) => next_for_person_turn_on(
+                connection,
+                session,
+                &intent.runtime,
+                &intent.turn_id,
+                Some(intent.requested_at_ms),
+            )
+            .await?
+            .is_some(),
         };
     if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
@@ -1064,7 +1073,8 @@ async fn queued_wait_on(
     runtime: dure_app::AgentQueueRuntimeV1,
 ) -> Result<Option<AgentInputWaitV1>, DomainStoreErrorV1> {
     if runtime.steers
-        && let Some(steer) = crate::agent_queued_steer::candidate_on(connection, binding).await?
+        && let Some(steer) =
+            crate::agent_queued_steer::candidate_on(connection, binding, None).await?
         && let Some(position) = steer.position_on(connection, id).await?
     {
         return Ok(earlier(position));
@@ -1093,6 +1103,16 @@ async fn queued_wait_on(
 }
 
 impl AgentQueuedTurnStore for SqliteDomainStore {
+    fn next_queued_steer_retry_at_ms<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+    ) -> DomainStoreFuture<'a, Option<i64>> {
+        Box::pin(crate::agent_queued_steer::next_retry_at_ms(
+            &self.pool, session, runtime,
+        ))
+    }
+
     fn claim_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
@@ -1700,6 +1720,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         &primary_intent,
                         Some(input_body(None, combined_input)),
                         quiet,
+                        false,
                     )
                     .await?;
                     let secondary: Vec<(
@@ -1766,12 +1787,24 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await?
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
-            let delivered_input = if !crate::agent_queued_steer::is_protected_input_on(
-                &mut tx,
-                session,
-                &queued.client_message_id,
-            )
-            .await?
+            // Dispatch consumes the client mark. Keep ownership in the prepared
+            // effect so an interrupted queued start can be settled after restart.
+            let (person, mut client) =
+                crate::agent_queued_steer::sender_on(&mut tx, &queued).await?;
+            if taken.is_none() {
+                client |= crate::agent_queued_steer::given_again_on(&mut tx, &queued).await?;
+            }
+            let background_start = !defer
+                && !person
+                && !client
+                && !crate::agent_queued_steer::is_context_action_input(
+                    queued.client_message_id.as_str(),
+                    crate::agent_queued_steer::active_context_input_id_on(&mut tx, session)
+                        .await?
+                        .as_deref(),
+                );
+            let delivered_input = if !person
+                && !client
                 && crate::agent_queued_steer::original_unanswered_on(
                     &mut tx,
                     &binding.timeline_epoch,
@@ -1827,8 +1860,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 input: delivered_input,
                 ..queued
             };
-            let prepared =
-                crate::agent_timeline::prepare_start_on(&mut tx, &intent, body, quiet).await?;
+            let prepared = crate::agent_timeline::prepare_start_on(
+                &mut tx,
+                &intent,
+                body,
+                quiet,
+                background_start,
+            )
+            .await?;
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;

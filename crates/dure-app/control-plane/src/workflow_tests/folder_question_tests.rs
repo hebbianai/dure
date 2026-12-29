@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::folder_questions::{DECLINED, FolderHold, LIST, SETTLE, WAITING};
 #[cfg(unix)]
-use crate::owner_write_access::tests::Accounts;
+use crate::owner_write_access::account_fixture::Accounts;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,

@@ -193,6 +193,8 @@ export function TeamTimeline({
 	// the person is writing. It is focused as its row comes to be, which for
 	// a far one is after the scroll, and without a scroll of the browser's own.
 	const focusMarked = useCallback((row: HTMLDivElement | null) => row?.focus({ preventScroll: true }), []);
+	const messages = snapshot.messages.get(conversation);
+	const lastSeq = messages?.[messages.length - 1]?.seq;
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
 			if (row.kind === "day") {
@@ -243,8 +245,10 @@ export function TeamTimeline({
 			const highlighted = marked?.key === row.key;
 			return {
 				key: row.key,
-				// A question keeps its unsent choice while it scrolls away.
-				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
+				// Keep an unsent selection or a reply in flight when the row scrolls away.
+				keepMounted:
+					(row.message.ask?.response !== undefined && row.message.ask.state === "open") ||
+					(row.message.choices !== undefined && row.message.seq === lastSeq),
 				content: (
 					<div
 						ref={highlighted && marked.focus ? focusMarked : undefined}
@@ -273,7 +277,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked, messageLineHeight, groupedMessagePadding]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked, messageLineHeight, groupedMessagePadding, lastSeq]);
 	// The lines before the first message stand above the list, not in it.
 	// The list keeps the row at its top where it is when rows come before
 	// it, and a day's line stays first when earlier messages of that day

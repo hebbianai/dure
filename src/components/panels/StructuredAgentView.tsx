@@ -49,6 +49,7 @@ import {
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { agentRuntimeTransitionRefusalError } from "@/lib/ipc/dureAgentRuntime";
 import {
@@ -305,7 +306,10 @@ function StructuredAgentViewContent({
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
-	const manageAccounts = backend ? undefined : () => setAccountsOpen(true);
+	const manageAccounts =
+		backend || keepsToSystemLogin(agent.provider)
+			? undefined
+			: () => setAccountsOpen(true);
 	const folderConflict = occupiedFolderConflictOffer({
 		failure: accountFailure,
 		currentAccountId: currentAccount?.id ?? agentCredentialReferenceId(agent),
