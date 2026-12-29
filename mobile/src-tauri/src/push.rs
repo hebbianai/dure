@@ -2710,10 +2710,21 @@ pub(super) mod tests {
             Some("agent-1")
         );
         // Two agents under that name: the session has to tell them apart.
-        let mut twin = probe.sessions[0].clone();
-        twin.session.session_id = "managed_3".into();
-        twin.presentation.as_mut().unwrap().agent_id = Some("agent-3".into());
+        let mut twin = probe_of(&[("managed_3", true, false)]).sessions.remove(0);
+        twin.session
+            .session_name
+            .clone_from(&probe.sessions[0].session.session_name);
+        let presentation = twin.presentation.as_mut().unwrap();
+        presentation.agent_id = Some("agent-3".into());
+        presentation.project_name.clone_from(
+            &probe.sessions[0]
+                .presentation
+                .as_ref()
+                .unwrap()
+                .project_name,
+        );
         probe.sessions.push(twin);
+        assert_eq!(title_of(&probe, "managed_3"), first);
         assert_eq!(agent(&probe, "managed_9", &first), None);
         assert_eq!(
             agent(&probe, "managed_3", &first).as_deref(),
