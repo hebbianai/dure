@@ -455,6 +455,8 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.frees.text": "{host} 호스트에서 {size}",
 	"settings.backends.remove.stays": "로그인 정보와 기록은 서버의 {path} 폴더에 남습니다. Slack과 폰 자격 증명, 폰이 이 서버를 신뢰하는 키도 함께 남습니다. 서버를 다른 사람에게 넘기기 전에 이 폴더를 직접 삭제하세요.",
 	"settings.backends.remove.agents.running": "이 서버에서 실행 중인 에이전트입니다. 백엔드를 제거하려면 이 에이전트들을 멈춰야 합니다. 멈춘 뒤에도 대화는 읽을 수 있습니다.",
+	"settings.backends.remove.agents.schedule": "이 서버의 예약 {count}개를 먼저 일시정지합니다.",
+	"settings.backends.remove.agents.schedules": "이 서버의 예약 {count}개를 먼저 일시정지합니다.",
 	"settings.backends.remove.agents.ssh": "Dure가 SSH로 이 서버에서 실행하는 에이전트도 포함됩니다.",
 	"settings.backends.remove.agents.stopOne": "이 에이전트를 멈추고 계속",
 	"settings.backends.remove.agents.stopMany": "에이전트 {count}개를 멈추고 계속",

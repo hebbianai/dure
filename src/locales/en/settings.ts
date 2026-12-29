@@ -458,6 +458,8 @@ export const settingsEnglishTranslations = {
 	"settings.backends.remove.frees.text": "{size} on {host}",
 	"settings.backends.remove.stays": "Sign-ins and history stay in {path} on the server, with Slack and phone credentials and the key phones trust it by. Delete that folder yourself before you give the server to someone else.",
 	"settings.backends.remove.agents.running": "These agents are running there. Removing the backend needs them stopped. They stay readable.",
+	"settings.backends.remove.agents.schedule": "Its {count} schedule is paused first.",
+	"settings.backends.remove.agents.schedules": "Its {count} schedules are paused first.",
 	"settings.backends.remove.agents.ssh": "Agents that Dure runs there over SSH count too.",
 	"settings.backends.remove.agents.stopOne": "Stop this agent and continue",
 	"settings.backends.remove.agents.stopMany": "Stop these {count} agents and continue",

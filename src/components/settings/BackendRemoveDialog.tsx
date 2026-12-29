@@ -195,6 +195,7 @@ export function BackendRemoveDialog({
 		const plan = read.kind === "plan" ? read.plan : undefined;
 		const agents = why === "agents" ? plan?.stops.agents : null;
 		const canStop = agents && plan?.canStopAgents;
+		const schedules = plan?.stops.schedules?.length ?? 0;
 		const stopped = plan?.stoppedAgents?.length ?? 0;
 		const total = plan?.stopTotal ?? 0;
 		const blocked = agents?.filter((agent) => agent.cannotStop) ?? [];
@@ -220,7 +221,20 @@ export function BackendRemoveDialog({
 			>
 				<DialogDescription>
 					{canStop ? (
-						t("settings.backends.remove.agents.running")
+						[
+							t("settings.backends.remove.agents.running"),
+							schedules > 0 &&
+								t(
+									schedules === 1
+										? "settings.backends.remove.agents.schedule"
+										: "settings.backends.remove.agents.schedules",
+									{ count: schedules },
+								),
+							agents.some((agent) => agent.overSsh) &&
+								t("settings.backends.remove.agents.ssh"),
+						]
+							.filter(Boolean)
+							.join(" ")
 					) : (
 						<KeepWhole
 							text={t(
@@ -238,11 +252,6 @@ export function BackendRemoveDialog({
 				</DialogDescription>
 				{agents && (
 					<>
-						{canStop && agents.some((agent) => agent.overSsh) && (
-							<p className="text-sm text-muted-foreground">
-								{t("settings.backends.remove.agents.ssh")}
-							</p>
-						)}
 						{!stage && stopped > 0 && stopped < total && (
 							<p className="text-sm">
 								{t("settings.backends.remove.agents.partial", {

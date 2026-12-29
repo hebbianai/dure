@@ -452,6 +452,8 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.frees.text": "{size} sur {host}",
 	"settings.backends.remove.stays": "Les connexions et l'historique restent dans {path} sur le serveur, avec les identifiants Slack et téléphone et la clé par laquelle les téléphones lui font confiance. Supprimez vous-même ce dossier avant de donner le serveur à quelqu'un d'autre.",
 	"settings.backends.remove.agents.running": "Ces agents s’exécutent sur ce serveur. Pour retirer le backend, vous devez les arrêter. Leurs conversations resteront lisibles.",
+	"settings.backends.remove.agents.schedule": "{count} tâche planifiée est d'abord mise en pause.",
+	"settings.backends.remove.agents.schedules": "{count} tâches planifiées sont d'abord mises en pause.",
 	"settings.backends.remove.agents.ssh": "Les agents que Dure y exécute via SSH comptent aussi.",
 	"settings.backends.remove.agents.stopOne": "Arrêter cet agent et continuer",
 	"settings.backends.remove.agents.stopMany": "Arrêter ces {count} agents et continuer",

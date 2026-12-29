@@ -244,6 +244,21 @@ describe("the dialog that removes a backend", () => {
 			);
 		});
 
+		it("says before the press that the schedules are paused too", async () => {
+			open([
+				read(
+					{ agents: [agents[0]], schedules: ["daily", "nightly"] },
+					"backend_remove_agents_running",
+					undefined,
+					{ canStopAgents: true },
+				),
+			]);
+			await screen.findByRole("button", { name: stopOne });
+			expect(
+				screen.getByText(/They stay readable\. Its 2 schedules are paused first\.$/),
+			).toBeTruthy();
+		});
+
 		it("shows partial results, retries just the rest and remembers the pause on the final plan", async () => {
 			const left = { ...agents[1], overSsh: true, cannotStop: true };
 			const { readPlan } = open([
@@ -259,7 +274,7 @@ describe("the dialog that removes a backend", () => {
 			await screen.findByText("2 of 3 agents are stopped.");
 			expect(screen.getByText("Dure can't stop these from here.")).toBeTruthy();
 			expect(
-				screen.getByText("Agents that Dure runs there over SSH count too."),
+				screen.getByText(/Agents that Dure runs there over SSH count too\.$/),
 			).toBeTruthy();
 			expect(screen.getAllByRole("listitem")).toHaveLength(1);
 			expect(screen.queryByRole("button", { name: stopOne })).toBeNull();

@@ -452,6 +452,8 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.frees.text": "{host} 上的 {size}",
 	"settings.backends.remove.stays": "登录信息和历史记录会留在服务器的 {path} 中，Slack 和手机的凭据以及手机信任该服务器所用的密钥也会留下。把服务器交给别人之前，请自行删除该文件夹。",
 	"settings.backends.remove.agents.running": "这些智能体正在该服务器上运行。移除后端前需要先停止它们。停止后仍可阅读对话。",
+	"settings.backends.remove.agents.schedule": "会先暂停该服务器上的 {count} 个定时任务。",
+	"settings.backends.remove.agents.schedules": "会先暂停该服务器上的 {count} 个定时任务。",
 	"settings.backends.remove.agents.ssh": "其中也包括 Dure 通过 SSH 在该服务器上运行的智能体。",
 	"settings.backends.remove.agents.stopOne": "停止此智能体并继续",
 	"settings.backends.remove.agents.stopMany": "停止这 {count} 个智能体并继续",

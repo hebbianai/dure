@@ -452,6 +452,8 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.frees.text": "{host} で {size}",
 	"settings.backends.remove.stays": "サインイン情報と履歴はサーバーの {path} に残ります。Slack とスマートフォンの認証情報、スマートフォンがこのサーバーを信頼するための鍵も残ります。サーバーを他の人に渡す前に、そのフォルダを自分で削除してください。",
 	"settings.backends.remove.agents.running": "このサーバーで実行中のエージェントです。バックエンドを削除するには停止が必要です。停止後も会話を読めます。",
+	"settings.backends.remove.agents.schedule": "先にこのサーバーの予約実行 {count} 件を一時停止します。",
+	"settings.backends.remove.agents.schedules": "先にこのサーバーの予約実行 {count} 件を一時停止します。",
 	"settings.backends.remove.agents.ssh": "Dure が SSH 経由でこのサーバーで実行するエージェントも含まれます。",
 	"settings.backends.remove.agents.stopOne": "このエージェントを停止して続ける",
 	"settings.backends.remove.agents.stopMany": "この {count} 件のエージェントを停止して続ける",
