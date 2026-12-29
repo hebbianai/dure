@@ -55,6 +55,7 @@ import {
 } from "@/lib/agents/nativeConversationView";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { supportsAccounts } from "@/lib/agents/providers";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
@@ -193,6 +194,8 @@ function WorkChatConversation({
 	} = useWorkChatComposerInputs(agent, session);
 	// An approved plan is followed here too: the agent may have no pane.
 	useApprovedPlanPermissionSelection(session, launch);
+	const resting = useAgentAttention((state) => state.restingSince[agent.id] !== undefined);
+	const shutdown = resting && providerShutdownMessage(agent.provider);
 	const hosted = claudeCloudSession(session.page?.place, session.page);
 	const resultLink = hosted?.result;
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -236,7 +239,7 @@ function WorkChatConversation({
 			recovery={recovery}
 			offersModelPicker={launchSelection !== undefined}
 			composerClosed={
-				lostThread || launchSelection?.presentation.switching === true
+				!!shutdown || lostThread || launchSelection?.presentation.switching === true
 			}
 			renderPending={
 				hideRequestCards
@@ -283,17 +286,21 @@ function WorkChatConversation({
 				session={session}
 			/>
 			{reviewAction}
-			<ChatComposer
-				session={session}
-				disabled={lostThread}
-				attachmentTarget={attachmentTarget}
-				runtimeRepair={runtimeRepair}
-				launchSelection={launchSelection}
-				{...composer}
-				placeholder={composerPlaceholder}
-				ariaLabel={composerLabel}
-				hint={composerHint}
-			/>
+			{shutdown ? (
+				<WorkQuietLine slot="work-resting">{shutdown}</WorkQuietLine>
+			) : (
+				<ChatComposer
+					session={session}
+					disabled={lostThread}
+					attachmentTarget={attachmentTarget}
+					runtimeRepair={runtimeRepair}
+					launchSelection={launchSelection}
+					{...composer}
+					placeholder={composerPlaceholder}
+					ariaLabel={composerLabel}
+					hint={composerHint}
+				/>
+			)}
 		</AgentChatTranscript>
 	);
 }
@@ -656,10 +663,11 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 }) {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
+	const shutdown = providerShutdownMessage(agent.provider);
 	const { restingSinceMs } = recovery;
 	const crashed = exitedOnItsOwn(useNeedsPerson().get(agent.id));
 	const failed = useAgentAttention((facts) => (crashed ? undefined : facts.restingAfterFailure[agent.id]));
-	const line = restingSinceMs !== undefined && (
+	const line = shutdown ?? (restingSinceMs !== undefined && (
 		<span>
 			{failed && (
 				<>
@@ -671,13 +679,13 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 			)}
 			{t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) })}
 		</span>
-	);
+	));
 	const status = (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
 			attachRecovery={recovery}
 			signInRequired={signInRequired}
-			renderResting={firstMessage && (() => (
+			renderResting={shutdown || firstMessage ? () => (
 				<div className="mt-auto">
 					{belowTranscript ? (
 						<p
@@ -689,14 +697,16 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 					) : (
 						<WorkQuietLine slot="work-resting">{line}</WorkQuietLine>
 					)}
-					<WorkWriteFirst
-						{...firstMessage}
-						agentId={agent.id}
-						fileContext={fileContext}
-						placement={belowTranscript ? "transcript" : "status"}
-					/>
+					{!shutdown && firstMessage && (
+						<WorkWriteFirst
+							{...firstMessage}
+							agentId={agent.id}
+							fileContext={fileContext}
+							placement={belowTranscript ? "transcript" : "status"}
+						/>
+					)}
 				</div>
-			))}
+			) : undefined}
 		/>
 	);
 	return restingSinceMs === undefined ? <>{firstMessage?.reviewAction}{status}</> : status;

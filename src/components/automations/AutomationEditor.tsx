@@ -24,6 +24,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { Segmented } from "@/components/ui/segmented";
 import {
 	type AutomationSchedule,
@@ -106,6 +107,7 @@ export function AutomationEditor({
 		gone && gone !== "unlisted"
 			? t("automations.pausedAgentGone", { name: agent.name ?? "" })
 			: undefined;
+	const shutdown = providerShutdownMessage(saved.runTemplate?.providerId);
 	const dirty = JSON.stringify(draft) !== JSON.stringify(scheduleDraft(saved));
 	useUnsentText(dirty);
 	const locked = action.busy || action.retryable;
@@ -324,8 +326,8 @@ export function AutomationEditor({
 							<Button
 								size="sm"
 								variant="outline"
-								disabled={locked || dirty || goneReason !== undefined}
-								title={goneReason}
+								disabled={locked || dirty || goneReason !== undefined || (!saved.enabled && !!shutdown)}
+								title={saved.enabled ? goneReason : shutdown ?? goneReason}
 								onClick={() =>
 									persist({ ...scheduleDraft(saved), enabled: !saved.enabled })
 								}
@@ -334,7 +336,7 @@ export function AutomationEditor({
 								{t(saved.enabled ? "automations.pause" : "automations.resume")}
 							</Button>
 							<div className="ml-auto flex items-center gap-2">
-								{pro && (
+								{pro && !shutdown && (
 									<Button
 										size="sm"
 										variant="outline"

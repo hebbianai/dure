@@ -210,7 +210,9 @@ async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
     let lead_id = lead.lead.binding.agent_id.clone();
     // Claude's brief never rides its launch command: the Host is given it to type.
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude", "/bin/sh", false,
+        "claude",
+        crate::fixture_programs::shell().to_str().unwrap(),
+        false,
     ));
     for (name, expected) in [
         ("held", AgentSpawnJournalStateV1::PromptDeliveryUncertain),

@@ -329,10 +329,14 @@ async fn unprepared_starting_recovery_requires_current_launch_inputs() {
                 LaunchProjectionChange::RemovedProvider => unreachable!(),
             };
             let actual = match change {
-                LaunchProjectionChange::ReplacedProvider => &launches[0].provider_executable,
-                _ => &launches[0].working_directory,
+                // It stays as named, and the temporary folder has two names on
+                // macOS and Windows.
+                LaunchProjectionChange::ReplacedProvider => {
+                    dunce::canonicalize(&launches[0].provider_executable).unwrap()
+                }
+                _ => launches[0].working_directory.clone().into(),
             };
-            assert_eq!(Path::new(actual), dunce::canonicalize(expected).unwrap());
+            assert_eq!(actual, dunce::canonicalize(expected).unwrap());
             assert_eq!(deliverer.requests().len(), 1);
             assert_eq!(observer.requests().len(), 1);
             assert_eq!(

@@ -189,7 +189,9 @@ async fn offer(
     }
     // Without a provider selection these defaults are inherited, as in Run.
     // No desktop frontend preferences or alternate defaults are consulted.
-    if let Some(provider) = body["providerId"].as_str() {
+    if let Some(provider) = body["providerId"].as_str()
+        && dure_provider_adapter::provider_shutdown_message(provider).is_none()
+    {
         let provider = ProviderIdV1::new(provider)
             .map_err(|_| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
         let roots = (projects.projects().take(MAX_CHOICES))

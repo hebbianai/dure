@@ -518,6 +518,7 @@ async fn a_person_makes_it_go_on_before_its_time() {
 /// A phone's press counts as the desktop's does (#4529): only for the attempt
 /// that waits, only while the phone is paired, and once.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_settles_only_the_attempt_that_waits() {
     use dure_hub_protocol::fault_choice::{FaultChoiceOutcome, HubFaultChoiceResult};
     use dure_hub_protocol::hello::HubRequest;

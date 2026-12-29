@@ -89,7 +89,7 @@ async fn runtime_idle_policy_cas_and_generation_authority_protect_writes() {
     assert_eq!(observe(&state).await, enabled);
     let mut successor = state.descriptor.clone();
     successor.generation = random_generation().unwrap();
-    successor.socket_path = generation_socket_path(root.path(), &successor.generation);
+    successor.socket_path = served_at(root.path(), &successor);
     write_descriptor(&state.canonical_descriptor_path, &successor).unwrap();
     assert_eq!(
         configure(&state, 1, json!({"mode": "disabled"}))

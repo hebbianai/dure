@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { GeminiExtensionNotice } from "@/components/agents/GeminiExtension";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
@@ -384,7 +385,7 @@ export function NativeAgentPanel({
   const serverSignIn = serverSignInTarget(agent, project, sshHosts, accounts);
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
-  const attachRecovery: TerminalAttachRecovery = {
+  const attachRecovery: TerminalAttachRecovery | undefined = isActiveProvider(agent.provider) ? {
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
     transitioning: recoveryBusy,
     intent: recoveryConversationId ? "resume" : "start_fresh",
@@ -464,7 +465,7 @@ export function NativeAgentPanel({
         }
       : {}),
     context: paneContext,
-  };
+  } : undefined;
 
   // The toolbar's View and the response view read the same two locks, so
   // both agree on what the pane presents, and the launch pills sit in one.

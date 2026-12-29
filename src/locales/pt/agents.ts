@@ -958,6 +958,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.startUnconfirmed": "O backend não respondeu a tempo. Se tentar de novo, o Dure continuará com a mesma solicitação de início.",
 	"agents.quickDispatch.startTimedOut": "O agente não iniciou em {minutes} minutos.",
 	"agents.quickDispatch.startTimedOutOn": "O agente não iniciou em {host} em {minutes} minutos.",
+	"agents.startFailure.providerShutdown": "{provider} encerrou as atividades em {date}. Escolha outro agente.",
 	"agents.startFailure.general": "Não foi possível iniciar o agente.",
 	"agents.startFailure.worktree": "Não foi possível criar o worktree.",
 	"agents.startFailure.branchOpen": "Não foi possível criar o worktree: o branch {branch} já está aberto em outro worktree.",

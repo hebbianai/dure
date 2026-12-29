@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionRoute,
@@ -234,6 +235,7 @@ export function olderAgent(
 	reads: Readonly<Record<string, BackendHostReads>>,
 	releases: Readonly<Record<string, string>>,
 ): AgentUpdateCandidate | undefined {
+	if (!isActiveProvider(agent.provider)) return undefined;
 	const owner = agentHostAsk(agent, project);
 	if (!owner) return undefined;
 	const toVersion = releases[owner.profileId];
@@ -268,6 +270,7 @@ export function agentRestart(
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 	releases: Readonly<Record<string, string>>,
 ): AgentUpdateCandidate | undefined {
+	if (!isActiveProvider(agent.provider)) return undefined;
 	const profileId = agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 	const release = profileId === undefined ? undefined : releases[profileId];
 	if (

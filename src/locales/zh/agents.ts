@@ -958,6 +958,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.startUnconfirmed": "后端未及时响应。重试时将继续处理同一个启动请求。",
 	"agents.quickDispatch.startTimedOut": "代理在 {minutes} 分钟内未能启动。",
 	"agents.quickDispatch.startTimedOutOn": "{host} 上的代理在 {minutes} 分钟内未能启动。",
+	"agents.startFailure.providerShutdown": "{provider} 已于{date}停止服务。请选择其他智能体。",
 	"agents.startFailure.general": "无法启动智能体。",
 	"agents.startFailure.worktree": "无法创建工作树。",
 	"agents.startFailure.branchOpen": "无法创建工作树：分支 {branch} 已在另一个工作树中打开。",

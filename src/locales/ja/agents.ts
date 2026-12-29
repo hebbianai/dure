@@ -959,6 +959,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.startUnconfirmed": "バックエンドが時間内に応答しませんでした。再試行すると、同じ起動リクエストの処理が続きます。",
 	"agents.quickDispatch.startTimedOut": "{minutes} 分たってもエージェントが起動しませんでした。",
 	"agents.quickDispatch.startTimedOutOn": "{minutes} 分たっても {host} でエージェントが起動しませんでした。",
+	"agents.startFailure.providerShutdown": "{provider} は{date}にサービスを終了しました。別のエージェントを選んでください。",
 	"agents.startFailure.general": "エージェントを開始できませんでした。",
 	"agents.startFailure.worktree": "ワークツリーを作成できませんでした。",
 	"agents.startFailure.branchOpen": "ワークツリーを作成できませんでした。ブランチ {branch} はすでに別のワークツリーで開かれています。",

@@ -60,7 +60,8 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
-use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+use agent_spawn_preview::preview_agent_spawn;
+use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
 use start_attendance::Attendance;
 mod agent_goal;
@@ -1224,6 +1225,21 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    /// Whether its message is a sentence for the person. Any other begins with
+    /// the code, and may name the reason behind it.
+    fn is_worded(&self) -> bool {
+        !self.message.starts_with(&self.code)
+    }
+
+    /// Its code, with the reason where the message names one.
+    fn into_coded(self) -> String {
+        if self.is_worded() {
+            self.code
+        } else {
+            self.message
+        }
     }
 
     fn with_message(mut self, message: &str) -> Self {
@@ -2426,8 +2442,9 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    // A structured refusal already has its wire code, guidance and disposition.
-    if agent_spawn_preview::is_structured_refusal(&error) {
+    // A structured refusal already has its wire code, guidance and disposition,
+    // and so has one with words of its own.
+    if agent_spawn_preview::is_structured_refusal(&error) || error.is_worded() {
         return error;
     }
     let code = error.message;
@@ -2528,6 +2545,7 @@ async fn apply_agent_spawn_once(
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let mut locked_agent_ids = vec![observed.plan.agent_id.clone()];
     if agent_spawn_apply::requires_external_context(&observed) {
+        agent_spawn_preview::require_active_provider(observed.plan.request.provider_id.as_str())?;
         if let AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } =
             &observed.plan.request.worktree
         {

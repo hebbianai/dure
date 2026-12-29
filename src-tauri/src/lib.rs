@@ -2216,6 +2216,8 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    dure_backend_client::standard_streams::drop_sockets();
     #[cfg(target_os = "linux")]
     if keystore::linux::is_worker_invocation(std::env::args_os().skip(1)) {
         keystore::Keystore::run_keyring_worker();

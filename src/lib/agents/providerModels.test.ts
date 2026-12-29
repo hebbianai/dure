@@ -309,6 +309,11 @@ describe("turn settings confirmation matching", () => {
 	});
 });
 
+it("offers no sign-in after shutdown on this computer or SSH", () => {
+	expect(catalogAllowsSignIn("codebuff", "not_signed_in")).toBe(false);
+	expect(catalogAllowsSignIn("codebuff", "not_signed_in", true)).toBe(false);
+});
+
 it("does not offer a custom model for Continue's Hub package option", () => {
 	expect(catalogAllowsCustomModel("continue", "version_unsupported")).toBe(false);
 });
