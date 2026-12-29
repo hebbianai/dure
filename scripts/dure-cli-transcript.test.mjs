@@ -431,7 +431,7 @@ const remoteBinding = {
 /** An SSH backend that ran one Chat worker, work-3, and answers each request
  * for the Agent or Run it names, as the control plane does: an Agent ID it
  * does not know has no conversation binding. */
-function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false, exitReason } = {}) {
+function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false, exitReason, rows } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-remote-transcript-"));
   temporaryRoots.push(root);
   const worker = cloud ? { ...remoteWorker, providerId } : remoteWorker;
@@ -443,30 +443,31 @@ function remoteWorkerBackend({ cloud = false, providerId = "codex", result = fal
   const fixture = installRemoteBackendFixture(root, [], {
     capabilities,
   });
+  const pageRows = rows ?? [
+    {
+      cursor: { epoch: "timeline-1", sequence: 1 },
+      item: {
+        itemId: "item-1",
+        turnId: null,
+        clientMessageId: null,
+        providerMessageId: null,
+        body: {
+          type: "message",
+          role: "assistant",
+          markdown: result ? "<https://github.com/sample/repo/pull/7>" : "Waiting for the test run to finish.",
+        },
+        createdAtMs: 1,
+      },
+    },
+  ];
   const page = {
     binding,
-    rows: [
-      {
-        cursor: { epoch: "timeline-1", sequence: 1 },
-        item: {
-          itemId: "item-1",
-          turnId: null,
-          clientMessageId: null,
-          providerMessageId: null,
-          body: {
-            type: "message",
-            role: "assistant",
-            markdown: result ? "<https://github.com/sample/repo/pull/7>" : "Waiting for the test run to finish.",
-          },
-          createdAtMs: 1,
-        },
-      },
-    ],
+    rows: pageRows,
     liveText: [],
     pendingRequests: [],
     activeTurn: claudeCloud && !result ? { turnId: "turn-1", clientMessageId: "msg-1" } : null,
     latestFailure: null,
-    finalCursor: { epoch: "timeline-1", sequence: 1 },
+    finalCursor: { epoch: "timeline-1", sequence: pageRows.at(-1)?.cursor.sequence ?? 0 },
     hasMore: false,
   };
   if (exitReason) {
@@ -608,6 +609,95 @@ describe("dure transcript on a backend", () => {
       ...(result ? { result: "https://github.com/sample/repo/pull/7" } : {}),
     });
   });
+  it("reads an active cloud child whose local client dropped without an Error heading and keeps the JSON diagnostic", async () => {
+    const cause = "Codex CLI ended with exit status: 1.";
+    const reason =
+      `Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. ${cause}`;
+    const backend = remoteWorkerBackend({
+      cloud: true,
+      providerId: "codex",
+      rows: [
+        {
+          cursor: { epoch: "timeline-1", sequence: 1 },
+          item: {
+            itemId: "item-1",
+            turnId: "turn-1",
+            clientMessageId: "prompt-1",
+            providerMessageId: null,
+            body: { type: "message", role: "user", markdown: "Fix the bug" },
+            createdAtMs: 1,
+          },
+        },
+        {
+          cursor: { epoch: "timeline-1", sequence: 2 },
+          item: {
+            itemId: "item-2",
+            turnId: "turn-1",
+            clientMessageId: "prompt-1",
+            providerMessageId: null,
+            body: {
+              type: "lifecycle",
+              state: "session_exited",
+              detail: JSON.stringify({
+                kind: "codex_cloud_contact_lost",
+                reason,
+                cause,
+                resumable: true,
+                followed: true,
+              }),
+            },
+            createdAtMs: 2,
+          },
+        },
+        {
+          cursor: { epoch: "timeline-1", sequence: 3 },
+          item: {
+            itemId: "item-3",
+            turnId: "turn-1",
+            clientMessageId: "prompt-1",
+            providerMessageId: null,
+            body: { type: "lifecycle", state: "session_ready", detail: null },
+            createdAtMs: 3,
+          },
+        },
+        {
+          cursor: { epoch: "timeline-1", sequence: 4 },
+          item: {
+            itemId: "item-4",
+            turnId: null,
+            clientMessageId: "cloud-answer-item-2",
+            providerMessageId: null,
+            body: { type: "queued_input", state: "queued" },
+            createdAtMs: 4,
+          },
+        },
+      ],
+    });
+    const text = await runCli(["read", "work-3"], backend.environment);
+    expect(text.code, text.stderr).toBe(0);
+    expect(text.stdout).toContain("## Cloud contact lost (turn may still be running)");
+    expect(text.stdout).toContain(`    ${cause}`);
+    expect(text.stdout).toContain("Dure will try to get its answer.");
+    expect(text.stdout).toContain(`\`dure wait ${remoteWorker.agentId} --backend remote-build\``);
+    expect(text.stdout).toContain(`\`dure runs show ${remoteWorker.agentId} --backend remote-build\``);
+    expect(text.stdout).not.toContain("## Error");
+    expect(text.stdout).not.toContain("Session ended");
+
+    const json = await runCli(["read", "work-3", "--json"], backend.environment);
+    expect(json.code, json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).entries).toMatchObject([
+      { kind: "message", role: "user", text: "Fix the bug" },
+      {
+        kind: "cloud_contact_lost",
+        code: "cloud_client_lost",
+        cause,
+        resumable: true,
+        followed: true,
+        text: reason,
+      },
+    ]);
+  });
+
   it("reads, follows up and shows the same headless Cloud Run by name", async () => {
     const backend = remoteWorkerBackend({ cloud: true });
     const cli = async (...args) => {

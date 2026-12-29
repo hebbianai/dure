@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { ComposerFocus } from "@/components/agents/chat/ChatComposerShell";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
@@ -11,6 +12,8 @@ import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { useBackendStarting, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { backendWaitWords, type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
+import { workRowKeyOf } from "@/lib/work/agentInWork";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workRowBox } from "@/lib/work/workRowBox";
 import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
 
@@ -79,12 +82,31 @@ export function WorkConversationEmpty({ profile }: { profile: string }) {
 	return <PaneEmptyState title={unreachable ? null : t("work.conversation.nothingYet")} />;
 }
 
-/** A terminal reached directly over SSH has no backend history to wait for. */
-export function useWorkFirstBox({ app, profile, id }: WorkListAgent) {
+/** Before a direct conversation exists, the first draft and the provider's
+ * own prompt share the same composer shell. Focus the one that opens. */
+export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
+	agent: WorkListAgent;
+	work: ReactNode;
+	write(terminal: boolean): ReactNode;
+}) {
 	const { runtime } = useNativeAgentResponseState(app);
+	// A terminal reached directly over SSH has no backend history to wait for.
 	const terminal = writesToWorkTerminal(app);
 	const finding = useFindWorkConversation(profile, id, terminal);
-	return { finding, terminal, box: workRowBox({ written: false, app }, runtime) };
+	const key = workRowKeyOf(app);
+	const requested = useWorkConversationStore((state) => state.compose === key);
+	const focus = useCallback((field: HTMLTextAreaElement) => {
+		const store = useWorkConversationStore.getState();
+		if (store.compose !== key) return;
+		field.focus();
+		store.composerFocused(key);
+	}, [key]);
+	if (finding) return <WorkConversationWait profile={profile} onAgain={finding} />;
+	return (
+		<ComposerFocus.Provider value={requested ? focus : undefined}>
+			{workRowBox({ written: false, app }, runtime) === "agentWork" ? work : write(terminal)}
+		</ComposerFocus.Provider>
+	);
 }
 
 /** Missing from the recent page does not mean this agent has never written.

@@ -1084,6 +1084,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.deliveryDisabled": "通知の配信権限がオフです。",
 	"settings.macosPerms.fullDisk.label": "フルディスクアクセス",
 	"settings.macosPerms.accessibility.label": "アクセシビリティ",
+	"settings.macosPerms.accessibility.v27.label": "デバイスの制御とデータへのアクセス",
+	"settings.macosPerms.accessibility.v273.label": "システムとアプリの保護を無視",
 	"settings.privacy.credentials.desc": "プロバイダーのログインはこの端末のアカウントディレクトリに残り、アプリの外には出ません。場所は「データの場所」で確認できます。",
 	"settings.agentTooling.actionRequiredAria": "対応が必要なエージェントツール",
 	"settings.shortcuts.cmd.termLineEnd": "行末へ (^E)",
@@ -1300,4 +1302,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "英語、韓国語、両言語が混ざった発話で速度と精度のバランスが取れています。",
 	"settings.general.dictation.model.large.tradeoff": "Turbo より約10〜15%低速です。韓国語の精度が最も高く、英語や両言語が混ざった発話では Turbo と同程度です。",
 	"settings.general.dictation.model.unknown.tradeoff": "ローカル音声認識モデル。",
+	"settings.agents.workingLimit.title": "同時に作業するエージェント",
+	"settings.agents.workingLimit.desc": "この数を超える開始は、作業中のエージェントが終わるまで順番待ちになります。",
+	"settings.agents.workingLimit.autoCount": "自動 ({count})",
+	"settings.agents.workingLimit.limit": "上限",
+	"settings.agents.workingLimit.failed": "同時作業エージェントの上限を保存できませんでした。もう一度お試しください。",
 };

@@ -61,6 +61,14 @@
 		"agent_spawn.list": "agent_spawn.list",
 		"agent_spawn.parents": "agent_spawn.parents.v1",
 		"agent_spawn.preview": "agent_spawn.preview.v2",
+		"agent_spawn.queue.enqueue": "agent_spawn.queue.v1",
+		"agent_spawn.queue.get": "agent_spawn.queue.v1",
+		"agent_spawn.queue.limit.get": "agent_spawn.queue.v1",
+		"agent_spawn.queue.limit.set": "agent_spawn.queue.v1",
+		"agent_spawn.queue.list": "agent_spawn.queue.v1",
+		"agent_spawn.queue.remove": "agent_spawn.queue.v1",
+		"agent_spawn.queue.reorder": "agent_spawn.queue.v1",
+		"agent_spawn.queue.start_now": "agent_spawn.queue.v1",
 		"agent_spawn.start": "agent_spawn.start.v1",
 		"agent_spawn.status": "agent_spawn.status",
 		"agent_spawn.suggest_name": "agent_spawn.start.v1",
@@ -106,6 +114,8 @@
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
 	"local": {
+		"agent_runtime.pr_review.waiting.v1": "agent_runtime.pr_review.waiting.v1",
+		"agent_runtime.pr_review.person_answer.v1": "agent_runtime.pr_review.person_answer.v1",
 		"agent_runtime.reduce_context.v1": "agent_runtime.reduce_context.v1",
 		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
 		"agent_spawn.child_result_policy.put": "agent_spawn.child_result_delivery.policy.v1",

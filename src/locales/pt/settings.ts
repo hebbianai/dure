@@ -1085,6 +1085,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.deliveryDisabled": "A permissão de entrega de notificações está desativada.",
 	"settings.macosPerms.fullDisk.label": "Acesso total ao disco",
 	"settings.macosPerms.accessibility.label": "Acessibilidade",
+	"settings.macosPerms.accessibility.v27.label": "Controle do Dispositivo e Acesso a Dados",
+	"settings.macosPerms.accessibility.v273.label": "Ignorar Proteção do Sistema e dos Apps",
 	"settings.privacy.credentials.desc": "Os logins dos provedores permanecem no diretório de contas deste dispositivo e nunca saem do app. Você pode ver o local em Locais de dados.",
 	"settings.agentTooling.actionRequiredAria": "Ferramentas de agente que exigem ação",
 	"settings.shortcuts.cmd.termLineEnd": "Fim da linha (^E)",
@@ -1301,4 +1303,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "Equilibra velocidade e precisão em inglês, em coreano e em falas que misturam os dois idiomas.",
 	"settings.general.dictation.model.large.tradeoff": "Cerca de 10–15% mais lento que o Turbo. É o mais preciso em coreano e semelhante ao Turbo em inglês e em falas que misturam os dois idiomas.",
 	"settings.general.dictation.model.unknown.tradeoff": "Modelo local de fala para texto.",
+	"settings.agents.workingLimit.title": "Agentes trabalhando ao mesmo tempo",
+	"settings.agents.workingLimit.desc": "Inícios acima desse número aguardam na fila até que um agente termine.",
+	"settings.agents.workingLimit.autoCount": "Automático ({count})",
+	"settings.agents.workingLimit.limit": "Limite",
+	"settings.agents.workingLimit.failed": "Não foi possível salvar o limite de agentes trabalhando. Tente novamente.",
 };

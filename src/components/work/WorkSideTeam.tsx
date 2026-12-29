@@ -35,10 +35,11 @@ function pullRequestLabel(
 }
 
 function ReviewLine({ review }: { review: NonNullable<TeamJobRow["pullRequests"][number]["review"]> }) {
-	const { state, reader, head, reason } = review;
+	const { state, reader, head, reason, answeredBy } = review;
+	const person = answeredBy === "person";
 	const words = state === "not-yet"
-		? t("work.side.team.reviewNotYet", { reader, reason })
-		: t(state === "waiting" ? "work.side.team.reviewWaiting" : "work.side.team.reviewYes", {
+		? t(person ? "work.side.team.personNotYet" : "work.side.team.reviewNotYet", { reader, reason })
+		: t(state === "waiting" ? "work.side.team.reviewWaiting" : person ? "work.side.team.personYes" : "work.side.team.reviewYes", {
 				reader, head: head.slice(0, 7),
 			});
 	return (
