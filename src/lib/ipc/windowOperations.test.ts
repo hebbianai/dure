@@ -71,11 +71,15 @@ describe("the backend operations windows send", () => {
 	});
 
 	it("each need a capability the backend has", () => {
-		const declared = new Set<string>(backendIdentity.identity.capabilities);
+		const { capabilities, platformCapabilities } = backendIdentity.identity;
+		const declared = new Set<string>(capabilities);
+		const answer = operations.local["agent_runtime.pr_review.person_answer.v1"];
+		expect(Object.entries(platformCapabilities).filter(([, names]) => names.includes(answer))
+			.map(([platform]) => platform).sort()).toEqual(["macos"]);
 		const asked = Object.values(operations).flatMap((listed) =>
 			Object.values(listed),
 		);
-		expect(asked.filter((capability) => !declared.has(capability))).toEqual([]);
+		expect(asked.filter((capability) => !declared.has(capability))).toEqual([answer]);
 	});
 
 	it("are refused by the desktop under the codes the screens know", () => {

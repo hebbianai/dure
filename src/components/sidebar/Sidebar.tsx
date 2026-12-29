@@ -228,6 +228,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
             initialPage={settingsPage}
             initialServer={settingsTarget?.server}
             initialProvider={settingsTarget?.provider}
+            initialReaderProject={settingsTarget?.readerProject}
             onClose={() => {
               setSettingsOpen(false);
               setSettingsTarget(undefined);
