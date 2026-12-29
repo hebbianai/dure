@@ -155,13 +155,13 @@ pub(super) fn is_structured_transition_target(
         && &candidate.provider_id == target_provider
         && candidate.schema_version == source.schema_version
         && candidate.interaction_session_id == source.interaction_session_id
-        && source
-            .replacement_timeline_epoch(
-                target_provider,
-                request.provider_conversation_ref.as_deref(),
-                target,
-            )
-            .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
+        && if &source.provider_id == target_provider {
+            source.replacement_timeline_epoch(request.provider_conversation_ref.as_deref(), target)
+        } else {
+            // Also back at the conversation it left there: one timeline.
+            Ok(source.timeline_epoch.clone())
+        }
+        .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
         && replacement_target_conversation_matches(
             request.provider_conversation_ref.as_deref(),
             candidate.provider_conversation_ref.as_deref(),

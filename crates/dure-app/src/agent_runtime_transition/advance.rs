@@ -77,9 +77,13 @@ pub fn advance_agent_runtime_transition_v1(
             if let AgentRuntimeReplacementAuthorityUpdateV1::Replace { authority } =
                 replacement_authority
             {
-                // The one it holds may be another provider's (#2857).
+                // The Chat it holds may be another provider's (#2857), and a
+                // terminal start gives it a new runtime.
                 if let Some(authority) = authority
-                    && current.replacement_authority.as_ref() != Some(authority)
+                    && !current
+                        .replacement_authority
+                        .as_ref()
+                        .is_some_and(|held| held.same_holder(authority))
                 {
                     authority.validate_for_transition_identity(
                         &current.intent.source.agent_id,

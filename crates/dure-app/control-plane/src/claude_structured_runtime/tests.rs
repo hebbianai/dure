@@ -253,11 +253,7 @@ fn replacement_onto_the_conversation_clear_started_targets_its_own_timeline() {
         provider_epoch: "query-target".into(),
     };
     target.timeline_epoch = source
-        .replacement_timeline_epoch(
-            &source.provider_id,
-            Some("conversation-after-clear"),
-            &target.runtime,
-        )
+        .replacement_timeline_epoch(Some("conversation-after-clear"), &target.runtime)
         .unwrap();
     target.binding_revision = 3;
     target.history_complete = false;

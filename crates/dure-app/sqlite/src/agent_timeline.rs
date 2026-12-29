@@ -869,20 +869,21 @@ async fn replace_runtime_on(
         && current.provider_conversation_ref.is_some()
         && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
             .await?;
-    // Back on the provider an unsettled move began on (#2857): this timeline
-    // holds that conversation, and the other provider added nothing to it.
-    let returns_to = match &replacement.target_provider_id {
+    // The Agent's own provider takes over the Chat another one had (#2857): it
+    // goes back after a move that could not settle, or it moved in a terminal
+    // since and opens as a Chat again.
+    let own = match &replacement.target_provider_id {
         Some(provider) if *provider != current.provider_id => {
             crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
                 .await?
-                .map(|moving| moving.intent.source.provider_id)
-                .filter(|source| source == provider)
+                .map(|moving| moving.intent)
+                .filter(|moving| moving.source.provider_id == *provider)
         }
         _ => None,
     };
     if replacement.target_provider_id.is_some()
         && replacement.provider_conversation_ref.is_some()
-        && returns_to.is_none()
+        && own.is_none()
     {
         return Err(identity_conflict(
             "agent_interaction_runtime",
@@ -890,18 +891,25 @@ async fn replace_runtime_on(
             "another provider starts a new provider conversation",
         ));
     }
-    if let Some(source) = &returns_to {
+    // This timeline holds the conversation it goes back to, and the other
+    // provider added nothing to it. A terminal's conversation is not in here.
+    let goes_back = own.filter(|moving| {
+        matches!(
+            moving.source_authority,
+            dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+        )
+    });
+    if let Some(moving) = &goes_back {
         let at_ms = replacement.replaced_at_ms;
+        let source = &moving.source.provider_id;
         crate::agent_queue::withdraw_handover_on(connection, &current, source, at_ms).await?;
     }
     let target_timeline_epoch = if handover {
         current.new_timeline_epoch(&replacement.target, "")?
+    } else if goes_back.is_some() {
+        current.timeline_epoch.clone()
     } else {
         current.replacement_timeline_epoch(
-            replacement
-                .target_provider_id
-                .as_ref()
-                .unwrap_or(&current.provider_id),
             replacement.provider_conversation_ref.as_deref(),
             &replacement.target,
         )?

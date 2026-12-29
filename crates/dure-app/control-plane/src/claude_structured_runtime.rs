@@ -1975,10 +1975,30 @@ where
             .map(|workspace| context.at_recorded_workspace(workspace))
             .transpose()?
             .unwrap_or_else(|| context.clone());
-        let failed_binding = self.failed_target_binding(transition)?;
-        let stopped_binding = transition
+        let mut failed_binding = self.failed_target_binding(transition)?;
+        let mut stopped_context = &context;
+        let mut stopped_binding = transition
             .left_with_another_provider()
             .unwrap_or(source_binding);
+        // A start that nobody saw fail, as when the backend ended in it, may
+        // have left its program: that one is stopped, then replaced as a
+        // source is.
+        let unsettled = match &failed_binding {
+            Some(failed) => self
+                .read_runtime(failed, &failed_context.workspace_id, &failed_context.cwd)?
+                .is_some_and(|runtime| {
+                    runtime.journal.state() != ClaudeRuntimeLaunchStateV1::Failed
+                }),
+            None => false,
+        };
+        let unsettled = failed_binding.take_if(|_| unsettled);
+        if let Some(unsettled) = &unsettled {
+            if context.binding == *unsettled {
+                self.stop_unrecorded(unsettled).await?;
+            }
+            stopped_context = &failed_context;
+            stopped_binding = unsettled;
+        }
         let binding = if let Some(failed_binding) = failed_binding.as_ref() {
             self.replace_failed_target(
                 &failed_context,
@@ -1991,7 +2011,7 @@ where
             .await?
         } else {
             self.replace_stopped_target(
-                &context,
+                stopped_context,
                 stopped_binding,
                 request,
                 transition_target_effect_operation_id(transition),
@@ -3620,12 +3640,17 @@ fn is_exact_replacement_target(
             failed.new_timeline_epoch(target_runtime, "")
         } else {
             failed.replacement_timeline_epoch(
-                &candidate.provider_id,
                 request.provider_conversation_ref.as_deref(),
                 target_runtime,
             )
         })
-        .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
+        .is_ok_and(|epoch| {
+            candidate.timeline_epoch == epoch
+                // Back from another provider to the conversation in this
+                // timeline. The store tells it from a terminal's.
+                || candidate.provider_id != failed.provider_id
+                    && candidate.timeline_epoch == failed.timeline_epoch
+        })
         && candidate.created_at_ms == failed.created_at_ms
         && candidate.updated_at_ms >= failed.updated_at_ms
 }

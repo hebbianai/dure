@@ -364,6 +364,13 @@ where
                     ) {
                         existing
                     } else if existing == *failed {
+                        // Nobody may have seen its start end, as when the
+                        // backend ended in it.
+                        self.retire_failed_binding_at(
+                            &existing,
+                            transition.replacement_workspace.as_ref(),
+                        )
+                        .await?;
                         self.replace_binding(&existing, &request, target_runtime.clone())
                             .await?
                     } else {
@@ -406,9 +413,7 @@ where
                         // conversation than the Terminal now runs, as after
                         // `/clear`: the replacement then opens its own
                         // timeline epoch for this one.
-                        if existing.provider_id.as_str() != self.configuration.provider.kind.id()
-                            || existing.agent_id != request.agent_id
-                        {
+                        if existing.agent_id != request.agent_id {
                             return Err(conflict());
                         }
                         if is_native_transition_target(
@@ -419,7 +424,12 @@ where
                         ) {
                             existing
                         } else {
-                            self.retire_failed_binding(&existing).await?;
+                            // Another provider's ended when the Agent went to
+                            // its terminal, in which it moved here (#2857).
+                            let own = self.configuration.provider.kind.id();
+                            if existing.provider_id.as_str() == own {
+                                self.retire_failed_binding(&existing).await?;
+                            }
                             self.replace_binding(&existing, &request, target_runtime.clone())
                                 .await?
                         }

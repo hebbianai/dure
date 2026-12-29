@@ -823,7 +823,10 @@ async fn start_structured_target(
         .await
         .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
     if let Some(left) = transition.left_with_another_provider()
-        && current.as_ref() == Some(left)
+        && current.is_some_and(|current| {
+            current.interaction_session_id == left.interaction_session_id
+                && current.runtime == left.runtime
+        })
     {
         let runtime = state.structured_runtimes.resolve(&left.provider_id);
         let runtime = runtime.ok_or_else(|| {

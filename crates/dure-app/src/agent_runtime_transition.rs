@@ -402,6 +402,21 @@ impl AgentProviderConversationPlanV1 {
 pub struct AgentRuntimeReplacementAuthorityV1(pub AgentRuntimeBindingAuthorityV1);
 
 impl AgentRuntimeReplacementAuthorityV1 {
+    /// Whether `other` is this one or the same Chat after it was retired.
+    pub(crate) fn same_holder(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: other },
+            ) => {
+                binding.agent_id == other.agent_id
+                    && binding.interaction_session_id == other.interaction_session_id
+                    && binding.provider_id == other.provider_id
+            }
+            _ => self == other,
+        }
+    }
+
     pub fn validate_for_transition_identity(
         &self,
         agent_id: &AgentIdV1,
@@ -1242,6 +1257,10 @@ impl AgentRuntimeTransitionRecordV1 {
             return self;
         }
         let mut replacing = self.clone();
+        // Another start than the one it held, in the Agent's own folder.
+        if known.runtime != current.runtime {
+            replacing.replacement_workspace = None;
+        }
         replacing.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
             AgentRuntimeBindingAuthorityV1::StructuredProtocol {
                 binding: current.clone(),
