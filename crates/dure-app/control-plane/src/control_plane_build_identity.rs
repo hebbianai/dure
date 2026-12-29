@@ -84,15 +84,18 @@ static RELEASE_VERSION: LazyLock<String> = LazyLock::new(|| {
 fn parse_release_version(source: &str) -> Option<String> {
     let manifest: serde_json::Value = serde_json::from_str(source).ok()?;
     let version = manifest.get("version")?.as_str()?;
+    release_number(version).then(|| version.to_owned())
+}
+
+pub(crate) fn release_number(version: &str) -> bool {
     let parts = version.split('.').collect::<Vec<_>>();
-    (parts.len() == 3
+    parts.len() == 3
         && parts.iter().all(|part| {
             !part.is_empty()
                 && part.len() <= 9
                 && part.bytes().all(|byte| byte.is_ascii_digit())
                 && (part == &"0" || !part.starts_with('0'))
-        }))
-    .then(|| version.to_owned())
+        })
 }
 
 fn safe_token(value: &str) -> bool {

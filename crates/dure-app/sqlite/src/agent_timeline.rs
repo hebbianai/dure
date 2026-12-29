@@ -975,7 +975,7 @@ pub(crate) async fn required_binding(
         })
 }
 
-fn binding_from_row(
+pub(crate) fn binding_from_row(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<AgentInteractionBindingV1, DomainStoreErrorV1> {
     let execution_profile_json: String = row

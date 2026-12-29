@@ -54,9 +54,29 @@ struct Entry {
 pub(crate) struct PullRequestObservations {
     pub(crate) failures: super::follow::Failures,
     notices: Mutex<BTreeMap<String, Entry>>,
+    // Optional host facts alongside the default branch. A restart leaves
+    // the durable merge intact until its commit is observed again.
+    merges: Mutex<BTreeMap<String, String>>,
 }
 
 impl PullRequestObservations {
+    pub(crate) fn observe_merge(&self, url: &str, commit: &str) -> bool {
+        self.merges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.to_owned(), commit.to_owned())
+            .as_deref()
+            != Some(commit)
+    }
+
+    pub(crate) fn merge_commit(&self, url: &str) -> Option<String> {
+        self.merges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(url)
+            .cloned()
+    }
+
     pub(super) fn learned(&self) -> std::sync::MutexGuard<'_, super::Learned> {
         self.failures.claims.learned()
     }

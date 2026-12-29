@@ -16,6 +16,8 @@ import { limitResetTime } from "./usage-pace.mjs";
 
 export const AGENT_SPAWN_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
 
+const PROGRESS_CAPABILITY = "work_claim.progress.v1";
+
 function providerLabel(id) {
   if (!id) return "-";
   if (id === "auto") return "Auto";
@@ -64,7 +66,7 @@ export function formatQueueWaitReason(reason) {
 function queueRequest(backend, operation, body, { requestBackend, deadlineMs } = {}) {
   return (requestBackend ?? performBackendProfileRequest)(backend.profile, {
     operation,
-    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY],
+    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, ...(body.issue ? [PROGRESS_CAPABILITY] : [])],
     body: { schemaVersion: 1, ...body },
     ...(deadlineMs === undefined ? {} : { deadlineMs }),
   });
@@ -91,6 +93,7 @@ function queueCatchError(error, profile) {
 /** Enqueues a `dure run --when-room` start on the target backend. */
 export async function enqueueAgentRun({
   explicitName,
+  issue,
   unattended: nobodyThere = nobodyAtTerminal(),
   appSelected = false,
   implicitProject = false,
@@ -124,6 +127,13 @@ export async function enqueueAgentRun({
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
   const refusal = unsupportedError(backend, "queue a start for when there is room");
   if (refusal) return { ...base, ok: false, error: refusal };
+
+  if (issue && !backend.profile.expected?.capabilities?.includes(PROGRESS_CAPABILITY)) {
+    return { ...base, ok: false, error: {
+      code: "agent_spawn_request_invalid",
+      message: "Pass --issue without --when-room; issue assignment requires a started agent.",
+    } };
+  }
 
   const autoProblem = queuedAutoProviderProblem(providerId);
   if (autoProblem) {
@@ -210,6 +220,7 @@ export async function enqueueAgentRun({
       {
         idempotencyKey,
         start,
+        ...(issue ? { issue } : {}),
         ...(notify === undefined ? {} : { notify }),
         ...(noRecovery ? { noRecovery: true } : {}),
         ...(ephemeral ? { ephemeral: true } : {}),
@@ -249,6 +260,7 @@ export async function runQueuedAgent(opts, {
 }) {
   const queued = await enqueueAgentRun({
     explicitName: opts.name,
+    issue: opts.issue,
     appSelected: opts.account === undefined,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,

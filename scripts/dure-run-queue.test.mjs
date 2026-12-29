@@ -22,16 +22,33 @@ const queueBackend = (capabilities = [AGENT_SPAWN_QUEUE_CAPABILITY]) => ({
 });
 
 describe("dure run --when-room", () => {
-  it("parses --when-room and refuses it with cloud options, hand-off, issue or --provider auto", () => {
+  it("parses --when-room and refuses it with cloud options, hand-off or --provider auto", () => {
     const opts = parseOpts(["--when-room", "--provider", "codex", "Audit logs"], { run: true });
     expect(opts.whenRoom).toBe(true);
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, cloud: true })).toMatch(/--when-room.*--cloud/);
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
-    expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toMatch(/--issue without --when-room/);
+    expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true })).toMatch(/explicit --provider with --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
+  });
+
+  it("only assigns queued issues on a backend that records them", async () => {
+    const capability = "work_claim.progress.v1";
+    const requestBackend = vi.fn(async () => ({ result: { item: {} } }));
+    const input = { projectPath: "/repo", providerId: "codex", issue: "5212",
+      prompt: "Work", idempotencyKey: "run-issue", requestBackend };
+    const old = await enqueueAgentRun({ ...input, backend: queueBackend() });
+    expect(old.ok).toBe(false);
+    expect(old.error.message).toMatch(/--issue without --when-room/);
+    expect(requestBackend).not.toHaveBeenCalled();
+    const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, capability]);
+    expect((await enqueueAgentRun({ ...input, backend })).ok).toBe(true);
+    expect(requestBackend).toHaveBeenCalledWith(backend.profile, expect.objectContaining({
+      requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, capability],
+      body: expect.objectContaining({ issue: "5212" }),
+    }));
   });
 
   it("enqueues a start and formats lowercase text after the colon", async () => {

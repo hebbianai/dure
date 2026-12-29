@@ -42,6 +42,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_unfinished.changes.subscribe"
             | "agent_unfinished.list"
             | "work_claim.list"
+            | "work_claim.progress"
     )
 }
 
@@ -88,6 +89,7 @@ mod tests {
             "agent_unfinished.changes.subscribe",
             "agent_unfinished.list",
             "work_claim.list",
+            "work_claim.progress",
         ] {
             assert!(is_durable_agent_observation(operation), "{operation}");
         }

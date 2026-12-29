@@ -126,6 +126,15 @@ impl AgentUnfinished {
         })
     }
 
+    /// Work can refresh its claim projection on the same feed as unfinished
+    /// agents. A waiting start may not yet have an Agent ID.
+    pub(crate) fn claims_changed(&self, agent: Option<&AgentIdV1>) {
+        match agent {
+            Some(id) => self.changes.announce(id),
+            None => self.changes.announce_any(),
+        }
+    }
+
     pub(crate) fn runtime_changed(&self, agent_id: &AgentIdV1) {
         self.rest_deadlines
             .lock()
