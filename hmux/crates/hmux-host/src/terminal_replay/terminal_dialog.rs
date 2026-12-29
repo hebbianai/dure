@@ -280,14 +280,29 @@ impl TerminalReplay {
     }
 
     // Do not publish a transient gap during a synchronized repaint.
-    pub(super) fn follow_drawn_dialog(&mut self, now: Instant) -> bool {
+    pub(super) fn follow_drawn_dialog(&mut self, now: Instant, painted: bool) -> bool {
         let was_open = self.drawn_dialog.is_some();
         if self.synchronized_update.is_open() {
             return false;
         }
-        let editor = self.drawn_editor().map(|(_, editor)| editor);
+        let provider = self.drawn_provider();
+        if !painted && was_open && provider == Some(AgentProvider::OhMyPi) {
+            return false;
+        }
+        let editor = provider.and_then(CliEditor::for_provider);
+        let kind = if provider == Some(AgentProvider::OhMyPi)
+            && !self.terminal.cursor_visible()
+            && self.terminal.bracketed_paste()
+            && !self.terminal.alternate_screen()
+        {
+            super::omp_dialog::read(self.terminal.size(), self.terminal.cursor_position(), |i| {
+                self.editor_row(i)
+            })
+        } else {
+            editor.and_then(|editor| editor.dialog_kind(self))
+        };
         self.expire_dialog_repaint(now);
-        if let Some(kind) = editor.and_then(|editor| editor.dialog_kind(self)) {
+        if let Some(kind) = kind {
             self.drawn_dialog = Some(DrawnDialog {
                 kind,
                 since: self.drawn_dialog.map_or(now, |dialog| dialog.since),
@@ -323,9 +338,13 @@ impl TerminalReplay {
     }
 
     pub(super) fn drawn_editor(&self) -> Option<(AgentProvider, CliEditor)> {
+        let provider = self.drawn_provider()?;
+        Some((provider, CliEditor::for_provider(provider)?))
+    }
+
+    fn drawn_provider(&self) -> Option<AgentProvider> {
         let provider = self.current_agent_provider()?;
-        (Some(provider) == self.launch_provider && self.reads_drawn_dialog())
-            .then_some((provider, CliEditor::for_provider(provider)?))
+        (Some(provider) == self.launch_provider && self.reads_drawn_dialog()).then_some(provider)
     }
 
     fn reads_drawn_dialog(&self) -> bool {
@@ -479,10 +498,30 @@ impl TerminalReplay {
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
     }
 
+    // No hook can follow an omp selector with an answerable request.
+    // The live controls or a blocked report from its own running turn
+    // suffice, even before the first editor of a launch brief appears.
+    pub(super) fn omp_dialog_due(&self, now: Instant) -> bool {
+        self.current_agent_provider() == Some(AgentProvider::OhMyPi)
+            && (self.drawn_dialog().is_some()
+                || (self.program_reports_blocked()
+                    && self.program_work_rest(now).is_some()
+                    && self.program_status.root().is_some_and(|status| {
+                        matches!(
+                            status.blocked_kind,
+                            Some(
+                                ProgramStatusBlockedKind::Question
+                                    | ProgramStatusBlockedKind::Permission
+                            )
+                        )
+                    })))
+    }
+
     /// Whether a dialog is due to be raised at `now`.
     pub(super) fn terminal_dialog_due(&self, now: Instant) -> bool {
         self.sign_in_confirmation_holds_keys()
             || self.startup_dialog_due()
+            || self.omp_dialog_due(now)
             || grace_over(self.dialog_grace_started(), now)
     }
 

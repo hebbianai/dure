@@ -24,6 +24,7 @@ mod held_prompts;
 mod history_find;
 mod left_message;
 mod line_reading;
+mod omp_dialog;
 mod osc_scanner;
 mod person_enter;
 mod person_wait;
@@ -1306,9 +1307,9 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
-        let dialog_changed = self.follow_drawn_dialog(received_at);
-        let startup_dialog_changed =
-            self.follow_startup_dialog(presentation_changed || sync_was_open);
+        let painted = presentation_changed || sync_was_open;
+        let dialog_changed = self.follow_drawn_dialog(received_at, painted);
+        let startup_dialog_changed = self.follow_startup_dialog(painted);
         if startup_dialog_changed && !self.startup_dialog_open() {
             self.held_brief_start_moved(received_at);
         }
@@ -2915,7 +2916,11 @@ impl TerminalReplay {
             return Ok(None);
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
-        self.drawn_dialog = None;
+        // omp redraws the selector on SIGWINCH. Reflow alone did not
+        // dismiss it, so senders must still wait for the new paint.
+        if self.current_agent_provider() != Some(AgentProvider::OhMyPi) {
+            self.drawn_dialog = None;
+        }
         self.recheck_drawn_rest_after_resize(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
