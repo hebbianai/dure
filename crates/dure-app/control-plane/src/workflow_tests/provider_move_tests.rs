@@ -1582,6 +1582,7 @@ async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed()
 /// An agent that an earlier version left waiting for its reset, with a Claude
 /// Code login already allowed, keeps its wait: what was set aside stays so.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
