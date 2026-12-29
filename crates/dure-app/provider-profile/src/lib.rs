@@ -365,14 +365,8 @@ pub fn carry_repository_trust(
         require_multiple_accounts()?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
-    carry(
-        &root.join(record.path),
-        &homes,
-        dure_home,
-        repository,
-        worktree,
-    )
-    .map_err(|error| format!("{}: {error}", record.path))
+    carry(&record.at(root), &homes, dure_home, repository, worktree)
+        .map_err(|error| format!("{}: {error}", record.path))
 }
 
 /// Records `folder` as trusted in `provider`'s record in `root` when the person
@@ -398,7 +392,7 @@ pub fn carry_account_trust(
         require_multiple_accounts()?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
-    antigravity_trust::carry_account_trust(&root.join(record.path), &homes, dure_home, folder)
+    antigravity_trust::carry_account_trust(&record.at(root), &homes, dure_home, folder)
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
@@ -471,7 +465,8 @@ mod app_home {
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use dure_private_files::{
-    Entry, create_private_directory, create_private_file, open_without_following, unlink_folder,
+    Entry, create_private_directory, create_private_file, open_without_following, replace_file,
+    unlink_folder,
 };
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
@@ -1467,7 +1462,7 @@ impl Drop for OverlayTransaction {
         for replacement in self.replacements.iter().rev() {
             if replacement.published.is_current() {
                 // Renamed over the new file, so the account is never without one.
-                let _ = std::fs::rename(&replacement.backup, &replacement.published.path);
+                let _ = replace_file(&replacement.backup, &replacement.published.path);
             } else {
                 let _ = std::fs::remove_file(&replacement.backup);
             }
@@ -1858,7 +1853,7 @@ fn atomic_replace_keeping(
         if let Err(error) = fault
             .disk
             .check(WriteStep::Publish)
-            .and_then(|()| std::fs::rename(&temporary, destination))
+            .and_then(|()| replace_file(&temporary, destination))
         {
             let _ = std::fs::remove_file(&temporary);
             let _ = std::fs::remove_file(&backup);
@@ -1866,7 +1861,7 @@ fn atomic_replace_keeping(
         }
         transaction.record_replacement(published, backup);
     } else {
-        if let Err(error) = std::fs::rename(&temporary, destination) {
+        if let Err(error) = replace_file(&temporary, destination) {
             let _ = std::fs::remove_file(&temporary);
             return Err(WriteFailure::at(WriteStep::Publish)(error));
         }

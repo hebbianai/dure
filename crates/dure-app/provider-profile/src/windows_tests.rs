@@ -442,6 +442,16 @@ fn owner_only(path: &Path) -> bool {
     Entry::at(path).unwrap().owner_only()
 }
 
+/// Makes `owner` own `path`.
+fn give(path: &Path, owner: &str) {
+    let given = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/setowner", owner])
+        .output()
+        .unwrap();
+    assert!(given.status.success());
+}
+
 /// The person's own folders that an account shows stay where they are when the
 /// account's folder is deleted.
 #[test]
@@ -494,6 +504,10 @@ fn a_start_that_stops_at_any_step_leaves_the_account_as_it_was() {
             "{error}"
         );
         assert_eq!(names(), before, "step {step}");
+        assert_eq!(
+            std::fs::read_to_string(account.join("auth.json")).unwrap(),
+            "sign-in"
+        );
         assert!(!Entry::at(&account.join("sessions")).unwrap().is_link());
         stopped += 1;
     }
@@ -533,22 +547,64 @@ fn a_sign_in_is_closed_when_it_is_written_and_at_the_next_start() {
 #[test]
 fn what_an_administrator_s_codex_left_becomes_this_account_s() {
     let (_root, home, account) = codex_account();
+    // Others may read the names in Dure's own folder.
+    others(&home.join(".dure"), Some("RX"));
     prepare_codex_overlay_for_test(&home, &account, None).unwrap();
     let sign_in = account.join("auth.json");
     std::fs::write(&sign_in, "sign-in").unwrap();
-    for path in [&sign_in, &account] {
-        let given = std::process::Command::new("icacls")
-            .arg(path)
-            .args(["/setowner", "*S-1-5-32-544"])
-            .output()
-            .unwrap();
-        assert!(given.status.success());
+    let accounts = home.join(".dure/accounts");
+    for path in [&sign_in, &account, &accounts] {
+        give(path, "*S-1-5-32-544");
         assert!(!owner_only(path));
     }
     prepare_codex_overlay_for_test(&home, &account, None).unwrap();
-    assert!(owner_only(&account));
-    assert!(owner_only(&sign_in));
+    for path in [&sign_in, &account, &accounts] {
+        assert!(owner_only(path), "{}", path.display());
+    }
     assert_eq!(std::fs::read_to_string(&sign_in).unwrap(), "sign-in");
+}
+
+/// Closing the account's folder also closes the folders in it that a provider
+/// made there. That is no other folder in their place.
+#[test]
+fn an_opened_account_with_folders_of_its_own_starts_the_first_time() {
+    let (_root, home, account) = codex_account();
+    others(&account, Some("RX"));
+    let user = std::env::var("USERNAME").unwrap();
+    let skills = account.join("skills");
+    for folder in [&account.join("memories"), &skills, &skills.join(".system")] {
+        std::fs::create_dir(folder).unwrap();
+        // An elevated test would leave it to the Administrators group.
+        give(folder, &user);
+        assert!(Entry::at(folder).unwrap().others_may_open());
+    }
+    std::fs::write(skills.join(".system/.codex-system-skills.marker"), "1").unwrap();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    for name in ["memories", "skills"] {
+        assert!(Entry::at(&account.join(name)).unwrap().is_link(), "{name}");
+    }
+}
+
+/// The history is one file with a name in both folders, so it has one access
+/// list. Closing the account's folder can only take readers from it.
+#[test]
+fn closing_an_opened_account_keeps_the_shared_history_in_place() {
+    let (_root, home, account) = codex_account();
+    let shared = home.join(".codex/history.jsonl");
+    others(&home.join(".codex"), Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    std::fs::write(&shared, "said").unwrap();
+    assert!(Entry::at(&shared).unwrap().others_may_open());
+    others(&account, Some("RX"));
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    let (one, other) = (
+        Entry::at(&shared).unwrap(),
+        Entry::at(&account.join("history.jsonl")).unwrap(),
+    );
+    assert_eq!(one.id(), other.id());
+    assert!(!one.others_may_open() && !one.others_may_write());
+    std::fs::write(&shared, "said more").unwrap();
+    assert!(Entry::at(&home.join(".codex")).unwrap().others_may_open());
 }
 
 /// Closed, it would pass for this account's own.
@@ -598,13 +654,16 @@ fn who_may_read_the_person_s_own_folder_stays_as_it_is() {
     }
     // The account's copy of the settings is its own.
     assert!(owner_only(&account.join("config.toml")));
-    others(&own, None);
-    others(&own, Some("M"));
-    let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
-    assert!(
-        refused.contains("may be changed by other accounts"),
-        "{refused}"
-    );
+    // `IO` is a right only to what is made in the folder from now on.
+    for rights in ["M", "(IO)M"] {
+        others(&own, None);
+        others(&own, Some(rights));
+        let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
+        assert!(
+            refused.contains("may be changed by other accounts"),
+            "{rights}: {refused}"
+        );
+    }
 }
 
 /// Another program can let its accounts read the names in Dure's folder, and

@@ -100,7 +100,7 @@ fn changed_by_nobody_else(
     }
     let directory = require_owned_real_directory(path, label)?;
     match Entry::at(&directory) {
-        Ok(entry) if entry.only_owner_changes() => Ok(directory),
+        Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         _ => Err(typed_error(
             "credential_directory_untrusted",
             format!("{label} may be changed by other accounts on this computer"),
@@ -119,7 +119,8 @@ pub(super) fn reserve_shared_file(path: &Path) -> io::Result<()> {
     File::create_new(path)?.sync_all()
 }
 
-/// Who may use an entry: whether it is this account's alone.
+/// Who may use an entry: whether others may change it. Who may read it can
+/// change while a start runs: closing a folder hands that down to what is in it.
 pub(super) type Access = bool;
 
 /// Make a folder that was removed again. One that stands there by now stays as
@@ -189,6 +190,7 @@ pub(super) struct FileGeneration {
     pub(super) length: u64,
     pub(super) link_count: u64,
     owner_only: bool,
+    others_may_write: bool,
     attributes: u32,
     modified: u64,
 }
@@ -201,6 +203,7 @@ impl FileGeneration {
             length: metadata.len(),
             link_count: entry.links(),
             owner_only: entry.owner_only(),
+            others_may_write: entry.others_may_write(),
             attributes: metadata.file_attributes(),
             modified: metadata.last_write_time(),
         }
@@ -215,7 +218,7 @@ impl FileGeneration {
     }
 
     pub(super) fn access(self) -> Access {
-        self.owner_only
+        self.others_may_write
     }
 
     pub(super) fn identity(self) -> FileId {

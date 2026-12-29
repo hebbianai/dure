@@ -68,7 +68,8 @@ impl Entry {
     /// [`Self::kept_at`] for what holds no secret and can be written anew by a
     /// program that can't give it a list of its own, as Dure's command line on
     /// Windows. Where its folder lets others read, so does the new file. When
-    /// nobody else can have changed it, it is closed here; one that others can
+    /// nobody else can have changed it, it is closed here, and becomes this
+    /// account's where the Administrators group had it; one that others can
     /// change stays as it is, for the caller to refuse.
     ///
     /// # Errors
@@ -76,7 +77,7 @@ impl Entry {
     pub fn closed_at(path: &Path) -> io::Result<Self> {
         let entry = Self::kept_at(path)?;
         #[cfg(windows)]
-        if !entry.is_closed()
+        if !(entry.is_closed() && entry.owner_only())
             && entry.only_owner_changes()
             && path
                 .parent()
@@ -84,7 +85,11 @@ impl Entry {
         {
             // Another of Dure's programs may do the same just now, so what
             // stands there afterwards counts.
-            let _ = Self::close(path);
+            let _ = if entry.is_closed() {
+                Self::take_from_administrators(path)
+            } else {
+                Self::close(path).and(Ok(()))
+            };
             return Self::at(path);
         }
         Ok(entry)
@@ -302,6 +307,13 @@ impl Entry {
         }
         #[cfg(windows)]
         self.facts.others_may_write
+    }
+
+    /// [`Self::others_may_write`], or what is made in this folder from now on.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn others_may_write_inside(&self) -> bool {
+        self.facts.others_may_write_inside
     }
 
     /// When it last changed in any way, its access included, in seconds from

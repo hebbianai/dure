@@ -224,10 +224,10 @@ fn preflight_accepts_a_link_published_during_inspection() {
     let source = home.canonicalize().unwrap().join(".codex/memories");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("shared"), b"content").unwrap();
-    let mut seen_before = [(); 2].map(|()| Entry::at(&empty).unwrap()).into_iter();
-    let mut inspect = || {
+    let seen_before = Entry::at(&empty).unwrap();
+    let inspect = || {
         Link::Directory
-            .inspect_entry(&source, None, &empty, seen_before.next())
+            .inspect_entry(&source, None, &empty, Some(seen_before.clone()))
             .unwrap()
     };
     fs::remove_dir(&empty).unwrap();
