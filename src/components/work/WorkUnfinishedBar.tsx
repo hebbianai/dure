@@ -115,7 +115,7 @@ export function WorkUnfinishedBar({
 			setResumeError(undefined);
 			void goOn.run().then((notice) => {
 				if (notice !== undefined && (!shown.current || standing.current !== episode)) {
-					showErrorToast(noticeText(notice, undefined));
+					showErrorToast(noticeText(notice));
 				}
 			});
 			return;
@@ -161,7 +161,7 @@ export function WorkUnfinishedBar({
 			const notice = await goOn.run().finally(unwatch);
 			if (notice === undefined) return;
 			if (!shown.current || standing.current !== episode) {
-				showErrorToast(noticeText(notice, undefined));
+				showErrorToast(noticeText(notice));
 				if (!worked && !works()) noteUntold(app.id);
 			}
 		})();
