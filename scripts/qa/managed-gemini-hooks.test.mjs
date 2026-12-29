@@ -151,8 +151,12 @@ test("the backend sees each missing Gemini home without writing into it", (t) =>
   assert.deepEqual(fs.readdirSync(named), []);
   assert.equal(launch("0.74.0"), "v1");
   assert.deepEqual(missing("0.74.1-preview.0"), [root, named]);
-  const register = (directory) => fs.writeFileSync(path.join(directory, ".gemini-extension-install.json"), "{}");
-  register(first);
+  const register = (directory, mode) => {
+    const file = path.join(directory, ".gemini-extension-install.json");
+    fs.writeFileSync(file, "{}");
+    if (mode !== undefined) fs.chmodSync(file, mode);
+  };
+  register(first, 0o644);
   assert.deepEqual(missing("1.0.0"), [named]);
   fs.rmSync(first, { recursive: true });
   fs.cpSync(source, second, { recursive: true });
