@@ -38,6 +38,8 @@ security-framework = "3"
 core-foundation = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+# The local socket of a program that can't use a pipe (`local_stream`).
+socket2 = "0.6"
 # One end of the local pipe waits for the next client (`local_stream`).
 tokio = { version = "1", features = ["sync"] }
 

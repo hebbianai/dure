@@ -450,6 +450,7 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
 /** `dure hmux rehost`'s text for a report, for the backend the person chose
  * (`backendId`), if any. */
 export function formatManagedRehostNamed(report, backendId) {
+  if (report.error?.code === "provider_service_ended") return report.error.message;
   const label = rehostAgentLabel(report);
   const lines = [
     report.state === "running"

@@ -126,6 +126,7 @@ async fn new_terminal(state: &mut ServiceState, conversation: &str) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn the_line_counts_the_messages_until_the_last_has_arrived() {
     let (_root, _destination, state, _, id, _) = switched_terminal(
         json!({}),
@@ -154,6 +155,7 @@ async fn the_line_counts_the_messages_until_the_last_has_arrived() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn waiting_messages_reach_a_new_terminal_before_a_newer_one() {
     let (_roots, mut state, deliverer, id) = left_waiting(
         &["One", "Two"],
@@ -241,6 +243,7 @@ async fn a_backend_that_stops_while_it_types_leaves_the_message_to_the_person() 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn messages_meant_for_another_conversation_wait_for_the_persons_choice() {
     let (_roots, mut state, deliverer, id) = left_waiting(
         &["One", "Two"],
@@ -269,6 +272,7 @@ async fn messages_meant_for_another_conversation_wait_for_the_persons_choice() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn messages_sent_again_one_after_another_keep_their_order() {
     let (_roots, mut state, deliverer, id) = left_waiting(
         &["One", "Two"],

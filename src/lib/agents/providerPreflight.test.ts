@@ -3,14 +3,11 @@ import {
 	providerExecutable,
 	requireProjectProvider,
 } from "@/lib/agents/providerPreflight";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { providerPreflight } from "@/lib/ipc";
 import type { Project } from "@/types";
 
 vi.mock("@/lib/ipc", () => ({ providerPreflight: vi.fn() }));
-const computer = vi.hoisted(() => ({ platform: "macos" }));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
-	detectDesktopPlatform: () => computer.platform,
-}));
 
 const project: Project = {
 	id: "project",
@@ -37,16 +34,6 @@ describe("provider launch preflight", () => {
 			terminalEnv: { NO_COLOR: null },
 			includeVersion: false,
 		});
-	});
-
-	it("says so before anything starts when the agent can't run on this computer", async () => {
-		computer.platform = "windows";
-		try {
-			await expect(requireProjectProvider(project, "codex")).rejects.toThrow("Codex");
-			expect(providerPreflight).not.toHaveBeenCalled();
-		} finally {
-			computer.platform = "macos";
-		}
 	});
 
 	it("requests version diagnostics when the caller needs credential isolation evidence", async () => {
@@ -91,8 +78,10 @@ describe("provider launch preflight", () => {
 
 describe("providerExecutable", () => {
 	it("uses the exact executable from single- and multiword provider commands", () => {
-		expect(providerExecutable("codex")).toBe("codex");
-		expect(providerExecutable("goose")).toBe("goose");
-		expect(providerExecutable("rovo-dev")).toBe("acli");
+		for (const [provider, executable] of [["codex", "codex"], ["goose", "goose"], ["rovo-dev", "acli"]] as const) {
+			const ended = providerShutdownMessage(provider);
+			if (ended) expect(() => providerExecutable(provider)).toThrow(ended);
+			else expect(providerExecutable(provider)).toBe(executable);
+		}
 	});
 });

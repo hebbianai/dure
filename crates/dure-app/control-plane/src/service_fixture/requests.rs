@@ -88,6 +88,9 @@ pub(crate) async fn exchange_over_test_connection(
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();
+    // A named pipe has no half to close, and a backend that has answered may
+    // have closed all of it by now.
+    #[cfg(unix)]
     client.shutdown().await.unwrap();
     let mut response = Vec::new();
     client.read_to_end(&mut response).await.unwrap();

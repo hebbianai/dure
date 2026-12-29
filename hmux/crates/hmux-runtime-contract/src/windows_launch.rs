@@ -42,10 +42,11 @@ pub fn windows_executable_name(program: &str) -> &str {
 
 /// The npm packages that install a provider's program, by its name. Another
 /// package's command by the same name isn't the provider's.
-const NPM_PACKAGES: [(&str, &str); 9] = [
+const NPM_PACKAGES: [(&str, &str); 10] = [
     ("amp", "@ampcode/cli"),
     ("amp", "@sourcegraph/amp"),
     ("claude", "@anthropic-ai/claude-code"),
+    ("codex", "@openai/codex"),
     ("gemini", "@google/gemini-cli"),
     ("kimi", "@moonshot-ai/kimi-code"),
     ("opencode", "opencode-ai"),

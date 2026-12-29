@@ -948,3 +948,159 @@ fn a_drawn_dialog_needs_an_aligned_local_badge_or_one_current_step() {
         assert!(!replay.terminal_dialog_open());
     }
 }
+
+fn omp_replay(first: &super::super::omp_dialog::tests::Frame) -> TerminalReplay {
+    let provider = AgentProvider::OhMyPi;
+    let (height, width) = first.size;
+    let mut replay =
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
+    replay.read_program_status_with(super::unreported_end::PROGRAM);
+    replay.observe_provider_start(Some(provider), None);
+    replay.observe_direct_agent_launch();
+    let identity = if first.case == "tools" {
+        AgentIdentityObservation::managed_launch(provider)
+    } else {
+        AgentIdentityObservation::process_inspection(Some(provider))
+    };
+    replay.observe_agent_identity(identity).unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+}
+
+fn omp_paint(frame: &super::super::omp_dialog::tests::Frame) -> String {
+    let mut paint = frame.osc.clone();
+    if frame.alternate {
+        paint.push_str("\x1b[?1049h");
+    }
+    paint.push_str("\x1b[?2026h\x1b[?2004h\x1b[2J");
+    for (i, line) in frame.rows.iter().enumerate() {
+        if !line.is_empty() {
+            paint.push_str(&format!("\x1b[{};1H{line}", i + 1));
+        }
+    }
+    let (y, x) = frame.cursor;
+    let show = if frame.hidden { 'l' } else { 'h' };
+    paint.push_str(&format!(
+        "\x1b[{};{}H\x1b[?25{show}\x1b[?2026l",
+        y + 1,
+        x + 1
+    ));
+    paint
+}
+
+#[test]
+fn omp_requires_a_live_selector_and_defers_to_the_program() {
+    use super::super::omp_dialog::tests::{LEGACY, frames};
+    let frame = &frames(LEGACY)[0];
+    let paint = omp_paint(frame);
+    for (label, inactive) in [
+        ("visible cursor", paint.replace("\x1b[?25l", "\x1b[?25h")),
+        (
+            "no bracketed paste",
+            paint.replace("\x1b[?2004h", "\x1b[?2004l"),
+        ),
+        ("alternate screen", format!("\x1b[?1049h{paint}")),
+        (
+            "own report",
+            // After the frame's own prompt mark (OSC 133;A), which clears a report.
+            format!("{paint}\x1b]7501;state=working:app=omp\x07"),
+        ),
+    ] {
+        let mut replay = omp_replay(frame);
+        replay.ingest_output(inactive.as_bytes()).unwrap();
+        assert!(!replay.terminal_dialog_open(), "{label}");
+    }
+}
+
+#[test]
+fn omp_holds_messages_across_resize_and_only_reports_the_finished_turn_once() {
+    use super::super::omp_dialog::tests::{LEGACY, REPORTING, frames};
+    let brief = process_observed_fresh_agent_prompt_target("oh-my-pi");
+    let message = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "oh-my-pi".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    };
+    for recording in [LEGACY, REPORTING] {
+        let frames = frames(recording);
+        for trial in frames.chunk_by(|a, b| a.case == b.case) {
+            let mut replay = omp_replay(&trial[0]);
+            let mut at = Instant::now();
+            let mut last = 0;
+            let mut turns = 0;
+            for frame in trial {
+                // Also let the shared grace elapse on short-lived screens.
+                // A longer wait must not finish a turn.
+                at += Duration::from_millis(frame.ms - last);
+                last = frame.ms;
+                let label = format!("{} {} {}ms", frame.case, frame.name, frame.ms);
+                if frame.size != replay.terminal.size() {
+                    replay.resize(frame.size.0, frame.size.1).unwrap();
+                    // A color query before the replacement paint is not an answer.
+                    replay.ingest_output_at(b"\x1b]11;?\x07", at).unwrap();
+                    assert!(
+                        replay.input_reserved_within(DraftGuardScope::OverDraft),
+                        "{label}"
+                    );
+                }
+                let paint = omp_paint(frame);
+                replay.ingest_output_at(paint.as_bytes(), at).unwrap();
+                assert_eq!(
+                    replay.terminal_dialog_open(),
+                    frame.expected.is_some(),
+                    "{label}"
+                );
+                if frame.expected.is_some() {
+                    assert_eq!(
+                        person_wait(replay.agent_runtime_state().unwrap()),
+                        DIALOG_WAIT,
+                        "{label}"
+                    );
+                    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+                    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+                    if recording == LEGACY {
+                        assert_eq!(
+                            replay.agent_prompt_admission_at(&brief, at),
+                            AgentPromptAdmission::Pending,
+                            "{label}"
+                        );
+                    }
+                    assert_eq!(
+                        replay.agent_prompt_admission_at(&message, at),
+                        AgentPromptAdmission::Refused
+                    );
+                } else {
+                    assert_eq!(
+                        replay.agent_runtime_state().unwrap().attention,
+                        AgentRuntimeAttention::None,
+                        "{label}"
+                    );
+                }
+                replay.expire_agent_runtime_state(at).unwrap();
+                at += TERMINAL_DIALOG_GRACE;
+                replay.expire_agent_runtime_state(at).unwrap();
+                let state = replay.agent_runtime_state().unwrap();
+                if frame.osc.contains("7501;state=done:app=omp") {
+                    turns += 1;
+                }
+                assert_eq!(state.turn_completed_count, turns, "{label}");
+                if frame.expected.is_some() {
+                    assert_eq!(person_wait(state), DIALOG_WAIT, "{label}");
+                    assert!(state.approval_request.is_none() && state.question_request.is_none());
+                    assert!(!admits(
+                        &replay,
+                        state.attention_id.as_deref().unwrap(),
+                        "1"
+                    ));
+                } else {
+                    assert_eq!(state.attention, AgentRuntimeAttention::None, "{label}");
+                }
+            }
+        }
+    }
+}

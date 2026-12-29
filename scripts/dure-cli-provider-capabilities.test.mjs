@@ -9,6 +9,8 @@ import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 import { PROVIDERS } from "../src/lib/agents/providerCatalog.ts";
 import { PROVIDERS as SHARED_PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
 import { projectProviderCapabilities } from "../cli/lib/provider-capabilities.mjs";
+import { formatScheduleCommand, occurrenceStatus } from "../cli/lib/schedule-client.mjs";
+import { hostSignInCommand } from "../cli/lib/accounts-by-hand.mjs";
 
 const cliRoot = fileURLToPath(new URL("../cli/", import.meta.url));
 const temporaryDirectories = [];
@@ -91,7 +93,7 @@ describe("read-only provider capability CLI", () => {
     expect(provider("qwen-code")).toMatchObject({ resume: "exact", accountProfiles: false, structuredChat: false });
     expect(provider("kimi")).toMatchObject({ resume: "exact", accountProfiles: true, structuredChat: false });
     const ids = report.providers.map(({ id }) => id);
-    expect(ids).toEqual(Object.keys(PROVIDERS).sort());
+    expect(ids).toEqual(Object.keys(PROVIDERS).filter((id) => !PROVIDERS[id].shutdownDate).sort());
     expect(new Set(ids).size).toBe(ids.length);
     expect(report.catalogFingerprint).toBe(`sha256:${createHash("sha256").update(JSON.stringify(report.providers)).digest("hex")}`);
     expect(run(["providers", "capabilities", "--json"]).stdout).toBe(first.stdout);
@@ -131,6 +133,14 @@ describe("read-only provider capability CLI", () => {
     expect(PROVIDERS).not.toHaveProperty("fixture-provider");
   });
 
+  it("rejects a stale shutdown projection for the Rust adapter", () => {
+    const projection = new URL("../src/contracts/generated/providerShutdowns.json", import.meta.url);
+    const shutdowns = Object.entries(SHARED_PROVIDERS)
+      .filter(([, provider]) => provider.shutdownDate)
+      .map(([id, provider]) => [id, { label: provider.label, date: provider.shutdownDate }]);
+    expect(JSON.parse(fs.readFileSync(projection, "utf8")), "run pnpm contracts:providers").toEqual(Object.fromEntries(shutdowns));
+  });
+
   it("checks the shared JavaScript catalog against its provider type declarations", () => {
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url)),
@@ -140,4 +150,75 @@ describe("read-only provider capability CLI", () => {
     ], { encoding: "utf8", env: scriptTestEnvironment(), timeout: 30_000 });
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
+});
+
+it.each([
+  { args: ["run", "--help"] },
+  { args: ["accounts", "help"] },
+  { args: ["providers", "capabilities", "--json"] },
+])("excludes shutdown providers from $args", ({ args }) => {
+  const { run, runtimeCalls } = fixture(false);
+  const result = run(args);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.toLowerCase()).not.toContain("codebuff");
+  expect(fs.existsSync(runtimeCalls)).toBe(false);
+});
+
+it("refuses a named run after shutdown without runtime calls", () => {
+  const { run, runtimeCalls } = fixture(false);
+  const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+  const result = run(["run", "--provider", "codebuff"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr.trim()).toBe(message);
+  expect(fs.existsSync(runtimeCalls)).toBe(false);
+});
+
+it.each([
+  { args: ["run", "--provider", "codebuff", "--json", "review"] },
+  { args: ["spawn", "--project", "dure", "--name", "old", "--provider", "codebuff", "--json", "review"] },
+])("returns a coded shutdown refusal before $args can reach a runtime", ({ args }) => {
+  const { run, runtimeCalls } = fixture(false);
+  const result = run(args);
+  expect(result.status).toBe(2);
+  const warning = "dure spawn is deprecated. Use dure run, which uses the same backend Run.\n";
+  if (args[0] === "spawn") expect(result.stderr.startsWith(warning)).toBe(true);
+  expect(JSON.parse(args[0] === "spawn" ? result.stderr.slice(warning.length) : result.stderr).error).toEqual({
+    code: "provider_service_ended",
+    message: "Codebuff shut down on December 1, 2026. Choose another agent.",
+  });
+  expect(fs.existsSync(runtimeCalls)).toBe(false);
+});
+
+it("explains a scheduled shutdown in history and when run by name", () => {
+  const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+  expect(occurrenceStatus({ launchState: "failed", errorCode: "provider_service_ended.codebuff" })).toBe(message);
+  expect(formatScheduleCommand({ kind: "dure.schedules.run_once",
+    occurrence: { idempotencyKey: "daily", launchState: "failed", errorCode: "provider_service_ended.codebuff" },
+  })).toBe(message);
+});
+
+it("applies shutdown metadata to any provider and keeps other adapters", () => {
+  const catalog = { ...PROVIDERS, claude: { ...PROVIDERS.claude, shutdownDate: "2026-12-02" } };
+  const ids = projectProviderCapabilities(catalog).map(({ id }) => id);
+  expect(ids).not.toContain("claude");
+  expect(ids).toContain("codex");
+});
+
+it("does not suggest signing in to a shutdown service by hand on SSH", () => {
+  expect(hostSignInCommand("codebuff")).toBeUndefined();
+});
+
+it("rejects a new schedule for an ended provider before contacting a backend", () => {
+  const { run, runtimeCalls } = fixture(false);
+  const args = ["schedule", "create", "--provider", "codebuff", "--cron", "0 9 * * *"];
+  const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+  const result = run([...args, "Review"]);
+  expect(result.status).toBe(2);
+  expect((result.stderr + result.stdout).trim()).toBe(message);
+  const json = run([...args, "--json", "Review"]);
+  expect(json.status).toBe(2);
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    kind: "dure.schedules.error", error: { code: "provider_service_ended", message },
+  });
+  expect(fs.existsSync(runtimeCalls)).toBe(false);
 });

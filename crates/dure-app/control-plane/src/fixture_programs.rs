@@ -28,6 +28,25 @@ pub(crate) fn shell() -> PathBuf {
     "/bin/sh".into()
 }
 
+/// The script that `write_fixture_executable` put at `path`.
+pub(crate) fn script_at(path: &std::path::Path) -> String {
+    let program = std::fs::read(path).unwrap();
+    #[cfg(windows)]
+    let program = {
+        let marker = crate::fixture_executable::windows_script::MARKER;
+        program
+            .windows(marker.len())
+            .rposition(|window| window == marker)
+            .map_or(&program[..], |start| {
+                // The shell's own line comes before the script.
+                let rest = &program[start + marker.len()..];
+                &rest[rest.iter().position(|byte| *byte == b'\n').unwrap() + 1..]
+            })
+            .to_vec()
+    };
+    String::from_utf8(program).unwrap()
+}
+
 /// What a script runs to print the folder it is in, as [`printed`] gives it.
 pub(crate) const PRINT_FOLDER: &str = if cfg!(windows) { "pwd -W" } else { "pwd -P" };
 
