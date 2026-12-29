@@ -27,10 +27,5 @@ mod timeline_bridge_test_support;
     dead_code,
     reason = "the host also drives the bridge during attachment"
 )]
-mod claude_timeline_bridge {
-    #[path = "../../src/claude_timeline_bridge/turn_settings.rs"]
-    mod turn_settings;
-    include!("../src/claude_timeline_bridge.rs");
-
-    mod tests;
-}
+#[path = "claude_timeline_bridge/mod.rs"]
+mod claude_timeline_bridge;
