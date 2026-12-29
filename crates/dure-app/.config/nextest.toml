@@ -1,0 +1,18 @@
+# How cargo-nextest runs these crates' tests: `pnpm app:windows:test`. Each test
+# is a process of its own there. In one process, the backend's unit tests don't
+# end on Windows.
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 3 }
+status-level = "fail"
+failure-output = "final"
+final-status-level = "slow"
+
+# These start whole backends and take turns through a lock in memory, which
+# processes don't share.
+[test-groups]
+whole-backends = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "binary(default_checkpoint)"
+test-group = "whole-backends"
