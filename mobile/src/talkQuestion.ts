@@ -80,16 +80,18 @@ export interface TalkQuestions {
 /** A computer that doesn't take answers refuses the whole post. */
 const UPDATE = "talk.question.update";
 
-/** Why an answer was not taken, in words. One the phone could not send at
- * all has no reason. Another device's answer came first: the next read shows
- * it. */
-const REFUSED_TEXT: ReadonlyMap<string | undefined, string | undefined> = new Map([
+/** Why a chosen answer was not taken. One the phone could not send at
+ * all has no reason. */
+const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, "talk.question.unreachable"],
 	...[...UNSURE].map((reason) => [reason, "talk.question.unconfirmed"] as const),
 	["computer.invalid_request", UPDATE],
 	["computer.phone_not_allowed", "answer.phoneNotAllowed"],
-	["invalid_answer.settled", undefined],
 ]);
+
+export function questionRefusal(reason: string | undefined): string {
+	return REFUSED_TEXT.get(reason) ?? "talk.question.other";
+}
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
 
@@ -148,7 +150,8 @@ export function createTalkQuestions(options: TalkQuestionsOptions): TalkQuestion
 			else {
 				// Not sent at all: only an earlier try can have arrived.
 				draft.sent = UNSURE.has(told.refused) ? sent : again;
-				draft.line = REFUSED_TEXT.has(told.refused) ? REFUSED_TEXT.get(told.refused) : "talk.question.other";
+				// Another device's answer came first: the next read shows it.
+				draft.line = told.refused === "invalid_answer.settled" ? undefined : questionRefusal(told.refused);
 			}
 			redraw(card);
 		});

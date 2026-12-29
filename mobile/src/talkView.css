@@ -28,13 +28,11 @@
 }
 
 .talk__suggestions .talk-question__option {
-  min-width: 44px;
-  min-height: 44px;
   justify-content: center;
   white-space: pre-wrap;
 }
 
-.talk__suggestions .talk-question__note:not(:empty) {
+.talk__suggestions .talk-question__options + .talk-question__note:not(:empty) {
   margin-top: 8px;
 }
 

@@ -841,7 +841,7 @@ if (scene === "unreachable") {
 }
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
 if (scene === "suggestions-sent" || scene === "suggestions-refused") {
-	while (!document.querySelector(".talk__suggestions button")) await soon();
+	while (!document.querySelector(".talk__suggestions button:enabled")) await soon();
 	document.querySelector<HTMLButtonElement>(".talk__suggestions button")!.click();
 	await view.sent();
 }

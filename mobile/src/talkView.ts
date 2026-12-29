@@ -42,7 +42,7 @@ import { newActionId } from "./actionId";
 import { launchRow } from "./launchLine";
 import { type PersonalCommand, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before } from "./personalKept";
-import { after, afterArrival, answerPost, type Arrival, FILES_LOST, isSame, named, refusedKey, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
+import { after, afterArrival, answerPost, type Arrival, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
 import { createTalkAskArea } from "./talkAskArea";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
@@ -59,6 +59,11 @@ import type { TalkController, TalkViewOptions } from "./talkViewOptions";
 
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
+
+const refusedKey = (reason: string | undefined, replyTo?: number) =>
+	replyTo !== undefined && reason === "computer.invalid_request"
+		? "talk.refused.replyUpdate"
+		: (REFUSED_TEXT.get(reason) ?? "talk.refused.other");
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
@@ -189,7 +194,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	}
 	const suggestions = createTalkSuggestions({
 		draft: options.suggestions,
+		computer,
 		offer: () => disposed || sending || answer || options.unanswered?.() ? undefined : timeline.suggestions(pages),
+		newestSeq: () => timeline.newestSeq,
 		answerId,
 		check: checkAnswer,
 		post: async (one) => {
@@ -198,7 +205,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			void refresh();
 			return outcome;
 		},
-		words: refusedWords,
 		changed: paintSuggestions,
 	});
 	function paintSuggestions() {

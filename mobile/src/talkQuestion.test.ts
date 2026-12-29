@@ -112,6 +112,13 @@ describe("talkQuestion", () => {
 		host.remove();
 	});
 
+	it("sizes both kinds of choices above the base agent chat rule regardless of stylesheet order", () => {
+		const styles = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "talkQuestion.css"), "utf8");
+		const rule = /\.agent-chat__option\.talk-question__option \{([^}]*)\}/.exec(styles)?.[1];
+		expect(rule).toContain("min-height: 44px");
+		expect(rule).toContain("border-radius: 22px");
+	});
+
 	it("answers a single choice with one tap, then shows it chosen once the computer settled it", async () => {
 		await open();
 		expect(options().map((each) => each.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON"]);
