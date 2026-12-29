@@ -306,8 +306,8 @@ where
                 .entry(query.connection_id.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(1))),
         );
-        let reply = match timeout_at(deadline, slot.acquire_owned()).await {
-            Ok(Ok(permit)) => {
+        let reply = match slot.try_acquire_owned() {
+            Ok(permit) => {
                 let run = reader.clone();
                 let handle = spawn_blocking(move || {
                     let _permit = permit;
@@ -318,7 +318,7 @@ where
                     Ok(Err(_)) | Err(_) => Answer::Retry,
                 }
             }
-            Ok(Err(_)) | Err(_) => Answer::Retry,
+            Err(_) => Answer::Retry,
         };
         if !verify(stream.get_ref()) {
             return None;
@@ -484,16 +484,19 @@ mod tests {
         };
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let gate = Arc::new(std::sync::Mutex::new(release_rx));
+        let custom_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let custom_calls_reader = Arc::clone(&custom_calls);
         let (desktop_end, backend_end) = tokio::io::duplex(16 * 1024);
         let server = tokio::spawn(async move {
             let mut stream = BufReader::new(desktop_end);
             serve_with(
                 &mut stream,
                 &snapshot,
-                Duration::from_millis(80),
+                Duration::from_millis(250),
                 |_| true,
                 move |query, _| match query.action {
                     Action::ListTools | Action::CallTool { .. } => {
+                        custom_calls_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv();
                         Answer::Tools(Vec::new())
                     }
@@ -531,6 +534,7 @@ mod tests {
         )
         .await;
         assert!(matches!(first, Answer::Retry));
+        assert_eq!(custom_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         // 2. Mail still answers right behind it on the same live stream.
         let mail = ask(
             &mut backend,
@@ -553,7 +557,9 @@ mod tests {
         )
         .await;
         assert!(matches!(issues, Answer::Issues(rows) if rows[0].title == "Tracker still works"));
-        // 4. A second call to the still-hung custom service returns Retry without blocking mail.
+        // 4. A second call to the still-hung custom service returns Retry immediately
+        //    (without waiting another read_deadline or spawning a second call) and keeps mail fast.
+        let retry_started = Instant::now();
         let second = ask(
             &mut backend,
             Query {
@@ -564,6 +570,12 @@ mod tests {
         )
         .await;
         assert!(matches!(second, Answer::Retry));
+        assert!(
+            retry_started.elapsed() < Duration::from_millis(100),
+            "taken slot should reply Retry immediately, waited {:?}",
+            retry_started.elapsed()
+        );
+        assert_eq!(custom_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let mail_again = ask(
             &mut backend,
             Query {

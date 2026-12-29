@@ -157,8 +157,8 @@ fn read(app: &AppHandle, query: Query, deadline: Instant) -> Answer {
         }
         let renewed = match service {
             Service::Mail => return Ok(token),
-            Service::Issues => oauth::refresh_issues(&token, force)?,
-            Service::Custom => oauth::custom::refresh(&token, force)?,
+            Service::Issues => oauth::refresh_issues(&token, force, deadline)?,
+            Service::Custom => oauth::custom::refresh(&token, force, deadline)?,
         };
         let Some(fresh) = renewed else {
             return Ok(token);

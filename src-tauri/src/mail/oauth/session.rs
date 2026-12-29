@@ -1,6 +1,6 @@
 //! One Streamable HTTP session per read. Custom endpoints prepare a newly
 //! resolved, pinned request at each step, including the notification.
-use super::{reads::rpc_result, Error, RequestBuilder, Response};
+use super::{reads::rpc_result, Error, Instant, RequestBuilder, Response};
 use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 
@@ -9,6 +9,7 @@ const SESSION: &str = "Mcp-Session-Id";
 
 pub(super) struct Session<F> {
     request: F,
+    deadline: Option<Instant>,
     session: Option<HeaderValue>,
     version: String,
     id: u64,
@@ -26,8 +27,14 @@ pub(super) fn initialize(request: RequestBuilder) -> RequestBuilder {
         }))
 }
 
-fn send(request: RequestBuilder) -> Result<Response, Error> {
-    let reply = request.send().map_err(|_| Error::Unavailable)?;
+fn send(request: RequestBuilder, deadline: Option<Instant>) -> Result<Response, Error> {
+    let reply = request.send().map_err(|_| {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            Error::Timeout
+        } else {
+            Error::Unavailable
+        }
+    })?;
     if reply.status() == 401 {
         return Err(Error::Reconnect);
     }
@@ -38,8 +45,8 @@ fn send(request: RequestBuilder) -> Result<Response, Error> {
 }
 
 impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
-    pub fn open(request: F) -> Result<Self, Error> {
-        let init = send(initialize(request()?))?;
+    pub fn open(deadline: Option<Instant>, request: F) -> Result<Self, Error> {
+        let init = send(initialize(request()?), deadline)?;
         let mut session = init.headers().get(SESSION).cloned();
         if let Some(id) = &mut session {
             if id.is_empty() || id.len() > 1024 || !id.as_bytes().iter().all(u8::is_ascii_graphic) {
@@ -47,7 +54,7 @@ impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
             }
             id.set_sensitive(true);
         }
-        let mut hello = rpc_result(init, 1)?;
+        let mut hello = rpc_result(init, 1, deadline)?;
         let version = hello["protocolVersion"]
             .as_str()
             .ok_or(Error::Unavailable)?;
@@ -58,6 +65,7 @@ impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
         }
         let client = Self {
             request,
+            deadline,
             session,
             version: version.to_owned(),
             id: 1,
@@ -77,13 +85,13 @@ impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
         if let Some(id) = &self.session {
             builder = builder.header(SESSION, id);
         }
-        send(builder.json(&body))
+        send(builder.json(&body), self.deadline)
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         self.id += 1;
         let reply =
             self.post(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))?;
-        rpc_result(reply, self.id)
+        rpc_result(reply, self.id, self.deadline)
     }
 }

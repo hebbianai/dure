@@ -18,7 +18,7 @@ pub(super) fn session(
     deadline: Instant,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
-    let mut session = Session::open(|| {
+    let mut session = Session::open(Some(deadline), || {
         Ok(pinned_until(&url, deadline)?
             .post(url.clone())
             .bearer_auth(&saved.access_token.0))

@@ -78,7 +78,7 @@ impl Tracker {
         name: &str,
         arguments: Value,
     ) -> Result<T, Error> {
-        let mut session = Session::open(|| {
+        let mut session = Session::open(self.deadline, || {
             let mut request = self.http.post(self.resource()).bearer_auth(token);
             if let Some(deadline) = self.deadline {
                 request = request.timeout(remaining(deadline)?);

@@ -183,9 +183,13 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
         expires_at: None,
     };
     let bytes = saved.authorized().unwrap().token;
-    assert!(refresh(&bytes, false).unwrap().is_none());
-    assert!(matches!(refresh(&bytes, true), Err(Error::Reconnect)));
-    assert!(!revoke_until(&bytes, Instant::now() + Duration::from_secs(8)).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    assert!(refresh(&bytes, false, deadline).unwrap().is_none());
+    assert!(matches!(
+        refresh(&bytes, true, deadline),
+        Err(Error::Reconnect)
+    ));
+    assert!(!revoke_until(&bytes, deadline).unwrap());
 }
 
 #[test]

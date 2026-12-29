@@ -1,10 +1,12 @@
 //! A public OAuth client for one person-supplied MCP resource. Only the
 //! credential item retains the discovered endpoints and tokens.
-use super::{bounded, now, post_form, Authorized, Browser, Duration, Error, Instant, Secret, Url};
+use super::{
+    bounded_until, now, post_form, Authorized, Browser, Duration, Error, Instant, Secret, Url,
+};
 use dure_app::app_sign_in::relay::{ActionV1 as Action, AnswerV1 as Answer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use transport::{endpoint, host_label, pinned, pinned_until, resolve};
+use transport::{endpoint, host_label, pinned_until, resolve};
 use zeroize::Zeroizing;
 
 mod discovery;
@@ -64,12 +66,21 @@ impl Saved {
                 ],
             )?
             .send()
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_| {
+                if Instant::now() >= deadline {
+                    Error::Timeout
+                } else {
+                    Error::Unavailable
+                }
+            })?;
             let status = reply.status().as_u16();
             let body = if (200..300).contains(&status) {
                 Zeroizing::new(Vec::new())
             } else {
-                bounded(reply, 8192).map_err(|_| Error::Unavailable)?
+                bounded_until(reply, 8192, deadline).map_err(|error| match error {
+                    Error::Timeout => Error::Timeout,
+                    _ => Error::Unavailable,
+                })?
             };
             revoked |= revoke_outcome(status, &body, hint)?;
         }
@@ -117,14 +128,21 @@ fn exchange(
     client: &str,
     resource: &str,
     grant: &[(&str, &str)],
+    deadline: Instant,
 ) -> Result<Tokens, Error> {
     let mut fields = vec![("client_id", client), ("resource", resource)];
     fields.extend_from_slice(grant);
-    let reply = post_form(&pinned(url)?, url.as_str(), &fields)?
+    let reply = post_form(&pinned_until(url, deadline)?, url.as_str(), &fields)?
         .send()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| {
+            if Instant::now() >= deadline {
+                Error::Timeout
+            } else {
+                Error::Unavailable
+            }
+        })?;
     let status = reply.status();
-    let body = bounded(reply, 32768)?;
+    let body = bounded_until(reply, 32768, deadline)?;
     if !status.is_success() {
         if status == 401
             || (status == 400
@@ -207,6 +225,7 @@ pub(in crate::mail) fn connect(
             ("code_verifier", &flow.verifier),
             ("redirect_uri", &flow.redirect),
         ],
+        Instant::now() + Duration::from_secs(20),
     )?;
     let saved = Saved {
         resource: resource.to_string(),
@@ -241,7 +260,11 @@ fn probe_name(answer: Answer, name: Option<String>, host: String) -> Result<Stri
     }
 }
 
-pub(in crate::mail) fn refresh(bytes: &[u8], force: bool) -> Result<Option<Authorized>, Error> {
+pub(in crate::mail) fn refresh(
+    bytes: &[u8],
+    force: bool,
+    deadline: Instant,
+) -> Result<Option<Authorized>, Error> {
     let mut saved = Saved::load(bytes)?;
     let issued = now()?;
     if !force
@@ -260,6 +283,7 @@ pub(in crate::mail) fn refresh(bytes: &[u8], force: bool) -> Result<Option<Autho
             ("grant_type", "refresh_token"),
             ("refresh_token", &previous.0),
         ],
+        deadline,
     )?;
     saved.access_token = tokens.access_token;
     saved.refresh_token = tokens.refresh_token.or(saved.refresh_token);

@@ -1,5 +1,5 @@
-use super::super::{bounded, session, Error, Url};
-use super::transport::{endpoint, pinned, resolve};
+use super::super::{bounded_until, session, Duration, Error, Instant, Url};
+use super::transport::{endpoint, pinned, pinned_until, resolve};
 use serde_json::{json, Value};
 
 pub(super) struct Server {
@@ -33,15 +33,22 @@ fn challenge(header: &str) -> Option<Url> {
 }
 
 fn metadata(url: Url) -> Result<Value, Error> {
-    let reply = pinned(&url)?
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let reply = pinned_until(&url, deadline)?
         .get(url)
         .header("Accept", "application/json")
         .send()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| {
+            if Instant::now() >= deadline {
+                Error::Timeout
+            } else {
+                Error::Unavailable
+            }
+        })?;
     if !reply.status().is_success() {
         return Err(Error::Unavailable);
     }
-    serde_json::from_slice(&bounded(reply, 65536)?).map_err(|_| Error::Unavailable)
+    serde_json::from_slice(&bounded_until(reply, 65536, deadline)?).map_err(|_| Error::Unavailable)
 }
 
 fn well_known(base: &Url, name: &str, path: &str) -> Url {
@@ -210,7 +217,8 @@ pub(super) fn registration(status: u16, body: &[u8], redirect: &str) -> Result<S
 }
 
 pub(super) fn register(url: &Url, redirect: &str) -> Result<String, Error> {
-    let reply = pinned(url)?
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let reply = pinned_until(url, deadline)?
         .post(url.clone())
         .json(&json!({
             "client_name":"Dure","redirect_uris":[redirect],
@@ -218,12 +226,18 @@ pub(super) fn register(url: &Url, redirect: &str) -> Result<String, Error> {
             "response_types":["code"],"token_endpoint_auth_method":"none"
         }))
         .send()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| {
+            if Instant::now() >= deadline {
+                Error::Timeout
+            } else {
+                Error::Unavailable
+            }
+        })?;
     let status = reply.status().as_u16();
     if matches!(status, 401 | 403 | 404 | 405) {
         return Err(Error::NoSelfRegistration);
     }
-    registration(status, &bounded(reply, 16384)?, redirect)
+    registration(status, &bounded_until(reply, 16384, deadline)?, redirect)
 }
 
 #[test]

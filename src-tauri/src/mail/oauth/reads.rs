@@ -1,7 +1,7 @@
 //! A closed set of read operations. No upstream tool definitions, links,
 //! attachments or approval requests are forwarded. Text is untrusted data.
 
-use super::{bounded, json_response, Error, Instant, Saved, Service};
+use super::{bounded_with_deadline, json_response_until, Error, Instant, Saved, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -183,7 +183,7 @@ impl Service<'_> {
             )?
             .send()
             .map_err(|_| Error::Unavailable)?;
-        let result = rpc_result(reply, 1).map_err(|error| match error {
+        let result = rpc_result(reply, 1, self.deadline).map_err(|error| match error {
             Error::TooLong if params["name"] != "get_thread" => Error::Unavailable,
             _ => error,
         })?;
@@ -204,8 +204,12 @@ pub(super) fn tool_data<T: serde::de::DeserializeOwned>(mut result: Value) -> Re
     serde_json::from_str(text).map_err(|_| Error::Unavailable)
 }
 
-pub(super) fn rpc_result(reply: reqwest::blocking::Response, id: u64) -> Result<Value, Error> {
-    let mut rpc = mcp_response(reply)?;
+pub(super) fn rpc_result(
+    reply: reqwest::blocking::Response,
+    id: u64,
+    deadline: Option<Instant>,
+) -> Result<Value, Error> {
+    let mut rpc = mcp_response(reply, deadline)?;
     if rpc["jsonrpc"] != "2.0"
         || rpc["id"] != id
         || rpc.get("error").is_some()
@@ -225,10 +229,13 @@ pub(super) fn rpc_result(reply: reqwest::blocking::Response, id: u64) -> Result<
     Ok(result.take())
 }
 
-fn mcp_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
+fn mcp_response(
+    reply: reqwest::blocking::Response,
+    deadline: Option<Instant>,
+) -> Result<Value, Error> {
     const LIMIT: u64 = 2 * 1024 * 1024;
     if !reply.status().is_success() {
-        return json_response(reply, LIMIT);
+        return json_response_until(reply, LIMIT, deadline);
     }
     let streamed = reply
         .headers()
@@ -237,26 +244,75 @@ fn mcp_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
         .and_then(|value| value.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"));
     if streamed {
-        first_message(reply, LIMIT)
+        first_message_until(reply, LIMIT, deadline)
     } else {
-        serde_json::from_slice(&bounded(reply, LIMIT)?).map_err(|_| Error::Unavailable)
+        serde_json::from_slice(&bounded_with_deadline(reply, LIMIT, deadline)?)
+            .map_err(|_| Error::Unavailable)
+    }
+}
+
+struct DeadlineRead<R> {
+    inner: R,
+    deadline: Option<Instant>,
+}
+
+impl<R: std::io::Read> std::io::Read for DeadlineRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "deadline exceeded",
+            ));
+        }
+        let count = self.inner.read(buf)?;
+        if count > 0 && self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "deadline exceeded",
+            ));
+        }
+        Ok(count)
     }
 }
 
 // An MCP stream can stay open after the reply. Bound all bytes, including
 // keepalives, and require the blank line that ends the first data event.
+#[cfg(test)]
 fn first_message(body: impl std::io::Read, limit: u64) -> Result<Value, Error> {
-    use std::io::{BufRead, BufReader};
+    first_message_until(body, limit, None)
+}
+
+fn first_message_until(
+    body: impl std::io::Read,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<Value, Error> {
+    use std::io::{BufRead, BufReader, Read};
     use zeroize::Zeroizing;
 
-    let mut reader = BufReader::new(body.take(limit));
+    let mut reader = BufReader::new(
+        DeadlineRead {
+            inner: body,
+            deadline,
+        }
+        .take(limit),
+    );
     let mut data = Zeroizing::new(String::new());
     let mut line = Zeroizing::new(String::new());
     loop {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Error::Timeout);
+        }
         line.clear();
-        reader
-            .read_line(&mut line)
-            .map_err(|_| Error::Unavailable)?;
+        reader.read_line(&mut line).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut
+                || deadline.is_some_and(|end| Instant::now() >= end)
+            {
+                Error::Timeout
+            } else {
+                Error::Unavailable
+            }
+        })?;
         if !line.ends_with('\n') && reader.get_ref().limit() == 0 {
             return Err(Error::TooLong);
         }
@@ -275,6 +331,52 @@ fn first_message(body: impl std::io::Read, limit: u64) -> Result<Value, Error> {
             data.push_str(text.strip_prefix(' ').unwrap_or(text));
             data.push('\n');
         }
+    }
+}
+
+#[test]
+fn a_trickling_body_or_stream_stops_at_the_deadline() {
+    use std::time::Duration;
+
+    struct Trickle {
+        chunk: &'static [u8],
+        delay: Duration,
+    }
+    impl std::io::Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.delay);
+            let n = buf.len().min(self.chunk.len());
+            buf[..n].copy_from_slice(&self.chunk[..n]);
+            Ok(n)
+        }
+    }
+
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(80);
+    let body_result = super::bounded_until(
+        Trickle {
+            chunk: b"a",
+            delay: Duration::from_millis(20),
+        },
+        8192,
+        deadline,
+    );
+    assert_eq!(body_result.err(), Some(Error::Timeout));
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    for chunk in [b": ping\n".as_slice(), b"a".as_slice()] {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(80);
+        let stream_result = first_message_until(
+            Trickle {
+                chunk,
+                delay: Duration::from_millis(20),
+            },
+            8192,
+            Some(deadline),
+        );
+        assert_eq!(stream_result.err(), Some(Error::Timeout));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
 

@@ -306,13 +306,82 @@ fn bounded(body: impl Read, limit: u64) -> Result<Zeroizing<Vec<u8>>, Error> {
     Ok(bytes)
 }
 
-fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Error> {
-    json_response(request.send().map_err(|_| Error::Unavailable)?, limit)
+pub(super) fn bounded_until(
+    mut body: impl Read,
+    limit: u64,
+    deadline: Instant,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new([0u8; 8192]);
+    loop {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let room = ((limit + 1).saturating_sub(bytes.len() as u64) as usize).min(chunk.len());
+        let read = match body.read(&mut chunk[..room]) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut || Instant::now() >= deadline =>
+            {
+                return Err(Error::Timeout);
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() as u64 > limit {
+            return Err(Error::TooLong);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+    }
+    Ok(bytes)
 }
 
-fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, Error> {
+pub(super) fn bounded_with_deadline(
+    body: impl Read,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    match deadline {
+        Some(end) => bounded_until(body, limit, end),
+        None => bounded(body, limit),
+    }
+}
+
+fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Error> {
+    response_until(request, limit, None)
+}
+
+fn response_until<T: DeserializeOwned>(
+    request: RequestBuilder,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<T, Error> {
+    let reply = request.send().map_err(|_| {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            Error::Timeout
+        } else {
+            Error::Unavailable
+        }
+    })?;
+    json_response_until(reply, limit, deadline)
+}
+
+fn json_response_until<T: DeserializeOwned>(
+    reply: Response,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<T, Error> {
     let status = reply.status();
-    let bytes = bounded(reply, limit).map_err(|_| Error::Unavailable)?;
+    let bytes = bounded_with_deadline(reply, limit, deadline).map_err(|error| match error {
+        Error::Timeout => Error::Timeout,
+        _ => Error::Unavailable,
+    })?;
     if !status.is_success() {
         if status == 401
             || (status == 400
@@ -481,9 +550,10 @@ impl Service<'_> {
             ("client_secret", client.client_secret.0.as_str()),
         ];
         fields.extend_from_slice(grant);
-        let tokens: Tokens = response(
+        let tokens: Tokens = response_until(
             self.bounded_request(post_form(&self.http, self.token, &fields)?)?,
             32768,
+            self.deadline,
         )?;
         let mut mail = false;
         for scope in tokens.scope.split_ascii_whitespace() {
@@ -496,9 +566,10 @@ impl Service<'_> {
         if !mail || tokens.access_token.0.is_empty() {
             return Err(Error::SignIn);
         }
-        let user: Identity = response(
+        let user: Identity = response_until(
             self.bounded_request(self.http.get(self.user).bearer_auth(&tokens.access_token.0))?,
             16384,
+            self.deadline,
         )?;
         if !user.email_verified
             || user.sub.is_empty()
