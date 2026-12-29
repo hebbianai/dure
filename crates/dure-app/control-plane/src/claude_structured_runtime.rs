@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant};
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
 use crate::backend_runtime_root::endpoint_in;
 use crate::claude_conversation_host::{
@@ -40,7 +41,6 @@ use crate::claude_conversation_host::{
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::exact_path;
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,

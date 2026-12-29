@@ -95,7 +95,7 @@ impl Store {
         let mut temporary = tempfile::Builder::new()
             .prefix(&format!(".{FILE_NAME}."))
             .suffix(".tmp")
-            .tempfile_in(directory)
+            .make_in(directory, dure_private_files::create_private_file)
             .map_err(|error| error.to_string())?;
         temporary
             .as_file_mut()
@@ -115,6 +115,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_state_is_closed_where_others_may_read_the_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        dure_backend_client::test_support::grant_everyone(directory.path(), "(OI)(CI)RX");
+        let store = Store::in_directory(directory.path());
+        // The second write replaces the first.
+        for _ in 0..2 {
+            store.write(&Stored::default()).unwrap();
+            let entry = dure_private_files::Entry::at(&store.path).unwrap();
+            assert!(entry.owner_only());
+        }
+    }
 
     #[test]
     fn a_missing_file_is_the_fresh_install_state() {

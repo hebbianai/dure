@@ -514,6 +514,7 @@ function linuxHost({
   lingering = () => success("Linger=yes\n"),
   rollback = () => success("restored\n"),
   previous = () => success(json({ state: "none" })),
+  scheduleList,
   backendId = "dure-local",
   instanceId = INSTANCE,
   release = VERSION,
@@ -574,10 +575,13 @@ function linuxHost({
     const request = JSON.parse(input.toString("utf8"));
     calls.push(request.operation === "backend.ping" ? "ping" : request.operation);
     deadlines[request.operation] = options?.deadlineMs;
+    if (request.operation === "schedule.list" && scheduleList === "timeout") return { kind: "timeout" };
     // A pin asks the backend it pinned for its instance and its release.
     const results = {
       "backend.scope": { schemaVersion: 1, scopeId: instanceId },
       "backend.release": { schemaVersion: 1, version: release },
+      "schedule.list": request.expected.requiredCapabilities.includes("schedule.removal_pause_v1")
+        ? scheduleList : { schemaVersion: 1, complete: true, schedules: [] },
     };
     return success(
       json({
@@ -589,7 +593,7 @@ function linuxHost({
           id: backendId,
           generation: GENERATION,
           protocol: { major: 1, minor: 0 },
-          capabilities: CAPABILITIES,
+          capabilities: scheduleList ? [...CAPABILITIES, "schedule.list", "schedule.removal_pause_v1", "schedule.progress_v1"] : CAPABILITIES,
           observedAtMs: Date.now(),
         },
         result: results[request.operation] ?? { schemaVersion: 1, status: "ready" },
@@ -661,6 +665,36 @@ describe("dure backend install", () => {
       check: () => checkSshBackendInstall({ profileId: "vm-1", hostId: HOST.id }, given),
     };
   }
+
+  it.each([0, 1, 3])("reports only the %i schedules paused by removal after pinning", async (count) => {
+    const schedule = (scheduleId, extra = {}) => ({
+      schemaVersion: 1, scheduleId, revision: 4, name: scheduleId, enabled: false, expression: "0 9 * * *", timezone: "UTC",
+      runTemplate: { projectId: "shop", providerId: "codex", prompt: "Review" }, createdAtMs: 1, updatedAtMs: 2, ...extra,
+    });
+    const schedules = [
+      schedule("active", { enabled: true }),
+      schedule("auto", { autoPause: { reason: "no_turn", atMs: 2 } }),
+      ...Array.from({ length: count }, (_, i) => schedule("daily-" + i, { pausedByRemoval: true })),
+      schedule("person"),
+    ];
+    const host = linuxHost({ scheduleList: { schemaVersion: 1, complete: true, schedules } });
+    const report = await machine(host).run();
+    expect(host.calls.indexOf("schedule.list")).toBeGreaterThan(host.calls.indexOf("backend.release"));
+    expect(report.removalPausedSchedules).toEqual(count === 1 ? { count, scheduleId: "daily-0", revision: 4 } : { count });
+    const text = formatBackendInstallReport(report);
+    if (count === 0) expect(text).not.toContain("from before");
+    else expect(text.split("\n").at(-1)).toBe(count === 1
+      ? "1 schedule from before is paused. Turn it on again in Automations."
+      : "3 schedules from before are paused. Turn them on again in Automations.");
+  });
+
+  it.each([undefined, "timeout", { schemaVersion: 1, complete: false, schedules: [] }])(
+    "keeps setup successful without a complete schedule list (%j)", async (scheduleList) => {
+      const report = await machine(linuxHost({ scheduleList })).run();
+      expect(report.removalPausedSchedules).toEqual({ count: 0 });
+      expect(formatBackendInstallReport(report)).not.toContain("from before");
+    },
+  );
 
   it("reads the host, installs this release, pins it, then reports what is not ready yet", async () => {
     const host = linuxHost();
@@ -2020,6 +2054,13 @@ describe("dure backend update", () => {
         ),
     };
   }
+
+  it("does not look up or report removal pauses during an update", async () => {
+    const host = linuxHost({ scheduleList: { schemaVersion: 1, complete: true, schedules: [] } });
+    const report = await updater(host).run();
+    expect(host.calls).not.toContain("schedule.list");
+    expect(report).not.toHaveProperty("removalPausedSchedules");
+  });
 
   it("tells its progress the package's size and how long downloading it took (#3099)", async () => {
     const host = linuxHost({

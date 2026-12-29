@@ -10,6 +10,7 @@ import {
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
+import { BackendRemovalPausedSchedules } from "@/components/settings/BackendRemovalPausedSchedules";
 import {
 	KeptBackendNote,
 	LeaveButton,
@@ -261,6 +262,7 @@ export function BackendsPage({
 											read={read}
 											onChanged={reload}
 										/>
+										<BackendRemovalPausedSchedules backend={row.backend} />
 									</>
 								)}
 								{/* One switch for every Host of the backend, so only
