@@ -205,6 +205,9 @@ fn validate_owner_only_regular_file(
             return Err(format!("{failure_prefix}: {label} is not owner-only"));
         }
     }
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(path)
+        .map_err(|error| format!("{failure_prefix}: {label} is not owner-only: {error}"))?;
     Ok(())
 }
 
