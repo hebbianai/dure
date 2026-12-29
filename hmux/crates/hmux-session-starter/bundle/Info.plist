@@ -32,7 +32,5 @@
 	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Agents and tools in your sessions connect to other computers on your network.</string>
 </dict>
 </plist>

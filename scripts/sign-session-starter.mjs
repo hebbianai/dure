@@ -52,12 +52,6 @@ function assemble(program, app) {
 	fs.copyFileSync(path.join(source, "bundle/Info.plist"), path.join(contents, "Info.plist"));
 	fs.mkdirSync(path.join(contents, "Resources"));
 	icon(path.join(contents, "Resources/icon.icns"));
-	const texts = JSON.parse(fs.readFileSync(path.join(source, "bundle/local-network.json"), "utf8"));
-	for (const [language, text] of Object.entries(texts)) {
-		const folder = path.join(contents, "Resources", `${language}.lproj`);
-		fs.mkdirSync(folder);
-		fs.writeFileSync(path.join(folder, "InfoPlist.strings"), `"NSLocalNetworkUsageDescription" = ${JSON.stringify(text)};\n`);
-	}
 }
 
 /** It claims nothing, and it starts: without an order it ends with status 1.
