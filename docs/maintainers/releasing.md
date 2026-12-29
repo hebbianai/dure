@@ -305,9 +305,10 @@ names where main's checks reach. A Beta dispatched on `main` builds the newest o
 main's last 30 first-parent commits that passes this, so neither a head that
 isn't checked yet nor one whose check failed holds it, and no merge waits for a
 release. Main's head at dispatch, the workflow commit, runs the release tooling
-(`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
-tests, fixtures and the architecture-fitness baseline, Cargo's configuration,
-the toolchain and package pins); while none of those files differs from the
+(`isReleaseTooling` in `scripts/lib/release-gate.mjs`: the release workflows
+`release.yml` calls, the scripts, helpers and modules they run or import,
+Cargo's configuration, and the toolchain and package pins — enforced by
+`scripts/release-gate.test.mjs`); while none of those files differs from the
 source's, the source's check covers it, and
 otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
 Publication relies on that source job, which it
