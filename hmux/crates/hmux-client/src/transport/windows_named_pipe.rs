@@ -1,8 +1,9 @@
 //! Native Windows named-pipe dialer.
 //!
 //! Opening the exact manifest address and verifying the process that owns the
-//! connected server end stay coupled here. Only after SID, integrity, and
-//! elevation match is that same carrier labelled colocated for one session.
+//! connected server end stay coupled here. Only after SID, integrity,
+//! elevation and restriction match is that same carrier labelled colocated for
+//! one session.
 
 use super::AttachedTransport;
 use crate::error::ClientError;

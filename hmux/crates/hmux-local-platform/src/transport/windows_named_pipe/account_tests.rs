@@ -354,7 +354,9 @@ $Base\ordinary.exe $Test --exact --ignored *> $Base\ordinary.log
 "#;
 
 /// Not a test of its own: what the next one starts with a restricted token, by
-/// a copy of this program in a folder that is named as the pipe is.
+/// a copy of this program in a folder that is named as the pipe is. It leaves
+/// there what it makes of the ordinary server, and of both ends of a pipe of
+/// its own.
 #[test]
 #[ignore = "only another test starts it"]
 fn a_restricted_program() {
@@ -363,13 +365,32 @@ fn a_restricted_program() {
         return;
     }
     let folder = program.parent().unwrap();
-    let address = Path::new(r"\\.\pipe").join(folder.file_name().unwrap());
-    let _end = open_client_end(&address).unwrap();
+    let ordinary = Path::new(r"\\.\pipe").join(folder.file_name().unwrap());
+    let end = open_client_end(&ordinary).unwrap();
+    let to_ordinary = verify_named_pipe_server_same_user(end.as_raw_handle());
+    exchange(&end, true);
+
+    let own = address("restricted");
+    let mut listener = WindowsNamedPipeListener::bind(&own).unwrap();
+    let client = open_client_end(&own).unwrap();
+    let to_server = verify_named_pipe_server_same_user(client.as_raw_handle());
+    let accepted = listener.accept_before(None).unwrap();
+    let turned_away = accepted.is_restricted();
+    let server = &accepted.transport.shared.handle;
+    exchange(&client, true);
+    exchange(server, false);
+    let to_client = verify_named_pipe_same_user(server.as_raw_handle());
+    let said = format!(
+        "ordinary: {to_ordinary:?}\nserver: {}\nclient: {}\nturned away: {turned_away}\ndone",
+        to_server.is_ok(),
+        to_client.is_ok(),
+    );
+    fs::write(folder.join("said"), said).unwrap();
     wait_for(&folder.join("enough"));
 }
 
 #[test]
-fn a_client_with_a_restricted_token_is_known_before_its_first_byte() {
+fn a_restricted_program_and_an_ordinary_one_refuse_each_other() {
     let base = tempfile::tempdir().unwrap();
     let program = base.path().join("restricted.exe");
     fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
@@ -390,11 +411,25 @@ fn a_client_with_a_restricted_token_is_known_before_its_first_byte() {
         &program,
         &format!("--ignored --exact {test}::a_restricted_program"),
     );
-    let restricted = accept().is_restricted();
+    let accepted = accept();
+    let before_its_first_byte = accepted.is_restricted();
+    let server = &accepted.transport.shared.handle;
+    exchange(server, false);
+    let to_client = verify_named_pipe_same_user(server.as_raw_handle());
+    let said = wait_for(&base.path().join("said"));
     fs::write(base.path().join("enough"), "done").unwrap();
     // SAFETY: the process handle is live.
     let ended = unsafe { WaitForSingleObject(started.as_raw_handle().cast(), 60_000) };
-    assert!(restricted);
+    assert!(before_its_first_byte);
+    assert!(
+        matches!(to_client, Err(PeerIdentityError::SecurityPostureMismatch)),
+        "{to_client:?}"
+    );
+    // Two restricted programs take each other.
+    assert_eq!(
+        said,
+        "ordinary: Err(SecurityPostureMismatch)\nserver: true\nclient: true\nturned away: false\ndone"
+    );
     assert_eq!(ended, WAIT_OBJECT_0);
 }
 
