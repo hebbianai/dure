@@ -398,6 +398,22 @@ export const RECOVERY_GROUP: Readonly<Record<string, Partial<Agent>>> = {
 	},
 };
 
+/** Agents held on their account by per-project allowed accounts (#4643). */
+export const PROJECT_ACCOUNTS_HELD: Readonly<Record<string, Partial<Agent>>> = {
+	"billing-lead": {
+		state: "error",
+		continuesIn: 115,
+		heldReason: "project_accounts",
+		heldAccount: "Work Max (enterprise-billing@example.com)",
+	},
+	"docs-lead": {
+		state: "error",
+		continuesIn: 180,
+		heldReason: "project_accounts",
+		heldAccount: "Client A",
+	},
+};
+
 /** Agents that stopped (#4550, #4724): on a fault, at a limit without a reset
  * time, at a limit with a reset time under a long name, one its computer
  * continues, and one it moves. */
