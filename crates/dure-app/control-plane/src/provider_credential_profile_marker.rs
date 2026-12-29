@@ -35,13 +35,15 @@ pub(super) fn observe_profile_directory(
     error: ProviderCredentialProfileErrorV1,
 ) -> Result<ProfileDirectoryObservation, ProviderCredentialProfileErrorV1> {
     let accounts = home.join("accounts");
-    let accounts_metadata = Entry::kept_at(&accounts).map_err(|_| error)?;
+    // On Windows either folder can be open to other accounts of the computer. One
+    // they could only read is closed here, one they may change is refused.
+    let accounts_metadata = Entry::closed_at(&accounts).map_err(|_| error)?;
     if !owner_directory(&accounts_metadata) {
         return Err(error);
     }
     let canonical_accounts = dunce::canonicalize(&accounts).map_err(|_| error)?;
     let profile = accounts.join(profile_directory_name.as_str());
-    let before = Entry::kept_at(&profile).map_err(|_| error)?;
+    let before = Entry::closed_at(&profile).map_err(|_| error)?;
     if !owner_directory(&before) {
         return Err(error);
     }

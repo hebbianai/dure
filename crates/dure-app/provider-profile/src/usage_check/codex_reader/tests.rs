@@ -547,7 +547,28 @@ async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
         dunce::canonicalize(account.join("skills")).unwrap(),
         dunce::canonicalize(default.join("skills")).unwrap()
     );
-    assert_eq!(std::fs::read(account.join("auth.json")).unwrap(), b"{}\n");
+    let sign_in = account.join("auth.json");
+    assert_eq!(std::fs::read(&sign_in).unwrap(), b"{}\n");
+    // Codex is started on a sign-in as a launch would leave it, or not at all.
+    let closed = || {
+        dure_private_files::Entry::at(&sign_in)
+            .unwrap()
+            .owner_only()
+    };
+    for (rights, answer, kept_closed) in [
+        ("R", "codex_usage_probe_spawn_failed", true),
+        ("M", UNAVAILABLE, false),
+    ] {
+        crate::windows_tests::others(&sign_in, Some(rights));
+        assert!(!closed());
+        assert_eq!(
+            read_profile(&missing, "1.2.3", home, &default, true, &account)
+                .await
+                .unwrap_err(),
+            answer
+        );
+        assert_eq!(closed(), kept_closed, "{rights}");
+    }
 }
 
 #[cfg(unix)]

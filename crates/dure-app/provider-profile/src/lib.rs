@@ -254,10 +254,7 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
     let folder = dunce::simplified(folder)
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
-    let accounts = account_folders(&dure_home.join("accounts"))?;
-    for account in &accounts {
-        require_multiple_accounts(provider_of(account))?;
-    }
+    let accounts = shared_accounts(dure_home)?;
     trust_project_in_homes(dure_home, &platform_home, folder, &accounts)
 }
 
@@ -737,6 +734,30 @@ fn require_multiple_accounts(provider: &str) -> Result<(), String> {
 /// has to take their access away. Clients show its sentence, which has no path.
 pub const CHANGEABLE_BY_OTHERS: &str = "credential_changeable_by_others";
 
+/// The refusal that names which of the folders the account `name` lies in other
+/// accounts of the computer may change, if one is. Only on Windows does Dure
+/// leave such a folder as it is: elsewhere it takes their access away.
+pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let accounts = dure_home.join("accounts");
+        let closed = |path: &Path, label: &str| {
+            platform::restrict_mode(path, 0o700)
+                .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
+        };
+        platform::own_dure_root(dure_home)
+            .and_then(|_| closed(&accounts, "account root"))
+            .and_then(|()| closed(&accounts.join(name), "profile directory"))
+            .err()
+            .filter(|refusal| refusal.starts_with(CHANGEABLE_BY_OTHERS))
+    }
+    #[cfg(unix)]
+    {
+        let _ = (dure_home, name);
+        None
+    }
+}
+
 /// Why `path` couldn't be closed to other accounts.
 fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> String {
     if !platform::changed_by_others(error) {
@@ -963,7 +984,10 @@ fn credential_app_root(home: &Path, create: bool) -> Result<PathBuf, String> {
     let root = if create {
         platform::own_dure_root(&root_path)?
     } else {
-        require_owned_real_directory(&root_path, "Dure root")?
+        let root = require_owned_real_directory(&root_path, "Dure root")?;
+        #[cfg(windows)]
+        platform::own_dure_root(&root)?;
+        root
     };
     #[cfg(unix)]
     if let Some(alias) = legacy_alias {
@@ -2552,6 +2576,9 @@ pub fn prepare_provider_profile_launch(
 ) -> Result<PreparedProviderProfileLaunch, String> {
     require_multiple_accounts(provider)?;
     let dure_home = require_owned_real_directory(dure_home, "Dure root")?;
+    // Whoever may change it could put another folder of accounts there.
+    #[cfg(windows)]
+    platform::own_dure_root(&dure_home)?;
     let account_root = require_owned_real_directory(&dure_home.join("accounts"), "account root")?;
     let before = require_owned_real_directory(account_directory, "profile directory")?;
     let expected_prefix = format!("{provider}-");
@@ -3262,8 +3289,6 @@ command = "/unchanged/server"
         assert!(outside.join("keep").exists());
     }
 
-    // Windows has one account until its folders can share by links.
-    #[cfg(unix)]
     #[test]
     fn only_a_new_account_directory_is_a_first_sign_in() {
         let home = tempfile::tempdir().unwrap();

@@ -33,15 +33,14 @@ impl Homes {
 
     fn trust(&self, folder: &Path) -> Result<(), String> {
         let app = self.home.join(".dure");
-        let result = trust_project(&app, &self.home, folder);
         #[cfg(windows)]
         if app.join("accounts").is_dir() {
-            assert_eq!(result, platform::multiple_accounts_of("claude"));
-            // Exercise the shared edit and locking rules on the supplied fixtures.
+            // Only Codex's accounts count there yet, and they need no record of
+            // their own. The rules are tried on these accounts all the same.
             let accounts = account_folders(&app.join("accounts"))?;
             return trust_project_in_homes(&app, &self.home, folder.to_str().unwrap(), &accounts);
         }
-        result
+        trust_project(&app, &self.home, folder)
     }
 }
 

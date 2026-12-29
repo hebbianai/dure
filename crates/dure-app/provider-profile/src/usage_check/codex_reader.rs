@@ -164,14 +164,17 @@ async fn read_profile(
     require_login_file(codex_home)?;
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
-        sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
-        !registered
+        let usable = !registered
             || crate::overlay_topology::link_provider_profile_shared_state(
                 PROVIDER,
                 &shared_home,
                 &profile,
             )
-            .is_ok()
+            .is_ok();
+        if usable {
+            sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
+        }
+        usable
     })
     .await;
     if !matches!(linked, Ok(true)) {

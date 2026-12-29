@@ -24,7 +24,7 @@ pub fn antigravity_setup_command(dir: String) -> Option<String> {
         let (root, _) = crate::app_home::app_root_resolution().ok()?;
         dure_provider_profile::antigravity_setup_command(&root, &dir)
     }
-    // A line for a POSIX shell. Windows has no further account it could name.
+    // A line for a POSIX shell. On Windows Antigravity has no further account it could name.
     #[cfg(windows)]
     {
         let _ = dir;

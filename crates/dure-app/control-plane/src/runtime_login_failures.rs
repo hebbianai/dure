@@ -63,17 +63,29 @@ fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
     assert_eq!(preparation_check(Some(&detail)), None);
 }
 
-/// The sentence says which folder it is and what to do. No journal keeps it.
+/// The sentence says what it is and what to do. A journal keeps the listed
+/// check that comes closest.
 #[test]
-fn a_folder_that_others_may_change_is_named_to_the_person() {
-    let refusal = format!(
-        "{}: Other accounts on this computer may change codex-work in accounts. Take their access \
-         away under its Properties, Security, then try again.",
-        dure_provider_profile::CHANGEABLE_BY_OTHERS
-    );
-    let detail = format!("codex account work could not be prepared for launch: {refusal}");
-    assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
-    assert_eq!(preparation_check(Some(&detail)), None);
+fn what_others_may_change_is_named_to_the_person() {
+    for (what, check) in [
+        ("codex-work in accounts", "credential_directory_untrusted"),
+        ("accounts in .dure", "credential_directory_untrusted"),
+        ("Dure's own folder .dure", "credential_directory_untrusted"),
+        ("auth.json in codex-work", "credential_file_untrusted"),
+        (
+            "your user folder's .codex",
+            "credential_overlay_source_untrusted",
+        ),
+    ] {
+        let refusal = format!(
+            "{}: Other accounts on this computer may change {what}. Take their access away under \
+             its Properties, Security, then try again.",
+            dure_provider_profile::CHANGEABLE_BY_OTHERS
+        );
+        let detail = format!("codex account work could not be prepared for launch: {refusal}");
+        assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
+        assert_eq!(preparation_check(Some(&detail)), Some(check));
+    }
 }
 
 pub(crate) const OWN_LOGIN_CODES: [&str; 6] = [
@@ -165,11 +177,26 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
                 })
         })
     })?;
-    let code = check.split(':').next()?;
+    let code = match check.split(':').next()? {
+        dure_provider_profile::CHANGEABLE_BY_OTHERS => changeable_by_others_check(check),
+        code => code,
+    };
     PREPARATION_CHECKS
         .iter()
         .copied()
         .find(|known| *known == code)
+}
+
+/// The listed check whose words fit what others may change: a journal keeps
+/// only listed ones, and its clients word each of them already.
+fn changeable_by_others_check(refusal: &str) -> &'static str {
+    if refusal.contains(" may change auth.json in ") {
+        "credential_file_untrusted"
+    } else if refusal.contains(" may change your user folder's ") {
+        "credential_overlay_source_untrusted"
+    } else {
+        "credential_directory_untrusted"
+    }
 }
 
 /// Whether a launch preparation refusal reports conflicting own entries in an

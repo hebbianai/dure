@@ -80,6 +80,27 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
     })
 }
 
+/// Closes the folder of accounts, `account` in it and its sign-in, or says which
+/// of them other accounts may change, before a program is started on them that
+/// isn't a launch.
+pub(super) fn close_account(
+    account_root: &Path,
+    account: &Path,
+    policy: &OverlayPolicy,
+) -> Result<(), String> {
+    for (label, path) in [
+        ("account root", account_root),
+        ("profile directory", account),
+    ] {
+        restrict_mode(path, 0o700)
+            .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))?;
+    }
+    close_sign_in(
+        &account.join(policy.credential_file_name),
+        policy.credential_label,
+    )
+}
+
 /// Dure's own folder, made when it is missing. Others may read the names in it,
 /// and what lies in it is closed by itself.
 pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {

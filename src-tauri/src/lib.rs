@@ -722,10 +722,11 @@ fn prepare_local_managed_create_launch(
             Ok(environment) => (credential_id, credential_generation, environment),
             // A provider that keeps an account's login in the account's folder
             // would run on the person's own login instead: say why it can't
-            // start rather than resume there.
+            // start rather than resume there. On Windows no provider does.
             Err(error)
                 if (credential_id.is_some() || credential_directory.is_some())
-                    && dure_app::provider_account_invocation_v1(&provider_id).is_some() =>
+                    && (cfg!(windows)
+                        || dure_app::provider_account_invocation_v1(&provider_id).is_some()) =>
             {
                 return Err(error);
             }
@@ -1928,7 +1929,7 @@ mod tests {
 
     #[test]
     fn exact_resume_falls_back_before_a_stale_credential_can_reject_launch() {
-        let launch = prepare_local_managed_create_launch(
+        let prepared = prepare_local_managed_create_launch(
             super::managed_create_resolution::ManagedCreateCommandPayload {
                 replace_current: true,
                 idempotency_key: "resume-source-create".into(),
@@ -1948,8 +1949,13 @@ mod tests {
                 terminal_env: None,
                 terminal_default_colors: Default::default(),
             },
-        )
-        .expect("replace-current must fall back to provider default");
+        );
+        // On Windows no account's conversation goes on under another login.
+        if cfg!(windows) {
+            assert!(prepared.is_err());
+            return;
+        }
+        let launch = prepared.expect("replace-current must fall back to provider default");
 
         assert!(launch.credential_id.is_none());
         assert!(launch.credential_generation.is_none());

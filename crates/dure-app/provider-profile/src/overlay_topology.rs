@@ -3,9 +3,9 @@
 use super::codex_session_index::{self, SplitIndex};
 use super::{
     FaultInjection, FileGeneration, OverlayPolicy, OverlayTransaction, PublishedPath,
-    create_or_require_owned_directory, ensure_overlay_parent_directories, inspect_canonical_entry,
-    lock_profile, platform, require_canonical_entry, require_multiple_accounts,
-    require_owned_real_directory, reviewed_overlay_policy, sync_parent_directory, typed_error,
+    ensure_overlay_parent_directories, inspect_canonical_entry, lock_profile, platform,
+    require_canonical_entry, require_multiple_accounts, require_owned_real_directory,
+    reviewed_overlay_policy, sync_parent_directory, typed_error,
 };
 
 /// Publish an account's links to the provider's shared state, for a launch
@@ -127,9 +127,8 @@ pub(crate) fn link_shared_state(provider: &str, home: &Path, account: &Path) -> 
                 "profile is outside the provider account root",
             )
         })?;
-    // Closed to others first, as for a launch.
-    create_or_require_owned_directory(&account_root, "account root", 0o700)?;
-    create_or_require_owned_directory(&account, "profile directory", 0o700)?;
+    #[cfg(windows)]
+    platform::close_account(&account_root, &account, policy)?;
     let _lock = lock_profile(&account_root, profile_name)?;
     let entries = SharedEntries::inspect(home, &account, policy)?;
     let mut transaction = OverlayTransaction::default();

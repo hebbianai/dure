@@ -1869,7 +1869,11 @@ where
             // (#2662).
             if profile_directory_present(&self.home, &registration.profile_directory_name) {
                 return ProviderCredentialLaunchFailureV1::unavailable(
-                    PRIVATE_FOLDER_REFUSAL.to_owned(),
+                    dure_provider_profile::account_folder_others_may_change(
+                        &self.home,
+                        registration.profile_directory_name.as_str(),
+                    )
+                    .unwrap_or_else(|| PRIVATE_FOLDER_REFUSAL.to_owned()),
                 )
                 .for_account(provider_id, reference_id);
             }
@@ -3764,6 +3768,85 @@ mod tests {
             crate::BackendFailureDispositionV1::Terminal
         );
         assert!(!folder.exists());
+    }
+
+    /// Registers the account and starts on it as an Agent does, with the folders
+    /// as another program may have left them.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_account_only_too_open_to_read_starts_and_one_others_may_change_is_named() {
+        let open_to = |path: &Path, rights: Option<&str>| {
+            let mut icacls = std::process::Command::new("icacls");
+            icacls.arg(path);
+            match rights {
+                Some(rights) => icacls.args(["/grant", &format!("*S-1-1-0:(OI)(CI){rights}")]),
+                None => icacls.args(["/remove:g", "*S-1-1-0"]),
+            };
+            assert!(icacls.output().unwrap().status.success());
+        };
+        let root = crate::fixture_files::private_root();
+        let platform_home = dunce::canonicalize(root.path()).unwrap();
+        let dure_home = platform_home.join(".dure");
+        let accounts = dure_home.join("accounts");
+        let folder = accounts.join("codex-work");
+        for path in [&dure_home, &accounts, &folder] {
+            owner_directory_at(path);
+        }
+        fs::create_dir(platform_home.join(".codex")).unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(dure_home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::with_platform_home(
+            dure_home.clone(),
+            Some(platform_home.clone()),
+            store,
+        );
+        let codex = ProviderIdV1::new("codex").unwrap();
+        open_to(&folder, Some("RX"));
+        let profile = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "codex".into(),
+                reference_id: "acc-work".into(),
+                profile_directory_name: "codex-work".into(),
+            })
+            .await
+            .unwrap();
+        let account = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-work".into(),
+            credential_generation: Some(profile.credential_generation),
+        };
+        let start = || registry.prepare_for_launch_with_detail(&codex, &account);
+        for path in [&folder, &accounts] {
+            open_to(path, Some("RX"));
+            start().await.map_err(|failure| failure.detail).unwrap();
+            assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
+        }
+        let sign_in = folder.join("auth.json");
+        fs::write(&sign_in, "{}").unwrap();
+        for (path, named) in [
+            (&folder, "codex-work in accounts"),
+            (&accounts, "accounts in .dure"),
+            (&dure_home, "Dure's own folder .dure"),
+        ] {
+            open_to(path, Some("M"));
+            let Err(failure) = start().await else {
+                panic!("started although others may change {named}");
+            };
+            let refused =
+                crate::agent_spawn_preview::account_refusal(failure.spawn_preparation_error());
+            assert_eq!(refused.code, "credential_changeable_by_others", "{named}");
+            assert!(
+                refused.message.contains(&format!(" may change {named}. ")),
+                "{}",
+                refused.message
+            );
+            open_to(path, None);
+            start().await.map_err(|failure| failure.detail).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&sign_in).unwrap(), "{}");
     }
 
     fn profile_generation_path(profile_path: &Path) -> PathBuf {
