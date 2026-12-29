@@ -309,6 +309,26 @@ impl ServerHarness {
             .initialize_agent_runtime_selection(&selection)
             .await
             .unwrap();
+        let conversation = format!("conv-{agent_id}");
+        if provider == "claude"
+            && let AgentExecutionProfileV1::CredentialReference { reference_id, .. } =
+                &execution_profile
+        {
+            let dir = self
+                .home
+                .join("accounts")
+                .join(format!("{provider}-{reference_id}"))
+                .join("projects")
+                .join("source-project");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("{conversation}.jsonl")),
+                format!(
+                    "{{\"type\":\"user\",\"sessionId\":\"{conversation}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n"
+                ),
+            )
+            .unwrap();
+        }
         self.store
             .create_agent_interaction(&AgentInteractionBindingV1 {
                 schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -317,7 +337,7 @@ impl ServerHarness {
                 agent_id: aid,
                 provider_id: pid,
                 execution_profile,
-                provider_conversation_ref: Some(format!("conv-{agent_id}")),
+                provider_conversation_ref: Some(conversation),
                 runtime: AgentProviderRuntimeFenceV1 {
                     runtime_generation: "rt-1".into(),
                     provider_epoch: "pe-1".into(),
@@ -772,7 +792,7 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
             good_switch_token,
             &AgentIdV1::new("agent-switch").unwrap(),
             &ManualMovePermitTargetV1::Account {
-                provider_id: ProviderIdV1::new("codex").unwrap(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
                 account_id: "personal".into(),
             },
             now,

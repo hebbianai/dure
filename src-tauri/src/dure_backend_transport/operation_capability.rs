@@ -1866,18 +1866,22 @@ mod tests {
             super::window_may_send("project_accounts.list", Some("server"), true, false),
             Ok(())
         );
-        assert!(super::window_may_send("project_accounts.set", Some("server"), true, false).is_err());
-        assert!(super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err());
+        assert!(
+            super::window_may_send("project_accounts.set", Some("server"), true, false).is_err()
+        );
+        assert!(
+            super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
+        );
         // suggest_provider only requires project_accounts.v1 when projectId is sent.
         assert_eq!(
-            operation_body_capability(
+            super::operation_body_capability(
                 "agent_spawn.suggest_provider",
                 &serde_json::json!({"schemaVersion": 1, "projectId": "proj-a"})
             ),
             Some("project_accounts.v1")
         );
         assert_eq!(
-            operation_body_capability(
+            super::operation_body_capability(
                 "agent_spawn.suggest_provider",
                 &serde_json::json!({"schemaVersion": 1})
             ),
@@ -1890,7 +1894,7 @@ mod tests {
             "agent_runtime.project_move.apply.v1",
         ] {
             assert_eq!(
-                operation_body_capability(
+                super::operation_body_capability(
                     operation,
                     &serde_json::json!({
                         "schemaVersion": 1,
@@ -1901,7 +1905,10 @@ mod tests {
                 "{operation}"
             );
             assert_eq!(
-                operation_body_capability(operation, &serde_json::json!({"schemaVersion": 1})),
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1})
+                ),
                 Some(operation),
                 "{operation}"
             );

@@ -46,9 +46,9 @@ fn elsewhere(why: String) -> HostHubFailure {
     HostHubFailure::new("full_window_required", why)
 }
 
-fn invalid_request(why: impl Into<String>) -> HostHubFailure {
+fn invalid_request(why: impl std::fmt::Display) -> HostHubFailure {
     // Not a refusal: project_accounts_request_invalid
-    HostHubFailure::new("project_accounts_request_invalid", why.into())
+    HostHubFailure::new("project_accounts_request_invalid", why.to_string())
 }
 
 fn now_ms() -> i64 {
