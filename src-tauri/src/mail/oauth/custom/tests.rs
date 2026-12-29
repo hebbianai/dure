@@ -191,10 +191,12 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
 #[test]
 fn revocation_accepts_pruned_clients_and_unsupported_access_token_revocation() {
     assert!(revoke_outcome(200, b"", "refresh_token").unwrap());
-    assert!(revoke_outcome(401, b"", "refresh_token").unwrap());
-    for error in ["invalid_token", "invalid_client", "invalid_grant"] {
-        let body = json!({"error": error}).to_string();
-        assert!(revoke_outcome(400, body.as_bytes(), "access_token").unwrap());
+    assert!(!revoke_outcome(401, b"", "refresh_token").unwrap());
+    for status in [400, 401] {
+        for error in ["invalid_token", "invalid_client", "invalid_grant"] {
+            let body = json!({"error": error}).to_string();
+            assert!(revoke_outcome(status, body.as_bytes(), "access_token").unwrap());
+        }
     }
     let unsupported = br#"{"error":"unsupported_token_type"}"#;
     assert!(!revoke_outcome(400, unsupported, "access_token").unwrap());

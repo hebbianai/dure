@@ -61,8 +61,8 @@ impl Saved {
             .send()
             .map_err(|_| Error::Unavailable)?;
             let status = reply.status().as_u16();
-            let body = if (200..300).contains(&status) || status == 401 {
-                Vec::new()
+            let body = if (200..300).contains(&status) {
+                Zeroizing::new(Vec::new())
             } else {
                 bounded(reply, 8192).map_err(|_| Error::Unavailable)?
             };
@@ -73,16 +73,22 @@ impl Saved {
 }
 
 fn revoke_outcome(status: u16, body: &[u8], hint: &str) -> Result<bool, Error> {
-    if (200..300).contains(&status) || status == 401 {
+    if (200..300).contains(&status) {
         return Ok(true);
     }
-    if status == 400 {
+    if matches!(status, 400 | 401) {
         if let Ok(value) = serde_json::from_slice::<Value>(body) {
             return match value["error"].as_str() {
                 Some("invalid_token" | "invalid_client" | "invalid_grant") => Ok(true),
-                Some("unsupported_token_type") if hint == "access_token" => Ok(false),
+                Some("unsupported_token_type") if status == 400 && hint == "access_token" => {
+                    Ok(false)
+                }
+                _ if status == 401 => Ok(false),
                 _ => Err(Error::Unavailable),
             };
+        }
+        if status == 401 {
+            return Ok(false);
         }
     }
     Err(Error::Unavailable)
