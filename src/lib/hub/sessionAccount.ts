@@ -79,7 +79,35 @@ type AccountAgent = Pick<
 	| "accountId"
 	| "atRest"
 	| "pendingCredentialSwitch"
->;
+> & {
+	readonly id?: string;
+};
+
+/** Deterministic short tag for one restricted project's allowed-account set,
+ * so any edit to the set after a phone read the list is detected before
+ * minting a manual-move permit (#4643 Step B). */
+export function projectAccountsSetTag(input: {
+	readonly projectId: string;
+	readonly updatedAtMs?: number;
+	readonly accounts: readonly ProjectAllowedAccountV1[];
+}): string {
+	const canonicalEntries = input.accounts
+		.map(
+			(entry) =>
+				`${entry.providerId}\0${entry.accountId}\0${entry.providerIdentity ?? ""}`,
+		)
+		.sort()
+		.join("\n");
+	const payload = `${input.projectId}\0${input.updatedAtMs ?? ""}\0${canonicalEntries}`;
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b1;
+	for (let i = 0; i < payload.length; i++) {
+		const code = payload.charCodeAt(i);
+		h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+		h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+	}
+	return `v1:${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
 
 /**
  * Whether the selector's transition can run for this agent at all.
@@ -207,9 +235,14 @@ export interface SessionAccountReadings {
 	 * hosting backend. Unreadable records are omitted so no account is marked
 	 * outside without knowing its set. */
 	readonly projectAccounts?: {
+		readonly projectId?: string;
 		readonly projectName: string;
 		readonly restricted: boolean;
 		readonly accounts: readonly ProjectAllowedAccountV1[];
+		readonly setTag?: string;
+		/** True when this main window can mint/sign a one-time permit for a
+		 * confirmed phone switch outside the set (#4643 Step B). */
+		readonly canConfirmOutsideProject?: boolean;
 	} | null;
 }
 
@@ -301,6 +334,19 @@ export function sessionAccountChoices(
 				outsideProject = restriction.projectName.trim();
 			}
 		}
+		const outsideProjectConfirm =
+			outsideProject !== undefined &&
+			restriction?.canConfirmOutsideProject === true &&
+			agent.id &&
+			restriction.projectId &&
+			restriction.setTag
+				? {
+						agentId: agent.id,
+						projectId: restriction.projectId,
+						projectName: outsideProject,
+						setTag: restriction.setTag,
+					}
+				: undefined;
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
@@ -321,6 +367,9 @@ export function sessionAccountChoices(
 			...(signedOut ? { signedOut } : {}),
 			...(loginExpiresAtMs !== undefined ? { loginExpiresAtMs } : {}),
 			...(outsideProject !== undefined ? { outsideProject } : {}),
+			...(outsideProjectConfirm !== undefined
+				? { outsideProjectConfirm }
+				: {}),
 		};
 	});
 }
