@@ -87,6 +87,22 @@ opt-level = "s"
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Optimize release builds for size rather than `-O3`: LLVM skips aggressive
+# inlining/unrolling that barely affects async/SQLite/IPC code while cutting
+# `dure-control-plane` release compile time by ~25% (warm deps) / ~22% (cold)
+# and shrinking the Linux binary by ~8 MiB (~5.6%) (#2866, #4117). Keep Cargo's
+# default `codegen-units = 16` and thin local LTO: raising codegen units or
+# setting `lto = "off"` increased binary size and/or duplicated generic IR.
+[profile.release]
+opt-level = "s"
+
+# Keep startup executable hashing and binary terminal frame codecs at `-O3`.
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.terminal-state-protocol]
+opt-level = 3
+
 [dependencies]
 dure-app-protocol = { path = "protocol" }
 semver = "1"
