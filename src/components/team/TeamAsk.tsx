@@ -93,7 +93,7 @@ function Choices({
 	const single = response.maxSelections === 1;
 	return (
 		<div className="flex flex-col gap-2">
-			<ChoiceGroup label={t("team.question.options")}>
+			<ChoiceGroup label={t("team.question.options")} offered={[allowed, response.options.map(({ id }) => id)]}>
 				{response.options.map((option) => {
 					const on = chosen.has(option.id);
 					return (

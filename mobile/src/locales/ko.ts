@@ -703,6 +703,7 @@ export const ko: Record<string, string> = {
   "talk.refused.tooLong": "메시지가 너무 깁니다.",
   "talk.refused.other": "{computer}에서 메시지를 받지 않았습니다.",
   "team.message.answer": "답장",
+  "team.message.suggestedReplies": "추천 답장",
   "team.message.quote": "{name}: {words}",
   "team.message.removed": "내려진 메시지입니다.",
   "team.message.notHere": "이 대화에 더는 없는 메시지입니다.",

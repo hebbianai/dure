@@ -27,9 +27,9 @@ const _: () = assert!(
 pub const BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1: i32 =
     include!("../../../../cli/lib/backend-gateway-replaced-status.json");
 
-/// What `dure-control-plane gateway` exits with on Windows when one side runs
-/// as administrator and the other does not: they refuse each other, and only
-/// the person can start both the same way.
+/// What `dure-control-plane gateway` exits with on Windows when only one side
+/// runs as administrator, or in a sandbox: they refuse each other, and only the
+/// person can start both the same way.
 pub const BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1: i32 =
     include!("../../../../cli/lib/backend-gateway-other-rights-status.json");
 

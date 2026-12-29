@@ -267,10 +267,12 @@ define_class!(
                     .map(|typed| typed.userText().to_string())
                     .unwrap_or_default();
                 let settle = settle(app, Completion(completion.copy()));
+                let title = request.content().title().to_string();
                 crate::push::reply_from_alert(
                     app,
                     &payload,
                     &request.identifier().to_string(),
+                    title,
                     text,
                     settle,
                 );

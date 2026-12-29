@@ -3,13 +3,15 @@
 // surface and offers "Go on" (resuming stopped/exited agents through
 // `resumeFromWork` before sending the continuation via `useGoOnTarget`) and
 // "It's fine" (durable backend dismissal synced across windows and devices).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useGoOnTarget } from "@/components/agents/chat/useGoOn";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useProfiledAgent } from "@/components/team/useAgentNow";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
 import { UncutText } from "@/components/work/UncutText";
+import { useWorkAgentProject } from "@/components/work/useWorkConversations";
 import {
 	resumeFailureText,
 	resumeFromWork,
@@ -20,6 +22,7 @@ import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation
 import {
 	useAgentUnfinished,
 	useAgentUnfinishedItem,
+	useUnstaffedClaims,
 } from "@/lib/agents/agentUnfinishedStore";
 import { noteUntold } from "@/lib/hub/modelOffers";
 import { t } from "@/lib/i18n";
@@ -31,9 +34,12 @@ import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	branchWrapParts,
+	claimNotice,
 	unfinishedBarParts,
 } from "@/lib/work/unfinishedNotice";
+import { claimIssueUrl, workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
+import type { Agent } from "@/types";
 
 /** Renders unfinished notice text containing an optional branch name so the
  * branch breaks only after `/` and each segment between slashes stays whole. */
@@ -56,6 +62,33 @@ export function UnfinishedText({
 	);
 }
 
+function ClaimBar({ notice, lead }: {
+	notice: NonNullable<ReturnType<typeof claimNotice>>;
+	lead?: Agent;
+}) {
+	const project = useWorkAgentProject(lead);
+	return (
+		<WaitBar slot="work-unfinished-bar" tone="neutral" stacked>
+			<p className="min-w-0 [overflow-wrap:anywhere]">
+				{notice.parts.map(({ item, before, label, punctuation }) => {
+					const url = claimIssueUrl(item, project, workTeamGithubCache.peekIssue);
+					return (
+						<Fragment key={JSON.stringify([item.repository, item.issue])}>
+							{before}
+							{url ? (
+								<span className="whitespace-nowrap">
+									<ExternalTextLink href={url} textOnly>{label}</ExternalTextLink>{punctuation}
+								</span>
+							) : label + punctuation}
+						</Fragment>
+					);
+				})}
+				{notice.after}
+			</p>
+		</WaitBar>
+	);
+}
+
 export function WorkUnfinishedBar({
 	profile,
 	agentId,
@@ -64,6 +97,7 @@ export function WorkUnfinishedBar({
 	readonly agentId: string;
 }) {
 	const entry = useAgentUnfinishedItem(profile, agentId);
+	const claims = useUnstaffedClaims(profile, agentId);
 	const key = unfinishedKey(profile, agentId);
 	const candidate = useProfiledAgent(agentId, profile);
 	const app =
@@ -173,7 +207,10 @@ export function WorkUnfinishedBar({
 			.dismiss(profile, agentId, entry.episode);
 	}, [profile, agentId, entry]);
 
-	if (!entry) return null;
+	if (!entry) {
+		const notice = claimNotice(claims);
+		return notice ? <ClaimBar notice={notice} lead={app} /> : null;
+	}
 	const { headline, detail, lastSentence } = unfinishedBarParts(entry);
 	const activeResumeError =
 		resumeError?.episode === entry.episode ? resumeError.message : undefined;

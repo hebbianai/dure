@@ -61,6 +61,8 @@
  *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
  * - `cloud-changes`: the changes of its last turn are still in the cloud
  *   (#4429). `&seen=public|internal|unknown`: who would see the branch;
+ * - `suggestions`, `suggestions-long`: two or six replies under an ordinary
+ *   message. `suggestions-sent` and `suggestions-refused` tap the first.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -100,6 +102,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { suggestedRepliesFixture } from "./talkFixture";
 import { fixtureText } from "@/qa/teamChannelsTexts";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
@@ -257,7 +260,19 @@ const versions = async () => {
 	];
 	return { folded, answered: [] };
 };
+const suggestions = () => {
+	const korean = document.documentElement.lang === "ko";
+	const { body, choices } = suggestedRepliesFixture(scene === "suggestions-long", korean);
+	return [
+		me(14, korean ? "두 창에서 동시에 로그인하면 오류가 나요. 확인해 주세요." : "Login fails with two windows open. Can you take a look?"),
+		agent(2, body, { choices }),
+	];
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	suggestions,
+	"suggestions-long": suggestions,
+	"suggestions-sent": suggestions,
+	"suggestions-refused": suggestions,
 	"cloud-changes": () => [
 		me(14, "Fix the login test that fails now and then."),
 		agent(2, "The test waited for a fixed time. It now waits for the page.\n\nChanges not pushed."),
@@ -533,6 +548,11 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (scene === "attach-refused" || scene === "reply-update") return reached({ failed: "invalid_request" });
 	if (scene === "reply-not-allowed") return reached({ failed: "phone_not_allowed" });
 	if (asked.do === "post" && asked.answers) {
+		if (scene === "suggestions-refused") return reached({ failed: "invalid_request" });
+		if (scene.startsWith("suggestions")) {
+			messages.push(said("me", 0, asked.body, { clientId: asked.clientId, answers: asked.answers }));
+			return reached({ result: { reply: { reply: "posted", seq } } });
+		}
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
 	if (scene === "missed-refused" && asked.do === "post") return reached({ failed: "unavailable" });
@@ -861,6 +881,11 @@ if (scene === "unreachable") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 }
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "suggestions-sent" || scene === "suggestions-refused") {
+	while (!document.querySelector(".talk__suggestions button:enabled")) await soon();
+	document.querySelector<HTMLButtonElement>(".talk__suggestions button")!.click();
+	await view.sent();
+}
 if (scene === "secret-refused" || scene === "secret-unknown") {
 	while (!document.querySelector(".talk-question button")) await soon();
 	document.querySelector<HTMLButtonElement>(".talk-question button")!.click();

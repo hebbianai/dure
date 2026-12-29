@@ -28,6 +28,7 @@ import {
 import { useTeamUnmanagedServerAgents } from "@/components/work/useWorkSideTeam";
 import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useLeadProgress } from "@/lib/agents/agentUnfinishedStore";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
@@ -117,7 +118,8 @@ export function WorkSide({
 }) {
 	const teamCount = useAgentRelations().managedBy(agent.id).length;
 	const unmanagedOnServers = useTeamUnmanagedServerAgents(agent.id).length;
-	const hasTeam = teamCount > 0 || unmanagedOnServers > 0;
+	const claims = useLeadProgress(agentBackendProfileId(agent), agent.id);
+	const hasTeam = teamCount > 0 || unmanagedOnServers > 0 || Boolean(claims?.length);
 	const backendStarting = useBackendStarting(agentBackendProfileId(agent));
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(

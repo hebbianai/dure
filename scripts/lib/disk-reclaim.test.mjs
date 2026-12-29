@@ -935,9 +935,11 @@ describe("reclaim process fence", () => {
     });
   });
 
-  it.skipIf(
-    !existsSync("/usr/sbin/lsof") && !existsSync("/usr/bin/lsof"),
-  )("isolates the target before a real child enters its worktree", async () => {
+  // The real child is seen only where ps and lsof see every process's working
+  // directory. Without lsof, or in a sandbox that hides other processes, the
+  // observation is incomplete and reclaim keeps the target for that reason.
+  it.skipIf(observeWorktreeProcesses([tmpdir()]).status !== "complete")(
+    "isolates the target before a real child enters its worktree", async () => {
     const { linked, repository } = makeGitWorktree(
       "atomic-repository",
       "atomic-alice",
