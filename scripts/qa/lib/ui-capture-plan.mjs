@@ -276,6 +276,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "work-digest": {
+    ...agentKeptMessages,
+    viewport: { width: 760, height: 300 },
+    scenes: ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"],
+    about: "Work inbox digest count and deadline above the composer, wide and narrow in English and Korean",
+  },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },

@@ -1,3 +1,7 @@
+import { batchDuration } from "./inbox-wake-policy.mjs";
+
+export const intentionalWake = (reason) => reason === "batched_until_digest" || reason === "quiet_until_next_wake";
+
 // Why a wake waits, by the backend's typed reason, and what ends the wait.
 const WAKE_WAITS = {
   hmux_input_draft_pending:
@@ -53,9 +57,16 @@ function queuedWakes(deliveries) {
 
 /** Explains a wake the Host did not write yet, from the receipt's typed wake
  * state. The backend retries the wake prompt; the message itself is never resent. */
-export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.now() } = {}) {
+export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.now(), name = "the recipient", batchMs, waiting } = {}) {
   const wake = queuedWakes(deliveries)[0]?.wake;
   if (!wake) return null;
+  if (intentionalWake(wake.reasonCode)) {
+    const within = batchMs ? `, within ${batchDuration(batchMs)}` : "";
+    const message = wake.reasonCode === "quiet_until_next_wake"
+      ? `Kept in ${name}'s inbox without waking it; ${name} reads it when it next works.`
+      : waiting ? `Held for ${name}'s digest${within}.` : `${name} gets it in its next digest${within}.`;
+    return { reason: "wake_deferred", wakeReasonCode: wake.reasonCode, message };
+  }
   if (wake.reasonCode === LIMIT_MENU_WAKE_REASON) {
     return {
       reason: "wake_deferred",
@@ -76,7 +87,7 @@ export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.
  * input when they arrived, as NOT_READY tells their sender. A message another
  * wake carries needs no wake line of its own, so it is not counted. */
 export function inboxReadWakeNotice(deliveries) {
-  const queued = queuedWakes(deliveries).filter((delivery) => !CARRIED_BY_ANOTHER_WAKE.has(delivery.wake.reasonCode)).length;
+  const queued = queuedWakes(deliveries).filter((delivery) => !intentionalWake(delivery.wake.reasonCode) && !CARRIED_BY_ANOTHER_WAKE.has(delivery.wake.reasonCode)).length;
   if (queued === 0) return undefined;
   const messages = queued === 1 ? "1 of these messages has" : `${queued} of these messages have`;
   return `${messages} no wake line yet (wake.state queued_until_next_turn): this Session's prompt was not taking input when it arrived. A question, an approval, a dialog, what a person's Enter opened (such as a /model list) or unsent text at the prompt (hmux_input_draft_pending) holds a wake on any provider, and a running turn holds it on a provider that takes no input during a turn; hmux_agent_prompt_runtime_changed can mean any of these but the unsent text. Nothing is lost. A message you acknowledge gets no wake line; any other gets one once the prompt takes input: at the next step on a provider that takes input during a turn, such as Claude Code, otherwise at the idle prompt. On a provider that waits for its idle prompt, read the inbox between steps of a long turn; limit: 1 is enough to see whether anything waits.`;

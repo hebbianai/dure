@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "../cli/lib/tracked-message.mjs";
-import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
+import { collectWait, parseWaitArguments, runWaitCommand } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
 import { deferredWake, formatLimitMenuWait, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { sessionLimitResetMs } from "../cli/lib/recovery-waits.mjs";
@@ -580,5 +580,86 @@ test("a tracked send to a target its backend knows no Agent by says it is neithe
       "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed). " +
       "Input was not sent. If it is a Session ID, retry: a busy Host can also fail the lookup, so this does not show that " +
       "the Session exited." });
+  expect(request).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["batched_until_digest", "lead gets it in its next digest, within 10 min."],
+  ["quiet_until_next_wake", "Kept in lead's inbox without waking it; lead reads it when it next works."],
+])("a %s receipt describes an accepted message without suggesting urgency", (reasonCode, message) => {
+  const wake = { state: "queued_until_next_turn", reasonCode };
+  const receipt = { kind: "durable_message", receiptPath: "file", delivery: "accepted", deliveries: [{ wake }] };
+  const output = (json) => formatDelivery({ name: "lead", id: "agent-1" }, { receipt, batchMs: 600000 }, { json });
+  expect(output(false)).toBe('Message accepted. ' + message + '\nTrack: dure wait --message "file" --json\n');
+  expect(JSON.parse(output(true))).toMatchObject({ apiVersion: "dure.send/v1", receipt,
+    diagnostic: { reason: "wake_deferred", wakeReasonCode: reasonCode, message } });
+  expect(inboxReadWakeNotice(receipt.deliveries)).toBeUndefined();
+});
+
+test("a wait reports a scheduled digest as intentional", async () => {
+  const opts = parseWaitArguments(["--message", "file", "--timeout", "0"]);
+  const wake = { state: "queued_until_next_turn", reasonCode: "batched_until_digest" };
+  const report = await collectWait(opts, { backend, tracking: { name: "lead", query: { interactionId: "message" } },
+    queryMessage: async () => ({ receipt: { batchMs: 600000, deliveries: [{ delivery: { wake } }] } }) });
+  expect(report.diagnostic.message).toBe("Held for lead's digest, within 10 min.");
+});
+
+test("quiet never falls back to typing when the Session has no inbox", async () => {
+  const options = fixture();
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", {
+    details: { code: "orchestration_generation_conflict", reasonCode: "session_dispatch_unassigned", disposition: "terminal" },
+  }); });
+  await expect(sendTrackedMessage({ sessionId: "session" }, "report", { ...options, request, wakeUrgency: "quiet" }))
+    .rejects.toThrow("--quiet needs a durable inbox because Dure can only type into this terminal.");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test("a quiet send uses the resting generation without a live lookup and preserves its private read authority", async () => {
+  const options = fixture();
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  const session = { ...generation, sessionId: "old", workspaceId: "desk", providerId: "codex" };
+  const wake = { state: "queued_until_next_turn", reasonCode: "quiet_until_next_wake" };
+  const request = vi.fn(async (_, method) => method.startsWith("dispatch.") ? context : { deliveries: [{ wake }] });
+  const result = await sendTrackedMessage({}, "report", { ...options, name: "lead", request,
+    wakeUrgency: "quiet", restingAgentId: "lead-1", restingSession: session });
+  expect(options.querySession).not.toHaveBeenCalled();
+  expect(request.mock.calls.map(([, m]) => m)).toEqual(["dispatch.context.get.exact-session", "interaction.message.open.exact-session"]);
+  expect(request.mock.calls[1][2]).toMatchObject({ session, restingAgentId: "lead-1", wakeUrgency: "quiet" });
+  expect(readMessageTracking(result.receipt.receiptPath)).toMatchObject({ session, name: "lead" });
+});
+
+test("an open confirmed after a lost reply still reports the window", async () => {
+  const options = fixture();
+  const request = async (_, method, body) => {
+    if (method.startsWith("dispatch.")) return context;
+    if (method === "interaction.progress") return { interactionId: body.interactionId, batchMs: 30000,
+      deliveries: [{ delivery: { wake: { state: "queued_until_next_turn", reasonCode: "batched_until_digest" } } }] };
+    throw new Error("connection lost");
+  };
+  const result = await sendTrackedMessage({ sessionId: "session" }, "news", { ...options, request });
+  expect(formatDelivery({ name: "lead" }, result, {})).toContain("within 30 s.");
+});
+
+test("a waiting sender sees the digest deadline without a stall warning", async () => {
+  const options = fixture();
+  const wake = { state: "queued_until_next_turn", reasonCode: "batched_until_digest" };
+  const sent = await sendTrackedMessage({ sessionId: "session" }, "news", { ...options, name: "lead",
+    request: async (_, method) => method.startsWith("dispatch.") ? context : { batchMs: 600000, deliveries: [{ wake }] } });
+  const output = vi.fn();
+  const queryMessage = async () => ({ receipt: { batchMs: 600000, deliveries: [{ delivery: { wake } }] } });
+  const code = await runWaitCommand(["--message", sent.receipt.receiptPath, "--timeout", "0"],
+    { resolveContext: async () => ({ backend, queryMessage }), output });
+  expect(code).toBe(124);
+  expect(output).toHaveBeenCalledWith("Held for lead's digest, within 10 min.\n");
+});
+
+test("quiet refuses a standalone terminal before requesting a message context", async () => {
+  const options = fixture();
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  options.querySession.mockResolvedValue({ session: { ...live.session, runtime: { sessionClass: "standalone" } } });
+  const request = vi.fn();
+  await expect(sendTrackedMessage({ sessionId: "session" }, "report", { ...options, request, wakeUrgency: "quiet" }))
+    .rejects.toThrow("--quiet needs a durable inbox because Dure can only type into this terminal.");
   expect(request).not.toHaveBeenCalled();
 });

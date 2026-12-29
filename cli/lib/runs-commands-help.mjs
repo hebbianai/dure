@@ -32,7 +32,7 @@ export const RUNS_COMMANDS = Object.freeze({
       "                          [--stop-processes PID:START[,PID:START...]]]]] [--backend ID] [--json]"),
     form("switch-account", "<agent> --account ACCOUNT|default",
       "                         --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]"),
-    form("notify", "<agent> [all|attention|none] [--backend ID] [--json]"),
+    form("notify", "<agent> [all|attention|none | --batch DUR|off] [--backend ID] [--json]"),
     form("recovery", "<agent> [on|off] [--backend ID] [--json]"),
     form("review", "AGENT NUMBER --reader READER [--backend ID] [--json]"),
     form("answer", "ID yes [--backend ID] [--json]"),
@@ -59,7 +59,7 @@ list first, then earlier Runs if none match. On a tie it refuses and gives a
 command per match. A launch that got no runtime (failed, retry_required)
 doesn't count. The backend resolves Session IDs even after the app loses panes.
 dure ls --alive lists live Session IDs.` },
-    { about: byAgent, text: `App launches, resumes and imports lack Run records. All actions but notify
+    { about: byAgent, text: `App launches, resumes and imports lack Run records. These actions
 can select these agents with backend confirmation.` },
     { about: ["list"], text: `Lists durable Run records, including headless Runs and earlier app/Host generations.
 List names any repository the backend cannot ask. It returns up to 64 records.
@@ -244,7 +244,10 @@ switch is asked once without waiting. If that ends the pending switch the
 command waits after all. Otherwise it explains cancellation.
 After response loss retry only the exact runtime switch command returned.
 Automatic account recovery is separate and opt-in. See dure recovery --help.` },
-    { about: ["notify"], text: `Notify shows, or with a mode sets, which outcomes of a child Run reach the
+    { about: ["notify"], text: `Notify shows the inbox batch window. --batch 10m holds other agents’ messages
+for one digest (30s to 2h). Only the agent itself or the person can change it.
+--batch off wakes it for held messages now. This also works without a parent.
+Notify also shows, or with a mode sets, which outcomes of a child Run reach the
 agent that started it: all (the default: each finished turn, request for input
 or approval, error, exit and stop), attention (all of those but finished turns
 and the stop of a child that rests with nothing open) or none. A change applies

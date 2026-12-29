@@ -51,6 +51,7 @@ Children and leads
   With --parent, the new agent belongs to that parent and sends its answers there, outside your conversation.
   --parent-workspace ID  Pair with --parent SESSION_ID from dure ls.
   --no-parent      Record no parent.
+  --notify-batch DUR  Hold other agents’ messages for one inbox digest (30s to 2h).
   --notify all|attention|none  Tell the parent all results (default), skip
     finished turns and stops at rest, or tell it nothing.
   --ephemeral      Remove the idle agent after all observed PRs merge and

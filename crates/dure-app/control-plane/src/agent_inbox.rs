@@ -49,8 +49,7 @@ use crate::pull_requests::follow::Delivery;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
-    dispatch_of_session, exact_orchestration_context, interaction_wake, now_ms,
-    open_session_message, query_hmux_sessions,
+    dispatch_of_session, interaction_wake, now_ms, open_session_message, query_hmux_sessions,
 };
 use agent_orchestration::domain::InteractionSender;
 use hmux_session_protocol::FreshPromptLetGoReason;
@@ -60,7 +59,7 @@ mod own_turn;
 /// The recipient can't receive now: it is stopped, changing runtime, or its
 /// Session exited while the Agent lives on. It may receive again once its
 /// runtime changes, so the sender keeps what it has.
-const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
+pub(crate) const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 
 /// The recipient's Host didn't answer in time. A busy Host or machine misses
 /// that too, so it says nothing of the Session: the sender tries again soon,
@@ -247,6 +246,7 @@ pub(crate) struct Resting {
     /// Whether its Session had an inbox, which its next one takes over. One
     /// without is typed to ([`AgentInbox::Terminal`]).
     pub(crate) has_inbox: bool,
+    pub(crate) session: WorkflowSessionGenerationV1,
 }
 
 impl AgentInbox {
@@ -407,7 +407,7 @@ impl AgentInbox {
                 if message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                open_message(state, session, message).await
+                open_message(state, session, message, None).await
             }
             Self::Terminal(session) => {
                 if !at_start && message.hearing == Hearing::NextTurn {
@@ -481,6 +481,19 @@ fn wake_and_deliver<'a>(
         if !given.is_empty() {
             return Ok(());
         }
+        if resting.has_inbox
+            && crate::inbox_wake_policy::message_wake(
+                state,
+                Some(&resting.agent_id),
+                message.from.as_ref(),
+                None,
+            )
+            .await?
+            .hold
+            .is_some()
+        {
+            return open_message(state, resting.session, message, Some(resting.agent_id)).await;
+        }
         let agent_id = resting.agent_id;
         let cause = AgentStartCauseV1::Message;
         let Ok(true) = deferred::wake_for_kept_message(state, &agent_id, cause).await else {
@@ -502,13 +515,31 @@ fn wake_and_deliver<'a>(
 /// queue of the agent's conversation, so that no later turn starts with it.
 /// Answers `None` if we withdrew it or nothing was queued. An input
 /// already cancelled or taken returns that outcome instead. A Message
-/// already typed or in a Session's inbox is past taking back.
+/// already typed or in a Session's inbox is past taking back, but its
+/// pending digest wake can still be cancelled.
 pub(crate) async fn withdraw(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
     ids: &InboxMessageIds,
 ) -> Result<Option<Handed>, BackendDispatchError> {
+    withdraw_hold(state, agent_id, ids).await?;
     queued_input(state, agent_id, ids, true).await
+}
+
+async fn withdraw_hold(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<(), BackendDispatchError> {
+    if state
+        .store
+        .withdraw_inbox_hold(agent_id, &ids.interaction_id)
+        .await
+        .map_err(|_| RECIPIENT_UNAVAILABLE)?
+    {
+        state.agent_runtime_changes.announce(agent_id);
+    }
+    Ok(())
 }
 
 /// Takes back all that still waits of one Message in the queue of the
@@ -516,8 +547,9 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. Typed text and a Session's inbox are past
-/// taking back. The notice of a cut turn that gives several messages again
+/// input, and leaves such a copy. Text already typed or committed to the inbox stays
+/// there, but a pending digest no longer counts the withdrawn delivery.
+/// The notice of a cut turn that gives several messages again
 /// is one input, which the others' words stay with: the store takes this
 /// message out of it (#5005), in the write below.
 ///
@@ -537,6 +569,7 @@ pub(crate) async fn withdraw_all(
     deleted: bool,
 ) -> Result<(), BackendDispatchError> {
     use dure_app::AgentQueuedTurnStore as _;
+    withdraw_hold(state, agent_id, ids).await?;
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
     let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
@@ -757,6 +790,7 @@ async fn open_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
     message: InboxMessage,
+    resting_agent_id: Option<AgentIdV1>,
 ) -> Result<(), BackendDispatchError> {
     let InboxMessage {
         ids,
@@ -766,10 +800,13 @@ async fn open_message(
         ..
     } = message;
     let interaction_id = ids.interaction_id;
-    let context = exact_orchestration_context(state, &session).await?;
+    let context =
+        crate::inbox_wake_policy::context(state, &session, resting_agent_id.as_ref()).await?;
     let opened = open_session_message(
         state,
         ExactSessionMessageOpenBody {
+            resting_agent_id,
+            wake_urgency: None,
             schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
             session,
             expected_endpoint_ref: context.endpoint_fence.endpoint_ref.as_str().to_owned(),

@@ -714,3 +714,6 @@ async fn flush_session_wakes_bypasses_the_retry_timer_when_the_session_is_ready(
     .await;
     assert_eq!(deliverer.requests().len(), 2);
 }
+
+#[path = "../../tests/workflow_tests/inbox_wake_policy.rs"]
+mod inbox_wake_policy;

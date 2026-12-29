@@ -12,6 +12,13 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
+    for (const scene of ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows a slow server in the agent transcript in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
     for (const scene of ["transcript", "transcript-ko"]) {

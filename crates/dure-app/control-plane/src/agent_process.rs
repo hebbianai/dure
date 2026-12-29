@@ -48,17 +48,42 @@ pub(crate) async fn of_the_agent(
 /// Work claims can arrive without a caller ID or any terminal IDs. Find
 /// the Host in the same parent walk, then check the agent's live binding.
 pub(crate) async fn calling_agent(state: &ServiceState, peer: &Peer) -> Option<AgentIdV1> {
+    checked_caller(state, peer).await.ok().flatten()
+}
+
+/// An unreadable parent or stale Host must not be mistaken for a person
+/// when a request changes another agent's ability to receive messages.
+pub(crate) async fn checked_caller(
+    state: &ServiceState,
+    peer: &Peer,
+) -> Result<Option<AgentIdV1>, &'static str> {
     let launcher = state.credential_aware_workflow_launcher.clone();
     let process = peer.0.clone();
-    let (agent, host) = tokio::task::spawn_blocking(move || {
-        exact_ancestor(&process, |at| {
+    let identified = tokio::task::spawn_blocking(move || {
+        let identified = exact_ancestor(&process, |at| {
             launcher.agent_of_host(at).map(|agent| (agent, at.clone()))
-        })
+        })?;
+        // No matching Host can mean a person only if the same caller
+        // survived the walk. A reused process ID never grants permission.
+        if identified.is_none()
+            && hmux_client::exact_local_process_generation(process.process_id)
+                .as_ref()
+                .ok()
+                != Some(&process)
+        {
+            return Err("processes_unreadable");
+        }
+        Ok(identified)
     })
     .await
-    .ok()?
-    .ok()??;
-    (session_root(state, &agent).await.ok()? == host).then_some(agent)
+    .map_err(|_| "processes_unreadable")??;
+    let Some((agent, host)) = identified else {
+        return Ok(None);
+    };
+    if session_root(state, &agent).await? != host {
+        return Err("not_the_agent");
+    }
+    Ok(Some(agent))
 }
 
 /// The most parents a walk reads: a terminal session is never this deep.
@@ -90,10 +115,10 @@ fn exact_ancestor<T>(
         }
         match crate::held_process::parent_of(&at).map_err(|_| "processes_unreadable")? {
             Some(parent) => at = parent,
-            None => break,
+            None => return Ok(None),
         }
     }
-    Ok(None)
+    Err("processes_unreadable")
 }
 
 /// Whether `root` is `process` or one of its parents in `parents`: a

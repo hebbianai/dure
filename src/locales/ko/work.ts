@@ -106,6 +106,8 @@ export const work: Record<string, string> = {
 	"work.conversation.terminalTooLong": "메시지가 너무 길어 터미널에 보낼 수 없습니다. 내용을 줄이거나 나눠서 보내세요.",
 	"work.conversation.terminalEnded": "이 에이전트의 세션이 끝나서 메시지를 전달할 수 없습니다.",
 	"work.conversation.terminalMenu": "에이전트 터미널에 메뉴가 열려 있어 Dure가 입력하지 않았습니다. 터미널에서 메뉴를 닫거나 답한 뒤 다시 보내세요.",
+	"work.conversation.digestOne": "다음 묶음 알림에 메시지 1개가 기다리고 있습니다. {time}까지.",
+	"work.conversation.digest": "다음 묶음 알림에 메시지 {count}개가 기다리고 있습니다. {time}까지.",
 	"work.conversation.resting": "{time}부터 쉬는 중이에요. 메시지를 보내면 깨어나요.",
 	"work.conversation.reading": "읽는 중…",
 	"work.conversation.unreachable": "{server}에 연결할 수 없습니다.",

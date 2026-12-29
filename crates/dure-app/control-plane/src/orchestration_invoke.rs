@@ -98,7 +98,7 @@ pub(crate) async fn invoke_orchestration(
                 ));
             }
             serde_json::to_value(
-                exact_orchestration_context(state, &body.session)
+                inbox_wake_policy::context(state, &body.session, body.resting_agent_id.as_ref())
                     .await
                     .map_err(BackendDispatchError::stale_as_terminal)?,
             )
@@ -141,15 +141,25 @@ pub(crate) async fn invoke_orchestration(
         "interaction.open" => {
             let request: OpenInteractionRequest = serde_json::from_value(envelope.body)
                 .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
-            serde_json::to_value(
-                state
-                    .store
-                    .interaction_service()
-                    .open(request)
-                    .await
-                    .map_err(orchestration_service_error)?,
-            )
-            .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
+            let at = request.opened_at_ms;
+            let decision = matches!(request.interaction, InteractionDraft::Decision { .. });
+            let mut receipt = state
+                .store
+                .interaction_service()
+                .open(request)
+                .await
+                .map_err(orchestration_service_error)?;
+            if decision {
+                inbox_wake_policy::wake_decision(
+                    state,
+                    &receipt.interaction.common().target,
+                    &mut receipt.deliveries,
+                    at,
+                )
+                .await?;
+            }
+            serde_json::to_value(receipt)
+                .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }
         "interaction.message.open.exact-session" => {
             let body: ExactSessionMessageOpenBody = serde_json::from_value(envelope.body)
@@ -188,15 +198,22 @@ pub(crate) async fn invoke_orchestration(
         }
         "interaction.answer" => {
             let request = message_sender::answer_request(state, envelope.body).await?;
-            serde_json::to_value(
-                state
-                    .store
-                    .interaction_service()
-                    .answer(request)
-                    .await
-                    .map_err(orchestration_service_error)?,
+            let at = request.answered_at_ms;
+            let mut receipt = state
+                .store
+                .interaction_service()
+                .answer(request)
+                .await
+                .map_err(orchestration_service_error)?;
+            inbox_wake_policy::wake_decision(
+                state,
+                &receipt.interaction.common().target,
+                &mut receipt.deliveries,
+                at,
             )
-            .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
+            .await?;
+            serde_json::to_value(receipt)
+                .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }
         "interaction.decision.answer.exact-session" => {
             let body: ExactSessionDecisionAnswerBody = serde_json::from_value(envelope.body)
@@ -253,6 +270,12 @@ pub(crate) async fn invoke_orchestration(
         }
         _ => return Err("orchestration_method_unsupported".into()),
     };
+    if matches!(
+        method.as_str(),
+        "interaction.message.open.exact-session" | "interaction.progress"
+    ) {
+        inbox_wake_policy::describe(state, &mut receipt).await;
+    }
     // Only the app's own read of a wake names a remote agent.
     if method != "interaction.wake.inspect" {
         for_agents(&mut receipt);

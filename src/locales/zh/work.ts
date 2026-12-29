@@ -106,6 +106,8 @@ export const work: Record<string, string> = {
 	"work.conversation.terminalTooLong": "消息太长，无法发送到终端。请缩短内容或分段发送。",
 	"work.conversation.terminalEnded": "此智能体的会话已结束，消息无法送达。",
 	"work.conversation.terminalMenu": "智能体的终端正在显示菜单，因此 Dure 没有输入。请在终端中关闭菜单或作出选择，然后重新发送。",
+	"work.conversation.digestOne": "1 条消息正在等待下一次汇总，最迟于 {time} 送达。",
+	"work.conversation.digest": "{count} 条消息正在等待下一次汇总，最迟于 {time} 送达。",
 	"work.conversation.resting": "自 {time} 起休息中。发送消息即可唤醒。",
 	"work.conversation.reading": "正在读取…",
 	"work.conversation.unreachable": "无法连接 {server}。",

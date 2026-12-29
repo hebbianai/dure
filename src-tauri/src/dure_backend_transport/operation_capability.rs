@@ -56,6 +56,25 @@ fn enabled_in_build(capability: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &[
+            "agent_spawn.start",
+            "agent_spawn.preview",
+            "agent_spawn.queue.enqueue",
+        ],
+        applies: |body| {
+            body.get("notifyBatchMs").is_some() || body.pointer("/start/notifyBatchMs").is_some()
+        },
+        capability: "agent_runtime.inbox_wake_policy.v1",
+    },
+    BodyCapability {
+        operations: &["orchestration.invoke"],
+        applies: |body| {
+            body.pointer("/body/wakeUrgency").is_some()
+                || body.pointer("/body/restingAgentId").is_some()
+        },
+        capability: "orchestration.interaction.wake_urgency_v1",
+    },
     // Only the app's native side sends these (#4625).
     BodyCapability {
         operations: &["team.personal_secret"],
@@ -463,6 +482,8 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
+                    | "agent_runtime.inbox_wake_policy.v1"
+                    | "orchestration.interaction.wake_urgency_v1"
                     | AGENT_LOAD
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
@@ -784,6 +805,17 @@ mod tests {
                 variant.capability
             );
         }
+    }
+
+    #[test]
+    fn inbox_wake_settings_are_optional_for_existing_backends() {
+        assert_eq!(
+            super::operation_capability("agent_runtime.inbox_wake_policy.get"),
+            Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert!(!super::requestable_capabilities()
+            .any(|c| c == "agent_runtime.inbox_wake_policy.v1"
+                || c == "orchestration.interaction.wake_urgency_v1"));
     }
 
     #[test]

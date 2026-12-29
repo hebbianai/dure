@@ -107,6 +107,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.terminalTooLong": "This message is too long for the terminal. Shorten it or send it in parts.",
 	"work.conversation.terminalEnded": "This agent's session has ended, so the message can't reach it.",
 	"work.conversation.terminalMenu": "The agent's terminal is showing a menu, so Dure didn't type into it. Close or answer it in the terminal, then send again.",
+	"work.conversation.digestOne": "1 message waits for the next digest, by {time}.",
+	"work.conversation.digest": "{count} messages wait for the next digest, by {time}.",
 	"work.conversation.resting": "Resting since {time}. A message wakes it.",
 	"work.conversation.reading": "Reading…",
 	"work.conversation.unreachable": "Can't reach {server}.",

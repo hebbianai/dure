@@ -29,6 +29,9 @@ Send and check
   By default Dure types the text and Enter in the current terminal or sends
   it to the Chat conversation. A terminal receipt proves only that Dure wrote
   to the PTY. The provider may queue or ignore it. There is no read receipt.
+  --urgent       Wake the recipient now, also when it holds messages for a digest. Use it only for what it must act on before then.
+  --quiet        Keep the message in the inbox without waking the recipient.
+  Choose one of these flags. Both use the inbox and keep a tracking file.
   --track        Send through the inbox or Chat and keep a private tracking file.
                  Use it to leave a message without typing into a busy terminal.
   --replaces KEY With --track in a local inbox, wake the agent for the newest

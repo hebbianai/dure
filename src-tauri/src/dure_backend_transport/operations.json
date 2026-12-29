@@ -35,6 +35,7 @@
 		"agent_runtime.idle.inspect": "agent_runtime.idle.inspect",
 		"agent_runtime.follow_checks.get": "agent_runtime.follow_checks.v1",
 		"agent_runtime.follow_checks.set": "agent_runtime.follow_checks.v1",
+		"agent_runtime.inbox_wake_policy.get": "agent_runtime.inbox_wake_policy.v1",
 		"agent_runtime.keep_awake.get": "agent_runtime.keep_awake.v1",
 		"agent_runtime.keep_awake.set": "agent_runtime.keep_awake.v1",
 		"agent_runtime.load.v1": "agent_runtime.load.v1",

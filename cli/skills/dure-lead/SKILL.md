@@ -46,6 +46,12 @@ dure whoami --json
   worker brief. It adds `lead:approved`. Existing labels keep their color
   and description.
 
+For a busy inbox, `dure runs notify AGENT --batch 10m` groups routine
+reports into one wake. Read the inbox before then whenever useful.
+The person's messages, Decisions and requests for attention still arrive
+at once. Use `--batch off` to flush the digest. Send records that need
+no action with `dure send AGENT --quiet "report"`.
+
 ## 2. Split the goal into tracked work items
 
 - Cut the goal into **2–6 items** that are each independently mergeable,

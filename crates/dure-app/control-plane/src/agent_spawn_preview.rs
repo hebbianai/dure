@@ -65,6 +65,7 @@ struct AgentSpawnPreviewBody {
     parent_claim: Option<AgentSpawnParentClaimV1>,
     #[serde(default)]
     send_delivery: Option<AgentSpawnSendDeliveryV1>,
+    notify_batch_ms: Option<i64>,
     #[serde(default)]
     agent_name_supplied: bool,
 }
@@ -117,6 +118,12 @@ pub(crate) async fn preview_agent_spawn_at(
         .execution_profile
         .take()
         .unwrap_or_else(default_agent_execution_profile);
+    if incoming.notify_batch_ms.is_some_and(|ms| {
+        !inbox_wake_policy::valid(ms)
+            || incoming.interaction_preference != Some(AgentSpawnInteractionPreferenceV1::NativeCli)
+    }) {
+        return Err("agent_spawn_request_invalid".into());
+    }
     if incoming.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1
         || incoming.project_id.is_some() == incoming.project_path.is_some()
         || incoming
@@ -417,6 +424,27 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     };
+    // A replay of an old launch must never change a running agent's policy.
+    if let Some(ms) = incoming.notify_batch_ms {
+        if existing.is_none()
+            && receipt.created_at_ms == recorded_at_ms
+            && receipt.completed.is_empty()
+        {
+            state
+                .store
+                .put_wake_batch(&receipt.plan.agent_id, Some(ms))
+                .await
+                .map_err(agent_spawn_support::store_error)?;
+        } else if state
+            .store
+            .wake_batch(&receipt.plan.agent_id)
+            .await
+            .map_err(agent_spawn_support::store_error)?
+            != Some(ms)
+        {
+            return Err("agent_spawn_request_invalid".into());
+        }
+    }
     // A replay cannot change how the original account was chosen.
     if !cloud
         && incoming

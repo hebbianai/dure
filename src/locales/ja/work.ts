@@ -106,6 +106,8 @@ export const work: Record<string, string> = {
 	"work.conversation.terminalTooLong": "メッセージが長すぎてターミナルに送れません。短くするか、分けて送ってください。",
 	"work.conversation.terminalEnded": "このエージェントのセッションは終了しているため、メッセージを届けられません。",
 	"work.conversation.terminalMenu": "エージェントのターミナルにメニューが表示されているため、Dureは入力しませんでした。ターミナルでメニューを閉じるか選択してから、もう一度送信してください。",
+	"work.conversation.digestOne": "1 件のメッセージが次のまとめ通知を待っています。{time}までに通知します。",
+	"work.conversation.digest": "{count} 件のメッセージが次のまとめ通知を待っています。{time}までに通知します。",
 	"work.conversation.resting": "{time}から休止中です。メッセージを送ると再開します。",
 	"work.conversation.reading": "読み込み中…",
 	"work.conversation.unreachable": "{server} に接続できません。",

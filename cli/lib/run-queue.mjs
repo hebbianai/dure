@@ -3,6 +3,7 @@
 // moves up, takes out and changes the concurrency limit.
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
@@ -64,7 +65,7 @@ export function formatQueueWaitReason(reason) {
 function queueRequest(backend, operation, body, { requestBackend, deadlineMs } = {}) {
   return (requestBackend ?? performBackendProfileRequest)(backend.profile, {
     operation,
-    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY],
+    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY])],
     body: { schemaVersion: 1, ...body },
     ...(deadlineMs === undefined ? {} : { deadlineMs }),
   });
@@ -109,6 +110,7 @@ export async function enqueueAgentRun({
   parent,
   startedByAgent = false,
   sendDelivery,
+  notifyBatchMs,
   notify,
   noRecovery = false,
   ephemeral = false,
@@ -147,7 +149,8 @@ export async function enqueueAgentRun({
       },
     };
   }
-  const deliveryRefusal = await sendDeliveryUnsupported({ providerId, sendDelivery, backend, deadlineMs });
+  const deliveryRefusal = (notifyBatchMs === undefined ? null : backendCapabilityUnsupported(backend, WAKE_POLICY, "hold messages for a digest")) ??
+    await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs });
   if (deliveryRefusal) return { ...base, ok: false, error: deliveryRefusal };
 
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
@@ -170,7 +173,7 @@ export async function enqueueAgentRun({
       },
     };
   }
-  const effectiveInteractionPreference =
+  const effectiveInteractionPreference = notifyBatchMs !== undefined ? "native_cli" :
     chatFallback && interactionPreference === "native_cli" && setupCommand === undefined &&
     sendDelivery === undefined && backend.profile?.transport?.kind === "ssh"
       ? undefined
@@ -190,6 +193,7 @@ export async function enqueueAgentRun({
     ...(effectiveInteractionPreference === undefined ? {} : { interactionPreference: effectiveInteractionPreference }),
     ...(setupCommand === undefined ? {} : { setupCommand }),
     ...(sendDelivery === undefined ? {} : { sendDelivery }),
+    ...(notifyBatchMs === undefined ? {} : { notifyBatchMs }),
     ...parentFields,
   };
   const start = startRequest(baseReq, {
@@ -245,7 +249,7 @@ export function formatQueuedRun(report) {
 /** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
 export async function runQueuedAgent(opts, {
   projectPath, providerId, worktree, executionProfile, runInterface,
-  runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs,
+  runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs,
 }) {
   const queued = await enqueueAgentRun({
     explicitName: opts.name,
@@ -264,6 +268,7 @@ export async function runQueuedAgent(opts, {
     parent: runParent.parent,
     startedByAgent: runParent.startedByAgent,
     sendDelivery: opts.sendDelivery,
+    notifyBatchMs,
     notify,
     noRecovery: opts.noRecovery === true,
     ephemeral: opts.ephemeral === true,
