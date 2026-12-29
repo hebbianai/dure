@@ -1224,6 +1224,22 @@ impl AgentRuntimeTransitionRecordV1 {
         Ok(record)
     }
 
+    /// The Chat of another provider that this successor's target replaces
+    /// (#2857): the move before it could not settle, and the person chose
+    /// again, such as to go back to the provider the Agent came from.
+    pub fn left_with_another_provider(&self) -> Option<&AgentInteractionBindingV1> {
+        match &self.replacement_authority {
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            )) if self.predecessor_operation_id.is_some()
+                && &binding.provider_id != self.intent.target_provider_id() =>
+            {
+                Some(binding)
+            }
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
             return Err(invalid(
@@ -1311,10 +1327,18 @@ impl AgentRuntimeTransitionRecordV1 {
             }
         }
         if let Some(authority) = &self.replacement_authority {
+            // Another provider's Chat has a conversation of its own.
+            let (provider, conversation) = match self.left_with_another_provider() {
+                Some(left) => (&left.provider_id, AgentProviderConversationPlanV1::fresh()),
+                None => (
+                    self.intent.target_provider_id(),
+                    self.intent.target_conversation_plan(),
+                ),
+            };
             authority.validate_for_transition_identity(
                 &self.intent.source.agent_id,
-                self.intent.target_provider_id(),
-                &self.intent.target_conversation_plan(),
+                provider,
+                &conversation,
             )?;
             if !matches!(
                 self.state,

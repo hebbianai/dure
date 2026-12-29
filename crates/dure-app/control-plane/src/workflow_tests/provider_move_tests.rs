@@ -37,6 +37,10 @@ pub(crate) struct ChatRuntime {
     pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
     pub(crate) fail_once_published: AtomicBool,
+    /// That failure proves that nothing of the start runs.
+    pub(crate) fails_with_proof: AtomicBool,
+    /// Stops of what a failed start may have left.
+    pub(crate) unrecorded_stops: AtomicUsize,
     /// This host has no program of the provider.
     missing: AtomicBool,
 }
@@ -49,6 +53,8 @@ impl ChatRuntime {
             stops: AtomicUsize::new(0),
             opens: StdMutex::new(Vec::new()),
             fail_once_published: AtomicBool::new(false),
+            fails_with_proof: AtomicBool::new(false),
+            unrecorded_stops: AtomicUsize::new(0),
             missing: AtomicBool::new(false),
         })
     }
@@ -105,7 +111,15 @@ impl ChatRuntime {
                 .map_err(|_| Self::unavailable())?
         };
         if self.fail_once_published.swap(false, Ordering::SeqCst) {
-            return Err(Self::unavailable());
+            return Err(if self.fails_with_proof.load(Ordering::SeqCst) {
+                StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "fixture_chat_start_failed",
+                )
+                .with_failed_binding(target)
+            } else {
+                Self::unavailable()
+            });
         }
         Ok(target)
     }
@@ -157,6 +171,13 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
     fn stop_current<'a>(&'a self, _: &'a AgentInteractionBindingV1) -> StructuredStopFuture<'a> {
         Box::pin(async { Ok(StructuredStop::fixture()) })
+    }
+    fn stop_unrecorded<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        self.unrecorded_stops.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
     }
 }
 

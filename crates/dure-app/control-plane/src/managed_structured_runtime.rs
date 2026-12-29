@@ -344,7 +344,8 @@ where
         )?;
         request.provider_conversation_ref = replacement_provider_conversation_ref(
             request.provider_conversation_ref.as_deref(),
-            failed_target,
+            // Another provider's Chat has no conversation to resume here.
+            failed_target.filter(|_| transition.left_with_another_provider().is_none()),
         );
         let existing = self
             .conversation_service
@@ -1902,6 +1903,9 @@ fn transition_failed_structured_binding<'a>(
     transition: &'a AgentRuntimeTransitionRecordV1,
 ) -> Result<Option<&'a AgentInteractionBindingV1>, Error> {
     transition.validate().map_err(|_| conflict())?;
+    if let Some(left) = transition.left_with_another_provider() {
+        return Ok(Some(left));
+    }
     let authority = transition
         .replacement_authority
         .as_ref()

@@ -321,7 +321,8 @@ pub struct AgentRuntimeReplacementV1 {
     pub provider_conversation_ref: Option<String>,
     /// Present when the target runtime runs another provider (#2857): the
     /// binding then names it, starts a new provider conversation with no
-    /// history of its own to seed, and keeps the timeline epoch.
+    /// history of its own to seed, and keeps the timeline epoch. Only an Agent
+    /// that goes back from an unsettled move resumes the one it had there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
@@ -340,12 +341,6 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
-        }
-        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
-            return invalid(
-                "targetProviderId",
-                "another provider starts a new provider conversation",
-            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }

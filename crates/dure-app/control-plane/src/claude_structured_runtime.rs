@@ -1976,6 +1976,9 @@ where
             .transpose()?
             .unwrap_or_else(|| context.clone());
         let failed_binding = self.failed_target_binding(transition)?;
+        let stopped_binding = transition
+            .left_with_another_provider()
+            .unwrap_or(source_binding);
         let binding = if let Some(failed_binding) = failed_binding.as_ref() {
             self.replace_failed_target(
                 &failed_context,
@@ -1989,14 +1992,14 @@ where
         } else {
             self.replace_stopped_target(
                 &context,
-                source_binding,
+                stopped_binding,
                 request,
                 transition_target_effect_operation_id(transition),
                 &target_context,
             )
             .await?
         };
-        let replacement_source = failed_binding.as_ref().unwrap_or(source_binding);
+        let replacement_source = failed_binding.as_ref().unwrap_or(stopped_binding);
         let matches_authorized_target = {
             let target_revision = replacement_source
                 .binding_revision
@@ -2476,6 +2479,11 @@ where
         transition
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+        // Another provider's Chat has no journal here: it is replaced as the
+        // source of a move is.
+        if transition.left_with_another_provider().is_some() {
+            return Ok(None);
+        }
         let authority = transition
             .replacement_authority
             .as_ref()
