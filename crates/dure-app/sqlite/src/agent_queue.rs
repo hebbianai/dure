@@ -899,10 +899,10 @@ pub(crate) async fn unread_handovers(
         return Ok(Vec::new());
     }
     let read = newest_read_turn_on(&mut connection, &binding).await?;
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(HANDOVERS)
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(HANDOVERS)
         .bind(session.as_str())
         .bind(binding.timeline_epoch.as_str())
-        .bind(read)
+        .bind(read.as_ref().map_or(0, |(started, _)| *started))
         .fetch_all(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_unread_handovers", error))?;
@@ -911,7 +911,7 @@ pub(crate) async fn unread_handovers(
     }
     let moves: Vec<(i64, &str)> = rows
         .iter()
-        .map(|(sequence, provider, _)| (*sequence, provider.as_str()))
+        .map(|(sequence, provider, ..)| (*sequence, provider.as_str()))
         .collect();
     let oldest = moves.last().map_or(0, |(sequence, _)| *sequence);
     // A turn ran on the provider of its own time.
@@ -919,11 +919,18 @@ pub(crate) async fn unread_handovers(
         let ran_on = moves.iter().find(|(moved, _)| *moved < started);
         ran_on.is_some_and(|(_, provider)| provider_command(provider, input))
     };
-    let read_until = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    let later = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    // A turn's start stands before the handover it was given itself.
+    let was_read = |at: i64, given: Option<&str>| {
+        let turns = [&read, &later].into_iter().flatten();
+        turns
+            .into_iter()
+            .any(|(started, message)| at < *started || given == Some(message.as_str()))
+    };
     let mut unread = Vec::new();
-    for (_, _, row) in rows
+    for (_, _, row, _) in rows
         .iter()
-        .take_while(|(sequence, ..)| *sequence > read_until)
+        .take_while(|(at, _, _, given)| !was_read(*at, given.as_deref()))
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
             serde_json::from_str(row).map_err(|error| serialization("handover", error))?
@@ -940,7 +947,8 @@ pub(crate) async fn unread_handovers(
 /// moved to, but one whose own turn is being started: that one is on its way.
 /// No index holds them, so ?3 keeps a long conversation from being read whole.
 pub(crate) const HANDOVERS: &str = "\
-    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json \
+    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json, \
+      client_message_id \
     FROM agent_timeline_rows AS handover \
     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
       AND body_type = 'notice' \
@@ -966,7 +974,7 @@ pub(crate) const ACCEPTED_START: &str = "\
     ORDER BY started.sequence DESC LIMIT 1";
 
 /// Where the newest turn after `since` began that a provider accepted and
-/// read; 0 without one. A turn doesn't count whose provider's process ended
+/// read, and its message. A turn doesn't count whose provider's process ended
 /// without reading its message, whatever became of that message since, nor
 /// one whose message `command` takes, by where it stands and its text: that
 /// one was given no handover.
@@ -975,7 +983,7 @@ async fn read_turn_on(
     binding: &AgentInteractionBindingV1,
     since: i64,
     command: impl Fn(i64, &str) -> bool,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     let mut started = accepted_start_on(connection, binding, since, i64::MAX).await?;
     while let Some((mut sequence, message)) = started {
@@ -992,11 +1000,11 @@ async fn read_turn_on(
             .await?
             .is_some_and(|effect| command(sequence, &effect.intent.input));
         if !commanded && !ended_unread_on(connection, binding, sequence, &message).await? {
-            return Ok(sequence);
+            return Ok(Some((sequence, message)));
         }
         started = older;
     }
-    Ok(0)
+    Ok(None)
 }
 
 async fn accepted_start_on(
@@ -1021,13 +1029,13 @@ async fn accepted_start_on(
     Ok(Some((sequence, message)))
 }
 
-/// A turn whose provider had read every handover before it, 0 without one:
-/// what is looked for stands after it. A message like a command doesn't count
+/// A turn whose provider had read every handover before it: what is looked for
+/// stands after it. A message like a command doesn't count
 /// here whatever provider it went to, which only looks further back.
 async fn newest_read_turn_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     read_turn_on(connection, binding, 0, |_, input| input.starts_with('/')).await
 }
 

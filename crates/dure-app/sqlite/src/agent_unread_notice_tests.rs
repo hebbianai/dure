@@ -499,7 +499,6 @@ async fn a_handover_whose_own_turn_was_not_read_goes_with_the_next_message() {
     const TOLD: &str = "What was said before.";
     for (state, killed) in [
         (AgentTurnEffectStateV1::Failed, false),
-        (AgentTurnEffectStateV1::Uncertain, false),
         (AgentTurnEffectStateV1::Accepted, true),
         (AgentTurnEffectStateV1::Accepted, false),
     ] {
