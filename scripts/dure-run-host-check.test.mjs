@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { HOST_CHECK_CAPABILITY, readHostWarnings } from "../cli/lib/run-host-check.mjs";
-import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { canonicalNativeReceipt, request, succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 // The fixture receipts carry this prompt's digest.
 const PROMPT = "never serialize this prompt";
@@ -22,6 +22,8 @@ async function run(check, { capabilities = [HOST_CHECK_CAPABILITY], transport = 
     if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
     const completed = succeededNativeReceipt();
     completed.plan = preview.plan;
+    completed.completed[1].inputs.provider_id = preview.plan.request.providerId;
+    completed.completed[1].evidence.session.providerId = preview.plan.request.providerId;
     return {
       backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
         capabilities: ["agent_spawn.preview.v2", "agent_spawn.apply"], observedAtMs: Date.now() },
@@ -40,6 +42,76 @@ const NO_SANDBOX = { code: "codex_sandbox_unavailable", cause: "bubblewrap_missi
 const UNWARNED = ["agent_spawn.preview", "agent_spawn.host_check", "agent_spawn.apply"];
 
 describe("dure run on a host that keeps its agent from working", () => {
+  it("tells the person about a missing Gemini extension once without giving an agent a command", async () => {
+    const { report, order } = await run(answer({ code: "gemini_extension_missing" }), { providerId: "gemini" });
+    const message = "Dure doesn't see this Gemini agent's turns or approvals yet. The person installs Dure's extension from the agent's line in Work.";
+    expect(order).toEqual([...UNWARNED, message + "\n"]);
+    expect(order.filter((line) => line.endsWith("\n"))).toEqual([message + "\n"]);
+    expect(report.hostWarnings).toEqual([{ code: "gemini_extension_missing", message }]);
+  });
+
+  it("starts Gemini even if reading the parallel advisory rejects", async () => {
+    const unreadable = { get code() { throw new Error("unreadable warning"); } };
+    const { report, order } = await run(answer(unreadable), { providerId: "gemini" });
+    expect(order).toEqual(UNWARNED);
+    expect(report).not.toHaveProperty("hostWarnings");
+  });
+
+  it("emits a Gemini account-limit warning before apply and keeps it when apply fails, while only the extension line waits", async () => {
+    const order = [];
+    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", "agent_spawn.account_choice.v1", HOST_CHECK_CAPABILITY];
+    const source = { kind: "credential_reference", reference_id: "acct-a", credential_generation: "gen-1" };
+    const chosen = { kind: "credential_reference", reference_id: "acct-b", credential_generation: "gen-2" };
+    const limit = { window: "5h", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
+    const runGemini = async (applyUncertain) => {
+      order.length = 0;
+      let releaseHostCheck;
+      const hostCheckDone = new Promise((resolve) => { releaseHostCheck = resolve; });
+      const requestBackend = vi.fn(async (_profile, envelope) => {
+        order.push(envelope.operation);
+        if (envelope.operation === "agent_spawn.host_check") {
+          await hostCheckDone;
+          return { result: { schemaVersion: 1, operationId: envelope.body.operationId,
+            warnings: [{ code: "gemini_extension_missing" }, { code: "parent_account" }] } };
+        }
+        const receipt = envelope.body.prepareOnly
+          ? canonicalNativeReceipt()
+          : (applyUncertain ? trustGatedNativeReceipt() : succeededNativeReceipt());
+        receipt.plan.request.agentNameSupplied = true;
+        receipt.plan.request.providerId = "gemini";
+        receipt.plan.request.parentAgent = { agentId: "lead" };
+        receipt.plan.request.executionProfile = envelope.body.prepareOnly ? chosen : envelope.body.executionProfile;
+        if (!envelope.body.prepareOnly) {
+          releaseHostCheck();
+          receipt.completed[1].inputs.provider_id = "gemini";
+          receipt.completed[1].evidence.session.providerId = "gemini";
+        }
+        return {
+          backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
+          result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
+            ...(envelope.body.prepareOnly ? { accountNotice: { reason: "limit", limit } } : {}) },
+        };
+      });
+      return collectAgentRun({ ...request({ providerId: "gemini" }), parent: { agentId: "lead" }, newAgent: true, appSelected: true,
+        executionProfile: source, prompt: PROMPT, requestBackend,
+        backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } },
+        warn: (text) => order.push(text) });
+    };
+    const failed = await runGemini(true);
+    expect(failed.report.receipt.state).toBe("prompt_delivery_uncertain");
+    expect(failed.report.hostWarnings.map(({ code }) => code)).toEqual(["account_at_limit"]);
+    expect(order.findIndex((entry) => entry.includes("acct-a is at its 5-hour limit"))).toBeLessThan(
+      order.lastIndexOf("agent_spawn.start"),
+    );
+
+    const succeeded = await runGemini(false);
+    expect(succeeded.report.receipt.state).toBe("succeeded");
+    expect(succeeded.report.hostWarnings.map(({ code }) => code)).toEqual(["account_at_limit", "gemini_extension_missing"]);
+    const applyIndex = order.lastIndexOf("agent_spawn.start");
+    expect(order.findIndex((entry) => entry.includes("acct-a is at its 5-hour limit"))).toBeLessThan(applyIndex);
+    expect(order.findIndex((entry) => entry.includes("Dure doesn't see this Gemini agent's turns"))).toBeGreaterThan(applyIndex);
+  });
+
   it("warns before the Run starts that Codex's sandbox can't, and reports it", async () => {
     const { report, order } = await run(answer(NO_SANDBOX));
     expect(order).toEqual(["agent_spawn.preview", "agent_spawn.host_check",

@@ -318,6 +318,15 @@ describe("명령을 다 모르는 에이전트", () => {
     );
   });
 
+  it("keeps Charm and Kiro bypasses on the app command only when selected", () => {
+    expect(providerRunCmd("charm", {})).toBe("crush");
+    expect(providerRunCmd("kiro", {})).toBe("kiro-cli");
+    useStore.setState({ skipPermissions: { charm: true, kiro: true } });
+    expect(providerRunCmd("charm", {})).toBe("crush --yolo");
+    expect(providerRunCmd("charm", { convId: "abc" })).toBe("crush --yolo --session abc");
+    expect(providerRunCmd("kiro", {})).toBe("kiro-cli --trust-all-tools");
+  });
+
   it("권한 플래그를 모르는 에이전트는 토글을 켜도 붙이지 않는다", () => {
     useStore.setState({ skipPermissions: { pi: true } });
     expect(providerRunCmd("pi", {})).toBe("pi");

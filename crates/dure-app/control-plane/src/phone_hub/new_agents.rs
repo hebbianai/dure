@@ -161,7 +161,7 @@ async fn offer(
     let projects = crate::projects_catalog(state).await?;
     let mut result = json!({
         "schemaVersion": 1, "projects": [], "agents": [], "providers": [], "accounts": [],
-        "models": [], "efforts": [], "permissions": ["require_approvals", "auto_edit", "bypass_approvals"],
+        "models": [], "efforts": [], "permissions": [],
         "defaults": {}, "truncated": false,
     });
     let listed: Vec<_> = projects
@@ -206,10 +206,22 @@ async fn offer(
             .provider_launch_defaults()
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-        result["defaults"]["permissionOverride"] =
-            json!(ProviderLaunchPermissionOverrideV1::from_concrete(
-                &defaults.resolve_permission_mode(&provider, None)
-            ));
+        let permissions = dure_provider_adapter::native_provider_launch_overrides(&provider);
+        let saved = ProviderLaunchPermissionOverrideV1::from_concrete(
+            &defaults.resolve_permission_mode(&provider, None),
+        );
+        let mode = if permissions.contains(&saved) {
+            saved
+        } else {
+            ProviderLaunchPermissionOverrideV1::RequireApprovals
+        };
+        if permissions.contains(&mode) {
+            result["defaults"]["permissionOverride"] = json!(mode);
+        }
+        result["permissions"] = json!(permissions);
+        result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
+            &provider
+        ));
         let registered = state
             .store
             .provider_credential_profiles(&provider)

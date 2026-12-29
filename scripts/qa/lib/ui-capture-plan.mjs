@@ -114,6 +114,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
+    page: "scripts/qa/gemini-extension.fixture.html",
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["local", "server", "terminal", "cancelled", "installed", "settings"].map((state) => `${state}-${lang}`)),
+    viewport: { width, height: 640 },
+    about: "Gemini extension on this computer and a server, its setup terminal, confirmation and Settings",
+  }])),
   "shared-project": {
     page: "scripts/qa/shared-project.fixture.html",
     viewport: { width: 720, height: 480 },
@@ -184,6 +191,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...launchAccount,
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
+  },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
+    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
   },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",

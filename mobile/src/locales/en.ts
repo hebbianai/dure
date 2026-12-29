@@ -135,6 +135,8 @@ export const en: Record<string, string> = {
   "new.cloud.unknown": "Dure doesn't know whether {cloud} has the task. Check there before you start it again.",
   "new.cloud.sentAgain": "The task was sent to the cloud again meanwhile, so nothing was started here. Check there first.",
   "new.cloud.newNote": "New note",
+  "new.permission.providerRules": "Provider rules",
+  "new.permission.withoutAsking": "{agent} runs commands without asking, unless you changed that in {agent}.",
   "new.permission.require_approvals": "Ask for approval",
   "new.permission.auto_edit": "Allow edits",
   "new.permission.bypass_approvals": "Full access",

@@ -31,7 +31,7 @@ const SETTINGS = [
 /** The same files in an account's own folder, which holds them by name. */
 const ACCOUNT_SETTINGS = [...new Set(SETTINGS.map((path) => path.split("/").at(-1)))];
 /** The folders in the home that hold only Dure's provider integration files. */
-const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS,
+const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders),
   ...CONTROL_EXTENSION_LOCATIONS.map((location) => `.dure/${location}`)];
 
 /** Goes on only with a `$name` that ends in a dot and eight hexadecimal digits,
@@ -186,6 +186,15 @@ owned() {
 }
 for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
 for path in ${FOLDERS.join(" ")}; do owned "$HOME/$path" "~/$path"; done
+# Match lastChannel on the computer doing the removal, including hidden entries.
+shared='${LIFECYCLE_EXTENSION_LOCATIONS.join(" ")}'
+for channels in "$listed/channels" "$HOME/.dure/channels"; do
+  if closed "$channels"; then unread "~\${channels#"$HOME"}"; shared=; break; fi
+  for entry in "$channels"/* "$channels"/.[!.]* "$channels"/..?*; do
+    if present "$entry"; then shared=; break; fi
+  done
+done
+for path in $shared; do owned "$HOME/$path" "~/$path"; done
 for copy in "$HOME/.codex/config.toml${SETTINGS_COPY}"*; do
   present "$copy" || continue
   case "$copy" in *"$newline"*) ;; *) printf 'settingsCopy=~/.codex/%s\\n' "\${copy##*/}";; esac
@@ -195,7 +204,7 @@ for account in "$HOME"/.dure/accounts/*; do
   name=\${account##*/}
   case "$name" in *"$newline"*) unread "an account in ~/.dure/accounts with a line break in its name"; continue;; esac
   for file in ${ACCOUNT_SETTINGS.join(" ")}; do mentions "$account/$file" "~/.dure/accounts/$name/$file"; done
-  for path in ${LIFECYCLE_EXTENSION_LOCATIONS.join(" ")}; do owned "$account/$path" "~/.dure/accounts/$name/$path"; done
+  for path in $shared; do owned "$account/$path" "~/.dure/accounts/$name/$path"; done
 done
 echo read=all
 `;

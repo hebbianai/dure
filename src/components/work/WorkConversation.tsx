@@ -5,6 +5,7 @@ import { type ReactNode, type RefObject, useCallback, useContext, useEffect, use
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
+import { GeminiExtensionNotice } from "@/components/agents/GeminiExtension";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
@@ -369,7 +370,7 @@ function WorkNativeConversation({
 			/>
 		) : undefined;
 	const terminalForced = forceTerminal && state !== "exited";
-	return record && !(terminalForced && !onTranscriptReadable) ? (
+	const content = record && !(terminalForced && !onTranscriptReadable) ? (
 		<WorkNativeTranscript
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			agent={agent}
@@ -406,6 +407,12 @@ function WorkNativeConversation({
 			<WorkContinuedNote agent={agent} />
 			{state !== "exited" && firstMessage?.reviewAction}
 			{held}
+		</>
+	);
+	return (
+		<>
+			{state !== "exited" && state !== "connecting" && state !== "unknown" && <GeminiExtensionNotice agent={agent} />}
+			{content}
 		</>
 	);
 }

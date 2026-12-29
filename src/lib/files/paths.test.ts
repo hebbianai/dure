@@ -40,6 +40,8 @@ describe("a Windows path", () => {
 			expect(pathKey(path)).toBe(key);
 		}
 		expect(pathKey("\\\\?\\UNC\\server\\share")).toBe(pathKey("\\\\server\\share"));
+		// Git writes a share with slashes.
+		expect(pathKey("//Server/Share/App")).toBe(pathKey("\\\\server\\share\\app"));
 		expect(pathKey("C:\\Work\\App2")).not.toBe(key);
 		expect(pathKey("/Work/App/")).toBe("/Work/App");
 		expect(pathKey("/work/odd\\")).toBe("/work/odd\\");

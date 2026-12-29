@@ -1,4 +1,5 @@
 import { isShutdownProvider } from "@/lib/agents/providerCatalog";
+import { supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import type {
 	ActionContract,
 	ActionRef,
@@ -127,6 +128,11 @@ export function updateNode(
 	};
 }
 
+export function canSkipPermissions(provider?: InputBinding): boolean {
+	return provider?.kind === "output" ||
+		(provider?.kind === "literal" && typeof provider.value === "string" && supportsNativeBypass(provider.value));
+}
+
 export function updateInput(
 	definition: WorkflowDefinition,
 	nodeId: string,
@@ -138,6 +144,10 @@ export function updateInput(
 	const inputs = { ...node.inputs };
 	if (binding) inputs[field] = binding;
 	else delete inputs[field];
+	if (field === "providerId" && inputs.permissionMode?.kind === "literal"
+		&& inputs.permissionMode.value === "skip_permissions" && !canSkipPermissions(binding)) {
+		inputs.permissionMode = { kind: "literal", value: "default" };
+	}
 	return updateNode(definition, nodeId, { inputs });
 }
 

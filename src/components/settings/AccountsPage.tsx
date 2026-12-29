@@ -1,4 +1,5 @@
 import { isActiveProvider, isShutdownProvider } from "@/lib/agents/providerCatalog";
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
@@ -15,6 +16,7 @@ import { RecoveryRule } from "./AccountRecoverySettings";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { AccountUsageSummary } from "./AccountUse";
 import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
+import { GEMINI_PROVIDER } from "@/lib/agents/geminiExtension";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -114,7 +116,7 @@ export function AccountsPage({
 		: [];
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
 	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])].filter(isActiveProvider);
-	const cli = useProviderDetails(providers, !!embedded && local);
+	const cli = useProviderDetails(providers, !!embedded && local, rule.backendId);
 	const endedAccounts = [...new Set(accounts.map((a) => a.provider).filter(isShutdownProvider))];
 	const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set());
 	const onIdentity = useMemo(
@@ -200,11 +202,15 @@ export function AccountsPage({
 		cli.status(p).key === "unusable" ||
 		accounts.some((a) => a.provider === p);
 	const installed = embedded ? providers.filter(listed) : providers;
-	const visible = local ? [...installed, ...endedAccounts] : rule.supportedProviders;
+	const listedProviders = local ? [...installed, ...endedAccounts] : rule.supportedProviders;
+	const showGemini = cli.geminiMissing || (opened === GEMINI_PROVIDER && cli.geminiInstalled);
+	const visible: readonly Provider[] = showGemini && !listedProviders.includes(GEMINI_PROVIDER)
+		? [...listedProviders, GEMINI_PROVIDER] : listedProviders;
 	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
 	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
-	const remaining = providers.filter((p) => !listed(p));
-	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
+	const remaining = providers.filter((p) => !listed(p) && !(showGemini && p === GEMINI_PROVIDER));
+	const skippable = available.filter(supportsSkipPermissions);
+	const mixed = skippable.some((p) => skip[p]) && skippable.some((p) => !skip[p]);
 	const initial =
 		target?.provider ??
 		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??
@@ -370,6 +376,7 @@ export function AccountsPage({
 						</span>
 					}
 				>
+					{provider === GEMINI_PROVIDER && cli.geminiExtension}
 					{local && manageable && (
 						<div data-part="next" role={ended ? undefined : "radiogroup"} aria-label={ended ? undefined : t("settings.agents.next")} className="flex flex-col">
 							{!ended && (

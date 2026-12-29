@@ -81,6 +81,47 @@ function keepStart(result?: NewResult): void {
 }
 
 describe("phone New", () => {
+	it.each([
+		["does_not_ask", "Provider rules"],
+		["unknown", "Provider rules"],
+		[undefined, "Ask for approval"],
+	] as const)("labels the permission choice with a %s answer", async (commandApproval, label) => {
+		const offer = { ...newOffer, commandApproval, providers: [{ providerId: "goose", label: "Goose" }],
+			defaults: { providerId: "goose", permissionOverride: "require_approvals" as const },
+			permissions: ["require_approvals" as const] };
+		const { root } = setup({ offer: async () => answered(offer) });
+		await settle();
+		runLine(root).click();
+		expect(root.textContent).toContain(label);
+		choose(root, t("new.permissions"));
+		expect(root.textContent).toContain(label);
+		expect(root.textContent?.includes("Goose runs commands without asking, unless you changed that in Goose."))
+			.toBe(commandApproval === "does_not_ask");
+		expect(root.textContent).not.toContain(t("new.permission.bypass_approvals"));
+	});
+
+	it("does not inherit a saved bypass when the selected mode is no longer offered", async () => {
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer", note: "Read the tests", place: { kind: "no_project" },
+				providerId: "opencode", permissionOverride: "auto_edit",
+			},
+		});
+		const { root } = setup({
+			offer: async () => answered({
+				...newOffer,
+				commandApproval: "does_not_ask",
+				defaults: { providerId: "opencode", permissionOverride: "bypass_approvals" },
+				permissions: ["require_approvals", "bypass_approvals"],
+			}),
+		});
+		await settle();
+		expect(readNew(localStorage)?.draft.permissionOverride).toBe("require_approvals");
+		runLine(root).click();
+		expect(root.textContent).toContain("Provider rules");
+	});
+
 	it("puts the caret in the note field as it opens", async () => {
 		const { input } = setup();
 		expect(document.activeElement).toBe(input());

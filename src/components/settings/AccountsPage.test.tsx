@@ -1717,10 +1717,10 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		expect(rows[8].textContent).toMatch(/weekly limit.*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i);
 		for (const id of ["goose", "droid"] as const) {
 			if (isShutdownProvider(id)) {
-				expect(screen.queryByText(PROVIDERS[id].label)).toBeNull();
+				expect(screen.queryByText(PROVIDERS[id].label, { selector: "section span" })).toBeNull();
 				continue;
 			}
-			const section = screen.getByText(PROVIDERS[id].label).closest("section")!;
+			const section = screen.getByText(PROVIDERS[id].label, { selector: "section span" }).closest("section")!;
 			expect(section.querySelector('[data-slot^="account-usage-"]')).toBeNull();
 			expect(section.textContent).not.toContain(t("usage.account.notCheckedYet"));
 		}

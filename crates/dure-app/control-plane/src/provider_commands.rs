@@ -136,6 +136,7 @@ pub(super) async fn dispatch(
                 })?;
             Ok(json!({ "schemaVersion": 1 }))
         }
+        "provider_extension.gemini" => gemini_extension::dispatch(state, &request.body).await,
         "provider_catalog.read" => {
             provider_model_catalog::read(request.body.clone(), &state.structured_runtimes).await
         }

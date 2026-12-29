@@ -91,8 +91,6 @@ export interface ProviderSpec {
     | "copy_and_flag"
     | "native_fork"
     | "native_fork_generated";
-  /** 권한 확인/승인 건너뛰기 플래그 (에이전트 설정에서 켤 때 붙음) */
-  skipPermFlag?: string;
   /** 계정 로그인 명령 (없으면 cmd를 그냥 실행 — claude처럼 실행 시 로그인하는 CLI) */
   loginCmd?: string;
   /** Interactive sign-in on this computer when the installed Dure CLI supports it. */

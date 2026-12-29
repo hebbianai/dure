@@ -434,6 +434,7 @@ export function WorkNewRunLine({
 									),
 									description: launchPermissionDescription(
 										value as LaunchPermissionSelection,
+										choices.provider,
 									),
 									...(value === "bypass_approvals"
 										? { tone: "danger" as const }
@@ -559,9 +560,9 @@ function RunChoice({
 							)}
 						>
 							{option.description ? (
-								<span className="flex flex-col">
+								<span className="flex min-w-0 flex-col">
 									<span>{option.label}</span>
-									<span className="text-meta text-muted-foreground">
+									<span className="text-meta whitespace-normal text-muted-foreground">
 										{option.description}
 									</span>
 								</span>

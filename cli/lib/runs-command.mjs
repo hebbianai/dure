@@ -44,7 +44,7 @@ import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
-import { isPermissionOverride } from "./permission-override.mjs";
+import { isPermissionOverride, permissionNotice, permissionRefusal } from "./permission-override.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
@@ -304,6 +304,8 @@ export async function collectRunsCommand({
     }
     if (action === "resume") {
       const { permissionOverride } = opts;
+      const problem = permissionRefusal(selected.providerId, permissionOverride, action);
+      if (problem) return failure(problem, owner());
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
         { changesPermission: permissionOverride !== undefined });
       if (refused) return failure(refused, owner());
@@ -311,7 +313,13 @@ export async function collectRunsCommand({
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
         command, run, settle, permissionOverride }));
-      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(recovery.supersededBy && { supersededBy: recovery.supersededBy }), ...(!recovery.ok ? { error: recovery.error } : {}) };
+      const notice = permissionNotice(selected.providerId, permissionOverride);
+      const report = {
+        ...base, ok: recovery.ok, ...owner(), recovery,
+        ...(notice && { permissionNotice: notice }),
+        ...(recovery.supersededBy && { supersededBy: recovery.supersededBy }),
+        ...(!recovery.ok && { error: recovery.error }),
+      };
       return opts.confirmRestart && recovery.state !== "unchanged" ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
@@ -551,7 +559,11 @@ function runsReportText(report, nowMs) {
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
-  if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
+  if (report.action === "resume") {
+    const lines = formatRunRecovery(report.recovery, reference);
+    if (report.permissionNotice) lines.push(report.permissionNotice);
+    return lines.join("\n");
+  }
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "follow-pr" || report.action === "follow-checks") return formatFollowChecks(report, reference.name);
