@@ -2130,7 +2130,11 @@ async fn progress_tracks_an_interrupted_queue_entry_and_the_worker_that_starts()
         &state.projects_catalog_path,
         "issue-project".into(),
         "Issue project".into(),
-        root.path().canonicalize().unwrap().to_str().unwrap().into(),
+        dunce::canonicalize(root.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
     )
     .unwrap();
     let request = serde_json::from_value(json!({"schemaVersion":1,"claim":{
