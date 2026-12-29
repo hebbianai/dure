@@ -297,9 +297,9 @@ fn starts_moved_agents(
 /// Whether recovery can move the Agent of `source` to `provider` on `login` by
 /// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too. It leaves Claude alone so far, though a person may move
-/// an Agent back: nothing yet keeps one from going to and fro between two
-/// providers at their limits.
+/// organizations too. So far it moves Agents only away from Claude, though a
+/// person may move one back: nothing yet keeps an Agent from going to and fro
+/// between two providers at their limits.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,

@@ -252,7 +252,8 @@ pub(crate) async fn retry(
             Some(conversation) => WorkflowPromptDeliveryIntentV1::ExistingConversation {
                 provider_conversation_id: conversation.clone(),
             },
-            // A moved terminal that was told nothing has no conversation yet.
+            // A moved terminal that was told nothing may have no conversation
+            // yet, as Codex's.
             None => WorkflowPromptDeliveryIntentV1::FreshAgent,
         },
         handoff,

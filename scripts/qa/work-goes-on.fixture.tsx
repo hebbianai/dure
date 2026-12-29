@@ -230,7 +230,7 @@ if (limited) {
 	});
 	if (refusal || moving) press(t("agents.chat.recovery.goOnWith", { provider: PROVIDERS[target].label }));
 }
-if (onTarget && shown !== "arrived") {
+if (onTarget) {
 	useStore.setState({
 		sessionScheduleNotices: {
 			[agents[0].sessionId]: {
@@ -238,9 +238,9 @@ if (onTarget && shown !== "arrived") {
 					ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
 					routeAuthority: authority,
 					selectionRevision: 2,
-					...(moved
-						? { state: "moved", revision: 0, from: "claude", to: "codex", stoppedBy: "usage_limit",
-							executionProfile: { kind: "credential_reference", reference_id: "codex-work", credential_generation: "generation-codex" } }
+					...(moved || shown === "arrived"
+						? { state: "moved", revision: 0, from: source, to: target, stoppedBy: "usage_limit",
+							executionProfile: { kind: "credential_reference", reference_id: `${target}-work`, credential_generation: `generation-${target}` } }
 						: { state: "failed", revision: 1, handover: true }),
 				},
 			},

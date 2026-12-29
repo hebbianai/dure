@@ -17,6 +17,8 @@ export function providerMoveTarget(
 ): Provider | undefined {
 	if (!PROVIDERS[provider].structuredChat || permissionMode === "plan")
 		return undefined;
+	// Terminals move only between the providers that also take one.
+	if (terminal && !PROVIDERS[provider].takesMovedTerminal) return undefined;
 	const takes = terminal ? "takesMovedTerminal" : "takesMovedChat";
 	return PROVIDER_IDS.find((id) => id !== provider && PROVIDERS[id][takes] === true);
 }

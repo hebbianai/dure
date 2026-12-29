@@ -14,6 +14,10 @@ describe("providerMoveTarget", () => {
 		expect(providerMoveTarget("codex", "default", false)).toBeUndefined();
 	});
 
+	it("offers nothing to a terminal of a provider that moves nowhere yet", () => {
+		expect(providerMoveTarget("antigravity", "default", true)).toBeUndefined();
+	});
+
 	it("offers nothing to an agent in Plan", () => {
 		expect(providerMoveTarget("claude", "plan", true)).toBeUndefined();
 	});
