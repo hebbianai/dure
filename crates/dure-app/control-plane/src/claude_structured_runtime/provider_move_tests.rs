@@ -268,6 +268,23 @@ fn resumed(
     resumed
 }
 
+/// Programs that end as soon as they start.
+fn exit_at_launch(folder: &Path) -> Programs {
+    let program = folder.parent().unwrap().join("exits-at-launch");
+    crate::fixture_executable::write_fixture_executable(&program, "#!/bin/sh\nexit 97\n");
+    Programs {
+        hmux_runtime: program.clone(),
+        relay: program.clone(),
+        node: program.clone(),
+        entrypoint: program,
+    }
+}
+
+fn in_its_own_home(root: &Path) -> BTreeMap<String, String> {
+    let root = root.to_string_lossy().into_owned();
+    BTreeMap::from([("HOME".into(), root.clone()), ("PATH".into(), root)])
+}
+
 /// Programs no test here starts.
 fn unused_programs(folder: &Path) -> Programs {
     let program = crate::fixture_programs::never_started(folder.parent().unwrap());
@@ -496,25 +513,7 @@ async fn a_codex_chat_comes_back_after_a_move_that_could_not_finish() {
 /// timeline of its own for the terminal's conversation.
 #[tokio::test]
 async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
-    let fixture = stopped_codex_chat(
-        |folder| {
-            let program = folder.parent().unwrap().join("exits-at-launch");
-            crate::fixture_executable::write_fixture_executable(&program, "#!/bin/sh\nexit 97\n");
-            Programs {
-                hmux_runtime: program.clone(),
-                relay: program.clone(),
-                node: program.clone(),
-                entrypoint: program,
-            }
-        },
-        |root| {
-            BTreeMap::from([
-                ("HOME".into(), root.to_string_lossy().into_owned()),
-                ("PATH".into(), root.to_string_lossy().into_owned()),
-            ])
-        },
-    )
-    .await;
+    let fixture = stopped_codex_chat(exit_at_launch, in_its_own_home).await;
     let Fixture {
         manager,
         store,
@@ -575,6 +574,51 @@ async fn a_terminal_that_came_from_codex_opens_as_claudes_chat() {
     let again = current().await;
     assert_eq!(again.binding_revision, opened.binding_revision + 1);
     assert_eq!(again.timeline_epoch, opened.timeline_epoch);
+}
+
+/// A Claude Agent went to its terminal and cleared the conversation there. Its
+/// Chat opens on the terminal's, not on the one its earlier Chat holds, whether
+/// that one has a name or not.
+#[tokio::test]
+async fn a_terminal_after_clear_opens_on_its_own_conversation() {
+    for named in [true, false] {
+        let agents = (CLAUDE_PROVIDER_ID, "codex");
+        let fixture = stopped_chat(agents, exit_at_launch, in_its_own_home).await;
+        let Fixture { manager, store, .. } = &fixture;
+        let session = &fixture.codex.interaction_session_id;
+        if !named {
+            crate::service_fixture::sql(
+                store,
+                "UPDATE agent_interaction_sessions SET provider_conversation_ref = NULL",
+            )
+            .await;
+        }
+        let earlier = store.agent_interaction(session).await.unwrap().unwrap();
+        assert_eq!(earlier.provider_conversation_ref.is_some(), named);
+        let place = manager.runtime_context(session).await.unwrap().unwrap();
+        manager
+            .create_runtime(&earlier, &place.workspace_id, &place.cwd, None)
+            .unwrap();
+        let transition = terminal_opens_as_a_chat(store, &earlier).await;
+        let request = ClaudeStructuredOpenRequestV1 {
+            provider_conversation_ref: Some(TERMINAL_CONVERSATION.into()),
+            ..request(&earlier.agent_id)
+        };
+        // Its program exits at launch; the Chat is replaced first.
+        let failure = manager
+            .open_replacement(request, &transition, ProviderStateEnvironment::default())
+            .await
+            .unwrap_err();
+        let opened = store.agent_interaction(session).await.unwrap().unwrap();
+        assert_eq!(
+            opened.provider_conversation_ref.as_deref(),
+            Some(TERMINAL_CONVERSATION),
+            "{named}: {:?}",
+            failure.error
+        );
+        assert_eq!(opened.binding_revision, earlier.binding_revision + 1);
+        assert_ne!(opened.timeline_epoch, earlier.timeline_epoch);
+    }
 }
 
 const TERMINAL_CONVERSATION: &str = "99999999-8888-4777-8666-555555555555";
