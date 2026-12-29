@@ -1,13 +1,12 @@
+use crate::host_tools::{sha256_hex, HostTool, HostTools};
 use crate::remote_path::RemotePosixPath;
 use crate::ssh::host_location::{host_location_probe, remote_home_of, remote_runtime_of};
 use hmux_client::gateway_invocation::runtime_invocation;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
-const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 enum InstallPlan {
@@ -141,26 +140,14 @@ struct InstallProtocol {
     maximum: String,
 }
 
-struct BundledHmux {
-    build_id: String,
-    cli: Vec<u8>,
-    digest: String,
-    installer: Vec<u8>,
-    manifest: Vec<u8>,
-    runtime: Vec<u8>,
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
-}
-
-fn tree_digest(manifest: &[u8], cli: &[u8], runtime: &[u8]) -> String {
+/// The installer's digest of a whole tree, from the digests of its programs.
+fn tree_digest(manifest: &[u8], cli: &str, runtime: &str) -> String {
     sha256_hex(
         format!(
             "{}  install.json\n{}  bin/hmux\n{}  bin/hmux-runtime\n",
             sha256_hex(manifest),
-            sha256_hex(cli),
-            sha256_hex(runtime)
+            cli,
+            runtime
         )
         .as_bytes(),
     )
@@ -212,15 +199,14 @@ fn safe_build_id(value: &str) -> bool {
 }
 
 /// The small part of the bundle: enough to know which build this app carries.
-/// The unattended currency sweep asks this of every paired box; reading and
-/// hashing two binaries per box for an answer that is almost always "already
-/// current" is what [`BundledManifest::binaries`] defers.
+/// The unattended currency sweep asks this of every paired box; the answer is
+/// almost always "already current", so the two programs are read, or
+/// downloaded, only for a box that needs them.
 struct BundledManifest {
     build_id: String,
     package_version: String,
     installer: Vec<u8>,
     manifest: Vec<u8>,
-    root: std::path::PathBuf,
 }
 
 fn validated_manifest_identity(manifest: &[u8], triple: &str) -> Result<(String, String), String> {
@@ -244,15 +230,15 @@ fn validated_build_id(manifest: &[u8], triple: &str) -> Result<String, String> {
     validated_manifest_identity(manifest, triple).map(|(build_id, _)| build_id)
 }
 
-fn load_manifest(resource_dir: &Path, triple: &str) -> Result<BundledManifest, String> {
-    let root = resource_dir.join("resources/hmux-remote").join(triple);
+fn load_manifest(resources: &Path, triple: &str) -> Result<BundledManifest, String> {
+    let root = resources.join("hmux-remote").join(triple);
     if !root.is_dir() {
         return Err(format!(
             "remote_hmux_provision_bundle_unavailable: this Dure build does not carry a Hmux runtime for {triple}"
         ));
     }
     let installer = read_bounded(
-        &resource_dir.join("resources/install-hmux.sh"),
+        &resources.join("install-hmux.sh"),
         MAX_INSTALLER_BYTES,
         "installer",
     )?;
@@ -263,27 +249,7 @@ fn load_manifest(resource_dir: &Path, triple: &str) -> Result<BundledManifest, S
         package_version,
         installer,
         manifest,
-        root,
     })
-}
-
-impl BundledManifest {
-    fn binaries(self) -> Result<BundledHmux, String> {
-        let cli = read_bounded(&self.root.join("bin/hmux"), MAX_BINARY_BYTES, "hmux")?;
-        let runtime = read_bounded(
-            &self.root.join("bin/hmux-runtime"),
-            MAX_BINARY_BYTES,
-            "hmux-runtime",
-        )?;
-        Ok(BundledHmux {
-            build_id: self.build_id,
-            digest: tree_digest(&self.manifest, &cli, &runtime),
-            installer: self.installer,
-            manifest: self.manifest,
-            cli,
-            runtime,
-        })
-    }
 }
 
 fn exec_checked(
@@ -363,9 +329,9 @@ fn upload(opts: &crate::ssh::SshOptions, path: String, bytes: &[u8]) -> Result<(
 fn current_and_installed_digest(
     opts: &crate::ssh::SshOptions,
     staging: &str,
-    bundle: &BundledHmux,
+    build_id: &str,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let build = crate::shell_words::quote(&bundle.build_id);
+    let build = crate::shell_words::quote(build_id);
     let probe = exec_checked(
         opts,
         &format!(
@@ -402,11 +368,70 @@ fn current_and_installed_digest(
     Ok((current, Some(digest)))
 }
 
+/// Why a setup stopped before it put its tree on the Host.
+#[derive(Debug)]
+enum Stopped {
+    /// An app update replaced what the setup had begun with.
+    Updated,
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Runs a setup, and once more from the start when an app update got in
+/// between: the second one finds the new version's files throughout.
+fn from_one_version<T>(mut setup: impl FnMut() -> Result<T, Stopped>) -> Result<T, String> {
+    let mut result = setup();
+    if matches!(result, Err(Stopped::Updated)) {
+        result = setup();
+    }
+    result.map_err(|stopped| match stopped {
+        Stopped::Updated => "remote_hmux_provision_bundle_unavailable: Dure was updated again while it set up this host".into(),
+        Stopped::Failed(error) => error,
+    })
+}
+
+fn listed_digest(
+    tools: &HostTools,
+    triple: &str,
+    bundle: &BundledManifest,
+) -> Result<String, String> {
+    Ok(tree_digest(
+        &bundle.manifest,
+        &tools.digest(triple, HostTool::Hmux)?,
+        &tools.digest(triple, HostTool::HmuxRuntime)?,
+    ))
+}
+
+/// The two programs, when they and the app's manifest are still the ones the
+/// setup began with. The Host keeps a build under its ID for good.
+fn read_programs(
+    tools: &HostTools,
+    triple: &str,
+    bundle: &BundledManifest,
+    digest: &str,
+) -> Result<[Vec<u8>; 2], Stopped> {
+    let cli = tools.read(triple, HostTool::Hmux)?;
+    let runtime = tools.read(triple, HostTool::HmuxRuntime)?;
+    let read = tree_digest(&bundle.manifest, &sha256_hex(&cli), &sha256_hex(&runtime));
+    if read != digest || load_manifest(tools.resources(), triple)?.manifest != bundle.manifest {
+        return Err(Stopped::Updated);
+    }
+    Ok([cli, runtime])
+}
+
 fn ensure_inner(
     opts: &crate::ssh::SshOptions,
     staging: &str,
-    bundle: BundledHmux,
-) -> Result<ProvisionOutcome, String> {
+    tools: &HostTools,
+    triple: &str,
+    bundle: &BundledManifest,
+) -> Result<ProvisionOutcome, Stopped> {
+    let digest = listed_digest(tools, triple, bundle)?;
     let installer_path = format!("{staging}/install-hmux.sh");
     upload(opts, installer_path.clone(), &bundle.installer)?;
     exec_checked(
@@ -414,10 +439,11 @@ fn ensure_inner(
         &format!("chmod 700 {}", crate::shell_words::quote(&installer_path)),
         "remote_hmux_provision_stage_failed",
     )?;
-    let (current, installed_digest) = current_and_installed_digest(opts, staging, &bundle)?;
+    let (current, installed_digest) =
+        current_and_installed_digest(opts, staging, &bundle.build_id)?;
     let plan = plan_install(
         &bundle.build_id,
-        &bundle.digest,
+        &digest,
         current.as_deref(),
         installed_digest.as_deref(),
     )?;
@@ -427,7 +453,7 @@ fn ensure_inner(
                 opts,
                 &format!(
                     "HMUX_EXPECTED_DIGEST={} HMUX_PREBUILT_DIR=\"$HOME/.local/share/hmux/versions\"/{} HMUX_INSTALL_LOCK_WAIT_SECONDS=15 sh {}",
-                    crate::shell_words::quote(&bundle.digest),
+                    crate::shell_words::quote(&digest),
                     crate::shell_words::quote(&bundle.build_id),
                     crate::shell_words::quote(&installer_path)
                 ),
@@ -435,10 +461,11 @@ fn ensure_inner(
             )?;
         }
         InstallPlan::Install => {
+            let [cli, runtime] = read_programs(tools, triple, bundle, &digest)?;
             let tree = format!("{staging}/tree");
             upload(opts, format!("{tree}/install.json"), &bundle.manifest)?;
-            upload(opts, format!("{tree}/bin/hmux"), &bundle.cli)?;
-            upload(opts, format!("{tree}/bin/hmux-runtime"), &bundle.runtime)?;
+            upload(opts, format!("{tree}/bin/hmux"), &cli)?;
+            upload(opts, format!("{tree}/bin/hmux-runtime"), &runtime)?;
             exec_checked(
                 opts,
                 &format!(
@@ -446,7 +473,7 @@ fn ensure_inner(
                     manifest = crate::shell_words::quote(&format!("{tree}/install.json")),
                     cli = crate::shell_words::quote(&format!("{tree}/bin/hmux")),
                     runtime = crate::shell_words::quote(&format!("{tree}/bin/hmux-runtime")),
-                    digest = crate::shell_words::quote(&bundle.digest),
+                    digest = crate::shell_words::quote(&digest),
                     tree = crate::shell_words::quote(&tree),
                     installer = crate::shell_words::quote(&installer_path),
                 ),
@@ -633,6 +660,16 @@ struct CurrencyProbe {
     runtime: Option<RemotePosixPath>,
 }
 
+impl CurrencyProbe {
+    /// The Host answered, and this build isn't there. A probe without an answer
+    /// says nothing about it.
+    fn lacks(&self, build_id: &str) -> bool {
+        self.home.is_some()
+            && self.installed_build.as_deref() != Some(build_id)
+            && self.executing_build.as_deref() != Some(build_id)
+    }
+}
+
 fn fast_path_provisioned(
     probe: CurrencyProbe,
     build_id: &str,
@@ -707,31 +744,36 @@ pub(crate) fn ensure<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     opts: &crate::ssh::SshOptions,
 ) -> Result<Provisioned, String> {
-    let resource_dir = crate::app_resources::resource_dir(app)
-        .map_err(|error| format!("remote_hmux_provision_bundle_unavailable: {error}"))?;
-    ensure_from_resources(&resource_dir, opts)
+    ensure_with(&HostTools::of(app, opts)?, opts)
 }
 
-fn ensure_from_resources(
-    resource_dir: &Path,
-    opts: &crate::ssh::SshOptions,
-) -> Result<Provisioned, String> {
+fn ensure_with(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provisioned, String> {
+    from_one_version(|| ensure_once(tools, opts))
+}
+
+fn ensure_once(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provisioned, Stopped> {
     let triple = platform(opts)?;
-    let bundle = load_manifest(resource_dir, triple)?;
+    let bundle = load_manifest(tools.resources(), triple)?;
     let build_id = bundle.build_id.clone();
 
     let probe = currency_probe(opts, &build_id);
+    let absent = probe.lacks(&build_id);
     if let Some(provisioned) =
         fast_path_provisioned(probe, &build_id, &bundle.package_version, triple)?
     {
+        tools.provided();
         return Ok(provisioned);
     }
+    if absent {
+        // It may need a download, and nothing on the Host is touched before that.
+        tools.read(triple, HostTool::Hmux)?;
+    }
 
-    let bundle = bundle.binaries()?;
     let staging = prepare_staging(opts)?;
-    let result =
-        RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id).and_then(|runtime| {
-            ensure_inner(opts, &staging.path, bundle).map(|outcome| Provisioned {
+    let result = RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id)
+        .map_err(Stopped::from)
+        .and_then(|runtime| {
+            ensure_inner(opts, &staging.path, tools, triple, &bundle).map(|outcome| Provisioned {
                 outcome,
                 runtime,
                 build_id,
@@ -742,7 +784,7 @@ fn ensure_from_resources(
         opts,
         &format!("rm -rf -- {}", crate::shell_words::quote(&staging.path)),
     );
-    result
+    result.inspect(|_| tools.provided())
 }
 
 // Creation cannot depend on the delayed fleet sweep. Probe the actual command
@@ -979,9 +1021,67 @@ mod tests {
     #[test]
     fn computes_the_installer_tree_digest() {
         assert_eq!(
-            tree_digest(b"manifest\n", b"cli\n", b"runtime\n"),
+            tree_digest(
+                b"manifest\n",
+                &sha256_hex(b"cli\n"),
+                &sha256_hex(b"runtime\n")
+            ),
             "9b56d96ed0158467d20658afc027587629a0e5aced60c40554509ca89597da1c"
         );
+    }
+
+    #[test]
+    fn a_setup_an_app_update_gets_into_starts_over_with_the_new_version() {
+        use crate::host_tools::tests as host_tools;
+        let _alone = host_tools::alone();
+        let new: [(&str, &[u8]); 3] = [
+            ("dure-git-checkout-helper", b"the updated helper"),
+            ("hmux", b"the updated hmux"),
+            ("hmux-runtime", b"the updated runtime"),
+        ];
+        // The update comes before the list is first read, then after it.
+        for after_the_list in [false, true] {
+            let (base, asked) = host_tools::release(vec![("200 OK", host_tools::archive(&new))]);
+            let app = host_tools::app(base);
+            let resources = app.tools.resources();
+            let manifest = resources
+                .join("hmux-remote")
+                .join(host_tools::TRIPLE)
+                .join("install.json");
+            std::fs::write(resources.join("install-hmux.sh"), "exit 0\n").unwrap();
+            let build = |id| apple_silicon_manifest(id, host_tools::TRIPLE);
+            std::fs::write(&manifest, build("98.7.65+old")).unwrap();
+            let update = || {
+                app.list("98.7.66", &new);
+                std::fs::write(&manifest, build("98.7.66+new")).unwrap();
+            };
+            let mut tries = 0;
+            let (build_id, [cli, runtime]) = from_one_version(|| {
+                tries += 1;
+                let bundle = load_manifest(resources, host_tools::TRIPLE)?;
+                if tries == 1 && !after_the_list {
+                    update();
+                }
+                let digest = listed_digest(&app.tools, host_tools::TRIPLE, &bundle)?;
+                if tries == 1 && after_the_list {
+                    update();
+                }
+                let programs = read_programs(&app.tools, host_tools::TRIPLE, &bundle, &digest)?;
+                Ok((bundle.build_id, programs))
+            })
+            .unwrap();
+            assert_eq!(tries, 2);
+            assert_eq!(build_id, "98.7.66+new");
+            assert_eq!((&cli[..], &runtime[..]), (new[1].1, new[2].1));
+            assert_eq!(asked.lock().unwrap().len(), 1);
+        }
+        let mut tries = 0;
+        let again = from_one_version::<()>(|| {
+            tries += 1;
+            Err(Stopped::Updated)
+        });
+        assert!(again.unwrap_err().contains("updated again"));
+        assert_eq!(tries, 2);
     }
 
     #[test]
@@ -1187,6 +1287,21 @@ mod tests {
                 canonical_home.display()
             )
         );
+    }
+
+    #[test]
+    fn only_a_host_that_answered_without_this_build_needs_the_programs_first() {
+        let home = remote_home_of("home=/home/dev");
+        let answered = |installed: Option<&str>| CurrencyProbe {
+            home: home.clone(),
+            installed_build: installed.map(str::to_string),
+            ..CurrencyProbe::default()
+        };
+        assert!(answered(None).home.is_some());
+        assert!(answered(None).lacks("ours"));
+        assert!(answered(Some("older")).lacks("ours"));
+        assert!(!answered(Some("ours")).lacks("ours"));
+        assert!(!CurrencyProbe::default().lacks("ours"));
     }
 
     #[cfg(unix)]

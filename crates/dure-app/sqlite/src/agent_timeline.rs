@@ -872,15 +872,24 @@ async fn replace_runtime_on(
     // The Agent's own provider takes over the Chat another one had (#2857): it
     // goes back after a move that could not settle, or it moved in a terminal
     // since and opens as a Chat again.
-    let own = match &replacement.target_provider_id {
-        Some(provider) if *provider != current.provider_id => {
-            crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
-                .await?
-                .map(|moving| moving.intent)
-                .filter(|moving| moving.source.provider_id == *provider)
-        }
-        _ => None,
-    };
+    let moving =
+        crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
+            .await?
+            .map(|moving| moving.intent);
+    let from_terminal = moving.as_ref().is_some_and(|moving| {
+        matches!(
+            moving.source_authority,
+            dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+    });
+    let own = moving.filter(|moving| {
+        replacement
+            .target_provider_id
+            .as_ref()
+            .is_some_and(|provider| {
+                *provider != current.provider_id && moving.source.provider_id == *provider
+            })
+    });
     if replacement.target_provider_id.is_some()
         && replacement.provider_conversation_ref.is_some()
         && own.is_none()
@@ -893,12 +902,7 @@ async fn replace_runtime_on(
     }
     // This timeline holds the conversation it goes back to, and the other
     // provider added nothing to it. A terminal's conversation is not in here.
-    let goes_back = own.filter(|moving| {
-        matches!(
-            moving.source_authority,
-            dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
-        )
-    });
+    let goes_back = own.filter(|_| !from_terminal);
     if let Some(moving) = &goes_back {
         let at_ms = replacement.replaced_at_ms;
         let source = &moving.source.provider_id;
@@ -915,7 +919,9 @@ async fn replace_runtime_on(
         )?
     };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline && !handover {
+    // An Agent in a terminal has no queue: what waits was sent during the switch
+    // to this Chat, and it runs here (#1365).
+    if opens_timeline && !handover && !from_terminal {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -964,8 +970,8 @@ async fn replace_runtime_on(
     keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
     let cut = converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
     // A conversation that goes on is given back the messages its provider
-    // never read (#3633). One that resumes another conversation had its queue
-    // canceled above: a prompt written for one is never sent into another.
+    // never read (#3633). One that resumes another conversation is not: a prompt
+    // written for one is never sent into another.
     // One turn runs at a time, whose start a runtime may write again: where
     // the turns of several messages stood open, none is read as unread. Nor
     // is any where the person had asked a turn to stop.

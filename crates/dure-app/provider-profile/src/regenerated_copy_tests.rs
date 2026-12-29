@@ -1,5 +1,7 @@
 use super::*;
-use crate::{check_provider_profile_links, prepare_codex_overlay_for_test};
+use crate::overlay_topology::{check_links, link_shared_state};
+use crate::prepare_codex_overlay_for_test;
+use dure_private_files::{folder_link_leads_to, link_folder};
 
 /// A Codex account's folder and the home whose `.codex` it shares.
 fn codex_account(tmp: &Path) -> (PathBuf, PathBuf) {
@@ -51,11 +53,18 @@ fn listing(folder: &Path) -> Vec<(PathBuf, bool, bool)> {
     found
 }
 
+fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link)
+}
+
 fn linked_to_the_shared_skills(home: &Path, account: &Path) -> bool {
     let shared = std::fs::canonicalize(home.join(".codex"))
         .unwrap()
         .join("skills");
-    std::fs::read_link(account.join("skills")).is_ok_and(|target| target == shared)
+    folder_link_leads_to(&account.join("skills"), &shared).unwrap_or(false)
 }
 
 #[test]
@@ -65,7 +74,7 @@ fn a_launch_sets_codex_s_own_skills_aside_and_links_the_shared_ones() {
     codex_copy(&account);
     take_reported();
 
-    check_provider_profile_links("codex", &home, &account).unwrap();
+    check_links("codex", &home, &account).unwrap();
     prepare_codex_overlay_for_test(&home, &account, None).unwrap();
 
     assert!(linked_to_the_shared_skills(&home, &account));
@@ -95,12 +104,12 @@ fn the_usage_check_sets_the_copy_aside_as_a_launch_does() {
     codex_copy(&account);
     take_reported();
 
-    crate::overlay_topology::link_provider_profile_shared_state("codex", &home, &account).unwrap();
+    link_shared_state("codex", &home, &account).unwrap();
 
     assert!(linked_to_the_shared_skills(&home, &account));
     assert_eq!(kept_copies(&account).len(), 1);
     assert_eq!(take_reported(), [SetAside::CodexSystemSkills]);
-    check_provider_profile_links("codex", &home, &account).unwrap();
+    check_links("codex", &home, &account).unwrap();
 }
 
 /// Gives an account's folder content of its own.
@@ -123,7 +132,7 @@ fn any_other_content_of_the_folder_s_own_is_refused_as_before() {
             let marker = account.join("skills/.system/.codex-system-skills.marker");
             std::fs::remove_file(&marker).unwrap();
             std::fs::write(account.join("elsewhere"), b"0.180.0\n").unwrap();
-            std::os::unix::fs::symlink(account.join("elsewhere"), marker).unwrap();
+            link_file(&account.join("elsewhere"), &marker).unwrap();
         }),
         ("the marker as a directory", |account| {
             codex_copy(account);
@@ -136,7 +145,7 @@ fn any_other_content_of_the_folder_s_own_is_refused_as_before() {
             std::fs::create_dir_all(&elsewhere).unwrap();
             std::fs::write(elsewhere.join(".codex-system-skills.marker"), b"").unwrap();
             std::fs::create_dir(account.join("skills")).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, account.join("skills/.system")).unwrap();
+            link_folder(&elsewhere, &account.join("skills/.system")).unwrap();
         }),
         ("a file named skills", |account| {
             std::fs::write(account.join("skills"), b"mine").unwrap();
@@ -160,10 +169,7 @@ fn any_other_content_of_the_folder_s_own_is_refused_as_before() {
             refused.starts_with("credential_overlay_wrong_type:"),
             "{shape}: {refused}"
         );
-        assert!(
-            check_provider_profile_links("codex", &home, &account).is_err(),
-            "{shape}"
-        );
+        assert!(check_links("codex", &home, &account).is_err(), "{shape}");
         let after = listing(&account)
             .into_iter()
             .filter(|(path, _, _)| !path.ends_with(".overlay-locks"))
@@ -178,7 +184,7 @@ fn an_interrupted_launch_puts_the_copy_back_where_it_was() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, account) = codex_account(tmp.path());
     codex_copy(&account);
-    let copy = std::fs::symlink_metadata(account.join("skills")).unwrap();
+    let copy = Entry::at(&account.join("skills")).unwrap();
     take_reported();
     // Each launch stops at its next step until one gets through.
     let mut stopped = 0;
@@ -191,9 +197,9 @@ fn an_interrupted_launch_puts_the_copy_back_where_it_was() {
             "{error}"
         );
         stopped += 1;
-        let back = std::fs::symlink_metadata(account.join("skills")).unwrap();
-        assert!(back.is_dir() && !back.file_type().is_symlink());
-        assert_eq!((back.dev(), back.ino()), (copy.dev(), copy.ino()));
+        let back = Entry::at(&account.join("skills")).unwrap();
+        assert!(back.metadata().is_dir() && !back.is_link());
+        assert_eq!(back.id(), copy.id());
         assert!(account.join("skills/.system/imagegen/SKILL.md").is_file());
         assert!(
             kept_copies(&account).is_empty(),
