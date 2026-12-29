@@ -221,6 +221,10 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // and the session protocol only), shared with the desktop so the
         // broker decides a remote session's state by the same rules.
         parent_edge("hmux-runtime", "dure-provider-hooks"),
+        // On macOS, the runtime starts sessions through the signed session
+        // starter and verifies the starter by Dure's own signature rule (#4060).
+        parent_edge("hmux-runtime", "dure-code-signature"),
+        edge("hmux-runtime", "hmux-session-starter"),
         edge("hmux-runtime", "hmux-client"),
         edge("hmux-runtime", "hmux-host"),
         edge("hmux-runtime", "hmux-local-platform"),

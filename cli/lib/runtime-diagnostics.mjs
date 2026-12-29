@@ -683,6 +683,16 @@ function formatRuntimeIdentity(identity) {
     `  session_bundle: ${identity.session
       ? `${bundleLine(identity.session)} via ${label(identity.session.role)} pid ${identity.session.processId} (${label(identity.session.attribution)})`
       : "none"}`,
+    ...(identity.session?.launchMode ? [`  session_launch: ${label(identity.session.launchMode)}`] : []),
+    ...((identity.sessions?.length ?? 0) > 0
+      ? [
+          "  sessions:",
+          ...identity.sessions.map((entry) =>
+            `    - host pid ${entry.processId}: ${label(entry.launchMode)}${
+              entry.starterProcessId !== null ? ` (starter pid ${entry.starterProcessId})` : ""
+            }`),
+        ]
+      : []),
     ...(identity.otherBundles ?? []).flatMap((group) => [
       `  other_bundle: ${bundleLine(group)}`,
       ...group.processes.map((entry) =>

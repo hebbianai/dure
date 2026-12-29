@@ -648,6 +648,8 @@ async fn reconcile(
                     message,
                 },
             )?;
+            #[cfg(target_os = "macos")]
+            crate::session_starter::ensure_installed_for_channel(channel, &resource_dir);
         }
         let reconciled = crate::dure_cli_install::reconcile_backend_from_current_channel(
             channel,

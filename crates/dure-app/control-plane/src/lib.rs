@@ -94,6 +94,7 @@ pub mod claude_conversation_host;
 pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
+pub mod macos_starter_cleanup;
 pub mod claude_structured_runtime;
 pub mod claude_timeline_bridge {
     mod turn_settings;

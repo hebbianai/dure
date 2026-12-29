@@ -1257,6 +1257,7 @@ dependencies = [
 name = "hmux-runtime"
 version = "0.3.99"
 dependencies = [
+ "dure-code-signature",
  "dure-provider-hooks",
  "fs2",
  "hebbian-process-sampler",
@@ -1264,8 +1265,10 @@ dependencies = [
  "hmux-host",
  "hmux-local-platform",
  "hmux-runtime-contract",
+ "hmux-session-starter",
  "hmux-ssh-transport",
  "libc",
+ "mach2",
  "portable-pty",
  "rand",
  "russh",

@@ -59,7 +59,7 @@ pub(crate) struct HostSpawnFailure {
 }
 
 impl HostSpawnFailure {
-    fn definite(message: impl Into<String>) -> Self {
+    pub(crate) fn definite(message: impl Into<String>) -> Self {
         Self {
             certainty: HostSpawnFailureCertainty::DefinitePreReady,
             code: "hmux_host_launch_failed",
@@ -67,7 +67,7 @@ impl HostSpawnFailure {
         }
     }
 
-    fn uncertain(message: impl Into<String>) -> Self {
+    pub(crate) fn uncertain(message: impl Into<String>) -> Self {
         Self {
             certainty: HostSpawnFailureCertainty::Uncertain,
             code: "hmux_host_launch_failed",
@@ -75,7 +75,10 @@ impl HostSpawnFailure {
         }
     }
 
-    fn from_child_exit(status: std::process::ExitStatus, message: impl Into<String>) -> Self {
+    pub(crate) fn from_child_exit(
+        status: std::process::ExitStatus,
+        message: impl Into<String>,
+    ) -> Self {
         let mut failure = Self::definite(message);
         if status.code() == Some(HOST_REGISTRATION_CAPACITY_EXIT_CODE) {
             failure.code = DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE;
@@ -180,18 +183,65 @@ pub(crate) fn spawn_host(packet: &HostLaunchPacket) -> std::result::Result<(), H
     spawn_host_after_preflight(packet, |_| Ok(()))
 }
 
-pub(crate) fn spawn_host_after_preflight<F>(
-    packet: &HostLaunchPacket,
-    before_release: F,
-) -> std::result::Result<(), HostSpawnFailure>
-where
-    F: FnOnce(ProcessDescriptor) -> std::result::Result<(), String>,
-{
-    let executable =
-        env::current_exe().map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
+enum SpawnedHost {
+    Direct {
+        child: std::process::Child,
+        process: ProcessDescriptor,
+    },
+    #[cfg(target_os = "macos")]
+    Starter(super::macos_starter::StarterHost),
+}
+
+impl SpawnedHost {
+    fn process_descriptor(&self) -> ProcessDescriptor {
+        match self {
+            Self::Direct { process, .. } => process.clone(),
+            #[cfg(target_os = "macos")]
+            Self::Starter(host) => host.process_descriptor().clone(),
+        }
+    }
+
+    fn write_packet(&mut self, packet: &HostLaunchPacket) -> Result<()> {
+        match self {
+            Self::Direct { child, .. } => match child.stdin.take() {
+                Some(mut stdin) => write_json_frame(&mut stdin, packet).map_err(Into::into),
+                None => Err("Hmux host launch pipe is unavailable".into()),
+            },
+            #[cfg(target_os = "macos")]
+            Self::Starter(host) => host.write_packet(packet).map_err(Into::into),
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        match self {
+            Self::Direct { child, .. } => child.try_wait(),
+            #[cfg(target_os = "macos")]
+            Self::Starter(host) => host.try_wait(),
+        }
+    }
+
+    fn stop_and_prove_gone(&mut self) -> std::result::Result<(), String> {
+        match self {
+            Self::Direct { child, .. } => match child.kill() {
+                Ok(()) => child.wait().map(|_| ()).map_err(|error| error.to_string()),
+                Err(kill_error) => match child.try_wait() {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => Err(kill_error.to_string()),
+                    Err(wait_error) => {
+                        Err(format!("{kill_error}; child liveness recheck failed: {wait_error}"))
+                    }
+                },
+            },
+            #[cfg(target_os = "macos")]
+            Self::Starter(host) => host.stop_and_prove_gone(),
+        }
+    }
+}
+
+fn spawn_direct_host(executable: &std::path::Path) -> std::result::Result<SpawnedHost, HostSpawnFailure> {
     // Its own scope of the user's systemd keeps the agent after the login that
     // started it ends, and ends it apart from its siblings.
-    let mut command = user_scope::command(&executable, &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)]);
+    let mut command = user_scope::command(executable, &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)]);
     // Broker diagnostics must not become inherited provider/descendant policy.
     command.env_remove("HMUX_BROKER_TIMING_REQUEST");
     for key in hmux_runtime_contract::launching_client_session_env_keys(
@@ -216,7 +266,7 @@ where
     let mut child = command
         .spawn()
         .map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
-    let child_process = match exact_local_process_generation(child.id()) {
+    let process = match exact_local_process_generation(child.id()) {
         Ok(process) => process,
         Err(error) => {
             let _ = child.kill();
@@ -226,21 +276,46 @@ where
             )));
         }
     };
+    Ok(SpawnedHost::Direct { child, process })
+}
+
+pub(crate) fn spawn_host_after_preflight<F>(
+    packet: &HostLaunchPacket,
+    before_release: F,
+) -> std::result::Result<(), HostSpawnFailure>
+where
+    F: FnOnce(ProcessDescriptor) -> std::result::Result<(), String>,
+{
+    let executable =
+        env::current_exe().map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
+    let mut spawned = {
+        #[cfg(target_os = "macos")]
+        match super::macos_starter::try_spawn_host(&executable) {
+            super::macos_starter::StarterAttempt::Started(host) => SpawnedHost::Starter(host),
+            super::macos_starter::StarterAttempt::Failed(failure) => return Err(failure),
+            super::macos_starter::StarterAttempt::Fallback => spawn_direct_host(&executable)?,
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            spawn_direct_host(&executable)?
+        }
+    };
+    let child_process = spawned.process_descriptor();
     inject_managed_create_fault("after_inert_host_spawn_before_reservation");
     if let Err(error) = before_release(child_process) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(HostSpawnFailure::definite(format!(
+        let message = format!(
             "could not durably reserve the Hmux Host process generation: {error}"
-        )));
+        );
+        return match spawned.stop_and_prove_gone() {
+            Ok(()) => Err(HostSpawnFailure::definite(message)),
+            Err(stop_error) => Err(HostSpawnFailure::uncertain(format!(
+                "{message}; spawned Host could not be proven stopped: {stop_error}"
+            ))),
+        };
     }
-    let write_result: Result<()> = match child.stdin.take() {
-        Some(mut stdin) => write_json_frame(&mut stdin, &packet).map_err(Into::into),
-        None => Err("Hmux host launch pipe is unavailable".into()),
-    };
-    if let Err(error) = write_result {
+    if let Err(error) = spawned.write_packet(packet) {
         return stop_host_child_and_classify(
-            &mut child,
+            &mut spawned,
             packet,
             format!("could not send Hmux Host launch packet: {error}"),
         );
@@ -252,7 +327,7 @@ where
     let mut child_exit_status = None;
     loop {
         if child_exit_status.is_none() {
-            match child.try_wait() {
+            match spawned.try_wait() {
                 Ok(Some(status)) => {
                     child_exit_status = Some(status);
                 }
@@ -303,7 +378,7 @@ where
                         })
                 ))),
                 Ok(HostSpawnProbe::Absent) => stop_host_child_and_classify(
-                    &mut child,
+                    &mut spawned,
                     packet,
                     match liveness_probe_error {
                         Some(error) => format!(
@@ -320,25 +395,14 @@ where
 }
 
 fn stop_host_child_and_classify(
-    child: &mut std::process::Child,
+    spawned: &mut SpawnedHost,
     packet: &HostLaunchPacket,
     message: impl Into<String>,
 ) -> std::result::Result<(), HostSpawnFailure> {
     let message = message.into();
-    match child.kill() {
-        Ok(()) => match child.wait() {
-            Ok(_) => classify_stopped_host_spawn(packet, message),
-            Err(error) => uncertain_host_spawn_after_stop_failure(packet, message, error),
-        },
-        Err(kill_error) => match child.try_wait() {
-            Ok(Some(_)) => classify_stopped_host_spawn(packet, message),
-            Ok(None) => uncertain_host_spawn_after_stop_failure(packet, message, kill_error),
-            Err(wait_error) => uncertain_host_spawn_after_stop_failure(
-                packet,
-                message,
-                format!("{kill_error}; child liveness recheck failed: {wait_error}"),
-            ),
-        },
+    match spawned.stop_and_prove_gone() {
+        Ok(()) => classify_stopped_host_spawn(packet, message),
+        Err(stop_error) => uncertain_host_spawn_after_stop_failure(packet, message, stop_error),
     }
 }
 
