@@ -144,14 +144,14 @@ describe("a dure runs command that can't be read", () => {
 
 describe("the help of one runs action", () => {
   const options = {
-    list: ["cursor"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"],
+    list: ["cursor"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
     resume: ["permission-override", "confirm-restart", "conversation", "provider", "agent", "account", "share-conversations",
       "new-agent", "project", "path", "worktree", "name", "idempotency-key"],
     move: ["project", "move-plan", "confirm-restart"],
     "switch-account": ["account", "anyway", "confirm-restart", "share-conversations", "when-idle", "timeout",
       "without-background-work", "stop-processes", "expected-operation-id", "expected-revision"],
   };
-  const actions = [...RUNS_ACTIONS, "parent", "review", "answer"];
+  const actions = [...RUNS_ACTIONS, "parent", "queue", "review", "answer"];
   it("covers every spelling the parser reads", () => {
     // --cwd is parsed only to reject changing the workspace during recovery.
     expect(new Set(Object.keys(RUNS_OPTIONS))).toEqual(new Set(["backend", "json", "cwd", ...Object.values(options).flat()]));
@@ -161,7 +161,7 @@ describe("the help of one runs action", () => {
   it.each(actions)("prints only the forms, options and notes of %s", (action) => {
     const help = commandGroupHelp(RUNS_COMMANDS, [action, "--help"]);
     const forms = rowsNamed(RUNS_COMMANDS, action);
-    expect(forms.length).toBe(({ resume: 3, move: 2, "switch-account": 2, answer: 2 })[action] ?? 1);
+    expect(forms.length).toBe(({ resume: 3, move: 2, "switch-account": 2, answer: 2, queue: 5 })[action] ?? 1);
     expect(help.startsWith("Usage:\n" + formatCommandRows(forms) + "\n\n")).toBe(true);
     expect(help.split("\n\n")[0].match(/dure runs [a-z-]+/g)).toEqual(forms.map(() => "dure runs " + action));
     expect(help.length + 1).toBeLessThan(6400);
