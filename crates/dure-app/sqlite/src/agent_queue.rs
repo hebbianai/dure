@@ -13,7 +13,7 @@ use dure_app::{
     DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_queued_steer::{Waiting, next_for_person_turn_on, next_on};
@@ -795,47 +795,39 @@ async fn queue_start_on(
     Ok(QueueStart::Open { unanswered, next })
 }
 
-/// Records the handover of a move that left the Agent at rest in the
-/// timeline, when it is `next`, without a turn: a move alone starts no work.
-/// Returns the input after it, whose turn's provider is given the handover
-/// ([`unread_handover_on`]).
-async fn record_resting_handovers_on(
+/// The handover of a move that left the Agent at rest, when it is what the
+/// queue would start next.
+async fn next_resting_handover_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-    mut next: Option<AgentStartTurnIntentV1>,
-    quiet: Option<&dure_app::AgentTimelineActiveTurnV1>,
-    at_ms: i64,
-) -> Result<Option<AgentStartTurnIntentV1>, DomainStoreErrorV1> {
+) -> Result<Option<(AgentStartTurnIntentV1, dure_app::AgentNoticeV1)>, DomainStoreErrorV1> {
+    let QueueStart::Open {
+        next: Some(next), ..
+    } = queue_start_on(connection, binding, None).await?
+    else {
+        return Ok(None);
+    };
     let session = &binding.interaction_session_id;
-    while let Some(handover) = &next {
-        let id = &handover.client_message_id;
-        let Some(notice) = crate::remote_message_notices::notice_on(connection, session, id)
-            .await?
-            .filter(dure_app::AgentNoticeV1::hands_over_at_rest)
-        else {
-            break;
-        };
-        let taken = AgentQueuedTurnStateV1::Dispatched;
-        record_state_on(connection, binding, handover, taken, at_ms).await?;
-        crate::agent_timeline::append_notice_on(connection, binding, handover, notice, at_ms)
-            .await?;
-        next = match queue_start_on(connection, binding, quiet).await? {
-            QueueStart::Open { next, .. } => next,
-            QueueStart::Blocked(_) => None,
-        };
-    }
-    Ok(next)
+    let id = &next.client_message_id;
+    let notice = crate::remote_message_notices::notice_on(connection, session, id).await?;
+    Ok(notice
+        .filter(dure_app::AgentNoticeV1::hands_over_at_rest)
+        .map(|notice| (next, notice)))
 }
 
-/// The newest resting handover in this timeline with no turn after it that a
-/// provider accepted. A turn whose message its provider ended without reading
-/// doesn't count: that message waits again under its second ID, and its
-/// handover goes with it.
-async fn unread_handover_on(
-    connection: &mut SqliteConnection,
+/// The resting handovers in this timeline, newest first, with no turn after
+/// them that a provider accepted. A turn whose message its provider ended
+/// without reading doesn't count: that message waits again under its second
+/// ID, and its handover goes with it.
+pub(crate) async fn unread_handovers(
+    pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
-) -> Result<Option<String>, DomainStoreErrorV1> {
-    let binding = required_binding(connection, session).await?;
+) -> Result<Vec<String>, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let binding = required_binding(&mut connection, session).await?;
     let read_until: Option<i64> = sqlx::query_scalar(
         "SELECT started.sequence FROM agent_timeline_rows AS started \
          JOIN agent_turn_effects AS effect \
@@ -854,29 +846,29 @@ async fn unread_handover_on(
     .bind(binding.timeline_epoch.as_str())
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_unread_handover", error))?;
-    let handover: Option<String> = sqlx::query_scalar(
+    .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let rows: Vec<String> = sqlx::query_scalar(
         "SELECT body_json FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
            AND turn_id IS NULL AND body_type = 'notice' \
            AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
-         ORDER BY sequence DESC LIMIT 1",
+         ORDER BY sequence DESC",
     )
     .bind(session.as_str())
     .bind(binding.timeline_epoch.as_str())
     .bind(read_until.unwrap_or(0))
-    .fetch_optional(&mut *connection)
+    .fetch_all(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_unread_handover", error))?;
-    let Some(source) = handover else {
-        return Ok(None);
-    };
-    match serde_json::from_str(&source)
-        .map_err(|error| serialization("resting handover", error))?
-    {
-        AgentTimelineItemBodyV1::Notice { markdown, .. } => Ok(Some(markdown)),
-        _ => Ok(None),
+    .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let mut unread = Vec::new();
+    for row in rows {
+        if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
+            serde_json::from_str(&row).map_err(|error| serialization("resting handover", error))?
+        {
+            unread.push(markdown);
+        }
     }
+    Ok(unread)
 }
 
 fn earlier(count: i64) -> Option<AgentInputWaitV1> {
@@ -1332,17 +1324,42 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
-    fn unread_handover<'a>(
+    fn take_resting_handover<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
-    ) -> DomainStoreFuture<'a, Option<String>> {
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        at_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
         Box::pin(async move {
-            let mut connection = self
+            let failed = |error| map_sqlx("take_resting_handover", error);
+            let mut connection = self.pool.acquire().await.map_err(failed)?;
+            let binding = validate_current_runtime(&mut connection, session, runtime).await?;
+            if next_resting_handover_on(&mut connection, &binding)
+                .await?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            drop(connection);
+            let mut tx = self
                 .pool
-                .acquire()
+                .begin_with("BEGIN IMMEDIATE")
                 .await
-                .map_err(|error| map_sqlx("read_unread_handover", error))?;
-            unread_handover_on(&mut connection, session).await
+                .map_err(failed)?;
+            let binding = validate_current_runtime(&mut tx, session, runtime).await?;
+            if awaits_handover_on(&mut tx, &binding).await? {
+                return Ok(false);
+            }
+            let Some((handover, notice)) = next_resting_handover_on(&mut tx, &binding).await?
+            else {
+                return Ok(false);
+            };
+            let taken = AgentQueuedTurnStateV1::Dispatched;
+            record_state_on(&mut tx, &binding, &handover, taken, at_ms).await?;
+            crate::agent_timeline::append_notice_on(&mut tx, &binding, &handover, notice, at_ms)
+                .await?;
+            tx.commit().await.map_err(failed)?;
+            Ok(true)
         })
     }
 
@@ -1419,14 +1436,6 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 )
                 .await?;
             }
-            let next = record_resting_handovers_on(
-                &mut tx,
-                &binding,
-                next,
-                quiet,
-                dispatched_at_ms,
-            )
-            .await?;
             let Some(mut queued) = next else {
                 // Settling the last unanswered input is itself a queue change.
                 tx.commit()

@@ -10,6 +10,9 @@ use dure_app::{
 use serde_json::json;
 
 use crate::BackendFailureDispositionV1;
+use crate::agent_conversation::{
+    AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
+};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
@@ -433,6 +436,118 @@ async fn a_refused_way_back_leaves_what_waits() {
             "{start_fails}"
         );
     }
+}
+
+/// What a provider is given, which refuses while `refuses` is set.
+#[derive(Default)]
+struct Given {
+    inputs: std::sync::Mutex<Vec<String>>,
+    refuses: std::sync::atomic::AtomicBool,
+}
+
+impl AgentProviderCommands for Given {
+    fn start_turn<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async move {
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(AgentProviderCommandErrorV1::new("refused", "not now"));
+            }
+            self.inputs.lock().unwrap().push(intent.input.clone());
+            Ok(json!({}))
+        })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        _: &'a dure_app::AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        unreachable!()
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _: &'a dure_app::AgentInteractionBindingV1,
+        _: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        unreachable!()
+    }
+}
+
+/// An agent at rest that moves starts nothing: the Chat shows the move, and
+/// the new provider is given the handover once, ahead of the next message it
+/// takes. The record keeps that message as it was sent.
+#[tokio::test]
+async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    let session = &binding.interaction_session_id;
+    let given = Given::default();
+    let conversations =
+        crate::agent_conversation::AgentConversationService::new(state.store.clone());
+
+    let drained = conversations.start_queued_turn(&given, &binding).await;
+    assert!(drained.unwrap().is_none());
+    assert!(given.inputs.lock().unwrap().is_empty());
+    assert!(!state.store.has_queued_agent_turns(session).await.unwrap());
+
+    let send = async |id: &str, input: &str| {
+        let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "interactionSessionId": session,
+            "runtime": binding.runtime,
+            "turnId": format!("turn-{id}"),
+            "clientMessageId": id,
+            "input": input,
+            "requestedAtMs": crate::now_ms().unwrap(),
+        }))
+        .unwrap();
+        conversations.start_turn(&given, &sent, None).await
+    };
+    // A provider that took nothing has read nothing.
+    given.refuses.store(true, Ordering::SeqCst);
+    assert!(send("person-1", "Then add the totals.").await.is_err());
+    assert_eq!(
+        state.store.unread_handovers(session).await.unwrap().len(),
+        1
+    );
+
+    given.refuses.store(false, Ordering::SeqCst);
+    let started = send("person-2", "Add the totals.").await.unwrap();
+    assert_eq!(started.intent.input, "Add the totals.");
+    let inputs = given.inputs.lock().unwrap().clone();
+    let [first] = inputs.as_slice() else {
+        panic!("{inputs:?}");
+    };
+    assert!(first.contains("the person moved it to Codex"), "{first}");
+    assert!(first.contains("Export as CSV."), "{first}");
+    assert!(
+        first.contains("You were at rest when you moved."),
+        "{first}"
+    );
+    assert!(
+        first.ends_with("--- What you are asked now ---\nAdd the totals."),
+        "{first}"
+    );
+    assert!(
+        state
+            .store
+            .unread_handovers(session)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either

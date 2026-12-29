@@ -1870,6 +1870,15 @@ pub struct AgentTurnAdmission {
 }
 
 pub trait AgentTimelineStore: Send + Sync {
+    /// The handovers of moves that left the Agent at rest
+    /// ([`crate::AgentNoticeV1::hands_over_at_rest`]) which no provider has
+    /// taken with a turn yet, newest first: the next turn's provider is given
+    /// them ahead of its message.
+    fn unread_handovers<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+    ) -> DomainStoreFuture<'a, Vec<String>>;
+
     fn create_agent_interaction<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
