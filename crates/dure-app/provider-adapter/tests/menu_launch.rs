@@ -703,7 +703,7 @@ fn continue_does_not_use_a_hub_package_as_a_model_override() {
         Some("Review the changes"),
     )
     .unwrap_err();
-    assert_eq!(error.as_str(), "model_selection_unsupported");
+    assert_eq!(error.as_str(), "continue_model_unsupported");
 }
 
 #[test]

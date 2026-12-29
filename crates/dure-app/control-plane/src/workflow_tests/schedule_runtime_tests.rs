@@ -829,3 +829,79 @@ async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
     );
     assert!(launcher.requests().is_empty());
 }
+
+#[tokio::test]
+async fn continue_model_is_refused_before_saving_a_schedule_and_on_legacy_runs() {
+    let (root, mut state, launcher, _) = fixture(vec![]).await;
+    prepare_project(&root, &state).await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "continue",
+        "/bin/true",
+        false,
+    ));
+    let mut body = json!({
+        "schemaVersion": 1, "scheduleId": "configured", "expectedRevision": 0,
+        "idempotencyKey": "configured-create", "name": "Review", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "runTemplate": { "projectId": "project-1", "providerId": "continue",
+                         "prompt": "review", "model": "other" }
+    });
+    let form = schedule_runtime::ScheduleForm::default();
+    let error = schedule_runtime::invoke(&state, form, "schedule.put", &body)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "continue_model_unsupported");
+    assert!(
+        error
+            .message
+            .contains("Continue takes its model from its own configuration.")
+    );
+
+    // Simulate an older writer, which could store this selection.
+    let request: SchedulePutRequestV1 = serde_json::from_value(body.clone()).unwrap();
+    state.store.put_schedule(&request, 60_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let rows = state.store.schedule_occurrences(None, 1).await.unwrap();
+    assert_eq!(
+        rows[0].error_code.as_deref(),
+        Some("continue_model_unsupported")
+    );
+    assert!(launcher.requests().is_empty());
+
+    body["runTemplate"]["model"] = Value::Null;
+    body["scheduleId"] = json!("configured-default");
+    body["idempotencyKey"] = json!("default-create");
+    schedule_runtime::invoke(&state, form, "schedule.put", &body)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn continue_model_is_refused_with_the_same_guidance_for_defaults_and_agent_starts() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    let operation = "provider_launch_defaults.put";
+    let request = test_request(
+        &state,
+        operation,
+        &[operation],
+        json!({
+            "schemaVersion": 1, "idempotencyKey": "configured-default", "expectedRevision": 0,
+            "defaults": { "continue": { "permissionMode": "require_approvals", "model": "other" } }
+        }),
+    );
+    let request = serde_json::from_value(request).unwrap();
+    let error = provider_commands::dispatch(&state, &request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "continue_model_unsupported");
+    assert_eq!(
+        error.message,
+        "Continue takes its model from its own configuration. Remove the model selection."
+    );
+    let preflight = state.provider_preflight_failure(
+        agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
+        &ProviderIdV1::new("continue").unwrap(),
+        &error.code,
+    );
+    assert_eq!(preflight.message, error.message);
+}

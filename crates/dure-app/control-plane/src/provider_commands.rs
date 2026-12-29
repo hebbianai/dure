@@ -27,6 +27,15 @@ pub(super) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "document": document }))
         }
         "provider_launch_defaults.put" => {
+            // Defaults have a strict wire shape. Give an actionable refusal
+            // for this selection before deserialization rejects unknown fields.
+            if request
+                .body
+                .pointer("/defaults/continue/model")
+                .is_some_and(|model| !model.is_null())
+            {
+                return Err(dure_provider_adapter::CONTINUE_MODEL_UNSUPPORTED.into());
+            }
             let body: ProviderLaunchDefaultsPutRequestV1 =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "provider_launch_defaults_request_invalid".to_string())?;

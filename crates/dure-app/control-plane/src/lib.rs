@@ -1236,7 +1236,7 @@ impl BackendDispatchError {
     fn provider_preflight(code: &str, reason: &str) -> Self {
         Self {
             code: code.into(),
-            message: format!("provider preflight check failed: {reason}"),
+            message: backend_dispatch_error::preflight_message(reason),
             details: Some(json!({ "reasonCode": reason })),
             disposition: BackendFailureDispositionV1::RetrySame,
         }

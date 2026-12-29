@@ -4,7 +4,11 @@ import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
+export const CONTINUE_MODEL_GUIDANCE =
+  "Continue takes its model from its own configuration. Remove the model selection.";
+
 const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
+  continue_model_unsupported: CONTINUE_MODEL_GUIDANCE,
   provider_executable_unavailable:
     "The provider executable could not be resolved on the execution host. Install the selected provider there or fix the backend's PATH, then retry this request.",
   permission_mode_unsupported:

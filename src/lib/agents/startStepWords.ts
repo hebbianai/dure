@@ -126,6 +126,7 @@ const RUNTIME_SENTENCES = new Map<string, ProviderWords | (PlaceWords & { facts:
 		here: "agents.startFailure.pathMissingHere", there: "agents.startFailure.pathMissingThere",
 	}],
 	["permission_mode_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.permissionUnsupported" }],
+	["continue_model_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.continueModel" }],
 	["model_selection_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.modelUnsupported" }],
 	["effort_selection_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.effortUnsupported" }],
 	["conversation_resume_unsupported", resume],

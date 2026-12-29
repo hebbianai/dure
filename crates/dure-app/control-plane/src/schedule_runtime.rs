@@ -842,6 +842,13 @@ async fn go_on_with_occurrence(
 }
 
 fn bounded_error_code(value: &str) -> String {
+    // Older schedules may still specify a Continue model. Preserve this
+    // actionable reason in the occurrence's single error-code field.
+    if crate::agent_spawn_api::provider_preflight_reason(value)
+        == Some(dure_provider_adapter::CONTINUE_MODEL_UNSUPPORTED)
+    {
+        return dure_provider_adapter::CONTINUE_MODEL_UNSUPPORTED.into();
+    }
     let candidate = value.split(':').next().unwrap_or_default();
     if !candidate.is_empty()
         && candidate.len() <= 160

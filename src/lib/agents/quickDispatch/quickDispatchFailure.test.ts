@@ -22,6 +22,7 @@ describe("a provider refusing a start before a step is recorded", () => {
 		[preflight, "provider_executable_unavailable", "programMissing"],
 		[preflight, "permission_mode_unsupported", "permissionUnsupported"],
 		[preflight, "model_selection_unsupported", "modelUnsupported"],
+		[preflight, "continue_model_unsupported", "continueModel"],
 		[preflight, "effort_selection_unsupported", "effortUnsupported"],
 		[preflight, "provider_runtime_integration_unavailable", "terminalReport"],
 		[preflight, "provider_runtime_integration_invalid", "terminalReport"],

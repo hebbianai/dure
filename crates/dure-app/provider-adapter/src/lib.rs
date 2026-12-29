@@ -975,6 +975,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     Ok(Some(plan))
 }
 
+/// Continue chooses the model from its configuration, including on restart.
+pub const CONTINUE_MODEL_UNSUPPORTED: &str = "continue_model_unsupported";
+
 /// The options that launch `adapter`'s provider on a model and effort.
 fn selection_options(
     provider_id: &ProviderIdV1,
@@ -988,7 +991,13 @@ fn selection_options(
         let flag = adapter
             .model_argument
             .and_then(|flag| flag.resolve(conversation))
-            .ok_or_else(|| failure("model_selection_unsupported"))?;
+            .ok_or_else(|| {
+                failure(if adapter.provider_id == "continue" {
+                    CONTINUE_MODEL_UNSUPPORTED
+                } else {
+                    "model_selection_unsupported"
+                })
+            })?;
         options.push([flag.to_string(), model.as_str().to_string()]);
         if adapter.provider_id == "codex"
             && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())

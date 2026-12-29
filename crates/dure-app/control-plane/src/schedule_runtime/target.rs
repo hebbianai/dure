@@ -194,6 +194,9 @@ async fn run_template(
     {
         return Err("schedule_request_invalid".into());
     }
+    if template.provider_id.as_str() == "continue" && template.model.is_some() {
+        return Err(dure_provider_adapter::CONTINUE_MODEL_UNSUPPORTED.into());
+    }
     let catalog = projects_catalog(state)
         .await
         .map_err(BackendDispatchError::from)?;
