@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { posix } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -12,6 +11,8 @@ import {
   normalizeFullCommitSha,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
+  RELEASE_TOOLING_PINS,
+  RELEASE_TOOLING_WORKFLOW_FILES,
 } from "./lib/release-gate.mjs";
 
 const BASE = "a".repeat(40);
@@ -217,14 +218,23 @@ describe("release CI job evidence", () => {
 });
 
 describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
-  test("is every workflow, every script but tests and test data, Cargo's configuration, the pins and what the launch check reads", () => {
+  test("matches the release workflows, their scripts and helpers, Cargo's configuration, and the root pins — not unrelated QA/dev scripts or workflows", () => {
     for (const path of [
       ".github/workflows/release.yml",
       ".github/workflows/linux-desktop-build.yml",
+      ".github/workflows/release-launch-check.yml",
+      ".github/workflows/hosted-macos-turn.yml",
       "scripts/release-public.mjs",
       "scripts/lib/release-gate.mjs",
       "scripts/manage-hosted-signing-keychain.sh",
       "scripts/qa/macos-release-launch-check.sh",
+      "scripts/qa/macos-package-smoke.sh",
+      "scripts/qa/macos-process-windows.swift",
+      "scripts/qa/linux-package-smoke.sh",
+      "scripts/qa/fake-provider/claude",
+      "scripts/qa/fake-provider/dure-qa-fake-provider-common.sh",
+      "scripts/native/keychain-access-probe.c",
+      "scripts/lib/release-cargo-workspaces.json",
       "package.json",
       "pnpm-lock.yaml",
       ".node-version",
@@ -234,10 +244,6 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "src-tauri/macos-release.entitlements",
       "src-tauri/tauri.beta.conf.json",
       "cli/lib/older-readers.mjs",
-      "scripts/qa/macos-package-smoke.sh",
-      "scripts/qa/fake-provider/claude",
-      "scripts/qa/lib/ui-capture-plan.mjs",
-      "scripts/lib/release-cargo-workspaces.json",
     ]) {
       expect(isReleaseTooling(path), path).toBe(true);
     }
@@ -249,6 +255,15 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "scripts/qa/work-versions.fixture.tsx",
       "scripts/qa/work-versions.fixture.html",
       "scripts/architecture-fitness-baseline.json",
+      "scripts/qa/lib/ui-capture-plan.mjs",
+      "scripts/qa/chat-turn-failure-client.mjs",
+      "scripts/lib/architecture-fitness.mjs",
+      "scripts/check-architecture-fitness.mjs",
+      "scripts/new-control-plane-test.mjs",
+      "scripts/full-verification-cache.mjs",
+      ".github/workflows/full-verification-of-main.yml",
+      ".github/workflows/claude-code-dialogs.yml",
+      ".github/workflows/windows-desktop.yml",
       "src/App.tsx",
       "crates/dure-app/src/lib.rs",
       "hmux/Cargo.toml",
@@ -261,34 +276,38 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
     }
   });
 
-  // Whatever lies outside scripts/ must be on the list, or a change to it would
-  // run unchecked.
-  test("names every file the release workflows' scripts load from outside scripts/", () => {
+  // Exact bidirectional parity: every file the release workflows execute or
+  // import must be listed (fail closed), and no stale or unrelated files may
+  // remain in RELEASE_TOOLING_WORKFLOW_FILES.
+  test("matches the exact release workflow call graph, scripts, helpers, and transitive imports", () => {
     const { workflows, scripts, modules, missing } = releaseWorkflowFiles();
     expect(missing).toEqual([]);
     expect(workflows.size).toBeGreaterThan(1);
     expect(scripts).toContain("scripts/qa/macos-package-smoke.sh");
+    expect(scripts).toContain("scripts/qa/macos-process-windows.swift");
     expect([...modules.keys()]).toContain("scripts/lib/release-gate.mjs");
-    expect([...modules.keys()].filter((path) => !isReleaseTooling(path))).toEqual([]);
-  });
+    expect([...modules.keys()]).toContain("scripts/native/keychain-access-probe.c");
 
-  // A Beta needs no new check for a change to them alone. A file the release
-  // workflows run may name one only to sort paths, as these do.
-  test("leaves out only tests and the data that tests, QA runs and the architecture check read", () => {
-    const tracked = execFileSync("git", ["ls-files", "-z", "scripts"], { encoding: "utf8" }).split("\0").filter(Boolean);
-    const left = tracked.filter((path) => !isReleaseTooling(path) && !/\.test\.[cm]?[jt]sx?$/.test(path));
-    expect(left).toContain("scripts/architecture-fitness-baseline.json");
-    expect(left.filter((path) => !/\/fixtures\/|\.fixture\.[^/]+$|^scripts\/architecture-fitness-baseline\.json$/.test(path))).toEqual([]);
+    const actual = [...new Set([...workflows, ...scripts, ...modules.keys()])].sort();
+    const listed = [...RELEASE_TOOLING_WORKFLOW_FILES];
+    expect(new Set(listed).size).toBe(listed.length);
+    expect(listed).toEqual([...listed].sort());
+    expect(actual.filter((path) => !isReleaseTooling(path))).toEqual([]);
+    expect(listed).toEqual(actual);
 
-    const { workflows, scripts, modules } = releaseWorkflowFiles();
-    const run = [...new Set([...workflows, ...scripts, ...modules.keys()])].filter((path) => existsSync(path));
-    expect(run.filter((path) => !isReleaseTooling(path))).toEqual([]);
-    const sortsPaths = new Set(["scripts/lib/release-gate.mjs", "scripts/lib/push-gate-scope.mjs"]);
-    const naming = run.filter((file) =>
-      /fixtures\/|\/fixtures\b|\.fixture\.|architecture-fitness-baseline/.test(readFileSync(file, "utf8")),
-    );
-    expect(naming).toContain("scripts/lib/release-gate.mjs");
-    expect(naming.filter((file) => !sortsPaths.has(file))).toEqual([]);
+    expect(new Set(RELEASE_TOOLING_PINS).size).toBe(RELEASE_TOOLING_PINS.length);
+    expect([...RELEASE_TOOLING_PINS]).toEqual([...RELEASE_TOOLING_PINS].sort());
+    for (const requiredPin of [
+      ".node-version",
+      "package.json",
+      "pnpm-lock.yaml",
+      "rust-toolchain.toml",
+      "src-tauri/macos-release.entitlements",
+      "src-tauri/tauri.beta.conf.json",
+    ]) {
+      expect(existsSync(requiredPin), requiredPin).toBe(true);
+      expect(RELEASE_TOOLING_PINS).toContain(requiredPin);
+    }
   });
 });
 

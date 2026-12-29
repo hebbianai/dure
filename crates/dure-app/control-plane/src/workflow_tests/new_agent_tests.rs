@@ -70,7 +70,7 @@ fn install_codex_chat(
     state: &mut ServiceState,
     script: &str,
 ) -> Arc<Conversations> {
-    let dir = root.path().canonicalize().unwrap();
+    let dir = dunce::canonicalize(root.path()).unwrap();
     serve_codex_chat(&dir, None, &dir, state, script)
 }
 
@@ -310,14 +310,18 @@ async fn a_nested_plain_folder_is_registered_exactly_when_sent() {
         &state.projects_catalog_path,
         "outer".into(),
         "Outer".into(),
-        root.path().canonicalize().unwrap().to_str().unwrap().into(),
+        dunce::canonicalize(root.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
     )
     .unwrap();
     let request = note("start-folder", json!({"kind":"folder","path":selected}));
     let sent = start(&state, request).await.unwrap();
     assert_eq!(
         sent["place"]["path"],
-        json!(selected.canonicalize().unwrap())
+        json!(dunce::canonicalize(&selected).unwrap())
     );
     assert_ne!(sent["place"]["projectId"], "outer");
     assert!(!selected.join(".git").exists());
@@ -339,8 +343,9 @@ async fn no_project_owns_a_folder_without_registering_a_project_or_repository() 
     let directory = state
         .agent_directory_root
         .join(format!("write-release-notes-{}", &agent[6..14]));
-    assert_eq!(sent["place"]["path"], json!(directory));
     assert!(directory.is_dir());
+    let directory = dunce::canonicalize(directory).unwrap();
+    assert_eq!(sent["place"]["path"], json!(directory));
     assert!(!directory.join(".git").exists());
     assert!(
         projects_catalog(&state)
@@ -503,7 +508,9 @@ async fn opening_the_manager_feed_finds_a_terminal_behind_a_provider_dialog() {
     .await;
     let _project = register_child_project(&state).await;
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude", "/bin/sh", false,
+        "claude",
+        crate::fixture_programs::shell().to_str().unwrap(),
+        false,
     ));
     let run = apply_registered_child(
         &state,
@@ -670,7 +677,7 @@ async fn a_signed_out_chat_login_leaves_no_run_folder_or_conversation() {
     let (root, mut state, launcher, _) = backend().await;
     state.agent_providers =
         Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
-    let signed_in = root.path().canonicalize().unwrap().join("signed-in");
+    let signed_in = dunce::canonicalize(root.path()).unwrap().join("signed-in");
     install_codex_chat(
         &root,
         &mut state,
@@ -764,7 +771,7 @@ async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_proj
     assert_eq!(sent["place"]["kind"], "project");
     assert_eq!(
         sent["place"]["path"],
-        json!(selected.canonicalize().unwrap())
+        json!(dunce::canonicalize(&selected).unwrap())
     );
     let mut home = note(
         "cwd-home",
@@ -784,7 +791,9 @@ async fn a_linked_home_uses_no_project_without_creating_the_folder_during_prepar
     let home = aliases.path().join("home");
     std::os::unix::fs::symlink(root.path(), &home).unwrap();
     state.agent_directory_root = home.join("Dure/Agents");
-    let expected_root = root.path().canonicalize().unwrap().join("Dure/Agents");
+    let expected_root = dunce::canonicalize(root.path())
+        .unwrap()
+        .join("Dure/Agents");
     let request = note(
         "linked-home",
         json!({"kind":"current_directory","path":home}),
@@ -842,7 +851,7 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
     let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
     assert_eq!(
         folder.parent(),
-        Some(target.path().canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(target.path()).unwrap().as_path())
     );
     assert!(folder.is_dir());
     assert!(
@@ -1731,7 +1740,7 @@ async fn new_starts_in_the_checkout_the_worktree_or_from_the_commit_it_names() {
     ])
     .await;
     let repository = super::child_result_delivery_tests::register_child_project(&state).await;
-    let root = repository.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(repository.path()).unwrap();
     let git = |folder: &Path, arguments: &[&str]| {
         let output = std::process::Command::new("git")
             .arg("-C")
@@ -1821,6 +1830,7 @@ async fn phone_recent_page(phone: &crate::phone_hub::test_support::Phone, limit:
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
@@ -1856,6 +1866,7 @@ async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_without_a_direct_message_never_appear() {
     use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
     let (root, state, _, _) = fixture(vec![
@@ -1891,6 +1902,7 @@ async fn phone_failed_starts_without_a_direct_message_never_appear() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
     let (_root, mut state, launcher, _) = fixture(
         (0..50)
@@ -1937,6 +1949,7 @@ async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
     let (_root, mut state, launcher, _) = fixture(
         (0..66)
@@ -1993,6 +2006,7 @@ async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
@@ -2013,6 +2027,7 @@ async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::hello::HubRequest;
@@ -2116,6 +2131,7 @@ async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
@@ -2665,7 +2681,7 @@ async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-failed-start"]
 async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
     let (root, mut state, _, _) = backend().await;
-    let provider = root.path().canonicalize().unwrap().join("codex");
+    let provider = dunce::canonicalize(root.path()).unwrap().join("codex");
     // It passes every check before the launch, and nothing can run it.
     let broken = "#!/nonexistent/interpreter\n";
     crate::fixture_executable::write_fixture_executable(&provider, broken);
@@ -2693,7 +2709,7 @@ async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
     state.agent_providers =
         Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
     let runtime = state.hmux_identity.runtime_executable_path.clone();
-    let chats = hmux.root.canonicalize().unwrap().join("chats");
+    let chats = dunce::canonicalize(&hmux.root).unwrap().join("chats");
     fs::create_dir(&chats).unwrap();
     serve_codex_chat(&chats, Some(&runtime), &hmux.discovery, &mut state, broken);
     let mut chat = note("chat", json!({"kind":"no_project"}));

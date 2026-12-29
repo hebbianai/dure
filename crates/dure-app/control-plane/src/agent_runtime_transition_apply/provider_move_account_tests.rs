@@ -304,6 +304,7 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
 /// while a login whose provider account cannot be known does not count as
 /// inside the group (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_unknown() {
     use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
 

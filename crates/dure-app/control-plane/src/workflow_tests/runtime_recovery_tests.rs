@@ -673,6 +673,7 @@ async fn a_staged_backend_attaches_a_chat_runtime_only_once_its_source_is_gone()
 /// must still converge. Before the rescan existed the loop parked on
 /// `notified()` forever and an 'admitted' switch had no API able to move it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn interval_rescan_converges_an_admitted_transition_without_a_wake() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);

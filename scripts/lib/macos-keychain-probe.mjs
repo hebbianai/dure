@@ -15,9 +15,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROBE_SOURCE = path.resolve(
-	path.dirname(fileURLToPath(import.meta.url)),
-	"../native/keychain-access-probe.c",
+const PROBE_SOURCE = fileURLToPath(
+	new URL("../native/keychain-access-probe.c", import.meta.url),
 );
 const EXECUTABLE = "keychain-access-probe";
 export const ALLOWED = -25300;
