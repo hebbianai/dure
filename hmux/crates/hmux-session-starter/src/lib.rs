@@ -21,4 +21,4 @@ pub mod order;
 mod program;
 
 #[cfg(target_os = "macos")]
-pub use program::serve;
+pub use program::{drop_inherited_files, serve};

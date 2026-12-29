@@ -4,6 +4,9 @@
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
+    if hmux_session_starter::drop_inherited_files().is_err() {
+        return ExitCode::FAILURE;
+    }
     let Some(Ok(service)) = std::env::args_os().nth(1).map(|name| name.into_string()) else {
         return ExitCode::from(2);
     };

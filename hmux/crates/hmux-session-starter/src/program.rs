@@ -14,6 +14,105 @@ use crate::order::Order;
 /// How long the starter waits for Dure's order before ending on its own.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Closes every open file from 3 upwards and puts `/dev/null` in the place of
+/// input, output and errors.
+pub fn drop_inherited_files() -> io::Result<()> {
+    for descriptor in open_descriptors()? {
+        if descriptor <= libc::STDERR_FILENO {
+            continue;
+        }
+        // SAFETY: the starter owns no file above stderr when it begins.
+        if unsafe { libc::close(descriptor) } == -1 {
+            let error = io::Error::last_os_error();
+            if !matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINTR)) {
+                return Err(error);
+            }
+        }
+    }
+    let null = loop {
+        // SAFETY: `/dev/null` is a C string.
+        let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
+        if fd != -1 {
+            break fd;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    };
+    for target in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: `null` is open and `target` is 0, 1 or 2.
+        while unsafe { libc::dup2(null, target) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                if null > libc::STDERR_FILENO {
+                    // SAFETY: `null` is above stderr and still open.
+                    unsafe { libc::close(null) };
+                }
+                return Err(error);
+            }
+        }
+    }
+    if null > libc::STDERR_FILENO {
+        // SAFETY: `null` is above stderr and already duplicated onto 0, 1 and 2.
+        unsafe { libc::close(null) };
+    }
+    Ok(())
+}
+
+fn open_descriptors() -> io::Result<Vec<libc::c_int>> {
+    use std::mem::{self, MaybeUninit};
+
+    let pid = i32::try_from(std::process::id())
+        .map_err(|_| io::Error::other("starter process id does not fit pid_t"))?;
+    let record_size = mem::size_of::<libc::proc_fdinfo>();
+    let mut capacity = 64_usize;
+    loop {
+        let mut records = (0..capacity)
+            .map(|_| MaybeUninit::<libc::proc_fdinfo>::uninit())
+            .collect::<Vec<_>>();
+        let buffer_bytes = capacity
+            .checked_mul(record_size)
+            .and_then(|size| i32::try_from(size).ok())
+            .ok_or_else(|| io::Error::other("descriptor census exceeded platform bounds"))?;
+        // SAFETY: `records` is writable for `buffer_bytes` and `proc_pidinfo`
+        // reports how many complete bytes it initialized.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                records.as_mut_ptr().cast(),
+                buffer_bytes,
+            )
+        };
+        if written < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let written = written as usize;
+        if written % record_size != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "descriptor census returned a partial record",
+            ));
+        }
+        let count = written / record_size;
+        if count < capacity {
+            return Ok(records
+                .into_iter()
+                .take(count)
+                .map(|record| {
+                    // SAFETY: `proc_pidinfo` initialized the first `count` records.
+                    unsafe { record.assume_init().proc_fd }
+                })
+                .collect());
+        }
+        capacity = capacity
+            .checked_mul(2)
+            .ok_or_else(|| io::Error::other("descriptor census capacity overflow"))?;
+    }
+}
+
 /// Asks the Mach service `service` for an order, and starts it when `trusts`
 /// accepts who gave it. Starts nothing unless `begins_clean` holds both when it
 /// starts and when it takes the order: a starter begins with no other process
