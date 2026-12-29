@@ -55,4 +55,27 @@ describe("shared Run presentation workspace receipt", () => {
 			parseRunPresentationWorktree({ ...dedicated, directoryName: "another" }),
 		).toBeNull();
 	});
+
+	it("preserves Windows drive and UNC paths across worktree kinds (#5195)", () => {
+		for (const value of [
+			{
+				kind: "dedicated",
+				branch: "agent/win-fix",
+				directoryName: "win-fix",
+				rootPath: "C:\\Users\\dev\\repo\\.worktrees\\win-fix",
+			},
+			{
+				kind: "existing_checkout",
+				branch: "user/work",
+				rootPath: "D:/work/repo-checkout",
+			},
+			{
+				kind: "existing_workspace",
+				sourceAgentId: "agent-source",
+				rootPath: "\\\\fileserver\\share\\repo",
+			},
+		]) {
+			expect(parseRunPresentationWorktree(value)).toEqual(value);
+		}
+	});
 });
