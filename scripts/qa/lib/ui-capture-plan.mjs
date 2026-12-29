@@ -192,6 +192,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
   },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
+    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
@@ -570,6 +576,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 320, height: 760 },
     scenes: ["ready", "ready-ko", "downloading", "failed"],
     about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
+  },
+  "macos-perms": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 760, height: 860 },
+    scenes: [
+      "v26-not-allowed",
+      "v27-not-allowed",
+      "v273-not-allowed",
+      "v273-allowed",
+      "v273-not-allowed-ko",
+      "v273-allowed-ko",
+    ],
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+  },
+  "macos-perms-narrow": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 420, height: 860 },
+    scenes: ["v273-not-allowed", "v273-allowed", "v273-not-allowed-ko", "v273-allowed-ko"],
+    about: "Settings › macOS permissions on macOS 27.3 in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

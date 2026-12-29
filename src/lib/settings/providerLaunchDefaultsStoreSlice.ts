@@ -1,3 +1,4 @@
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import type { StoreApi } from "zustand";
 import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
 import type {
@@ -57,7 +58,7 @@ export function createProviderLaunchDefaultsStoreSlice<
 				const skipPermissions = Object.fromEntries(
 					Object.keys(PROVIDERS).map((provider) => [
 						provider,
-						document.defaults[provider]?.permissionMode === "bypass_approvals",
+						supportsSkipPermissions(provider) && document.defaults[provider]?.permissionMode === "bypass_approvals",
 					]),
 				) as Partial<Record<Provider, boolean>>;
 				return {

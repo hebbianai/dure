@@ -1,7 +1,8 @@
 /** Isolated fixtures of the real New and conversation views, with invented data. */
 import "../src/styles.css";
 import { createNewAgentView } from "../src/newAgentView";
-import { keepNew } from "../src/newAgent";
+import { t } from "../src/i18n";
+import { keepNew, type NewOffer } from "../src/newAgent";
 import {
 	DEFAULT_SETTINGS_PREFERENCES,
 	saveSettingsPreferences,
@@ -117,7 +118,15 @@ const freshOffers: Record<string, typeof newOffer> = {
 	"no-provider": { ...newOffer, providers: [], defaults: {} },
 };
 const fresh = freshOffers[scene];
-const sceneOffer = fresh ?? captureOffer;
+const permissionProvider = scene === "permissions-goose" ? "goose"
+	: scene === "permissions-claude" ? "claude" : undefined;
+const sceneOffer: NewOffer = permissionProvider ? {
+	...newOffer,
+	providers: [...newOffer.providers, { providerId: "goose", label: "Goose" }],
+	defaults: { providerId: permissionProvider, permissionOverride: "require_approvals" },
+	permissions: permissionProvider === "goose" ? ["require_approvals"] : newOffer.permissions,
+	commandApproval: permissionProvider === "goose" ? "does_not_ask" : "asks",
+} : fresh ?? captureOffer;
 if (inCloud) keepNew(localStorage, {
 	version: 1,
 	draft: {
@@ -135,10 +144,8 @@ else if (!fresh) keepNew(localStorage, {
 		placeLabel: "Website",
 		note: ["lead", "after", "offline", "failed", "failed-branch", "removed"].includes(scene) ? note : "",
 		place: { kind: "project", projectId: "demo-project" },
-		providerId: "claude",
-		executionProfile: chosenProfile,
-		model: "opus",
-		effort: "high",
+		providerId: permissionProvider ?? "claude",
+		...(permissionProvider ? {} : { executionProfile: chosenProfile, model: "opus", effort: "high" }),
 	},
 	...(["offline", "older"].includes(scene)
 		? {
@@ -278,8 +285,11 @@ view.open();
 // The fixture takes the same visible actions as a person. Screenshots exercise
 // the production view; no duplicated screen markup is used here.
 setTimeout(() => {
-	if (scene === "run" || scene === "accounts-expiring")
+	if (permissionProvider || scene === "run" || scene === "accounts-expiring")
 		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
+	if (permissionProvider)
+		[...host.querySelectorAll<HTMLButtonElement>(".new-agent__choice")]
+			.find((row) => row.firstElementChild?.textContent === t("new.permissions"))?.click();
 	if (scene === "accounts-expiring")
 		setTimeout(() => {
 			const rows = [

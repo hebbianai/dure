@@ -3,6 +3,7 @@
 // 구분선 없이 24px 간격만으로 나눈다. 상자로 남는 건 안내 배너 하나뿐이다.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { currentLang, ensureLangLoaded, setLang, type Lang } from "@/lib/i18n";
 
 const macosPermissions = vi.fn();
 const openPrivacyPane = vi.fn(async (_pane: string) => {});
@@ -100,5 +101,150 @@ describe("MacosPermsPage", () => {
 		await waitFor(() => expect(macosPermissions).toHaveBeenCalledTimes(1));
 		fireEvent.click(screen.getByRole("button", { name: /새로고침/ }));
 		await waitFor(() => expect(macosPermissions).toHaveBeenCalledTimes(2));
+	});
+
+	it.each([
+		["en", "Accessibility", "Device Control and Data Access", "System & App Protection Override"],
+		["zh", "辅助功能", "设备控制和数据访问", "系统与 App 保护覆盖"],
+		["ko", "접근성", "기기 제어 및 데이터 접근", "시스템 및 앱 보호 기능 오버라이드"],
+		["ja", "アクセシビリティ", "デバイスの制御とデータへのアクセス", "システムとアプリの保護を無視"],
+		["es", "Accesibilidad", "Control de dispositivos y acceso a datos", "Anulación de las protecciones del sistema y las apps"],
+		["fr", "Accessibilité", "Contrôle de l’appareil et accès aux données", "Ignorer les protections du système et des apps"],
+		["pt", "Acessibilidade", "Controle do Dispositivo e Acesso a Dados", "Ignorar Proteção do Sistema e dos Apps"],
+	] as [Lang, string, string, string][])(
+		"names the row for macOS 26, 27.0 and 27.3 in %s",
+		async (lang, v26, v27, v273) => {
+			const previous = currentLang();
+			await ensureLangLoaded(lang);
+			setLang(lang);
+			try {
+				for (const [version, expected] of [
+					["26.5.0", v26],
+					["27.0.1", v27],
+					["27.3.0", v273],
+				] as const) {
+					macosPermissions.mockResolvedValue({
+						...PERMS,
+						app_bundle_path: `/Applications/Dure-${version}.app`,
+						app_version: "0.3.96",
+						macos_version: version,
+					});
+					render(<MacosPermsPage />);
+					await screen.findByText((text) =>
+						text.includes(`/Applications/Dure-${version}.app`),
+					);
+					expect(screen.getByText(expected)).toBeTruthy();
+					cleanup();
+				}
+			} finally {
+				setLang(previous);
+			}
+		},
+	);
+
+	it("shows scope disclosure and Recently Requested guidance before allowing on macOS 27.3", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				accessibility: false,
+				macos_version: "27.3.0",
+			});
+			render(<MacosPermsPage />);
+			await waitFor(() => expect(screen.getByText("System & App Protection Override")).toBeTruthy());
+			expect(screen.getByText(/opens the whole Mac, including messages, mail, and photos/)).toBeTruthy();
+			expect(screen.getByText(/Choosing single apps is enough/)).toBeTruthy();
+			expect(screen.getByText(/press \+, then choose Dure under Recently Requested/)).toBeTruthy();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it.each([
+		["26.5.0", "Accessibility"],
+		["27.0.1", "Device Control and Data Access"],
+	] as const)(
+		"shows whole-Mac scope disclosure without 27.3 hints before allowing on macOS %s",
+		async (version, label) => {
+			const previous = currentLang();
+			setLang("en");
+			try {
+				macosPermissions.mockResolvedValue({
+					...PERMS,
+					accessibility: false,
+					app_bundle_path: "/Applications/Dure.app",
+					app_version: "0.3.96",
+					macos_version: version,
+				});
+				render(<MacosPermsPage />);
+				await screen.findByText((text) => text.includes("/Applications/Dure.app"));
+				expect(screen.getByText(label)).toBeTruthy();
+				expect(screen.getByText(/opens the whole Mac, including messages, mail, and photos/)).toBeTruthy();
+				expect(screen.queryByText(/Choosing single apps/)).toBeNull();
+				expect(screen.queryByText(/Recently Requested/)).toBeNull();
+			} finally {
+				setLang(previous);
+			}
+		},
+	);
+
+	it("shows Allowed for some or all apps and hides pre-allow hints when trusted on macOS 27.3", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				accessibility: true,
+				macos_version: "27.3.0",
+			});
+			render(<MacosPermsPage />);
+			await waitFor(() => expect(screen.getByText("Allowed for some or all apps")).toBeTruthy());
+			expect(screen.queryByText(/messages, mail, and photos/)).toBeNull();
+			expect(screen.queryByText(/Recently Requested/)).toBeNull();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("omits pre-allow hints when the probe fails or accessibility status is unknown", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				accessibility: null,
+				macos_version: "27.3.0",
+			});
+			render(<MacosPermsPage />);
+			await waitFor(() => expect(screen.getByText("System & App Protection Override")).toBeTruthy());
+			expect(screen.queryByText(/messages, mail, and photos/)).toBeNull();
+			expect(screen.queryByText(/Recently Requested/)).toBeNull();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("wraps the app-identity line between words, breaks the path only after /, and keeps dure diagnostics whole in code", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				app_bundle_path: "/Applications/Dure.app",
+				app_version: "0.3.96",
+			});
+			render(<MacosPermsPage />);
+			const identity = await screen.findByText((text) =>
+				text.includes("/Applications/Dure.app (Dure 0.3.96)"),
+			);
+			expect(identity.className).not.toContain("break-all");
+			expect(identity.querySelectorAll("wbr")).toHaveLength(1);
+			const code = identity.querySelector("code");
+			expect(code?.textContent).toBe("dure diagnostics");
+			expect(code?.className).toContain("whitespace-nowrap");
+		} finally {
+			setLang(previous);
+		}
 	});
 });
