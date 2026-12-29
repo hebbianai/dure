@@ -340,7 +340,20 @@ export function errorCodeOf(error: unknown): string | undefined {
 /** True when the backend refused an account switch or project move because
  * the account is outside the project's allowed account set. */
 export function isProjectAccountsNotAllowed(error: unknown): boolean {
-	return errorCodeOf(error) === PROJECT_ACCOUNTS_NOT_ALLOWED_CODE;
+	if (errorCodeOf(error) === PROJECT_ACCOUNTS_NOT_ALLOWED_CODE) return true;
+	return (
+		error instanceof Error &&
+		/\bproject_accounts_not_allowed\b/.test(error.message)
+	);
+}
+
+/** True when a project's account-set record on disk cannot be read. */
+export function isProjectAccountsUnreadable(error: unknown): boolean {
+	if (errorCodeOf(error) === PROJECT_ACCOUNTS_UNREADABLE_CODE) return true;
+	return (
+		error instanceof Error &&
+		/\bproject_accounts_unreadable\b/.test(error.message)
+	);
 }
 
 /** True when the backend refused a project move because the target project

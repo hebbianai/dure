@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
@@ -7,9 +7,12 @@ import {
 	useAgentsOnServers,
 } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useWorkAgentProject } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { useLeadProgress } from "@/lib/agents/agentUnfinishedStore";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
@@ -36,6 +39,7 @@ import {
 } from "@/lib/work/workSideTeam";
 import {
 	TEAM_GITHUB_REFRESH_MS,
+	useTeamGithubVersion,
 	workTeamGithubCache,
 } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
@@ -76,9 +80,13 @@ export function useTeamUnmanagedServerAgents(
 /** Reads the lead agent's direct managed agents, their backend work claims
  * (`work_claim.list`), and cached desktop `gh` issue/PR metadata, returning
  * the Team tab's grouped job rows. */
-export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
+export function useWorkSideTeam(lead: Agent): TeamJobsView {
 	const relations = useAgentRelations();
-	const managedIds = relations.managedBy(leadAgentId);
+	const managedIds = relations.managedBy(lead.id);
+	const profile = backendProfileOf(lead);
+	const items = useLeadProgress(profile, lead.id);
+	const project = useWorkAgentProject(lead);
+	const progress = useMemo(() => items && { profile, items, project }, [profile, items, project]);
 	const titles = useAgentRowTitles(managedIds);
 	const places = useAgentsOnServers(managedIds);
 	const needsPerson = useNeedsPerson();
@@ -152,7 +160,8 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, [profileKey, managedIds.length, reads]);
 
 	const allClaims = useMemo(
-		() => Object.values(claimsByProfile).flat(),
+		() => Object.entries(claimsByProfile).flatMap(([profile, claims]) =>
+			claims.map((record) => ({ ...record, profile }))),
 		[claimsByProfile],
 	);
 
@@ -232,8 +241,8 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 
 	const githubTargetsKey = useMemo(() => {
 		const matched = matchClaimsByAgent(allClaims, agentFacts);
-		return JSON.stringify(collectTeamGithubTargets(matched, agentFacts));
-	}, [allClaims, agentFacts]);
+		return JSON.stringify(collectTeamGithubTargets(matched, agentFacts, progress));
+	}, [allClaims, agentFacts, progress]);
 
 	const [refreshTick, setRefreshTick] = useState(0);
 	const [runFacts, setRunFacts] = useState<{
@@ -243,22 +252,18 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	// Joining or leaving a job reuses this interval's answers, including pending reads.
 	const runReads = useMemo(() => new Map<string, ReturnType<typeof readTeamAgentRun>>(), [refreshTick]);
 
-	// Poll at most every 5 minutes while the Team tab is mounted and visible;
-	// nothing runs when the tab is hidden or unmounted.
+	// The cache also deduplicates a return to the tab inside the five-minute window.
+	const visible = useDocumentVisible();
 	useEffect(() => {
+		if (!visible) return;
 		const timer = setInterval(() => {
-			if (
-				typeof document !== "undefined" &&
-				document.visibilityState === "hidden"
-			) {
-				return;
-			}
 			setRefreshTick((tick) => tick + 1);
 		}, TEAM_GITHUB_REFRESH_MS);
 		return () => clearInterval(timer);
-	}, []);
+	}, [visible]);
 
 	useEffect(() => {
+		if (!visible) return;
 		const targets = JSON.parse(githubTargetsKey) as ReturnType<
 			typeof collectTeamGithubTargets
 		>;
@@ -292,13 +297,9 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return () => {
 			current = false;
 		};
-	}, [githubTargetsKey, runReads]);
+	}, [githubTargetsKey, runReads, visible]);
 
-	const githubVersion = useSyncExternalStore(
-		workTeamGithubCache.subscribe,
-		workTeamGithubCache.getVersion,
-		workTeamGithubCache.getVersion,
-	);
+	const githubVersion = useTeamGithubVersion();
 
 	return useMemo(() => {
 		void githubVersion;
@@ -306,6 +307,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return buildWorkTeamJobs({
 			agents: agentFacts,
 			claims: allClaims,
+			progress,
 			...runFacts,
 			github: {
 				issue: (repoPath, number) =>
@@ -315,5 +317,5 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			},
 			nowMs: Date.now(),
 		});
-	}, [agentFacts, allClaims, githubVersion, dayStart, runFacts]);
+	}, [agentFacts, allClaims, githubVersion, dayStart, runFacts, progress]);
 }

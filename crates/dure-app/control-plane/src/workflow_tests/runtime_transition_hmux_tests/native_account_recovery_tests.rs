@@ -3359,7 +3359,7 @@ fn named_modes(request: &WorkflowSessionLaunchRequestV1) -> Vec<&str> {
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
-    use super::super::provider_move_tests::use_personal_logins;
+    use super::super::provider_move_tests::{sql, use_personal_logins};
     const NEW: &str = "019f0000-0000-7000-8000-0000000000c2";
 
     let mut fixture = claude_at_a_limit("provider-back-by-itself", 3 * 60 * 60 * 1000).await;
@@ -3510,6 +3510,19 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     assert_eq!(handovers.count(), 2, "{:#?}", said());
     assert!(app_names_default(by_conversation()).await);
     assert!(app_names_default(by_session()).await);
+    // Closed, it says nothing of a new agent on its conversation.
+    sql(
+        state,
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         SELECT 'close', 'close', agent_id, 'stopped', 2, json_object('intent', \
+         json_object('source', json_object('revision', revision))), 1, 1 \
+         FROM agent_runtime_selections",
+    )
+    .await;
+    assert!(!app_names_default(by_conversation()).await);
+    assert!(app_names_default(by_session()).await);
+    sql(state, "DELETE FROM agent_runtime_closes").await;
 
     let revision = rests().await;
     let picks = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -3529,12 +3542,18 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
     let requests = fixture.hmux.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(named_modes(&requests[4]), ["acceptEdits"]);
-    for known in [by_conversation(), by_session()] {
-        assert!(
-            !app_names_default(known).await,
-            "its person picked another mode"
-        );
-    }
+    // The app's own start can't name that mode, and the account's may be wider.
+    assert!(app_names_default(by_session()).await);
+    sql(
+        state,
+        "UPDATE agent_runtime_selections SET selection_json = \
+         json_set(selection_json, '$.permissionMode', 'bypass_approvals')",
+    )
+    .await;
+    assert!(
+        !app_names_default(by_session()).await,
+        "its person picked the mode the app names"
+    );
     fixture.close("provider-back-by-itself").await;
 }
 

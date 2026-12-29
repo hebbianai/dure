@@ -21,9 +21,9 @@ pub use platform::{
 };
 #[cfg(windows)]
 pub use windows::{
-    EntryAccess, EntryFacts, PathOwner, WindowsFileFacts, close_entry, create_new_directory,
-    create_new_file, directory_identity, entry_facts, file_facts, final_path, open_entry,
-    open_entry_to_close, open_entry_to_own, own_entry,
+    EntryAccess, EntryFacts, PathOwner, WindowsFileFacts, close_entry, create_junction,
+    create_new_directory, create_new_file, directory_identity, entry_facts, file_facts, final_path,
+    junction_leads_to, open_entry, open_entry_to_close, open_entry_to_own, own_entry,
 };
 
 use std::fs::{self, File};

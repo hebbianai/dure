@@ -22,6 +22,7 @@ import {
 	type TeamOutcome,
 	type TeamPrincipal,
 } from "@/lib/team/teamModel";
+import { letItStand } from "@/test/letItStand";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
 const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
@@ -1068,10 +1069,12 @@ describe("the Channels view", () => {
 		try {
 			select("o");
 			fireEvent.change(field(), { target: { value: "for the studio" } });
+			await letItStand();
 			await act(async () => answer());
 			expect(given.answer).toHaveBeenLastCalledWith(C, 3, expect.anything());
 			select("o2");
 			expect(field().value).toBe("");
+			await letItStand();
 			await act(async () => answer());
 			expect(given.answer).toHaveBeenLastCalledWith(other, 3, expect.anything());
 			fireEvent.change(field(), { target: { value: "for the cove" } });

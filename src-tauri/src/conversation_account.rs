@@ -4,7 +4,7 @@
 //! provider as a backend launch does.
 
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dure_provider_adapter::CLAUDE_DEFAULT_MODE;
 use hmux_client::PermissionMode;
@@ -91,6 +91,7 @@ async fn ask<R: tauri::Runtime>(
     profile_id: String,
     body: Value,
 ) -> Moved {
+    let asked = Instant::now();
     let answer = ask_within(
         app.clone(),
         profile_id.clone(),
@@ -105,7 +106,8 @@ async fn ask<R: tauri::Runtime>(
     let older = matches!(&answer, Some(Err(code)) if code == CAPABILITY_MISSING);
     match without_session(body).filter(|_| older) {
         Some(body) => {
-            let answer = ask_within(app, profile_id, OPERATION, body, WITHIN).await;
+            let left = WITHIN.saturating_sub(asked.elapsed());
+            let answer = ask_within(app, profile_id, OPERATION, body, left).await;
             learnt(answer.map(|answer| answer.map_err(|refusal| refusal.code)))
         }
         None => learnt(answer),

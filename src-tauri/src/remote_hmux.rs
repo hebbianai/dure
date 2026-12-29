@@ -1872,7 +1872,8 @@ pub(crate) async fn remote_hmux_managed_create_advance_v1<R: tauri::Runtime>(
             launch_id: &prepared.request.idempotency_key,
             provider_id: &prepared.request.provider_id,
             conversation_id: prepared.request.conversation_id.as_deref(),
-            replaces: None,
+            // A pane's own terminal, where its Agent may run already.
+            replaces: Some((&prepared.request.session_id, &prepared.request.workspace_id)),
         },
     )
     .await;

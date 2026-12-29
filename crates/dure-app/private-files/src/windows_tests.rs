@@ -295,6 +295,15 @@ fn one_of_two_programs_that_share_a_folder() {
                 .unwrap();
             assert!(!back.status.success(), "{back:?}");
             assert_eq!(owner(&path), PathOwner::CurrentUser);
+            // A folder and a file each get a second place without them.
+            let folder = base.join("private");
+            let shared = folder.join("shared");
+            create_private_directory(&shared).unwrap();
+            let link = folder.join("link");
+            link_folder(&shared, &link).unwrap();
+            assert!(folder_link_leads_to(&link, &shared).unwrap());
+            fs::hard_link(&path, link.join("second-name.json")).unwrap();
+            assert_eq!(fs::read(shared.join("second-name.json")).unwrap(), b"{}");
         }
         // A run of all tests comes by here too.
         _ => {}

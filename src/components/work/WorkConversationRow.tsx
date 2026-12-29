@@ -27,7 +27,7 @@ import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { UnfinishedText } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
+import { useAgentUnfinishedItem, useUnstaffedClaims } from "@/lib/agents/agentUnfinishedStore";
 import { structuredActivityDisplayState } from "@/lib/agents/structuredAgentRuntime";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
@@ -52,8 +52,8 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
-import { unfinishedKey, workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
+	claimNotice,
 	rowNowAllowsUnfinished,
 	unfinishedRowLine,
 } from "@/lib/work/unfinishedNotice";
@@ -103,6 +103,7 @@ function useAgentWords(
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
 	unlisted: DureAgentActivityV1 | undefined,
+	backend: string | undefined,
 ): {
 	words?: string;
 	state?: string;
@@ -126,7 +127,7 @@ function useAgentWords(
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
 	const current =
-		useAppAgentNow(row.agent?.id, askedAtMs) ??
+		useAppAgentNow(row.agent?.id, askedAtMs, backend) ??
 		(unlisted ? unlistedChatAgentNow(unlisted, askedAtMs) : null);
 	// Before the first observation the display fallback is "exited". An
 	// unreachable backend has not confirmed that its agent stopped.
@@ -316,18 +317,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
 	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
-	const said = useAgentWords(row, markedUnread, need, unlisted);
-	const unfinishedStoreKey = row.agent
-		? (() => {
-				const managedProfile = agentManagerBackendProfileId(row.agent.app);
-				return managedProfile
-					? unfinishedKey(managedProfile, row.agent.id)
-					: undefined;
-			})()
-		: workRowUnfinishedKey(row);
-	const unfinished = useAgentUnfinished((state) =>
-		unfinishedStoreKey ? state.items[unfinishedStoreKey] : undefined,
-	);
+	const backend = row.agent ? agentManagerBackendProfileId(row.agent.app) : row.direct?.source.profile;
+	const said = useAgentWords(row, markedUnread, need, unlisted, backend);
+	const agentId = row.agent?.id ?? unlistedAgentId;
+	const unfinished = useAgentUnfinishedItem(backend, agentId);
+	const claims = useUnstaffedClaims(backend, agentId);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
@@ -356,9 +350,8 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		!(waitsForLead && !row.waits) &&
 		!row.waits &&
 		!markedUnread &&
-		said.quietForUnfinished &&
-		unfinished
-			? unfinishedRowLine(unfinished)
+		said.quietForUnfinished
+			? (unfinished ? unfinishedRowLine(unfinished) : claimNotice(claims)?.text)
 			: undefined;
 	const words = failedStart
 		? t(startWords)

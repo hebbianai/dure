@@ -1,5 +1,6 @@
 //! Reviewed provider-profile overlay topology.
 
+use super::codex_session_index::{self, SplitIndex};
 use super::{
     FaultInjection, FileGeneration, OverlayPolicy, OverlayTransaction, PublishedPath,
     create_or_require_owned_directory, ensure_overlay_parent_directories, inspect_canonical_entry,
@@ -22,7 +23,7 @@ pub(super) fn publish_shared_links(
         "canonical provider state",
         0o700,
     )?;
-    reserve_reviewed_sources(&canonical, policy)?;
+    entries.reserve_reviewed_sources(&canonical, policy)?;
     entries.publish(&canonical, account, transaction, fault)?;
     Ok(canonical)
 }
@@ -31,19 +32,6 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-
-pub(super) fn reserve_reviewed_sources(
-    canonical: &Path,
-    policy: &OverlayPolicy,
-) -> Result<(), String> {
-    for name in policy.shared_directories {
-        reserve_directory(&canonical.join(name))?;
-    }
-    for name in policy.append_files {
-        reserve_append_file(&canonical.join(name))?;
-    }
-    Ok(())
-}
 
 /// Check the links a registered account needs before acquiring a checkout.
 /// No home, file or lock is created here. Launch repeats the same inspection
@@ -180,13 +168,14 @@ fn existing_canonical_directory(canonical: &Path, relative_path: &Path) -> Resul
 enum Link {
     Directory,
     AppendFile,
+    CodexSessionIndex,
 }
 
 impl Link {
     fn create(self, source: &Path, destination: &Path) -> std::io::Result<()> {
         match self {
             Self::Directory => std::os::unix::fs::symlink(source, destination),
-            Self::AppendFile => std::fs::hard_link(source, destination),
+            Self::AppendFile | Self::CodexSessionIndex => std::fs::hard_link(source, destination),
         }
     }
 
@@ -219,7 +208,9 @@ impl Link {
             // This read is for the whole-profile refusal, including hidden
             // files. Only remove_dir can decide if the space is still empty.
             if std::fs::read_dir(destination).is_ok_and(|mut items| items.next().is_none()) {
-                return Ok(SharedEntry::EmptyDirectory(FileGeneration::from(&entry)));
+                return Ok(SharedEntry::Replace(Existing::EmptyDirectory(
+                    FileGeneration::from(&entry),
+                )));
             }
             // An overlapping launch may already be publishing the link.
             // The provider's shared contents are not private account data.
@@ -237,8 +228,21 @@ impl Link {
                     )
                 })? == source
             }
-            Self::AppendFile if entry.is_file() => {
-                shared.is_some_and(|file| (entry.dev(), entry.ino()) == (file.dev(), file.ino()))
+            Self::AppendFile | Self::CodexSessionIndex if entry.is_file() => {
+                let Some(file) = shared else {
+                    return Ok(SharedEntry::Blocked("credential_overlay_wrong_target"));
+                };
+                let same = (entry.dev(), entry.ino()) == (file.dev(), file.ino());
+                if !same && matches!(self, Self::CodexSessionIndex) {
+                    if let Err(code) =
+                        codex_session_index::check_account(&entry, unsafe { libc::geteuid() })
+                    {
+                        return Ok(SharedEntry::Blocked(code));
+                    }
+                    let split = SplitIndex::inspect(source, file, destination, &entry)?;
+                    return Ok(SharedEntry::Replace(Existing::SplitIndex(split)));
+                }
+                same
             }
             _ => return Ok(SharedEntry::Blocked("credential_overlay_wrong_type")),
         };
@@ -267,22 +271,25 @@ fn observed_entry(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
 /// What the overlay found at one reviewed shared entry of a profile.
 enum SharedEntry {
     Missing,
-    /// An owned directory the provider left empty at a reviewed link.
-    EmptyDirectory(FileGeneration),
+    Replace(Existing),
     /// The shared link is in place, published now or before.
     Shared(PublishedPath),
-    /// A populated or untrusted directory, separate history or foreign link
-    /// blocks the entire overlay. Only an empty owned directory can give way
-    /// to a shared directory link. Carries the refusal code.
+    /// An untrusted entry, separate history or other private content
+    /// blocks the entire overlay. Carries the refusal code.
     Blocked(&'static str),
+}
+
+/// Only these reviewed entries can give way to a shared link.
+enum Existing {
+    EmptyDirectory(FileGeneration),
+    Regenerated(FileGeneration, RegeneratedCopy),
+    SplitIndex(SplitIndex),
 }
 
 struct PendingLink {
     name: &'static str,
     link: Link,
-    empty_directory: Option<FileGeneration>,
-    /// The provider's own copy, set aside before the link is made (#3866).
-    set_aside: Option<(FileGeneration, RegeneratedCopy)>,
+    existing: Option<Existing>,
 }
 
 /// Whether the owned directory inspected as `original` is still the one at
@@ -306,7 +313,7 @@ impl PendingLink {
     ) -> Result<(), String> {
         let directory = matches!(self.link, Link::Directory);
         let shared = require_canonical_entry(source, directory)?;
-        if let Some((original, copy)) = self.set_aside {
+        if let Some(Existing::Regenerated(original, copy)) = self.existing {
             if !same_directory(destination, original) || copy.found_at(destination).is_none() {
                 return Err(blocked_error(
                     "credential_overlay_wrong_type",
@@ -323,7 +330,7 @@ impl PendingLink {
             }
             transaction.set_aside.push(set_aside);
         }
-        if let Some(original) = self.empty_directory {
+        if let Some(Existing::EmptyDirectory(original)) = self.existing {
             if !same_directory(destination, original) || std::fs::remove_dir(destination).is_err() {
                 return Err(blocked_error(
                     "credential_overlay_wrong_type",
@@ -438,7 +445,12 @@ impl SharedEntries {
             entries.record(name, Link::Directory, canonical, account, None)?;
         }
         for &name in policy.append_files {
-            entries.record(name, Link::AppendFile, canonical, account, None)?;
+            let link = if policy.codex_session_index == Some(name) {
+                Link::CodexSessionIndex
+            } else {
+                Link::AppendFile
+            };
+            entries.record(name, link, canonical, account, None)?;
         }
         Ok(entries)
     }
@@ -458,14 +470,13 @@ impl SharedEntries {
             self.pending.push(PendingLink {
                 name,
                 link,
-                empty_directory: None,
-                set_aside: copy.map(|copy| (original, copy)),
+                existing: copy.map(|copy| Existing::Regenerated(original, copy)),
             });
             return Ok(());
         }
-        let empty_directory = match link.inspect(&canonical.join(name), &account.join(name))? {
+        let existing = match link.inspect(&canonical.join(name), &account.join(name))? {
             SharedEntry::Missing => None,
-            SharedEntry::EmptyDirectory(original) => Some(original),
+            SharedEntry::Replace(existing) => Some(existing),
             SharedEntry::Shared(_) => return Ok(()),
             SharedEntry::Blocked(code) => {
                 self.block(name, code);
@@ -475,8 +486,7 @@ impl SharedEntries {
         self.pending.push(PendingLink {
             name,
             link,
-            empty_directory,
-            set_aside: None,
+            existing,
         });
         Ok(())
     }
@@ -487,6 +497,27 @@ impl SharedEntries {
         if !self.blocked.contains(&folder) {
             self.blocked.push(folder);
         }
+    }
+
+    fn reserve_reviewed_sources(
+        &self,
+        canonical: &Path,
+        policy: &OverlayPolicy,
+    ) -> Result<(), String> {
+        for name in policy.shared_directories {
+            reserve_directory(&canonical.join(name))?;
+        }
+        for &name in policy.append_files {
+            // A split requires its existing source. If it disappeared after
+            // inspection, let repair refuse it under the two Codex locks.
+            let split = self.pending.iter().any(|entry| {
+                entry.name == name && matches!(entry.existing, Some(Existing::SplitIndex(_)))
+            });
+            if !split {
+                reserve_append_file(&canonical.join(name))?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn publish(
@@ -503,6 +534,10 @@ impl SharedEntries {
         for entry in self.pending {
             let source = canonical.join(entry.name);
             let destination = account.join(entry.name);
+            if let Some(Existing::SplitIndex(split)) = entry.existing {
+                split.repair(&source, &destination, transaction, fault)?;
+                continue;
+            }
             entry.publish(&source, &destination, transaction, |source, destination| {
                 entry.link.create(source, destination)
             })?;

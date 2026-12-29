@@ -1,10 +1,11 @@
 /** The pages of a Work conversation, starting at a selected message or at the end. */
 import { readHostAnswer, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
-import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+import type { MessageWindow } from "@/lib/team/client/workspaceState";
+import { type PrincipalId, suggestedReplyMessage, type TeamMessage } from "@/lib/team/teamModel";
 import type { ChatFrame } from "./chatFrame";
 import { element } from "./dom";
 import { t } from "./i18n";
-import { readPersonal } from "./personalCommands";
+import { readPersonal, talkAgent } from "./personalCommands";
 import type { TalkViewOptions } from "./talkViewOptions";
 
 /** How many messages one read asks for. */
@@ -19,10 +20,18 @@ export function createTalkTimeline(options: TalkViewOptions, others: ReadonlySet
 
 	/** Replies in a thread, by their ids. A phone's post can't name a thread. */
 	const threaded = new Set<string>();
+	const { row } = options;
+	const agent = talkAgent(row);
+	// The opening row can be behind a live page, or ahead of a cached one.
+	let newest = "newest" in row ? row.newest.seq : 0;
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {
 		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
 		if (!("answer" in read) || read.answer !== "messages") return undefined;
-		for (const { id, threadRoot } of read.messages) if (threadRoot !== undefined) threaded.add(id);
+		for (const { id, seq, threadRoot } of read.messages) {
+			if (threadRoot !== undefined) threaded.add(id);
+			newest = Math.max(newest, seq);
+		}
+		newest = Math.max(newest, read.missing ?? 0);
 		// A conversation with one agent has no threads: a reply is one more message.
 		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
 	};
@@ -56,7 +65,14 @@ export function createTalkTimeline(options: TalkViewOptions, others: ReadonlySet
 		threaded,
 		keptPage: match === undefined && options.kept ? readPage(options.kept.answer) : undefined,
 		get match() { return match; },
+		get newestSeq() { return match === undefined ? newest : undefined; },
 		leaveMatch,
+		suggestions(page: MessageWindow | undefined) {
+			if (match !== undefined || !page?.atLatest || row.kind !== "dm" || agent?.kind !== "agent" || agent.here === false) return undefined;
+			const last = page.messages[page.messages.length - 1];
+			if (last && threaded.has(last.id)) return undefined;
+			return suggestedReplyMessage(page.messages, agent.principal, newest);
+		},
 		featuresChanged: () => match === undefined && options.reads?.()?.join() !== reads?.join(),
 		range(waiting?: TeamMessage): "latest" | { after: number } {
 			// Keep ten earlier messages in view, even when the newest page is far away.

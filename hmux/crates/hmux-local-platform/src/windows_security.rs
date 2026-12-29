@@ -12,10 +12,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    CopySid, GetLengthSid, GetTokenInformation, IsTokenRestricted, IsValidSid,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL,
-    TOKEN_QUERY, TOKEN_USER, TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
-    TokenElevationTypeLimited, TokenIntegrityLevel, TokenUser,
+    CopySid, GetLengthSid, GetTokenInformation, IsValidSid, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
+    TokenElevationTypeLimited, TokenIntegrityLevel, TokenRestrictedSids, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
@@ -84,6 +84,7 @@ pub(crate) struct WindowsTokenFacts {
     user_sid: OwnedSid,
     elevation_type: TOKEN_ELEVATION_TYPE,
     integrity_sid: OwnedSid,
+    restricted: bool,
 }
 
 impl WindowsTokenFacts {
@@ -97,6 +98,11 @@ impl WindowsTokenFacts {
 
     pub(crate) fn integrity_sid(&self) -> &OwnedSid {
         &self.integrity_sid
+    }
+
+    /// Whether the token has restricting SIDs, as one in a sandbox can.
+    pub(crate) fn is_restricted(&self) -> bool {
+        self.restricted
     }
 }
 
@@ -261,7 +267,7 @@ pub(crate) fn current_thread_token_facts() -> Result<WindowsTokenFacts, WindowsS
 pub(crate) fn process_token_facts(
     process_id: u32,
 ) -> Result<WindowsTokenFacts, WindowsSecurityError> {
-    open_process_token_facts(&open_process(process_id)?).map(|(facts, _)| facts)
+    open_process_token_facts(&open_process(process_id)?)
 }
 
 /// Opens a process that the kernel named as the other end of a connection. Its
@@ -276,10 +282,10 @@ pub(crate) fn open_process(process_id: u32) -> Result<ProcessHandle, WindowsSecu
     Ok(unsafe { ProcessHandle::from_raw_handle(process.cast()) })
 }
 
-/// What the process's token says, and whether it gave up rights of its account.
+/// What the process's token says.
 pub(crate) fn open_process_token_facts(
     process: &ProcessHandle,
-) -> Result<(WindowsTokenFacts, bool), WindowsSecurityError> {
+) -> Result<WindowsTokenFacts, WindowsSecurityError> {
     let mut token = null_mut();
     // SAFETY: process is a live query handle and token is writable storage.
     if unsafe { OpenProcessToken(process.as_raw_handle().cast(), TOKEN_QUERY, &raw mut token) } == 0
@@ -290,9 +296,7 @@ pub(crate) fn open_process_token_facts(
         OwnedHandle::from_nullable(token).ok_or(WindowsSecurityError::InvalidKernelResponse {
             operation: "OpenProcessToken(peer)",
         })?;
-    // SAFETY: token is a live query handle.
-    let restricted = unsafe { IsTokenRestricted(token.raw()) } != 0;
-    Ok((token_facts(token.raw())?, restricted))
+    token_facts(token.raw())
 }
 
 /// When the process started, by the clock that [`SystemTime`] reads.
@@ -354,7 +358,21 @@ fn token_facts(token: HANDLE) -> Result<WindowsTokenFacts, WindowsSecurityError>
         user_sid: token_user_sid(token)?,
         elevation_type: token_elevation_type(token)?,
         integrity_sid: token_integrity_sid(token)?,
+        restricted: token_is_restricted(token)?,
     })
+}
+
+/// `IsTokenRestricted` says no as well when it could not ask.
+fn token_is_restricted(token: HANDLE) -> Result<bool, WindowsSecurityError> {
+    let storage = token_information_buffer(
+        token,
+        TokenRestrictedSids,
+        size_of::<u32>(),
+        "GetTokenInformation(TokenRestrictedSids)",
+    )?;
+    // SAFETY: the buffer is aligned and holds at least the number of SIDs,
+    // which TOKEN_GROUPS begins with.
+    Ok(unsafe { *storage.as_ptr().cast::<u32>() } != 0)
 }
 
 fn token_elevation_type(token: HANDLE) -> Result<TOKEN_ELEVATION_TYPE, WindowsSecurityError> {
