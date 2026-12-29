@@ -1322,7 +1322,7 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.outsideAgentsMore": "{agents} ほか {count} 件",
 	"settings.projectAccounts.unreadable": "Dure はこのプロジェクトのアカウント一覧を読み取れないため、自動で開始・移動されません。もう一度選ぶか、すべてのアカウントを許可してください。",
 	"settings.projectAccounts.mainWindowOnly": "Dure のメインウィンドウで変更してください。",
-	"settings.projectAccounts.otherApp": "別のコンピューターの Dure から保存されました。ここで保存すると置き換わります。",
+	"settings.projectAccounts.otherApp": "{server} はすでに別のコンピューターの Dure からの変更を受け付けています。そのコンピューターで変更するか、このコンピューターに置き換えてください。置き換えると、別のコンピューターからは {server} の操作に応答できなくなります。すでに許可されたスマートフォンは削除するまで許可されたままです。",
 	"settings.projectAccounts.replaceAndSave": "置き換えて保存",
 	"settings.projectAccounts.loadFailed": "このプロジェクトのアカウント一覧を読み取れませんでした。",
 	"settings.projectAccounts.saveFailed": "このプロジェクトのアカウント一覧を保存できませんでした: {error}",

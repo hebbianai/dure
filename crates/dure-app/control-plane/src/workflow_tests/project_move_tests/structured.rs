@@ -870,3 +870,459 @@ async fn a_failed_destination_opens_once_and_a_rejected_commit_quiesces_it() {
     );
     assert_eq!(runtime.opens.lock().unwrap().len(), 1);
 }
+
+fn write_codex_auth_file(profile_dir: &Path, user_id: &str, org_id: &str) {
+    use base64::Engine as _;
+    let claims = json!({
+        "https://api.openai.com/auth": {
+            "chatgpt_plan_type": "team",
+            "chatgpt_user_id": user_id,
+        }
+    });
+    let token = format!(
+        "header.{}.signature",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let body = json!({
+        "tokens": {
+            "account_id": org_id,
+            "id_token": token,
+        }
+    });
+    crate::private_record::write_bytes(&profile_dir.join("auth.json"), body.to_string().as_bytes())
+        .unwrap();
+}
+
+async fn register_extra_codex_account(
+    state: &ServiceState,
+    reference_id: &str,
+    dir_name: &str,
+    user_id: &str,
+    org_id: &str,
+) -> dure_app::ProviderCredentialProfileV1 {
+    let dir = state.home.join("accounts").join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    write_codex_auth_file(&dir, user_id, org_id);
+    state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: reference_id.into(),
+                profile_directory_name: dir_name.into(),
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn enable_codex_recovery(
+    state: &ServiceState,
+    profiles: &[(&str, &dure_app::ProviderCredentialProfileV1)],
+    activated_at_ms: i64,
+) {
+    use dure_app::{
+        ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    };
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "enable-codex-recovery".into(),
+                enabled: true,
+                accounts: profiles
+                    .iter()
+                    .map(|(name, profile)| ProviderRecoveryAccountV1 {
+                        profile: (*profile).clone(),
+                        name: (*name).into(),
+                    })
+                    .collect(),
+                continue_after_reset: true,
+                groups: Vec::new(),
+                go_on_with: None,
+                terminals_go_on_with: None,
+            },
+            activated_at_ms,
+        )
+        .await
+        .unwrap();
+}
+
+fn write_project_allowed(home: &Path, project_id: &str, accounts: &[(&str, &str)]) {
+    dure_provider_profile::write_project_accounts(
+        home,
+        &dure_app::ProjectAllowedAccountsRecordV1 {
+            schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+            project_id: ProjectIdV1::new(project_id).unwrap(),
+            accounts: accounts
+                .iter()
+                .map(|(provider, account)| dure_app::ProjectAllowedAccountV1 {
+                    provider_id: ProviderIdV1::new(*provider).unwrap(),
+                    account_id: (*account).into(),
+                    provider_identity: None,
+                })
+                .collect(),
+            updated_at_ms: now_ms().unwrap(),
+        },
+    )
+    .unwrap();
+}
+
+/// A confirmed manual switch outside the project's allowed accounts completes,
+/// pins the agent, and a subsequent usage limit leaves the agent on the account
+/// the person chose instead of moving it back to the project's set (#4643).
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
+async fn confirmed_account_switch_outside_project_completes_and_holds_on_usage_limit() {
+    use dure_app::AgentRecoveryStore as _;
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    write_codex_auth_file(&state.home.join("accounts/codex-move"), "u-work", "org-1");
+    let move_profile = state
+        .store
+        .provider_credential_profiles(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.reference_id == "move-account")
+        .unwrap();
+    let outside = register_extra_codex_account(
+        &state,
+        "outside-account",
+        "codex-outside",
+        "u-outside",
+        "org-1",
+    )
+    .await;
+    let now = now_ms().unwrap();
+    enable_codex_recovery(
+        &state,
+        &[("Work", &move_profile), ("Outside", &outside)],
+        now - 10_000,
+    )
+    .await;
+
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let agent = state.store.agent(&agent_id).await.unwrap().unwrap();
+    let source_project = state
+        .store
+        .workspace(&agent.workspace_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    write_project_allowed(
+        &state.home,
+        source_project.as_str(),
+        &[("codex", "move-account")],
+    );
+
+    let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    dure_provider_profile::write_manual_move_permit(
+        &state.home,
+        token,
+        &dure_provider_profile::ProjectAccountsManualMovePermitV1 {
+            schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            target: dure_provider_profile::ManualMovePermitTargetV1::Account {
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                account_id: "outside-account".into(),
+            },
+            issued_at_ms: now,
+            expires_at_ms: now + dure_provider_profile::MANUAL_MOVE_PERMIT_TTL_MS,
+        },
+    )
+    .unwrap();
+
+    let body = AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        expected_source_revision: 1,
+        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        target_execution_profile: outside.execution_profile(),
+        target_launch_selection: None,
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        requested_at_ms: Some(now),
+        wait_until_at_rest: false,
+        target_provider_id: None,
+    };
+    let receipt = agent_runtime_transition_apply::apply_with_override(
+        &state,
+        "confirmed-switch-holds",
+        body,
+        Some(
+            crate::project_accounts::ProjectAccountsManualMoveOverrideV1::LocalPermit {
+                token: token.into(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        receipt.selection.execution_profile,
+        outside.execution_profile()
+    );
+    assert!(state.store.agent_recovery_pin(&agent_id).await.unwrap());
+    assert_eq!(runtime.opens.lock().unwrap().len(), 1);
+
+    let binding = state
+        .store
+        .agent_interaction_by_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    super::super::agent_recovery_tests::fail_chat(&state, binding, None, now_ms().unwrap()).await;
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    assert_eq!(runtime.opens.lock().unwrap().len(), 1);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        outside.execution_profile(),
+        "usage limit must leave the confirmed agent on outside-account"
+    );
+}
+
+/// A confirmed project move into a project whose set excludes the agent's
+/// current account reports `project_accounts_not_allowed` (even when the sets
+/// are disjoint), completes with a permit, pins the agent, and a subsequent
+/// usage limit leaves it on its account; a widening move whose target allows
+/// the current account completes without pinning (#4643).
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
+async fn confirmed_project_move_outside_target_completes_and_holds_on_usage_limit() {
+    use dure_app::AgentRecoveryStore as _;
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    write_codex_auth_file(&state.home.join("accounts/codex-move"), "u-work", "org-1");
+    let move_profile = state
+        .store
+        .provider_credential_profiles(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.reference_id == "move-account")
+        .unwrap();
+    let target_only = register_extra_codex_account(
+        &state,
+        "target-only",
+        "codex-target-only",
+        "u-target",
+        "org-1",
+    )
+    .await;
+    let now = now_ms().unwrap();
+    enable_codex_recovery(
+        &state,
+        &[("Work", &move_profile), ("Target", &target_only)],
+        now - 10_000,
+    )
+    .await;
+
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let agent = state.store.agent(&agent_id).await.unwrap().unwrap();
+    let source_project = state
+        .store
+        .workspace(&agent.workspace_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    // Disjoint sets: source = {move-account}, destination = {target-only}.
+    write_project_allowed(
+        &state.home,
+        source_project.as_str(),
+        &[("codex", "move-account")],
+    );
+    write_project_allowed(&state.home, "destination", &[("codex", "target-only")]);
+
+    let refused = preview(&state, "move-disjoint-no-override")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+        "disjoint move must report account not allowed before widens"
+    );
+
+    let token = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    dure_provider_profile::write_manual_move_permit(
+        &state.home,
+        token,
+        &dure_provider_profile::ProjectAccountsManualMovePermitV1 {
+            schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            target: dure_provider_profile::ManualMovePermitTargetV1::Project {
+                project_id: ProjectIdV1::new("destination").unwrap(),
+            },
+            issued_at_ms: now,
+            expires_at_ms: now + dure_provider_profile::MANUAL_MOVE_PERMIT_TTL_MS,
+        },
+    )
+    .unwrap();
+    let override_json = json!({ "kind": "local_permit", "token": token });
+
+    let plan = project_move::preview(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "agentId": "coordinator-1",
+            "projectId": "destination",
+            "idempotencyKey": "move-disjoint-ok",
+            "projectAccountsOverride": override_json,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap()["plan"]
+        .clone();
+    project_move::apply(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "plan": plan,
+            "confirmRestart": true,
+            "projectAccountsOverride": override_json,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    assert!(state.store.agent_recovery_pin(&agent_id).await.unwrap());
+    assert_eq!(runtime.opens.lock().unwrap().len(), 1);
+    let moved_agent = state.store.agent(&agent_id).await.unwrap().unwrap();
+    assert_eq!(
+        state
+            .store
+            .workspace(&moved_agent.workspace_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id
+            .as_str(),
+        "destination"
+    );
+
+    let binding = state
+        .store
+        .agent_interaction_by_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    super::super::agent_recovery_tests::fail_chat(&state, binding, None, now_ms().unwrap()).await;
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    assert_eq!(runtime.opens.lock().unwrap().len(), 1);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        move_profile.execution_profile(),
+        "usage limit must leave the moved agent on move-account"
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
+async fn confirmed_widening_project_move_with_allowed_account_completes_without_hold() {
+    use dure_app::AgentRecoveryStore as _;
+    let (_root, _destination, state, _runtime) = fixture("codex", false, false).await;
+    write_codex_auth_file(&state.home.join("accounts/codex-move"), "u-work", "org-1");
+    let now = now_ms().unwrap();
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let agent = state.store.agent(&agent_id).await.unwrap().unwrap();
+    let source_project = state
+        .store
+        .workspace(&agent.workspace_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    // Source restricted to move-account; destination unrestricted (widens, current account allowed).
+    write_project_allowed(
+        &state.home,
+        source_project.as_str(),
+        &[("codex", "move-account")],
+    );
+
+    let refused = preview(&state, "move-widens-no-override")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1);
+
+    let token = "cccccccccccccccccccccccccccccccc";
+    dure_provider_profile::write_manual_move_permit(
+        &state.home,
+        token,
+        &dure_provider_profile::ProjectAccountsManualMovePermitV1 {
+            schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            target: dure_provider_profile::ManualMovePermitTargetV1::Project {
+                project_id: ProjectIdV1::new("destination").unwrap(),
+            },
+            issued_at_ms: now,
+            expires_at_ms: now + dure_provider_profile::MANUAL_MOVE_PERMIT_TTL_MS,
+        },
+    )
+    .unwrap();
+    let override_json = json!({ "kind": "local_permit", "token": token });
+
+    let plan = project_move::preview(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "agentId": "coordinator-1",
+            "projectId": "destination",
+            "idempotencyKey": "move-widens-ok",
+            "projectAccountsOverride": override_json,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap()["plan"]
+        .clone();
+    project_move::apply(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "plan": plan,
+            "confirmRestart": true,
+            "projectAccountsOverride": override_json,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !state.store.agent_recovery_pin(&agent_id).await.unwrap(),
+        "widening move where current account is allowed must not set a recovery pin"
+    );
+}

@@ -3,6 +3,8 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useProviderMoveLogins, useProviderMovePress } from "@/components/agents/chat/useProviderMove";
+import { useServerName } from "@/components/agents/useFolderQuestionNames";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
@@ -201,28 +203,47 @@ export function useWorkFailedTurnSwitch(
 		!confirmation &&
 		!outsideMoveConfirm &&
 		!recoveryAnswers(observed);
+	const moveProfileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	const otherAppServer =
+		useServerName(
+			moveProfileId && moveProfileId !== "local" ? moveProfileId : undefined,
+		) ??
+		moveProfileId ??
+		"";
+	const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+		server: otherAppServer,
+	});
 	const outsideMoveConfirmationNode = outsideMoveConfirm
-		? createElement(InlineConfirmRow, {
-				wholeQuestion: true,
-				confirmVariant: "default",
-				busy: outsideMoveConfirm.busy,
-				question: outsideMoveConfirm.otherApp
-					? t("settings.projectAccounts.otherApp")
-					: t("agents.projectAccounts.switchConfirm", {
-							account: outsideMoveConfirm.accountName,
-							project: project?.name ?? agent.projectId,
-							agent: agentDisplayName(agent),
-						}),
-				confirmLabel: outsideMoveConfirm.otherApp
-					? t("settings.projectAccounts.replaceAndSave")
-					: t("agents.projectAccounts.goOnWithButton", {
-							provider: PROVIDERS[outsideMoveConfirm.provider].label,
-							account: outsideMoveConfirm.accountName,
-						}),
-				onCancel: () => setOutsideMoveConfirm(undefined),
-				onConfirm: () =>
-					void confirmOutsideProviderMove(outsideMoveConfirm.otherApp === true),
-			})
+		? createElement(
+				InlineConfirmRow,
+				{
+					wholeQuestion: true,
+					confirmVariant: "default",
+					busy: outsideMoveConfirm.busy,
+					question: outsideMoveConfirm.otherApp
+						? otherAppQuestion
+						: t("agents.projectAccounts.switchConfirm", {
+								account: outsideMoveConfirm.accountName,
+								project: project?.name ?? agent.projectId,
+								agent: agentDisplayName(agent),
+							}),
+					confirmLabel: outsideMoveConfirm.otherApp
+						? t("agents.projectAccounts.replaceAndGoOn")
+						: t("agents.projectAccounts.goOnWithButton", {
+								provider: PROVIDERS[outsideMoveConfirm.provider].label,
+								account: outsideMoveConfirm.accountName,
+							}),
+					onCancel: () => setOutsideMoveConfirm(undefined),
+					onConfirm: () =>
+						void confirmOutsideProviderMove(outsideMoveConfirm.otherApp === true),
+				},
+				outsideMoveConfirm.otherApp
+					? createElement(KeepWhole, {
+							text: otherAppQuestion,
+							name: otherAppServer,
+						})
+					: undefined,
+			)
 		: undefined;
 	const activeConfirmation = outsideMoveConfirmationNode ?? confirmation;
 	return {

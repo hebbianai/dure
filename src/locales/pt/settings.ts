@@ -1323,7 +1323,7 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.outsideAgentsMore": "{agents} e mais {count}",
 	"settings.projectAccounts.unreadable": "O Dure não consegue ler as contas deste projeto, então nada inicia nem muda aqui automaticamente. Escolha novamente ou permita qualquer conta.",
 	"settings.projectAccounts.mainWindowOnly": "Altere isso na janela principal do Dure.",
-	"settings.projectAccounts.otherApp": "Salvo pelo Dure em outro computador. Salvar aqui substitui essa configuração.",
+	"settings.projectAccounts.otherApp": "{server} já recebe suas alterações do Dure em outro computador. Faça essa alteração lá ou substitua aquele computador por este. O outro computador não poderá mais responder por você em {server}. Os celulares que ele já autorizou continuam autorizados até você removê-los.",
 	"settings.projectAccounts.replaceAndSave": "Substituir e salvar",
 	"settings.projectAccounts.loadFailed": "Não foi possível ler as contas deste projeto.",
 	"settings.projectAccounts.saveFailed": "Não foi possível salvar as contas deste projeto: {error}",

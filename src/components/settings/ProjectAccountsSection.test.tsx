@@ -252,9 +252,11 @@ describe("ProjectAccountsSection", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
 
 		await waitFor(() =>
-			expect(
-				screen.getByText(t("settings.projectAccounts.otherApp")),
-			).toBeTruthy(),
+			expect(screen.getByRole("status").textContent).toBe(
+				t("settings.projectAccounts.otherApp", {
+					server: "Build Box",
+				}),
+			),
 		);
 		fireEvent.click(
 			screen.getByRole("button", {

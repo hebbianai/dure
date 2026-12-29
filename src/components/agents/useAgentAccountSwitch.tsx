@@ -5,6 +5,7 @@ import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentia
 import { type AgentAccountChoices, useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import {
@@ -570,6 +571,12 @@ export function useAgentAccountSwitch({
 		choiceOf: accountChoices.choiceOf,
 	});
 
+	const otherAppServer =
+		hostName ?? agentRuntimeTransitionBackendProfileId(agent, project) ?? "";
+	const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+		server: otherAppServer,
+	});
+
 	return {
 		choiceOf: accountChoices.choiceOf,
 		confirmation: outsideProject ? (
@@ -579,7 +586,7 @@ export function useAgentAccountSwitch({
 				busy={outsideProject.busy}
 				question={
 					outsideProject.otherApp
-						? t("settings.projectAccounts.otherApp")
+						? otherAppQuestion
 						: t("agents.projectAccounts.switchConfirm", {
 								account: nameOfAccount(outsideProject.accountId),
 								project: project?.name ?? agent.projectId,
@@ -588,7 +595,7 @@ export function useAgentAccountSwitch({
 				}
 				confirmLabel={
 					outsideProject.otherApp
-						? t("settings.projectAccounts.replaceAndSave")
+						? t("agents.projectAccounts.replaceAndSwitch")
 						: t("work.new.switchAccount", {
 								account: nameOfAccount(outsideProject.accountId),
 							})
@@ -599,7 +606,11 @@ export function useAgentAccountSwitch({
 						replace: outsideProject.otherApp === true,
 					})
 				}
-			/>
+			>
+				{outsideProject.otherApp ? (
+					<KeepWhole text={otherAppQuestion} name={otherAppServer} />
+				) : undefined}
+			</InlineConfirmRow>
 		) : (
 			busyChat && (
 				<InlineConfirmRow

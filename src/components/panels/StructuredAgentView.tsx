@@ -21,6 +21,7 @@ import {
 	useAgentToolbarGroupPresentation,
 } from "@/components/agents/useAgentToolbarControls";
 import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
@@ -527,6 +528,13 @@ function StructuredAgentViewContent({
 								? accountChoiceLabel(choice)
 								: (outsideProjectConfirm.accountId ??
 									t("agents.account.defaultCli")));
+						const otherAppServer =
+							hostName ??
+							agentRuntimeTransitionBackendProfileId(agent, project) ??
+							"";
+						const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+							server: otherAppServer,
+						});
 						return (
 							<InlineConfirmRow
 								wholeQuestion
@@ -534,7 +542,7 @@ function StructuredAgentViewContent({
 								busy={outsideProjectConfirm.busy}
 								question={
 									outsideProjectConfirm.otherApp
-										? t("settings.projectAccounts.otherApp")
+										? otherAppQuestion
 										: t("agents.projectAccounts.switchConfirm", {
 												account: accountLabel,
 												project: project?.name ?? agent.projectId,
@@ -543,7 +551,9 @@ function StructuredAgentViewContent({
 								}
 								confirmLabel={
 									outsideProjectConfirm.otherApp
-										? t("settings.projectAccounts.replaceAndSave")
+										? outsideProjectConfirm.targetProviderId
+											? t("agents.projectAccounts.replaceAndGoOn")
+											: t("agents.projectAccounts.replaceAndSwitch")
 										: outsideProjectConfirm.targetProviderId
 											? t("agents.projectAccounts.goOnWithButton", {
 													provider:
@@ -561,7 +571,11 @@ function StructuredAgentViewContent({
 										outsideProjectConfirm.otherApp === true,
 									)
 								}
-							/>
+							>
+								{outsideProjectConfirm.otherApp ? (
+									<KeepWhole text={otherAppQuestion} name={otherAppServer} />
+								) : undefined}
+							</InlineConfirmRow>
 						);
 					})()}
 				</div>

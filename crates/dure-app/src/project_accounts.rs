@@ -647,8 +647,11 @@ pub enum ProjectMoveCheckV1 {
 /// `new_set` while keeping `(current_provider, current_login)`.
 ///
 /// Allowed iff:
-/// 1. `new_set ⊆ old_set` (the new project has no account the old project lacks), AND
-/// 2. `new_set` allows `(current_provider, current_login)`.
+/// 1. `new_set` allows `(current_provider, current_login)` (checked first so a
+///    move to a project that does not allow the current account always reports
+///    `CurrentAccountNotAllowed`, even when `new_set` is also not a subset of
+///    `old_set`), AND
+/// 2. `new_set ⊆ old_set` (the new project has no account the old project lacks).
 #[must_use]
 pub fn project_move_allowed_without_person(
     old_set: &EffectiveAccountSetV1,
@@ -658,14 +661,6 @@ pub fn project_move_allowed_without_person(
     registered_by_provider: &BTreeMap<ProviderIdV1, Vec<ProviderCredentialProfileV1>>,
     identities_by_provider: &BTreeMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
 ) -> ProjectMoveCheckV1 {
-    if !is_subset_of(
-        new_set,
-        old_set,
-        registered_by_provider,
-        identities_by_provider,
-    ) {
-        return ProjectMoveCheckV1::WidensAccountSet;
-    }
     let registered = registered_by_provider
         .get(current_provider)
         .map(Vec::as_slice)
@@ -676,6 +671,14 @@ pub fn project_move_allowed_without_person(
         .unwrap_or(&empty);
     if !new_set.allows_login(current_provider, current_login, registered, identities) {
         return ProjectMoveCheckV1::CurrentAccountNotAllowed;
+    }
+    if !is_subset_of(
+        new_set,
+        old_set,
+        registered_by_provider,
+        identities_by_provider,
+    ) {
+        return ProjectMoveCheckV1::WidensAccountSet;
     }
     ProjectMoveCheckV1::Allowed
 }
@@ -1264,6 +1267,19 @@ mod tests {
                 &set_a,
                 &claude,
                 &b.execution_profile(),
+                &reg_map,
+                &id_map,
+            ),
+            ProjectMoveCheckV1::CurrentAccountNotAllowed
+        );
+        // Moving from {a} to {c} (disjoint: neither subset nor allowing `a`) ->
+        // current account not allowed takes precedence over widens.
+        assert_eq!(
+            project_move_allowed_without_person(
+                &set_a,
+                &set_c,
+                &claude,
+                &a.execution_profile(),
                 &reg_map,
                 &id_map,
             ),

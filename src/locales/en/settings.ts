@@ -1332,7 +1332,7 @@ export const settingsEnglishTranslations = {
 	"settings.projectAccounts.outsideAgentsMore": "{agents}, and {count} more",
 	"settings.projectAccounts.unreadable": "Dure can't read this project's accounts, so nothing here starts or moves by itself. Choose them again, or allow any account.",
 	"settings.projectAccounts.mainWindowOnly": "Change this in Dure's main window.",
-	"settings.projectAccounts.otherApp": "Saved from another computer's Dure. Saving here replaces it.",
+	"settings.projectAccounts.otherApp": "{server} already takes your changes from Dure on another computer. Make this change there, or replace that computer with this one. The other computer then can't answer for you on {server}. Phones it already allowed stay allowed until you remove them.",
 	"settings.projectAccounts.replaceAndSave": "Replace and save",
 	"settings.projectAccounts.loadFailed": "Could not read this project's accounts.",
 	"settings.projectAccounts.saveFailed": "Could not save this project's accounts: {error}",

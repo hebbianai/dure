@@ -1322,7 +1322,7 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.outsideAgentsMore": "{agents} 等共多出 {count} 个",
 	"settings.projectAccounts.unreadable": "Dure 无法读取此项目的账号列表，因此不会自动启动或切换。请重新选择，或允许任意账号。",
 	"settings.projectAccounts.mainWindowOnly": "请在 Dure 主窗口中更改。",
-	"settings.projectAccounts.otherApp": "由另一台电脑上的 Dure 保存。在此保存将替换它。",
+	"settings.projectAccounts.otherApp": "{server} 已接收来自另一台电脑上 Dure 的更改。请在那台电脑上进行更改，或用这台电脑替换它。替换后，另一台电脑将无法在 {server} 上代你回复。它此前允许的手机在你移除之前仍会保持允许状态。",
 	"settings.projectAccounts.replaceAndSave": "替换并保存",
 	"settings.projectAccounts.loadFailed": "无法读取此项目的账号列表。",
 	"settings.projectAccounts.saveFailed": "无法保存此项目的账号列表：{error}",

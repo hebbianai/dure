@@ -1,7 +1,9 @@
 import { FolderInput } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useServerName } from "@/components/agents/useFolderQuestionNames";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -191,6 +193,13 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 	// A move already attempted keeps its own next steps.
 	const limited = !attempted && error?.limit === true;
 	const toRun = attempted ? undefined : error?.commands;
+	const moveProfileId = prepared?.backendProfileId;
+	const otherAppServer =
+		useServerName(
+			moveProfileId && moveProfileId !== "local" ? moveProfileId : undefined,
+		) ??
+		moveProfileId ??
+		"";
 	return {
 		busy,
 		attempted,
@@ -323,43 +332,52 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 					{toRun?.map((command) => (
 						<CopyableCommand key={command} command={command} wrap />
 					))}
-					{outsideConfirm ? (
-						<InlineConfirmRow
-							wholeQuestion
-							confirmVariant="default"
-							busy={busy}
-							question={
-								outsideConfirm.otherApp
-									? t("settings.projectAccounts.otherApp")
-									: outsideConfirm.kind === "widens"
-										? t("agents.projectAccounts.moveWidens", {
-												target,
-												current:
-													prepared?.currentProjectName ??
-													t("common.project"),
-												agent:
-													prepared?.agentName ?? prepared?.agentId ?? "",
-											})
-										: t("agents.projectAccounts.moveNotAllowed", {
-												account:
-													prepared?.currentAccountLabel ??
-													t("common.systemDefault"),
-												target,
-												agent:
-													prepared?.agentName ?? prepared?.agentId ?? "",
-											})
-							}
-							confirmLabel={
-								outsideConfirm.otherApp
-									? t("settings.projectAccounts.replaceAndSave")
-									: t("agents.projectAccounts.moveButton", { target })
-							}
-							onCancel={() => setOutsideConfirm(undefined)}
-							onConfirm={() =>
-								confirmOutsideMove(outsideConfirm.otherApp === true)
-							}
-						/>
-					) : (
+					{outsideConfirm ? (() => {
+						const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+							server: otherAppServer,
+						});
+						return (
+							<InlineConfirmRow
+								wholeQuestion
+								confirmVariant="default"
+								busy={busy}
+								question={
+									outsideConfirm.otherApp
+										? otherAppQuestion
+										: outsideConfirm.kind === "widens"
+											? t("agents.projectAccounts.moveWidens", {
+													target,
+													current:
+														prepared?.currentProjectName ??
+														t("common.project"),
+													agent:
+														prepared?.agentName ?? prepared?.agentId ?? "",
+												})
+											: t("agents.projectAccounts.moveNotAllowed", {
+													account:
+														prepared?.currentAccountLabel ??
+														t("common.systemDefault"),
+													target,
+													agent:
+														prepared?.agentName ?? prepared?.agentId ?? "",
+												})
+								}
+								confirmLabel={
+									outsideConfirm.otherApp
+										? t("agents.projectAccounts.replaceAndMove")
+										: t("agents.projectAccounts.moveButton", { target })
+								}
+								onCancel={() => setOutsideConfirm(undefined)}
+								onConfirm={() =>
+									confirmOutsideMove(outsideConfirm.otherApp === true)
+								}
+							>
+								{outsideConfirm.otherApp ? (
+									<KeepWhole text={otherAppQuestion} name={otherAppServer} />
+								) : undefined}
+							</InlineConfirmRow>
+						);
+					})() : (
 						<DialogActionFooter
 							busy={busy}
 							disabled={

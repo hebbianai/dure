@@ -237,12 +237,13 @@ describe("useAgentAccountSwitch project accounts confirmation (#4643)", () => {
 			}),
 		);
 
-		expect(
-			await screen.findByText(t("settings.projectAccounts.otherApp")),
-		).toBeTruthy();
+		const alert = await screen.findByRole("alertdialog");
+		expect(alert.textContent).toContain(
+			t("settings.projectAccounts.otherApp", { server: "build-box" }),
+		);
 		fireEvent.click(
 			screen.getByRole("button", {
-				name: t("settings.projectAccounts.replaceAndSave"),
+				name: t("agents.projectAccounts.replaceAndSwitch"),
 			}),
 		);
 		await waitFor(() => expect(mocks.switchPort).toHaveBeenCalledTimes(4));

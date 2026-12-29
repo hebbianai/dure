@@ -2,6 +2,7 @@
 // One row per project: this computer first, then each remote server.
 // Only Dure's main window may edit or clear a project's accounts.
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import {
@@ -528,8 +529,13 @@ function ProjectAccountsRow({
 					className="mt-1 flex flex-col items-start gap-2 border-t border-border/60 pt-2"
 					{...pressHandlers}
 				>
-					<p role="status" className="text-xs text-status-warn">
-						{t("settings.projectAccounts.otherApp")}
+					<p role="status" className="text-xs break-words text-status-warn">
+						<KeepWhole
+							text={t("settings.projectAccounts.otherApp", {
+								server: place.server?.name ?? place.profileId,
+							})}
+							name={place.server?.name ?? place.profileId}
+						/>
 					</p>
 					<div className="flex flex-wrap gap-2">
 						<Button
