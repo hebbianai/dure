@@ -26,8 +26,7 @@ pub(crate) fn nothing_more(reader: &BufReader<LocalStream>) -> bool {
 }
 
 /// The app is at the other end now, and has sent nothing after its answer.
-/// Says whether its signature proves it. In this order: a line that another
-/// program sent before the first look is seen by the second.
+/// Says whether its signature proves it. First who is there, then what waits.
 pub(crate) fn still_the_app(
     state: &ServiceState,
     reader: &BufReader<LocalStream>,

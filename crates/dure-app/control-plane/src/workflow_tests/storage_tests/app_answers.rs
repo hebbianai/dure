@@ -143,11 +143,9 @@ async fn an_older_app_reads_what_to_do_and_a_lasting_connection_is_refused() {
     removal.refused(sent, "a lasting connection").await;
 }
 
-/// The kernel names who used the other end last, also when it was opened by
-/// the app.
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn another_program_on_the_same_connection_cannot_answer() {
+async fn the_program_that_sent_the_request_answers_it() {
     use std::os::fd::AsFd as _;
 
     let removal = Removal::new().await;
@@ -163,7 +161,7 @@ async fn another_program_on_the_same_connection_cannot_answer() {
     let written = other().output().await.unwrap().stdout;
     assert_eq!(written, format!("{answer}\n").into_bytes());
     let mut other = other().stdout(end).spawn().unwrap();
-    // This process reads only once the backend is done: a read is a use too.
+    // Read once the backend is done.
     (&mut sent.backend).await.unwrap().unwrap();
     assert!(other.wait().await.unwrap().success());
     removal.refused(sent, "another program").await;
