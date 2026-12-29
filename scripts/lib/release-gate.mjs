@@ -86,14 +86,11 @@ export function ciEvidenceGaps(listing) {
   return gaps;
 }
 
-// Files a release runs from its workflow commit, or that set how they run,
-// besides every workflow, every script but tests and their data, and Cargo's
-// configuration (the source is checked out below the workflow checkout, and
-// Cargo reads the configuration of every folder above it): the toolchain and
-// package pins, what the launch check reads from the workflow checkout, and
-// what the release workflows' scripts import from outside scripts/
-// (release-gate.test.mjs keeps that list whole).
-const RELEASE_TOOLING_FILES = new Set([
+// Root pins, release configuration and entitlements that a release reads or
+// applies from the workflow checkout alongside Cargo's configuration (the
+// source is checked out below the workflow checkout, and Cargo reads `.cargo/`
+// from every folder above it).
+export const RELEASE_TOOLING_PINS = Object.freeze([
   ".node-version",
   "Cargo.lock",
   "Cargo.toml",
@@ -103,37 +100,142 @@ const RELEASE_TOOLING_FILES = new Set([
   "rust-toolchain.toml",
   "src-tauri/macos-release.entitlements",
   "src-tauri/tauri.beta.conf.json",
+]);
+
+// Exact closure of the release workflows (release.yml and the workflows it
+// calls), the scripts and shell helpers they execute, and the modules/native
+// files those scripts load. `scripts/release-gate.test.mjs` enforces exact
+// bidirectional parity so additions fail closed and unrelated QA/dev scripts
+// or non-release workflows never stall Beta releases (#2866).
+export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
+  ".github/workflows/hosted-macos-turn.yml",
+  ".github/workflows/linux-desktop-build.yml",
+  ".github/workflows/release-launch-check.yml",
+  ".github/workflows/release.yml",
   "cli/lib/agent-registry-file.mjs",
   "cli/lib/deb-archive.mjs",
   "cli/lib/fd-verified-read.mjs",
   "cli/lib/older-readers.mjs",
   "cli/lib/owner-file.mjs",
   "cli/lib/package-version.mjs",
+  "scripts/build-latest-json.mjs",
+  "scripts/bundle-release-dmg.mjs",
+  "scripts/check-macos-provisioning.mjs",
+  "scripts/check-macos-signing.mjs",
+  "scripts/ci-apt-update.sh",
+  "scripts/ci-prepare-pnpm.mjs",
+  "scripts/ensure-ghostty-vt-proof.mjs",
+  "scripts/entitle-macos-release.mjs",
+  "scripts/host-tools.mjs",
+  "scripts/hosted-macos-turn.mjs",
+  "scripts/lib/app-executable.mjs",
+  "scripts/lib/atomic-directory-move.mjs",
+  "scripts/lib/background-cpu-priority.mjs",
+  "scripts/lib/build-storage-admission.mjs",
+  "scripts/lib/build-storage-diagnostics.mjs",
+  "scripts/lib/build-storage-host.mjs",
+  "scripts/lib/build-storage-reservation.mjs",
+  "scripts/lib/ci-queue-wait.mjs",
+  "scripts/lib/daily-driver.mjs",
+  "scripts/lib/disk-gc-scope.mjs",
+  "scripts/lib/disk-reclaim.mjs",
+  "scripts/lib/disk-space.mjs",
+  "scripts/lib/durable-file.mjs",
+  "scripts/lib/dure-home.mjs",
+  "scripts/lib/foreground-priority-guard.mjs",
+  "scripts/lib/git-environment.mjs",
+  "scripts/lib/git-integration.mjs",
+  "scripts/lib/github-api.mjs",
+  "scripts/lib/github-labels.mjs",
+  "scripts/lib/gzip-tar.mjs",
+  "scripts/lib/hmux-test-only-path.mjs",
+  "scripts/lib/host-resource-admission.mjs",
+  "scripts/lib/host-tools.mjs",
+  "scripts/lib/hosted-macos-line.mjs",
+  "scripts/lib/linux-manifest-artifacts.mjs",
+  "scripts/lib/linux-package-files.mjs",
+  "scripts/lib/macos-dictation-helper.mjs",
+  "scripts/lib/macos-distribution-verification.mjs",
+  "scripts/lib/macos-executable-signing.mjs",
+  "scripts/lib/macos-keychain-probe.mjs",
+  "scripts/lib/macos-notarization.mjs",
+  "scripts/lib/macos-provisioning.mjs",
+  "scripts/lib/macos-signing-readiness.mjs",
+  "scripts/lib/macos-updater-archive.mjs",
+  "scripts/lib/main-caches.mjs",
+  "scripts/lib/main-merge-queue.mjs",
+  "scripts/lib/native-build-slot.mjs",
+  "scripts/lib/owner-only-state.mjs",
+  "scripts/lib/package-manifest-script-impact.mjs",
+  "scripts/lib/process-identity.mjs",
+  "scripts/lib/public-release-contract.mjs",
+  "scripts/lib/pull-request-macos-checks.mjs",
+  "scripts/lib/push-gate-scope.mjs",
+  "scripts/lib/release-bundle-contract.mjs",
+  "scripts/lib/release-candidate.mjs",
+  "scripts/lib/release-cargo-workspaces.json",
+  "scripts/lib/release-dmg-settings.mjs",
+  "scripts/lib/release-download.mjs",
+  "scripts/lib/release-feed.mjs",
+  "scripts/lib/release-gate.mjs",
+  "scripts/lib/release-host-admission.mjs",
+  "scripts/lib/release-notes.mjs",
+  "scripts/lib/release-push.mjs",
+  "scripts/lib/release-source-checks.mjs",
+  "scripts/lib/release-tag-key.mjs",
+  "scripts/lib/release-version-floor.mjs",
+  "scripts/lib/release-version.mjs",
+  "scripts/lib/run-artifact.mjs",
+  "scripts/lib/script-test-graph-paths.mjs",
+  "scripts/lib/startable-command.mjs",
+  "scripts/lib/warm-build-output.mjs",
+  "scripts/lib/windows-private-storage.mjs",
+  "scripts/lib/windows-process-identity.mjs",
+  "scripts/lib/worktree-inventory.mjs",
+  "scripts/linux-desktop-supply.mjs",
+  "scripts/linux-release-packages.mjs",
+  "scripts/manage-ci-cargo-target.sh",
+  "scripts/manage-hosted-signing-keychain.sh",
+  "scripts/native/atomic-directory-move.py",
+  "scripts/native/keychain-access-probe.c",
+  "scripts/native/linux-process-boundary.py",
+  "scripts/native/native-build-slot.py",
+  "scripts/native/owned-process-observer.c",
+  "scripts/native/windows-private-storage.ps1",
+  "scripts/native/windows-process-boundary.js",
+  "scripts/prepare-ci-cargo-home.sh",
+  "scripts/prepare-release-candidate.mjs",
+  "scripts/public-ci.mjs",
+  "scripts/qa/fake-provider/claude",
+  "scripts/qa/fake-provider/dure-qa-fake-provider-common.sh",
+  "scripts/qa/linux-package-smoke.sh",
+  "scripts/qa/macos-package-smoke.sh",
+  "scripts/qa/macos-process-windows.swift",
+  "scripts/qa/macos-release-launch-check.sh",
+  "scripts/release-dependencies.mjs",
+  "scripts/release-public.mjs",
+  "scripts/release-queue-wait.mjs",
+  "scripts/remote-git-checkout-helper-artifact.mjs",
+  "scripts/require-macos-launch-enforcement.mjs",
+  "scripts/run-with-build-storage.mjs",
+  "scripts/run-with-foreground-priority.mjs",
+  "scripts/stage-mobile-runtime.mjs",
+  "scripts/validate-release-assets.mjs",
+  "scripts/verify-release-state.mjs",
+]);
+
+const RELEASE_TOOLING_FILES = new Set([
+  ...RELEASE_TOOLING_PINS,
+  ...RELEASE_TOOLING_WORKFLOW_FILES,
 ]);
 
 /**
  * Whether a repository file is release tooling: what a Beta's workflow commit
- * runs, which its source's check covers while the file is the same in both.
- * Every script counts, not only the ones a workflow names: shell scripts and
- * the programs scripts start are no imports a scan could follow.
+ * runs or configures, which its source's check covers while the file is the
+ * same in both.
  */
 export function isReleaseTooling(path) {
-  if (RELEASE_TOOLING_FILES.has(path) || path.startsWith(".github/") || path.startsWith(".cargo/")) return true;
-  return path.startsWith("scripts/") && !isTestOrTestData(path);
-}
-
-/**
- * What lives under scripts/ but no release job runs or reads: tests, the
- * fixtures tests and QA runs load, and the baseline the architecture check
- * compares with (a release's checks read the source's copy).
- * release-gate.test.mjs looks through what the release workflows run for a
- * name of one, which only the files that sort paths may have.
- */
-function isTestOrTestData(path) {
-  return /\.test\.[cm]?[jt]sx?$/.test(path)
-    || /\/fixtures\//.test(path)
-    || /\.fixture\.[^/]+$/.test(path)
-    || path === "scripts/architecture-fitness-baseline.json";
+  return RELEASE_TOOLING_FILES.has(path) || path.startsWith(".cargo/");
 }
 
 /**
