@@ -473,7 +473,7 @@ function windowsRootRow(root, { variable, ...base }, options) {
   } catch (error) {
     return unreadable(error);
   }
-  if (owner === "another-account") {
+  if (owner === "another-account" || !ownedHere(read)) {
     return {
       ...base,
       ok: false,
@@ -481,7 +481,9 @@ function windowsRootRow(root, { variable, ...base }, options) {
       details: [{ path: root, target, state: "another-account" }],
     };
   }
-  const open = openTo(read);
+  // Another program can let its accounts read a folder in the profile. Dure
+  // closes what is in it, entry by entry, so only writing is wrong there.
+  const open = openTo(read, owner === "profile" ? WINDOWS_WRITE : WINDOWS_READ_OR_WRITE);
   if (open.length > 0) {
     return {
       ...base,
@@ -501,16 +503,18 @@ const ownedHere = ({ user, owner }) => owner === user || owner === WINDOWS_ADMIN
  * made a junction. */
 const WINDOWS_READ_OR_WRITE =
   0x1 | 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000 | 0x8000_0000;
+const WINDOWS_WRITE = WINDOWS_READ_OR_WRITE & ~(0x1 | 0x8000_0000);
 
 /**
- * Who besides this account may read or write: every account an allowing
- * entry names, other than this account, SYSTEM, the Administrators group,
- * and the creator's placeholders (CREATOR OWNER, OWNER RIGHTS).
+ * Who besides this account may read or write, or has one of `rights`: every
+ * account an allowing entry names, other than this account, SYSTEM, the
+ * Administrators group, and the creator's placeholders (CREATOR OWNER, OWNER
+ * RIGHTS).
  */
-function openTo({ user, rules }) {
+function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
   const kept = new Set([user, "S-1-5-18", WINDOWS_ADMINISTRATORS, "S-1-3-0", "S-1-3-4"]);
   const open = rules.filter(
-    (rule) => rule.allow && !kept.has(rule.sid) && (rule.rights & WINDOWS_READ_OR_WRITE) !== 0,
+    (rule) => rule.allow && !kept.has(rule.sid) && (rule.rights & rights) !== 0,
   );
   return [...new Set(open.map((rule) => rule.sid))];
 }

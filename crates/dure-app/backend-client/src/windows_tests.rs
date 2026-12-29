@@ -11,7 +11,8 @@ use tokio::time::{Duration, Instant};
 use super::*;
 use crate::local_stream::LocalListener;
 use crate::test_support::{
-    for_everyone, local_profile, ssh_selected, write_catalog, write_ssh_reference_fixture,
+    for_everyone, grant_everyone, local_profile, ssh_selected, write_catalog,
+    write_ssh_reference_fixture,
 };
 
 /// A name as a backend gives its pipe, of which every call has its own.
@@ -64,13 +65,75 @@ async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
 }
 
 #[test]
-fn a_catalog_others_may_read_is_not_taken() {
+fn a_catalog_others_may_change_is_not_taken() {
     let root = tempfile::tempdir().unwrap();
     write_catalog(root.path(), local_profile(&pipe()));
     assert_eq!(read_catalog(root.path()).unwrap().profiles.len(), 1);
-    for_everyone(&root.path().join("backend-profiles.json"));
+    let catalog = root.path().join("backend-profiles.json");
+    grant_everyone(&catalog, "M");
     let refused = read_catalog(root.path()).unwrap_err();
     assert_eq!(refused.code(), "backend_transport_profile_untrusted");
+}
+
+/// As the command line writes it, after another program let its own accounts
+/// read Dure's folder.
+#[test]
+fn a_catalog_written_anew_where_others_may_read_is_closed_and_taken() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("dure");
+    dure_private_files::create_private_directory(&root).unwrap();
+    let catalog = root.join("backend-profiles.json");
+    let removals = root.join(profile_removals::PROFILE_REMOVALS_DIRECTORY);
+    write_catalog(&root, local_profile(&pipe()));
+    let text = std::fs::read(&catalog).unwrap();
+    let write_anew = || {
+        let staged = root.join("staged");
+        std::fs::write(&staged, &text).unwrap();
+        std::fs::rename(&staged, &catalog).unwrap();
+        let _ = std::fs::remove_dir_all(&removals);
+        std::fs::create_dir(&removals).unwrap();
+        for path in [&catalog, &removals] {
+            assert!(!dure_private_files::Entry::at(path).unwrap().owner_only());
+        }
+    };
+    grant_everyone(&root, "(OI)(CI)RX");
+    write_anew();
+    assert_eq!(read_catalog(&root).unwrap().profiles.len(), 1);
+    assert!(
+        profile_removals::profile_removals(&root)
+            .unwrap()
+            .is_empty()
+    );
+    for path in [&catalog, &removals] {
+        assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
+    }
+
+    // The command line writes a removal beside the folder and links it in, so
+    // it brings the list of where it was written.
+    let mut known = Vec::new();
+    for at in [1, 2] {
+        let removal = profile_removals::ProfileRemoval {
+            profile_id: "local".into(),
+            removed_at_ms: at,
+        };
+        let staged = root.join("staged");
+        let text = serde_json::to_vec(&removal).unwrap();
+        std::fs::write(&staged, text).unwrap();
+        let recorded = removals.join(removal.file_name());
+        std::fs::hard_link(&staged, &recorded).unwrap();
+        std::fs::remove_file(&staged).unwrap();
+        let entry = dure_private_files::Entry::at(&recorded).unwrap();
+        assert!(!entry.owner_only());
+        known.push(removal);
+        assert_eq!(profile_removals::profile_removals(&root).unwrap(), known);
+    }
+
+    // Where others may change what is in the folder, nothing is taken.
+    grant_everyone(&root, "(OI)(CI)M");
+    write_anew();
+    let refused = read_catalog(&root).unwrap_err();
+    assert_eq!(refused.code(), "backend_transport_profile_untrusted");
+    assert!(profile_removals::profile_removals(&root).is_err());
 }
 
 #[test]
@@ -115,7 +178,7 @@ fn the_record_of_removed_profiles_is_made_private_again() {
             .unwrap()
             .is_empty()
     );
-    for_everyone(&record);
+    grant_everyone(&record, "M");
     assert!(profile_removals::profile_removals(root.path()).is_err());
     std::fs::write(record.join("not-a-removal"), json!({}).to_string()).unwrap();
     let elsewhere = root.path().join("elsewhere");
