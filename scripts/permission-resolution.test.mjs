@@ -76,9 +76,41 @@ describe("shared permission resolution contract", () => {
       .toEqual({ mode: "default", origin: "backend_fallback" });
     expect(resolvePlannedPermission({ providerId: "claude", permissionOverride: "inherit", defaultsDocument: null }))
       .toBeNull();
+    // Unrecognized override values, empty provider IDs, or non-map defaults must not fall through to defaults.
+    expect(resolvePlannedPermission({ providerId: "claude", permissionOverride: "plan", defaultsDocument: saved }))
+      .toBeNull();
+    expect(resolvePlannedPermission({ providerId: "", permissionOverride: "inherit", defaultsDocument: saved }))
+      .toBeNull();
+    expect(resolvePlannedPermission({ providerId: "claude", permissionOverride: "inherit", defaultsDocument: { defaults: [] } }))
+      .toBeNull();
   });
 
   it("resolves receipt permissions without guessing when a non-empty defaults revision is unverified", () => {
+    const legacy = succeededNativeReceipt();
+    delete legacy.plan.providerLaunchDefaults;
+    expect(needsDefaultsDocumentForReceiptPermission(legacy.plan)).toBe(false);
+    expect(resolveReceiptPermission(legacy.plan)).toEqual({
+      mode: "default",
+      origin: null,
+    });
+
+    const legacyPlanMode = succeededNativeReceipt();
+    legacyPlanMode.plan.request.permissionMode = "plan";
+    expect(resolveReceiptPermission(legacyPlanMode.plan)).toBeNull();
+
+    const mismatchedOverride = succeededStructuredReceipt(request({ permissionOverride: "bypass_approvals" }));
+    mismatchedOverride.plan.request.permissionMode = "default";
+    expect(resolveReceiptPermission(mismatchedOverride.plan)).toEqual({
+      mode: "default",
+      origin: null,
+    });
+
+    const autoEditWithoutOverride = succeededStructuredReceipt();
+    autoEditWithoutOverride.plan.request.permissionMode = "auto_edit";
+    expect(resolveReceiptPermission(autoEditWithoutOverride.plan)).toEqual({
+      mode: "auto_edit",
+      origin: null,
+    });
     const fallbackZero = succeededNativeReceipt();
     expect(needsDefaultsDocumentForReceiptPermission(fallbackZero.plan)).toBe(false);
     expect(resolveReceiptPermission(fallbackZero.plan)).toEqual({
@@ -323,5 +355,141 @@ describe("CLI spawn and run receipts expose effective approval mode and origin",
       permissionOrigin: null,
     });
     expect(formatAgentRun(cloudReport)).not.toContain("permission\t");
+  });
+
+  it("skips provider_launch_defaults.get on older backends without that capability and when fingerprints drift", async () => {
+    const value = succeededNativeReceipt();
+    value.plan.providerLaunchDefaults.revision = 2;
+    value.plan.providerLaunchDefaults.fingerprint = FINGERPRINT_NON_EMPTY;
+
+    const olderProfile = remoteProfile(["agent_spawn.status"]);
+    const olderCalls = [];
+    const olderReport = await collectAgentSpawnQuery({
+      action: "status",
+      operationId: value.operationId,
+      backend: { profile: olderProfile },
+      requestBackend: async (_profile, req) => {
+        olderCalls.push(req.operation);
+        return backendAnswer({ schemaVersion: 1, receipt: value }, olderProfile.expected.capabilities);
+      },
+    });
+    expect(olderCalls).toEqual(["agent_spawn.status"]);
+    expect(olderReport.permission).toEqual({ mode: "default", origin: null });
+
+    const modernProfile = remoteProfile(["agent_spawn.status", "provider_launch_defaults.get"]);
+    let defaultsDeadline = null;
+    const driftedReport = await collectAgentSpawnQuery({
+      action: "status",
+      operationId: value.operationId,
+      deadlineMs: 900,
+      backend: { profile: { ...modernProfile, deadlineMs: 10_000 } },
+      requestBackend: async (targetProfile, req) => {
+        if (req.operation === "agent_spawn.status") {
+          return backendAnswer({ schemaVersion: 1, receipt: value }, modernProfile.expected.capabilities);
+        }
+        if (req.operation === "provider_launch_defaults.get") {
+          defaultsDeadline = targetProfile.deadlineMs;
+          return backendAnswer(
+            {
+              schemaVersion: 1,
+              document: {
+                schemaVersion: 1,
+                revision: 3,
+                defaults: { codex: { permissionMode: "require_approvals" } },
+                fingerprint: FINGERPRINT_OTHER,
+              },
+            },
+            modernProfile.expected.capabilities,
+          );
+        }
+        throw new Error(`Unexpected operation ${req.operation}`);
+      },
+    });
+    expect(defaultsDeadline).toBe(900);
+    expect(driftedReport.complete).toBe(true);
+    expect(driftedReport.permission).toEqual({ mode: "default", origin: null });
+    expect(runReceiptSummary(driftedReport)).toMatchObject({
+      permissionMode: "default",
+      permissionOrigin: null,
+    });
+  });
+
+  it("reads provider_launch_defaults once on default newAgent dure run (agent_spawn.start) and rejects stale report.permission", async () => {
+    const startReceipt = succeededStructuredReceipt();
+    startReceipt.plan.request.agentNameSupplied = true;
+    startReceipt.plan.providerLaunchDefaults.revision = 2;
+    startReceipt.plan.providerLaunchDefaults.fingerprint = FINGERPRINT_NON_EMPTY;
+    const previewReceipt = {
+      ...startReceipt,
+      state: "applying",
+      lastSequence: 1,
+      completed: [],
+      recovery: { kind: "continue", stage: "worktree", next_attempt: 1 },
+    };
+    const profile = remoteProfile([
+      "agent_spawn.start.v1",
+      "provider_launch_defaults.get",
+    ]);
+    const calls = [];
+    const { report } = await collectAgentRun({
+      newAgent: true,
+      projectId: "dure",
+      providerId: "codex",
+      agentName: "codex-1",
+      agentNameSupplied: true,
+      prompt: "never serialize this prompt",
+      idempotencyKey: "spawn-request-1",
+      worktree: startReceipt.plan.request.worktree,
+      backend: { profile: { ...profile, deadlineMs: 10_000 } },
+      requestBackend: async (targetProfile, req) => {
+        calls.push({ op: req.operation, prepareOnly: req.body?.prepareOnly, deadlineMs: targetProfile.deadlineMs });
+        if (req.operation === "agent_spawn.start") {
+          return backendAnswer(
+            {
+              schemaVersion: 1,
+              receipt: req.body.prepareOnly ? previewReceipt : startReceipt,
+              place: { kind: "project", path: "/repo" },
+              conversation: { conversation: "conv-1", seq: 1 },
+            },
+            profile.expected.capabilities,
+          );
+        }
+        if (req.operation === "provider_launch_defaults.get") {
+          return backendAnswer(
+            {
+              schemaVersion: 1,
+              document: {
+                schemaVersion: 1,
+                revision: 2,
+                defaults: { claude: { permissionMode: "bypass_approvals" } },
+                fingerprint: FINGERPRINT_NON_EMPTY,
+              },
+            },
+            profile.expected.capabilities,
+          );
+        }
+        throw new Error(`Unexpected operation ${req.operation}`);
+      },
+      warn: vi.fn(),
+    });
+    expect(calls.map((c) => `${c.op}:${c.prepareOnly ?? ""}`)).toEqual([
+      "agent_spawn.start:true",
+      "agent_spawn.start:false",
+      "provider_launch_defaults.get:",
+    ]);
+    // Best-effort defaults read is capped to <= 2500ms even when profile deadlineMs is 10000ms.
+    expect(calls[2].deadlineMs).toBe(2_500);
+    expect(report.permission).toEqual({ mode: "default", origin: "backend_fallback" });
+
+    // A mismatched caller-attached permission must fall back to verifying against plan.
+    expect(
+      runReceiptSummary({
+        ...report,
+        permission: { mode: "skip_permissions", origin: "override" },
+      }),
+    ).toMatchObject({
+      permissionMode: "default",
+      permissionOrigin: null,
+    });
   });
 });

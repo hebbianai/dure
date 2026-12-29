@@ -214,7 +214,7 @@ export function WorkNewRunLine({
 			<DropdownMenu
 				onOpenChange={(open) => {
 					state.catalog.onOpenChange(open);
-					if (open && remotePermission?.status === "unreadable") {
+					if (open && hasRemoteBackend) {
 						state.backendPermission?.retry();
 					}
 				}}
@@ -571,10 +571,10 @@ function RunChoice({
 	return (
 		<DropdownMenuSub>
 			<DropdownMenuSubTrigger>
-				<span className="flex-1">{label}</span>
+				<span className="shrink-0">{label}</span>
 				<span
 					className={cn(
-						"ml-3 max-w-40 truncate",
+						"ml-3 min-w-0 flex-1 truncate text-right",
 						selected?.tone === "danger"
 							? "text-destructive"
 							: "text-muted-foreground",
@@ -592,13 +592,13 @@ function RunChoice({
 							key={option.value}
 							value={option.value}
 							className={cn(
-								option.description && "items-start",
+								option.description && "items-start whitespace-normal",
 								option.tone === "danger" &&
 									"text-destructive focus:text-destructive",
 							)}
 						>
 							{option.description ? (
-								<span className="flex flex-col">
+								<span className="flex min-w-0 flex-col">
 									<span>{option.label}</span>
 									<span className="text-meta text-muted-foreground">
 										{option.description}

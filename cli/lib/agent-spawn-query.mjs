@@ -1366,15 +1366,16 @@ export async function collectAgentSpawnQuery({
     return report;
   }
   const parsed = starts ? startPayload(response.result, request, agentNameSupplied && request.agentName === agentName, backendPayload, choice) : backendPayload(response.result, action, request);
-  const observedAtMs = Date.now();
-  const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
-    return errorReport(action, parsed.error, observedAtMs, durationMs, {
+    const observedAtMs = Date.now();
+    return errorReport(action, parsed.error, observedAtMs, Math.max(0, observedAtMs - startedAt), {
       deadlineMs: effectiveDeadlineMs,
       profileId: profile.id,
     });
   }
-  const permission = await resolveSpawnReportPermission({ receipt: parsed.receipt, backend, requestBackend, resolveOrigin: resolvePermissionOrigin });
+  const permission = await resolveSpawnReportPermission({ receipt: parsed.receipt, backend, requestBackend, deadlineMs: effectiveDeadlineMs, resolveOrigin: resolvePermissionOrigin });
+  const observedAtMs = Date.now();
+  const durationMs = Math.max(0, observedAtMs - startedAt);
   const report = {
     schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
     apiVersion: "dure.agent-spawn/v1",

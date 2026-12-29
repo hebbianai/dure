@@ -70,8 +70,18 @@ export function resolvePlannedPermission({
       origin: "override",
     };
   }
+  if (
+    permissionOverride !== undefined &&
+    permissionOverride !== null &&
+    permissionOverride !== "inherit"
+  ) {
+    return null;
+  }
+  if (typeof providerId !== "string" || providerId.length === 0) return null;
   const defaults = defaultsDocument?.defaults;
-  if (!defaults || typeof defaults !== "object") return null;
+  if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) {
+    return null;
+  }
   if (Object.hasOwn(defaults, providerId)) {
     const permissionMode = defaults[providerId]?.permissionMode;
     if (permissionMode === "bypass_approvals") {
@@ -125,7 +135,13 @@ export function resolveReceiptPermission(plan, defaultsDocument = null) {
     return { mode, origin: null };
   }
   if (isPermissionOverride(resolution.permissionOverride)) {
-    return { mode, origin: "override" };
+    return {
+      mode,
+      origin:
+        PERMISSION_OVERRIDE_MODES[resolution.permissionOverride] === mode
+          ? "override"
+          : null,
+    };
   }
   if (resolution.permissionOverride !== null) {
     return { mode, origin: null };
@@ -144,16 +160,23 @@ export function resolveReceiptPermission(plan, defaultsDocument = null) {
   }
   const defaults = defaultsDocument?.defaults;
   if (
+    typeof request.providerId === "string" &&
+    request.providerId.length > 0 &&
     defaultsDocument &&
     defaultsDocument.fingerprint === resolution.fingerprint &&
     defaults &&
-    typeof defaults === "object"
+    typeof defaults === "object" &&
+    !Array.isArray(defaults)
   ) {
+    if (!Object.hasOwn(defaults, request.providerId)) {
+      return { mode: "default", origin: "backend_fallback" };
+    }
     return {
       mode: "default",
-      origin: Object.hasOwn(defaults, request.providerId)
-        ? "backend_default"
-        : "backend_fallback",
+      origin:
+        defaults[request.providerId]?.permissionMode === "require_approvals"
+          ? "backend_default"
+          : null,
     };
   }
   return { mode: "default", origin: null };
