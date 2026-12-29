@@ -16,8 +16,13 @@
 // pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
 // the kinds it is on for. `back-` before `limit`, `moving`, `unsent`, `folder`,
 // `untold` and `arrived` is the same from Codex to Claude Code, `moving` while a
-// press is on its way and `arrived` once it was. Each takes `-narrow` and `-ko`.
+// press is on its way and `arrived` once it was.
+//
+// And a Chat at rest that Codex can go on with, from Work's menus: `menu-title`
+// and `menu-row` with the logins open, and `menu-stop` with the question before
+// a move stops its work. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
+import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RecoveryRule } from "@/components/settings/AccountRecoverySettings";
@@ -26,6 +31,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentProviderMoveQuestion } from "@/lib/agents/agentProviderMoveRequest";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
@@ -124,13 +130,18 @@ const limited = shown === "limit" || corner || moving || held || refusal !== und
 const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
 const onTarget = shown === "untold" || shown === "arrived" || moved;
+const menu = shown.startsWith("menu-") ? shown.slice(5) : undefined;
 const rule = shown.startsWith("rule-") ? shown.slice(5) : undefined;
 const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith("many") ? Object.values(STATES)[at] : undefined));
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
 		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: onTarget ? target : source, sessionId: `session-${name}`,
 		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onTarget || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
-		...(limited && { credentialId: `${source}-work` }),
+		...((limited || menu) && { credentialId: `${source}-work` }),
+		...(menu && name === NAMES[0] && {
+			runtimeBinding: undefined,
+			interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "interaction-1" },
+		}),
 	}),
 );
 const each = <T,>(value: (at: number) => T | undefined) =>
@@ -172,12 +183,12 @@ let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
 	goOnWith: rule === "chats" || rule === "both" ? [codexLogin] : [],
 	terminalsGoOnWith: rule === "terminals" || rule === "both" ? [codexLogin] : [],
 };
-if (limited || onTarget || rule) bridge.invoke = async (command, args) => {
+if (limited || onTarget || rule || menu) bridge.invoke = async (command, args) => {
 	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
 	if (command === "usage_recent_snapshot") {
 		const claudeLogins = [read("claude-work", back ? 12 : 100)];
 		if (corner) claudeLogins.push(read("claude-spare", 12));
-		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", back ? 100 : 12)], antigravityLogins: [], codexAccounts: [] };
+		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", back ? 100 : 12), ...(menu ? [read("codex-spare", 64)] : [])], antigravityLogins: [], codexAccounts: [] };
 		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 	}
 	if (command === "dure_backend_profiles")
@@ -202,11 +213,54 @@ if (limited || onTarget || rule) bridge.invoke = async (command, args) => {
 	}
 	return original(command, args);
 };
+/** Opens the menu `trigger` finds, by `open`, and then the logins of the other provider. */
+function openLogins(trigger: () => Element | null | undefined, open: (element: Element) => void) {
+	const label = t("agents.chat.recovery.goOnWith", { provider: PROVIDERS[target].label });
+	const step = () => {
+		const entry = [...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent?.trim() === label);
+		if (entry) return void (entry as HTMLElement).click();
+		const element = document.querySelector("[role=menu]") ? null : trigger();
+		if (element) open(element);
+		setTimeout(step, 50);
+	};
+	step();
+}
 /** Presses the button named `name` once it shows. */
 function press(name: string) {
 	const button = [...document.querySelectorAll("button")].find((one) => one.textContent === name);
 	if (button) button.click();
 	else requestAnimationFrame(() => press(name));
+}
+if (menu) {
+	const [agent] = agents;
+	useStore.setState({
+		accounts: [
+			{ id: "claude-work", provider: "claude", name: "Work", dir: "/accounts/claude-work" },
+			{ id: "codex-work", provider: "codex", name: "Work", dir: "/accounts/codex-work" },
+			{ id: "codex-spare", provider: "codex", name: "Spare", dir: "/accounts/codex-spare" },
+		],
+		agentRuntimeLaunchPresentation: {
+			[agent.id]: {
+				ownerKey: agentRuntimePresentationOwnerKey(agent),
+				routeAuthority: authority,
+				selectionRevision: 1,
+				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
+			},
+		},
+	});
+	if (menu === "stop") {
+		const move = { agentId: agent.id, backendProfileId: "local", provider: target, credentialId: "codex-work" };
+		useAgentProviderMoveQuestion.setState({ question: { move, revision: 1 } });
+	} else if (menu === "title")
+		openLogins(
+			() => document.querySelector("h1 button"),
+			(element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+		);
+	else
+		openLogins(
+			() => [...document.querySelectorAll("button")].find((one) => one.textContent?.includes(TALKS[0].body)),
+			(element) => element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 60, clientY: 60 })),
+		);
 }
 if (limited) {
 	const { id, sessionId } = agents[0];
@@ -275,5 +329,6 @@ createRoot(document.getElementById("root")!).render(
 				account: null, askedBy: null, schedule: null, askedAtMs: NOW, accountGone: false,
 			}]} />}
 		</div>}
+		<AgentProviderMoveDialogHost />
 	</TooltipProvider>,
 );

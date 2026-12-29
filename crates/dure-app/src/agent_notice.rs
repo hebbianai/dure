@@ -374,6 +374,7 @@ impl AgentNoticeV1 {
                     Some(AccountRecoveryCauseV1::Limit) => {
                         format!("Moved to {to} after a usage limit. The agent continues.")
                     }
+                    _ if self.stopped_by.is_none() => format!("Moved to {to}."),
                     _ => format!("Moved to {to}. The agent continues."),
                 }
             }
@@ -684,7 +685,7 @@ mod tests {
         );
         assert_eq!(
             AgentNoticeV1::provider_move(claude.clone(), codex.clone(), None).summary,
-            Some("Moved to Codex. The agent continues.".into())
+            Some("Moved to Codex.".into())
         );
         // The released app reads it by its summary, so none is written
         // without one.
