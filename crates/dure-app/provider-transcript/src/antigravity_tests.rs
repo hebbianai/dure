@@ -472,7 +472,7 @@ fn a_conversation_goes_on_with_the_model_and_level_of_its_latest_reply() {
     assert_eq!(settings(Some(asked)), ran("gemini-4-carbon", "xhigh"));
     assert_eq!(settings(Some(replied)), Default::default());
     assert_eq!(settings(Some(replied + 1)), Default::default());
-    let streamed = vec![
+    let streamed = [
         prompt("2026-12-28T02:01:00Z"),
         json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "RUNNING",
             "created_at": "2026-12-28T02:01:01Z", "model": "gemini-4-carbon-xhigh"}),
