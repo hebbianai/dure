@@ -2795,11 +2795,22 @@ async fn codex_to_go_on_with(
     let executable = root.join("codex-move-fixture");
     write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
     let executable = executable.to_str().unwrap();
-    fixture.state.agent_providers =
-        Arc::new(provider_extension::test_terminal_provider_registry(&[
-            ("dure.test.claude", "claude", executable),
-            ("dure.test.codex", "codex", executable),
-        ]));
+    // The launcher looks for a login's earlier notes in this process's home, not
+    // in the fixture's. A launch that names a memory folder has none to find.
+    let settings = root.join("managed-claude-settings.json");
+    fs::write(
+        &settings,
+        json!({ "autoMemoryDirectory": "/notes" }).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let programs = [
+        ("dure.test.claude", "claude", executable),
+        ("dure.test.codex", "codex", executable),
+    ];
+    fixture.state.agent_providers = Arc::new(provider_extension::test_terminal_provider_registry(
+        &programs, &settings,
+    ));
     super::super::provider_move_tests::use_personal_logins(&mut fixture.state, &root);
     let folder = fixture.account.with_file_name("codex-work");
     fs::create_dir_all(&folder).unwrap();
@@ -3454,12 +3465,6 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let asked = folder_questions(state).await;
     assert_eq!(asked[0]["providerId"], "claude");
     trust.of_claude.store(true, Ordering::SeqCst);
-    // The launcher looks for a login's earlier notes in this process's home, not
-    // in the fixture's. A project with a memory folder of its own has none to find.
-    let project = PathBuf::from(&fixture.hmux.requests()[1].working_directory).join(".claude");
-    fs::create_dir_all(&project).unwrap();
-    let notes = json!({ "autoMemoryDirectory": "/notes" }).to_string();
-    fs::write(project.join("settings.local.json"), notes).unwrap();
     let moved = try_answer(state, &asked[0], "go_on").await;
     let journal = store.active_agent_runtime_transition(agent_id).await;
     let moved = moved.unwrap_or_else(|refused| panic!("{refused:?}: {journal:?}"));
