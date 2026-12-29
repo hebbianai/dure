@@ -568,7 +568,8 @@ describe("the plan for removing a backend", () => {
     const named = (runs, agents = ({ sessionId }) => [{ agentId: `agent-${sessionId}` }]) => ({
       "sessions.list": { schemaVersion: 1, complete: true, sessions: [agent(1), agent(2)] },
       "agent_runtime.native_session.resolve.v1": (body) =>
-        ({ schemaVersion: 1, sessionId: body.sessionId, agents: agents(body), complete: true }),
+        ({ schemaVersion: 1, sessionId: body.sessionId, complete: true,
+          agents: agents(body).map((owner) => ({ ...owner, workspaceId: body.workspaceId, bindingGeneration: 1 })) }),
       "agent_spawn.list": ({ selector }) => ({ schemaVersion: 1, runs: runs(selector), nextCursor: null }),
     });
     const names = (report) => report.stops.agents.map(({ name }) => name);
