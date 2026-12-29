@@ -23,8 +23,7 @@ use serde::Serialize;
 use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
-use super::host::{Admitted, DeviceClass, Proven, TeamHost};
-use super::trouble::record_team_failed;
+use super::host::{Admitted, DeviceClass, Proven, TeamHost, record_team_failed};
 use super::watch::Wake;
 use crate::backend_log::event::TeamStep;
 

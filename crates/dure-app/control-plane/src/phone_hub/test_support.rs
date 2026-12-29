@@ -2,7 +2,8 @@
 //! of what the backend's hub serves.
 
 use super::PhoneHubService;
-use super::home::{HostLock, HubHome};
+use super::home::HubHome;
+pub(crate) use super::home::host_lock;
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::redemption::KnownAs;
@@ -70,11 +71,6 @@ pub(crate) fn chat_feed(state: &crate::ServiceState) -> impl Sized + use<> {
 /// The hub as whoever turns it on or off holds it, until this is dropped.
 pub(crate) async fn held(hub: &PhoneHubService) -> impl Sized + '_ {
     hub.hosting.lock().await
-}
-
-/// The host lock of `dure_home`, which no other backend holds in the test.
-pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
-    HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
 pub(crate) fn host_lock_held(dure_home: &std::path::Path) -> bool {

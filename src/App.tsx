@@ -24,6 +24,7 @@ import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { installWorkStartQueueRuntime } from "@/lib/work/workStartQueueRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
@@ -343,6 +344,8 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
+  // New-agent starts waiting in line on each backend (#4858).
+  useEffect(() => installWorkStartQueueRuntime(), []);
   // How far the person has read each agent's results, shared with the phone
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.
