@@ -18,6 +18,13 @@ describe("the backend's on-demand tests", () => {
     }
   });
 
+  it("rejects a prebuilt control-plane binary when it would silently skip another library", () => {
+    expect(smokeLibraries("native_close_", "binary")).toEqual(["dure-control-plane"]);
+    for (const filter of ["--all", "recovery_tests::", ...RETIREMENT_TESTS]) {
+      expect(() => smokeLibraries(filter, "binary")).toThrow("DURE_QA_CONTROL_PLANE_TEST_BINARY");
+    }
+  });
+
   it("all run but the ones named with a reason and those a provider's script runs", () => {
     expect(select(["a::needs_an_account", live, "a::one", "b::two"])).toEqual(["a::one", "b::two"]);
     for (const reason of Object.values(NOT_IN_THE_NIGHTLY)) expect(reason).toMatch(/\w+ \w+/);

@@ -20,11 +20,15 @@ export const RETIREMENT_TESTS = Object.freeze([
   "claude_structured_runtime::provider_move_tests::a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start",
 ]);
 
-export function smokeLibraries(filter) {
+export function smokeLibraries(filter, suppliedControlPlane) {
+  const includesProvider = RETIREMENT_TESTS.some((name) => name.includes(filter));
+  if (suppliedControlPlane && (filter === "--all" || includesProvider)) {
+    throw new Error("DURE_QA_CONTROL_PLANE_TEST_BINARY covers only control-plane tests");
+  }
   if (filter === "--all") return LIBRARIES;
   if (RETIREMENT_TESTS.some((name) => name === filter || name.endsWith(`::${filter}`))) return ["dure-provider-runtime"];
   // A partial name such as "recovery_tests" can match both libraries.
-  if (RETIREMENT_TESTS.some((name) => name.includes(filter))) return ["dure-control-plane", "dure-provider-runtime"];
+  if (includesProvider) return ["dure-control-plane", "dure-provider-runtime"];
   return ["dure-control-plane"];
 }
 

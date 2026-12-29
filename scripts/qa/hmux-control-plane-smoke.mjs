@@ -22,7 +22,8 @@ if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
 }
 const all = test === "--all";
 if (all && process.platform !== "linux") throw new Error("--all runs on Linux only");
-if (all && process.env.DURE_QA_CONTROL_PLANE_TEST_BINARY) throw new Error("--all builds the test programs itself");
+const suppliedTest = process.env.DURE_QA_CONTROL_PLANE_TEST_BINARY;
+const libraries = smokeLibraries(test, suppliedTest);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const toolchain = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
 if (toolchain.status !== 0) throw new Error("Rust toolchain is unavailable");
@@ -31,7 +32,6 @@ const triple = process.env.CARGO_BUILD_TARGET ?? host;
 if (!triple) throw new Error("Rust target is unavailable");
 const suppliedCli = process.env.DURE_QA_HMUX_BIN;
 const suppliedRuntime = process.env.DURE_QA_HMUX_RUNTIME;
-const suppliedTest = process.env.DURE_QA_CONTROL_PLANE_TEST_BINARY;
 if (suppliedTest && (!isAbsolute(suppliedTest) || !statSync(suppliedTest).isFile())) {
   throw new Error("DURE_QA_CONTROL_PLANE_TEST_BINARY must name an exact existing test artifact");
 }
@@ -58,7 +58,7 @@ if (!suppliedCli) {
 const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
 // All in one command, so that they share one build.
 const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
-  ...smokeLibraries(test).flatMap((library) => ["--package", library])];
+  ...libraries.flatMap((library) => ["--package", library])];
 const testCommand = suppliedTest
   ? [suppliedTest]
   : [...buildSlot, "cargo", "test", ...backend, "--lib", ...(all ? TEST_FILES.flatMap((file) => ["--test", file]) : [])];
