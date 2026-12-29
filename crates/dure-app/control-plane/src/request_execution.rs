@@ -73,10 +73,11 @@ pub(super) fn policy_for(
                 action: ResponseDeadlineAction::CancelWithClient,
             }
         }
-        // So may removing a batch of worktrees.
+        // So may removing a batch of worktrees or a project's old conversations.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
-        | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
+        | storage_api::RECLAIM_OPERATION
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::CancelOperation,
         },

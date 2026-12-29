@@ -21,6 +21,231 @@ pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
     dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
+/// Lazily verifies on the socket itself (never on unrelated connections) that
+/// the connected caller is the person's desktop app binary rather than a CLI
+/// command, script, shell, SSH gateway, or agent runtime (#4898).
+///
+/// - Release-signed macOS backend: requires the Apple Developer ID signed,
+///   hardened-runtime desktop app (`io.hebbian.ade`) via `peer::desktop`.
+/// - Unsigned macOS dev builds: requires `Dure`/`dure` in a trusted install or
+///   build tree (`peer::is_trusted_desktop_binary_path`).
+/// - Linux: requires `dure-desktop` whose `/proc/<pid>/exe` file identity
+///   matches a trusted install/AppImage/build path (`peer::is_installed_linux_desktop`).
+/// - Windows: unsupported until named-pipe peer identity is implemented in `peer.rs`.
+///
+/// Returns `Ok(true)` for a signed release macOS desktop (no further parent
+/// walk needed), `Ok(false)` for an unsigned/Linux desktop (caller must still
+/// pass [`is_any_live_agent_descendant`]), or `Err` when refused.
+pub(crate) fn check_local_desktop_peer(
+    state: &ServiceState,
+    stream: &LocalStream,
+    peer: Option<&Peer>,
+) -> Result<bool, &'static str> {
+    #[cfg(test)]
+    if state.storage_inspection.test_allows_desktop_caller() {
+        let _ = (stream, peer);
+        return Ok(false);
+    }
+    #[cfg(not(test))]
+    let _ = state;
+
+    #[cfg(target_os = "macos")]
+    {
+        if dure_backend_client::peer::self_is_release_backend() {
+            return dure_backend_client::peer::desktop(stream)
+                .map(|_| true)
+                .ok_or("backend_operation_unavailable");
+        }
+        let exact =
+            dure_backend_client::peer::exact_peer(stream).ok_or("backend_operation_unavailable")?;
+        let executable = dure_backend_client::peer::executable_path(&exact)
+            .ok_or("backend_operation_unavailable")?;
+        let name = executable
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("backend_operation_unavailable")?;
+        if !matches!(name, "Dure" | "dure")
+            || !dure_backend_client::peer::is_trusted_desktop_binary_path(&executable)
+        {
+            return Err("backend_operation_unavailable");
+        }
+        if peer.is_none() || dure_backend_client::peer::exact_peer(stream).as_ref() != Some(&exact)
+        {
+            return Err("backend_operation_unavailable");
+        }
+        Ok(false)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let peer = peer.ok_or("backend_operation_unavailable")?;
+        if !dure_backend_client::peer::is_installed_linux_desktop(&peer.0)
+            || peer_of(stream).as_ref() != Some(peer)
+        {
+            return Err("backend_operation_unavailable");
+        }
+        Ok(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (stream, peer);
+        Err("backend_operation_unavailable")
+    }
+}
+
+/// Verifies that an unsigned/Linux desktop caller does not descend from any
+/// live agent session (#4898).
+pub(crate) async fn verify_desktop_caller(
+    state: &ServiceState,
+    already_cryptographically_verified: bool,
+    peer: Option<&Peer>,
+) -> Result<(), &'static str> {
+    if already_cryptographically_verified {
+        return Ok(());
+    }
+    let peer = peer.ok_or("backend_operation_unavailable")?;
+    if is_any_live_agent_descendant(state, &peer.0).await? {
+        return Err("backend_operation_unavailable");
+    }
+    Ok(())
+}
+
+/// Returns `Ok(true)` if `peer` is or descends from any live Hmux session or
+/// started agent host process; fails closed (`Ok(true)` or `Err`) if the live
+/// session catalog, OS process tree, or ancestor depth limit is exceeded.
+pub(crate) async fn is_any_live_agent_descendant(
+    state: &ServiceState,
+    peer: &ProcessDescriptor,
+) -> Result<bool, &'static str> {
+    let mut roots: Vec<ProcessDescriptor> = state
+        .credential_aware_workflow_launcher
+        .started_hosts_to_carry()
+        .into_iter()
+        .map(|carried| carried.process())
+        .collect();
+    #[cfg(test)]
+    {
+        let fixture = state.phone_hub.secrets.test();
+        roots.extend(fixture.roots.values().cloned());
+        if let Some(parents) = fixture.parents.as_ref() {
+            return Ok(roots
+                .iter()
+                .any(|root| descends(peer.process_id, root.process_id, parents)));
+        }
+    }
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let peer = peer.clone();
+    tokio::task::spawn_blocking(move || {
+        let descriptors = hmux_client::LocalSessionCatalog::new(&discovery_root)
+            .list()
+            .map_err(|_| "hmux_unreadable")?;
+        for descriptor in descriptors {
+            if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready {
+                roots.push(descriptor.host_process);
+                roots.push(descriptor.provider_process);
+            }
+        }
+        if roots.is_empty() {
+            return Ok(false);
+        }
+        walk_parents_to_roots(&peer, &roots, true)
+    })
+    .await
+    .map_err(|_| "processes_unreadable")?
+}
+
+enum AncestorWalk<T> {
+    Found(T),
+    ReachedTop,
+    Uncertain,
+}
+
+/// Single owner for walking a peer's exact parent chain up to `MOST_PARENTS`
+/// levels, verifying the peer generation before and after the walk.
+fn exact_ancestor_with<T, E>(
+    peer: &ProcessDescriptor,
+    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
+    connected: impl Fn() -> Option<ProcessDescriptor>,
+    mut parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
+) -> Result<AncestorWalk<T>, &'static str> {
+    if connected().as_ref() != Some(peer) {
+        return Ok(AncestorWalk::Uncertain);
+    }
+    let mut at = peer.clone();
+    for _ in 0..MOST_PARENTS {
+        if let Some(found) = identify(&at) {
+            return Ok(if connected().as_ref() == Some(peer) {
+                AncestorWalk::Found(found)
+            } else {
+                AncestorWalk::Uncertain
+            });
+        }
+        match parent_of(&at).map_err(|_| "processes_unreadable")? {
+            Some(parent) => at = parent,
+            None => {
+                return Ok(if connected().as_ref() == Some(peer) {
+                    AncestorWalk::ReachedTop
+                } else {
+                    AncestorWalk::Uncertain
+                });
+            }
+        }
+    }
+    Ok(AncestorWalk::Uncertain)
+}
+
+fn exact_ancestor<T>(
+    peer: &ProcessDescriptor,
+    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
+) -> Result<Option<T>, &'static str> {
+    match exact_ancestor_with(
+        peer,
+        identify,
+        || hmux_client::exact_local_process_generation(peer.process_id).ok(),
+        crate::held_process::parent_of,
+    )? {
+        AncestorWalk::Found(found) => Ok(Some(found)),
+        AncestorWalk::ReachedTop | AncestorWalk::Uncertain => Ok(None),
+    }
+}
+
+/// Walks `peer`'s parent chain against `roots`, returning `Ok(true)` when a
+/// root matches OR (when `fail_closed_on_uncertain` is true) when the peer
+/// changed or `MOST_PARENTS` was exhausted without reaching the top.
+fn walk_parents_to_roots(
+    peer: &ProcessDescriptor,
+    roots: &[ProcessDescriptor],
+    fail_closed_on_uncertain: bool,
+) -> Result<bool, &'static str> {
+    walk_parents_with(
+        peer,
+        roots,
+        fail_closed_on_uncertain,
+        || hmux_client::exact_local_process_generation(peer.process_id).ok(),
+        crate::held_process::parent_of,
+    )
+}
+
+fn walk_parents_with<E>(
+    peer: &ProcessDescriptor,
+    roots: &[ProcessDescriptor],
+    fail_closed_on_uncertain: bool,
+    connected: impl Fn() -> Option<ProcessDescriptor>,
+    parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
+) -> Result<bool, &'static str> {
+    Ok(
+        match exact_ancestor_with(
+            peer,
+            |at| roots.contains(at).then_some(()),
+            connected,
+            parent_of,
+        )? {
+            AncestorWalk::Found(()) => true,
+            AncestorWalk::ReachedTop => false,
+            AncestorWalk::Uncertain => fail_closed_on_uncertain,
+        },
+    )
+}
+
 /// Whether `peer` runs in `agent`'s own session: it is still the
 /// process that connected, and the session's root process, as Hmux
 /// started it in the agent's pane, is it or one of its parents.
@@ -72,28 +297,6 @@ pub(crate) fn descends_exactly(
     root: &ProcessDescriptor,
 ) -> Result<bool, &'static str> {
     Ok(exact_ancestor(peer, |at| (at == root).then_some(()))?.is_some())
-}
-
-fn exact_ancestor<T>(
-    peer: &ProcessDescriptor,
-    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
-) -> Result<Option<T>, &'static str> {
-    // The process that connected, not one given its ID since.
-    let connected = || hmux_client::exact_local_process_generation(peer.process_id).ok();
-    if connected().as_ref() != Some(peer) {
-        return Ok(None);
-    }
-    let mut at = peer.clone();
-    for _ in 0..MOST_PARENTS {
-        if let Some(found) = identify(&at) {
-            return Ok((connected().as_ref() == Some(peer)).then_some(found));
-        }
-        match crate::held_process::parent_of(&at).map_err(|_| "processes_unreadable")? {
-            Some(parent) => at = parent,
-            None => break,
-        }
-    }
-    Ok(None)
 }
 
 /// Whether `root` is `process` or one of its parents in `parents`: a
@@ -176,4 +379,61 @@ pub(crate) async fn session_root(
         .credential_aware_workflow_launcher
         .started_host(agent.as_str(), &generation)
         .ok_or("started_before")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desc(pid: u32) -> ProcessDescriptor {
+        ProcessDescriptor {
+            process_id: pid,
+            start_marker: format!("start-{pid}"),
+        }
+    }
+
+    #[test]
+    fn parent_walk_past_most_parents_fails_closed_for_agent_descendant_exclusion() {
+        let peer = desc(200);
+        let unrelated_root = [desc(999)];
+        let deep_parent = |node: &ProcessDescriptor| -> Result<Option<ProcessDescriptor>, ()> {
+            Ok((node.process_id > 1).then(|| desc(node.process_id - 1)))
+        };
+        // 200 -> 199 -> ... exceeds MOST_PARENTS (64) without reaching top:
+        // proving "NOT an agent descendant" must fail closed (true), while
+        // proving "IS this specific agent" must refuse (false).
+        assert_eq!(
+            walk_parents_with(
+                &peer,
+                &unrelated_root,
+                true,
+                || Some(peer.clone()),
+                deep_parent
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            walk_parents_with(
+                &peer,
+                &unrelated_root,
+                false,
+                || Some(peer.clone()),
+                deep_parent
+            ),
+            Ok(false)
+        );
+
+        // Reaching top within MOST_PARENTS without matching a root returns false.
+        let shallow_peer = desc(5);
+        assert_eq!(
+            walk_parents_with(
+                &shallow_peer,
+                &unrelated_root,
+                true,
+                || Some(shallow_peer.clone()),
+                deep_parent
+            ),
+            Ok(false)
+        );
+    }
 }

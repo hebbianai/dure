@@ -172,6 +172,76 @@ impl crate::SqliteDomainStore {
         .map_err(|error| map_sqlx("count_unread_agent_messages", error))?;
         u64::try_from(count).map_err(|_| storage("corrupt_agent_messages", "a count is negative"))
     }
+
+    /// Agent IDs that currently have at least one unread Message from the same
+    /// two sources as [`Self::unread_agent_messages`], in a single query.
+    pub async fn agents_with_unread_messages(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
+        let eligible = not_unconfirmed_fallback_sql(1);
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT agent_id FROM ( \
+                SELECT sb.agent_id AS agent_id FROM {AUTHORITY_TABLES} \
+                JOIN workflow_interaction_authorities AS inbox \
+                  ON json_extract(inbox.worker_session_json, '$.sessionId') = sb.session_id \
+                 AND json_extract(inbox.worker_session_json, '$.workspaceId') = authority.runtime_workspace_id \
+                 AND json_extract(inbox.worker_session_json, '$.terminalEpoch') = authority.terminal_epoch \
+                JOIN workflow_interaction_events AS event \
+                  ON event.authority_key = inbox.authority_key \
+                 AND json_extract(event.event_json, '$.target.dispatchId') = inbox.dispatch_id \
+                 AND json_extract(event.event_json, '$.kind.kind') IN ('interaction_opened', 'decision_answered') \
+                JOIN workflow_interaction_deliveries AS delivery \
+                  ON delivery.authority_key = event.authority_key \
+                 AND delivery.event_cursor = event.cursor \
+                 AND delivery.participant = json_extract(inbox.worker_endpoint_json, '$.participant') \
+                WHERE delivery.delivery_state = 'queued' \
+                UNION \
+                SELECT chat.agent_id AS agent_id FROM agent_interaction_sessions AS chat \
+                JOIN agent_queued_turns AS queued \
+                  ON queued.interaction_session_id = chat.interaction_session_id \
+                WHERE queued.state = 'queued' \
+                  AND {eligible} \
+             )"
+        )))
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_with_unread_messages", error))?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Superset of agent IDs that could possibly manage another Agent via
+    /// `agent_manager_choices` or `agent_spawn_receipts` (`ChildrenOfAgent`),
+    /// queried once so callers never run per-agent `manages` checks on agents
+    /// that never had a managed child (#4898).
+    pub async fn potential_manager_agents(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT manager_id FROM ( \
+                SELECT json_extract(record_json, '$.managerChoice.agentId') AS manager_id \
+                FROM agent_manager_choices \
+                UNION \
+                SELECT CASE WHEN json_valid(receipt_json) \
+                    THEN json_extract(receipt_json, '$.plan.request.parentAgent.agentId') END \
+                FROM agent_spawn_receipts \
+                UNION \
+                SELECT mine.agent_id \
+                FROM agent_runtime_session_history AS mine \
+                JOIN agent_spawn_receipts AS r \
+                  ON CASE WHEN json_valid(r.receipt_json) \
+                      THEN json_extract(r.receipt_json, '$.plan.request.parent.sessionId') END = +mine.session_id \
+                 AND CASE WHEN json_valid(r.receipt_json) \
+                      THEN json_extract(r.receipt_json, '$.plan.request.parent.workspaceId') END = +mine.runtime_workspace_id \
+                WHERE CASE WHEN json_valid(r.receipt_json) \
+                    THEN json_extract(r.receipt_json, '$.plan.request.parentAgent.agentId') END IS NULL \
+             ) WHERE manager_id IS NOT NULL AND manager_id != ''",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_potential_manager_agents", error))?;
+        Ok(rows.into_iter().collect())
+    }
 }
 
 #[cfg(test)]

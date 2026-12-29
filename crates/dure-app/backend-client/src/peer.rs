@@ -169,6 +169,205 @@ pub fn desktop(stream: &LocalStream) -> Option<Exact> {
     None
 }
 
+/// Whether this running `dure-control-plane` executable carries the official
+/// macOS Developer ID release signature. Cached once per backend process.
+#[cfg(target_os = "macos")]
+pub fn self_is_release_backend() -> bool {
+    static IS_RELEASE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_RELEASE.get_or_init(|| {
+        use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+        let Ok(requirement) = RELEASE.parse::<SecRequirement>() else {
+            return false;
+        };
+        SecCode::for_self(Flags::NONE)
+            .and_then(|code| code.check_validity(Flags::NONE, &requirement))
+            .is_ok()
+    })
+}
+
+/// Returns true when `executable` lives in a trusted desktop install location
+/// rather than a spoofed copy in `/tmp` or another arbitrary writable folder:
+/// - owned by root (system install `/usr/bin/dure-desktop`, `/Applications/...`),
+/// - inside a read-only / non-writable directory (AppImage FUSE mount),
+/// - inside a packaged app tree (`<prefix>/bin/dure-desktop` or
+///   `<bundle>.app/Contents/MacOS/Dure`) that either contains `own_exe` or
+///   carries the same `resources/dure-cli/current/install.json` as `own_exe`
+///   (supporting extracted AppImages and user-installed bundles that bootstrap
+///   `dure-control-plane` into `~/.local/share/hebbian-ide-cli`), or
+/// - a local Cargo desktop build (`.../src-tauri/target/{debug,release}/{dure,dure-desktop}`
+///   beside `src-tauri/Cargo.toml` naming `dure`).
+///
+/// Never matches a `dure` CLI binary inside `hebbian-ide-cli`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let Ok(canonical_exe) = std::fs::canonicalize(executable) else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(&canonical_exe) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if meta.uid() == 0 {
+        return true;
+    }
+    if let Some(parent) = canonical_exe.parent()
+        && let Ok(parent_meta) = std::fs::metadata(parent)
+        && parent_meta.mode() & 0o222 == 0
+    {
+        return true;
+    }
+    let Ok(own_exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+        return false;
+    };
+    is_trusted_desktop_binary_for(&canonical_exe, &own_exe)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_trusted_desktop_binary_for(canonical_exe: &Path, own_exe: &Path) -> bool {
+    if canonical_exe
+        .components()
+        .any(|component| component.as_os_str() == "hebbian-ide-cli")
+    {
+        return false;
+    }
+    let Some(peer_dir) = canonical_exe.parent() else {
+        return false;
+    };
+    let Some(own_dir) = own_exe.parent() else {
+        return false;
+    };
+    let own_install_manifest = own_dir
+        .parent()
+        .map(|version_root| version_root.join("install.json"))
+        .and_then(|path| read_bounded_manifest(&path));
+
+    let matches_packaged_manifest = |bundle_cli_root: &Path| {
+        let Some(ref own_manifest) = own_install_manifest else {
+            return false;
+        };
+        let bundled_manifest = bundle_cli_root.join("current/install.json");
+        let bundled_backend = bundle_cli_root.join("current/bin/dure-control-plane");
+        bundled_backend.is_file()
+            && read_bounded_manifest(&bundled_manifest).as_ref() == Some(own_manifest)
+    };
+
+    // Linux installed package or extracted AppImage:
+    // `<prefix>/bin/dure-desktop` paired with `<prefix>/lib/Dure/resources/dure-cli`
+    // (or `own_exe` directly under `<prefix>/lib/Dure`).
+    if peer_dir.file_name().and_then(|n| n.to_str()) == Some("bin")
+        && let Some(prefix) = peer_dir.parent()
+    {
+        let lib_dure = prefix.join("lib/Dure");
+        if own_dir.starts_with(&lib_dure)
+            || matches_packaged_manifest(&lib_dure.join("resources/dure-cli"))
+        {
+            return true;
+        }
+    }
+
+    // macOS `.app` bundle:
+    // `<bundle>.app/Contents/MacOS/Dure` paired with
+    // `<bundle>.app/Contents/Resources/resources/dure-cli`.
+    if peer_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+        && let Some(contents) = peer_dir.parent()
+        && contents.file_name().and_then(|n| n.to_str()) == Some("Contents")
+        && contents.join("Info.plist").is_file()
+    {
+        let resources = contents.join("Resources");
+        if own_dir.starts_with(&resources)
+            || own_dir == peer_dir
+            || matches_packaged_manifest(&resources.join("resources/dure-cli"))
+        {
+            return true;
+        }
+    }
+
+    // Local Cargo dev/QA build:
+    // `<repo>/src-tauri/target/{debug,release}/{dure,dure-desktop}` beside
+    // `<repo>/src-tauri/Cargo.toml` naming `dure`.
+    if matches!(
+        peer_dir.file_name().and_then(|n| n.to_str()),
+        Some("debug" | "release")
+    ) && let Some(target_dir) = peer_dir.parent()
+        && target_dir.file_name().and_then(|n| n.to_str()) == Some("target")
+        && let Some(src_tauri) = target_dir.parent()
+        && src_tauri.file_name().and_then(|n| n.to_str()) == Some("src-tauri")
+        && let Some(manifest) = read_bounded_manifest(&src_tauri.join("Cargo.toml"))
+        && std::str::from_utf8(&manifest).is_ok_and(|text| text.contains("name = \"dure\""))
+    {
+        return true;
+    }
+
+    false
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn read_bounded_manifest(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes)
+}
+
+/// Executable path of a macOS audit-token peer (`proc_pidpath_audittoken`).
+#[cfg(target_os = "macos")]
+pub fn executable_path(peer: &Exact) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    unsafe extern "C" {
+        fn proc_pidpath_audittoken(
+            token: *const [u32; 8],
+            buffer: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    let mut buffer = [0u8; 4096];
+    // SAFETY: `peer.0` is an 8-word macOS audit token and `buffer` is writable
+    // for its full length.
+    let length = unsafe {
+        proc_pidpath_audittoken(&peer.0, buffer.as_mut_ptr().cast(), buffer.len() as u32)
+    };
+    let length = usize::try_from(length).ok()?;
+    (length > 0 && length <= buffer.len())
+        .then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length])))
+}
+
+/// Verifies that a Linux peer process runs an installed `dure-desktop` binary
+/// whose on-disk file identity still matches `/proc/<pid>/exe` (refusing
+/// deleted binaries and spoofed copies in `/tmp` or arbitrary writable paths).
+#[cfg(target_os = "linux")]
+pub fn is_installed_linux_desktop(process: &ProcessDescriptor) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let running = format!("/proc/{}/exe", process.process_id);
+    let Ok(link) = std::fs::read_link(&running) else {
+        return false;
+    };
+    if link.as_os_str().as_bytes().ends_with(b" (deleted)") {
+        return false;
+    }
+    if link.file_name().and_then(|name| name.to_str()) != Some("dure-desktop") {
+        return false;
+    }
+    let Ok(running_id) = LocalFileIdentity::at(Path::new(&running)) else {
+        return false;
+    };
+    let Ok(link_id) = LocalFileIdentity::at(&link) else {
+        return false;
+    };
+    running_id == link_id && is_trusted_desktop_binary_path(&link)
+}
+
 /// The backend program expected at the other end of a local connection.
 #[cfg(target_os = "linux")]
 pub struct BackendProgram {
@@ -329,5 +528,93 @@ async fn only_an_unsupported_pidfd_allows_the_request_to_use_pid_and_start() {
     assert_eq!(
         program.prove(&stream, &path).is_some(),
         crate::test_support::exact_peers()
+    );
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn trusted_desktop_binary_path_rejects_writable_spoof_and_accepts_readonly_or_own_tree() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let spoof = tmp.path().join("dure-desktop");
+    std::fs::write(&spoof, b"fake").unwrap();
+    assert!(
+        !is_trusted_desktop_binary_path(&spoof),
+        "a copy inside a user-writable temp directory must be rejected"
+    );
+
+    // Read-only mount / non-writable directory (such as an AppImage FUSE mount) is accepted.
+    let readonly_dir = tmp.path().join("ro");
+    std::fs::create_dir(&readonly_dir).unwrap();
+    let readonly_bin = readonly_dir.join("dure-desktop");
+    std::fs::write(&readonly_bin, b"fake").unwrap();
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let accepted = is_trusted_desktop_binary_path(&readonly_bin);
+    // Restore write permission so tempfile cleanup succeeds.
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(accepted, "a non-writable mount directory is accepted");
+
+    // Installed CLI backend in ~/.local/share/hebbian-ide-cli/versions/v1/bin/dure-control-plane.
+    let cli_version = tmp
+        .path()
+        .join("home/.local/share/hebbian-ide-cli/versions/v1");
+    std::fs::create_dir_all(cli_version.join("bin")).unwrap();
+    let own_backend = cli_version.join("bin/dure-control-plane");
+    std::fs::write(&own_backend, b"backend").unwrap();
+    let manifest = br#"{"schemaVersion":3,"buildId":"0.3.96+abc"}"#;
+    std::fs::write(cli_version.join("install.json"), manifest).unwrap();
+
+    // A CLI binary named `dure` sitting right beside `dure-control-plane` in hebbian-ide-cli is rejected.
+    let cli_dure = cli_version.join("bin/dure");
+    std::fs::write(&cli_dure, b"cli").unwrap();
+    assert!(
+        !is_trusted_desktop_binary_for(&cli_dure, &own_backend),
+        "hebbian-ide-cli/bin/dure must never be trusted as the desktop app"
+    );
+
+    // Extracted Linux AppImage / installed tree carrying matching install.json is accepted.
+    let linux_prefix = tmp.path().join("appdir/usr");
+    let linux_bin = linux_prefix.join("bin/dure-desktop");
+    let linux_cli = linux_prefix.join("lib/Dure/resources/dure-cli/current");
+    std::fs::create_dir_all(linux_bin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(linux_cli.join("bin")).unwrap();
+    std::fs::write(&linux_bin, b"desktop").unwrap();
+    std::fs::write(linux_cli.join("bin/dure-control-plane"), b"backend").unwrap();
+    std::fs::write(linux_cli.join("install.json"), manifest).unwrap();
+    assert!(
+        is_trusted_desktop_binary_for(&linux_bin, &own_backend),
+        "extracted Linux package with matching bundled install.json must be accepted"
+    );
+    std::fs::write(linux_cli.join("install.json"), b"{\"buildId\":\"other\"}").unwrap();
+    assert!(
+        !is_trusted_desktop_binary_for(&linux_bin, &own_backend),
+        "Linux package with mismatched install.json must be rejected"
+    );
+
+    // macOS .app bundle carrying matching install.json is accepted.
+    let app_contents = tmp.path().join("Dure.app/Contents");
+    let app_bin = app_contents.join("MacOS/Dure");
+    let app_cli = app_contents.join("Resources/resources/dure-cli/current");
+    std::fs::create_dir_all(app_bin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(app_cli.join("bin")).unwrap();
+    std::fs::write(app_contents.join("Info.plist"), b"<plist/>").unwrap();
+    std::fs::write(&app_bin, b"desktop").unwrap();
+    std::fs::write(app_cli.join("bin/dure-control-plane"), b"backend").unwrap();
+    std::fs::write(app_cli.join("install.json"), manifest).unwrap();
+    assert!(
+        is_trusted_desktop_binary_for(&app_bin, &own_backend),
+        "macOS .app bundle with matching bundled install.json must be accepted"
+    );
+
+    // Local Cargo dev/QA build in src-tauri/target/debug/dure beside Cargo.toml is accepted.
+    let dev_repo = tmp.path().join("repo/src-tauri");
+    let dev_bin = dev_repo.join("target/debug/dure");
+    std::fs::create_dir_all(dev_bin.parent().unwrap()).unwrap();
+    std::fs::write(dev_repo.join("Cargo.toml"), b"[package]\nname = \"dure\"\n").unwrap();
+    std::fs::write(&dev_bin, b"dev-desktop").unwrap();
+    assert!(
+        is_trusted_desktop_binary_for(&dev_bin, &own_backend),
+        "Cargo dev build under src-tauri/target/debug must be accepted"
     );
 }
