@@ -498,8 +498,6 @@ fn wake_and_deliver<'a>(
     })
 }
 
-/// Takes back a Message its sender has given up, where it still waits in the
-/// queue of the agent's conversation, so that no later turn starts with it.
 /// What a Message says in a Session's inbox once its sender deleted it
 /// unread: its title and its words.
 const TAKEN_BACK: (&str, &str) = (
@@ -507,6 +505,8 @@ const TAKEN_BACK: (&str, &str) = (
     "Its sender took this message back before you read it.",
 );
 
+/// Takes back a Message its sender has given up, where it still waits in the
+/// queue of the agent's conversation, so that no later turn starts with it.
 /// Answers `None` if we withdrew it or nothing was queued. An input
 /// already cancelled or taken returns that outcome instead. A Message
 /// already typed or in a Session's inbox is past taking back.

@@ -383,25 +383,29 @@ async fn given_back(deleted: bool, held: bool) -> Seen {
     Seen { kept, given }
 }
 
-/// The turn that took the message fails at a usage limit. What Retry sends
-/// is read from the failure. The recovery that continues such a turn at the
-/// reset reads the same message from the same rows: the store's own test
-/// has that way (`a_recovery_gives_no_message_its_sender_deleted_while_it_waited`),
-/// and the failed turn that took a notice with several messages inside it
+/// A turn takes the message, the person deletes it while the turn holds
+/// it, and the turn fails at a usage limit (#5119). This provider takes
+/// nothing more in the middle of a turn, so what tells the agent that the
+/// message was taken back waits, and the failure is still the newest thing
+/// in the conversation: what Retry sends is read from it.
+///
+/// The recovery that continues such a turn at the reset reads the same
+/// message from the same rows: the store's own test has that way
+/// (`a_recovery_gives_no_message_its_sender_deleted_while_it_waited`), and
+/// the failed turn that took a notice with several messages inside it
 /// (`a_failed_turn_gives_no_notice_again_that_holds_a_deleted_message`).
 async fn failed_turn(deleted: bool) -> Seen {
     let (mut listed, seq) = written().await;
     let queue = listed.chat.queue().await;
-    // The running turn takes what waits, as a provider that steers does.
+    // The running turn takes what waits, as a provider that steers does,
+    // and nothing after it.
     let running = listed.chat.page().await.binding;
-    listed
-        .chat
-        .provider
-        .lacks_steering
-        .store(false, Ordering::SeqCst);
+    let steers = &listed.chat.provider.lacks_steering;
+    steers.store(false, Ordering::SeqCst);
     let conversations = &listed.chat.state.agent_conversations;
     let taken = conversations.start_queued_turn(&running);
     taken.await.unwrap().unwrap();
+    steers.store(true, Ordering::SeqCst);
     let root = listed.chat._root.path().to_owned();
     let store = Arc::clone(&listed.chat.state.store);
     let id = AgentClientMessageIdV1::new(&queue[0]).unwrap();
@@ -418,36 +422,33 @@ async fn failed_turn(deleted: bool) -> Seen {
             created_at_ms: at + 1,
         },
     };
-    let rows = vec![
-        row(
-            "word-taken",
-            dure_app::AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                markdown: taken.input.clone(),
-            },
-        ),
-        row(
-            "word-failed",
-            dure_app::AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnFailed,
-                detail: Some("usage_limit".into()),
-            },
-        ),
-    ];
-    listed
-        .chat
-        .conversation
-        .commit(&listed.chat.state, rows)
-        .await;
+    let said = dure_app::AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: taken.input.clone(),
+    };
+    let said = vec![row("word-taken", said)];
+    let chat = &mut listed.chat;
+    chat.conversation.commit(&chat.state, said).await;
 
     let mut kept = places(&root).await;
     let heard = listed.chat.provider.heard().len();
     if deleted {
         listed.delete(seq).await;
     }
+    let failed = dure_app::AgentTimelineItemBodyV1::Lifecycle {
+        state: AgentTimelineLifecycleStateV1::TurnFailed,
+        detail: Some("usage_limit".into()),
+    };
+    let failed = vec![row("word-failed", failed)];
+    let chat = &mut listed.chat;
+    chat.conversation.commit(&chat.state, failed).await;
+
     let mut given: Vec<(&'static str, String)> = Vec::new();
     for input in &listed.chat.provider.heard()[heard..] {
         given.push((NEXT_TURN, input.clone()));
+    }
+    for input in waits(&listed.chat.state, &running).await {
+        given.push((NEXT_TURN, input));
     }
     given.extend(retry(listed.chat.page().await));
     kept.extend(places(&root).await);
