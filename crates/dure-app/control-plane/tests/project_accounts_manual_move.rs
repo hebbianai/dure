@@ -28,7 +28,8 @@ use dure_app_sqlite::SqliteDomainStore;
 use dure_backend_client::local_stream::connect_to_own;
 use dure_control_plane::agent_conversation_api::AgentConversationRuntimeRegistry;
 use dure_control_plane::{
-    ControlPlaneEndpoint, ServeOptions, prepare_with_agent_conversation_runtimes,
+    ClaudeStructuredRuntimeOptions, ControlPlaneEndpoint, ServeOptions,
+    prepare_with_agent_conversation_runtimes,
 };
 use dure_phone_hub::signed_answers::{
     KEY_FILE, SignedManualMoveTarget, project_accounts_manual_move_bytes,
@@ -102,6 +103,14 @@ impl ServerHarness {
         dure_private_files::create_private_directory(&discovery_root).unwrap();
         let hmux = home.join("unused-hmux");
         fixture_executable::write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+        let claude_runtime_root = home.join("claude-runtime");
+        dure_private_files::create_private_directory(&claude_runtime_root).unwrap();
+        let node_bin = home.join("unused-node");
+        fixture_executable::write_fixture_executable(&node_bin, b"#!/bin/sh\nexit 1\n");
+        let relay_bin = home.join("unused-relay");
+        fixture_executable::write_fixture_executable(&relay_bin, b"#!/bin/sh\nexit 1\n");
+        let host_entrypoint = claude_runtime_root.join("host.mjs");
+        fs::write(&host_entrypoint, b"process.exit(1);\n").unwrap();
 
         let database = backend_root.join("application-state.sqlite3");
         let store = SqliteDomainStore::open(&database).await.unwrap();
@@ -112,7 +121,12 @@ impl ServerHarness {
                 hmux_bin: hmux.clone(),
                 hmux_runtime_bin: hmux,
                 hmux_discovery_root: discovery_root,
-                claude_structured_runtime: None,
+                claude_structured_runtime: Some(ClaudeStructuredRuntimeOptions {
+                    node_bin,
+                    host_entrypoint,
+                    relay_bin,
+                    runtime_root: claude_runtime_root,
+                }),
                 launch_executable: None,
                 expected_generation: None,
                 activation_source_generation: None,
@@ -174,6 +188,20 @@ impl ServerHarness {
     async fn register_project(&self, id: &str, name: &str) -> std::path::PathBuf {
         let dir = self.home.join("repos").join(id);
         fs::create_dir_all(&dir).unwrap();
+        let registered = self
+            .call(
+                &format!("reg-{id}"),
+                "projects.register",
+                &["projects.register"],
+                json!({
+                    "schemaVersion": 1,
+                    "projectId": id,
+                    "displayName": name,
+                    "root": dir.to_str().unwrap(),
+                }),
+            )
+            .await;
+        assert_eq!(registered["kind"], "dure.backend.response", "{registered}");
         self.store
             .upsert_project(&ProjectRecordV1 {
                 project_id: ProjectIdV1::new(id).unwrap(),
@@ -206,9 +234,13 @@ impl ServerHarness {
     ) -> ProviderCredentialProfileV1 {
         let dir_name = format!("{provider}-{account_id}");
         let accounts_dir = self.home.join("accounts");
-        dure_private_files::create_private_directory(&accounts_dir).unwrap();
+        if !accounts_dir.exists() {
+            dure_private_files::create_private_directory(&accounts_dir).unwrap();
+        }
         let dir = accounts_dir.join(&dir_name);
-        dure_private_files::create_private_directory(&dir).unwrap();
+        if !dir.exists() {
+            dure_private_files::create_private_directory(&dir).unwrap();
+        }
         #[cfg(unix)]
         let (profile_device, profile_inode) = {
             use std::os::unix::fs::MetadataExt as _;
@@ -333,16 +365,16 @@ async fn project_move_preview_requires_manual_override_and_leaves_permit_unconsu
     srv.register_project("proj-strict", "Strict").await;
     srv.register_project("proj-open", "Open").await;
     srv.register_project("proj-other", "Other").await;
-    let work = srv.register_account("codex", "work", "gen-work").await;
+    let work = srv.register_account("claude", "work", "gen-work").await;
     let work_exec = AgentExecutionProfileV1::CredentialReference {
         reference_id: work.reference_id.clone(),
         credential_generation: Some(work.credential_generation.clone()),
     };
-    srv.create_chat_agent("agent-move", "proj-strict", "codex", work_exec)
+    srv.create_chat_agent("agent-move", "proj-strict", "claude", work_exec)
         .await;
 
-    write_allowed(&srv.home, "proj-strict", &[("codex", "work")]);
-    write_allowed(&srv.home, "proj-other", &[("codex", "other")]);
+    write_allowed(&srv.home, "proj-strict", &[("claude", "work")]);
+    write_allowed(&srv.home, "proj-other", &[("claude", "other")]);
 
     let preview_caps = &[
         "agent_runtime.project_move.preview.v1",
@@ -606,17 +638,17 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
  {
     let srv = ServerHarness::start().await;
     srv.register_project("proj-strict", "Strict").await;
-    let work = srv.register_account("codex", "work", "gen-work").await;
+    let work = srv.register_account("claude", "work", "gen-work").await;
     let personal = srv
-        .register_account("codex", "personal", "gen-personal")
+        .register_account("claude", "personal", "gen-personal")
         .await;
     let work_exec = AgentExecutionProfileV1::CredentialReference {
         reference_id: work.reference_id.clone(),
         credential_generation: Some(work.credential_generation.clone()),
     };
-    srv.create_chat_agent("agent-switch", "proj-strict", "codex", work_exec)
+    srv.create_chat_agent("agent-switch", "proj-strict", "claude", work_exec)
         .await;
-    write_allowed(&srv.home, "proj-strict", &[("codex", "work")]);
+    write_allowed(&srv.home, "proj-strict", &[("claude", "work")]);
 
     let transition_caps = &[
         "agent_runtime.transition",
@@ -660,7 +692,7 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
             schema_version: PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
             agent_id: AgentIdV1::new("agent-switch").unwrap(),
             target: ManualMovePermitTargetV1::Account {
-                provider_id: ProviderIdV1::new("codex").unwrap(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
                 account_id: "other".into(),
             },
             issued_at_ms: now,
@@ -701,7 +733,7 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
             schema_version: PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
             agent_id: AgentIdV1::new("agent-switch").unwrap(),
             target: ManualMovePermitTargetV1::Account {
-                provider_id: ProviderIdV1::new("codex").unwrap(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
                 account_id: "personal".into(),
             },
             issued_at_ms: now,

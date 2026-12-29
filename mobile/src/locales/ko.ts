@@ -789,6 +789,7 @@ export const ko: Record<string, string> = {
   "home.row.limitReached": "한도 도달 · {time}에 초기화",
   "home.row.heldOutsideGroup": "{time}까지 {account} 계정에서 대기 (복구 그룹 설정으로 이 계정에 유지)",
   "home.row.heldOtherOrganization": "{time}까지 {account} 계정에서 대기 (같은 조직 계정 없음)",
+  "home.row.heldProjectAccounts": "{time}까지 {account} 계정에서 대기 (프로젝트의 다른 계정에 여유 없음)",
   "home.row.heldPinned": "{time}까지 {account} 계정에서 대기",
   "home.row.heldUnlisted": "{time}까지 {account} 계정에서 대기 (이 계정은 복구 목록에 없음)",
   "home.row.switchingAccount": "계정 전환 중",
