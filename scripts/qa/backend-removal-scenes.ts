@@ -203,6 +203,7 @@ export const removalIn = (scene: string): BackendRemoval => ({
 		return answer ? Promise.resolve(answer) : new Promise(() => {});
 	},
 	remove: () => {},
+	resumeSchedules: () => Promise.resolve(),
 	lookAgain: () => Promise.resolve(),
 	forget: () => {},
 });

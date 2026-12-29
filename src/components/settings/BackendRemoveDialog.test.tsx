@@ -95,6 +95,7 @@ function open(
 ) {
 	const spies = {
 		remove: vi.fn(),
+		resumeSchedules: vi.fn(async () => {}),
 		lookAgain: vi.fn(),
 		forget: vi.fn(),
 		onForget: vi.fn(),
@@ -140,6 +141,7 @@ describe("the dialog that removes a backend", () => {
 		expect(remove).toHaveBeenCalledExactlyOnceWith(
 			{ profileId: "build", hostId: "ssh-1" },
 			expect.objectContaining({ token: "t-1" }),
+			[],
 		);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
@@ -204,7 +206,7 @@ describe("the dialog that removes a backend", () => {
 		const stopSeveral = "Stop these 3 agents and continue";
 
 		it("shows real progress for the exact sessions, then waits for confirmation of the new plan", async () => {
-			const { readPlan, remove } = open([running(agents)]);
+			const { readPlan, remove, resumeSchedules } = open([running(agents)]);
 			const pending = pendingPlan();
 			readPlan.mockReturnValueOnce(pending.promise);
 			const stop = (await screen.findByRole("button", {
@@ -233,7 +235,7 @@ describe("the dialog that removes a backend", () => {
 			);
 			expect(
 				screen.getAllByText(
-					"Its 2 schedules are paused. If you keep the backend, turn them on again in Automations.",
+					"Its 2 schedules are paused. Cancel turns them on again.",
 				),
 			).toHaveLength(1);
 			expect(remove).not.toHaveBeenCalled();
@@ -241,7 +243,62 @@ describe("the dialog that removes a backend", () => {
 			expect(remove).toHaveBeenCalledExactlyOnceWith(
 				{ profileId: "build", hostId: "ssh-1" },
 				expect.objectContaining({ token: "fresh" }),
+				["a", "b"],
 			);
+			// The removal goes on, so nothing turns them on again.
+			cleanup();
+			await act(async () => {});
+			expect(resumeSchedules).not.toHaveBeenCalled();
+		});
+
+		it("turns the schedules it paused on again when the plan is cancelled", async () => {
+			const { resumeSchedules } = open([
+				running([agents[0]]),
+				running([agents[0]], { pausedSchedules: ["daily"], stopError: "why" }),
+				read({}, undefined, undefined, { pausedSchedules: ["nightly"] }),
+			]);
+			fireEvent.click(await screen.findByRole("button", { name: stopOne }));
+			await screen.findByText("why");
+			fireEvent.click(screen.getByRole("button", { name: stopOne }));
+			await screen.findByText(
+				"Its 2 schedules are paused. Cancel turns them on again.",
+			);
+			expect(resumeSchedules).not.toHaveBeenCalled();
+			cleanup();
+			await waitFor(() =>
+				expect(resumeSchedules).toHaveBeenCalledExactlyOnceWith("build", [
+					"daily",
+					"nightly",
+				]),
+			);
+		});
+
+		it("turns on again what may have been paused when the server stops answering", async () => {
+			const { resumeSchedules } = open([
+				read(
+					{ agents: [agents[0]], schedules: ["daily"] },
+					"backend_remove_agents_running",
+					undefined,
+					{ canStopAgents: true },
+				),
+				{ kind: "unreachable", message: "timed out" },
+			]);
+			fireEvent.click(await screen.findByRole("button", { name: stopOne }));
+			await screen.findByText("timed out");
+			cleanup();
+			await waitFor(() =>
+				expect(resumeSchedules).toHaveBeenCalledExactlyOnceWith("build", [
+					"daily",
+				]),
+			);
+		});
+
+		it("touches no schedule when it closes without having paused one", async () => {
+			const { resumeSchedules } = open([running([agents[0]])]);
+			await screen.findByRole("button", { name: stopOne });
+			cleanup();
+			await act(async () => {});
+			expect(resumeSchedules).not.toHaveBeenCalled();
 		});
 
 		it("says before the press that the schedules are paused too", async () => {
@@ -272,7 +329,9 @@ describe("the dialog that removes a backend", () => {
 			]);
 			fireEvent.click(await screen.findByRole("button", { name: stopSeveral }));
 			await screen.findByText("2 of 3 agents are stopped.");
-			expect(screen.getByText("Dure can't stop these from here.")).toBeTruthy();
+			expect(screen.getByText(/^Dure can't stop these/).textContent).toBe(
+				"Dure can't stop these from here. Stop them on build-box, then try again.",
+			);
 			expect(
 				screen.getByText(/Agents that Dure runs there over SSH count too\.$/),
 			).toBeTruthy();
@@ -280,7 +339,7 @@ describe("the dialog that removes a backend", () => {
 			expect(screen.queryByRole("button", { name: stopOne })).toBeNull();
 			fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 			await screen.findByText(
-				"Its 1 schedule is paused. If you keep the backend, turn it on again in Automations.",
+				"Its 1 schedule is paused. Cancel turns it on again.",
 			);
 			expect(readPlan.mock.calls[2][1]?.sessionIds).toEqual(["s-other"]);
 		});
@@ -303,8 +362,9 @@ describe("the dialog that removes a backend", () => {
 		it("names only the agent it could not stop when a new one also arrived", async () => {
 			open([running([{ ...agents[2], cannotStop: true }, agents[1]])]);
 			const note = await screen.findByText(/Dure can't stop these from here/);
-			expect(note.textContent).toContain("s-unnamed");
-			expect(note.textContent).not.toContain("API review");
+			expect(note.textContent).toBe(
+				"Dure can't stop these from here: s-unnamed. Stop them on build-box, then try again.",
+			);
 			const rows = screen.getAllByRole("listitem");
 			expect(rows).toHaveLength(2);
 			expect(rows[0].textContent).toContain("s-unnamed");
@@ -316,7 +376,9 @@ describe("the dialog that removes a backend", () => {
 		});
 
 		it("can close during a stop without confirming its late plan", async () => {
-			const { readPlan, onClose, remove } = open([running([agents[0]])]);
+			const { readPlan, onClose, remove, resumeSchedules } = open([
+				running([agents[0]]),
+			]);
 			const pending = pendingPlan();
 			readPlan.mockReturnValueOnce(pending.promise);
 			fireEvent.click(await screen.findByRole("button", { name: stopOne }));
@@ -325,8 +387,13 @@ describe("the dialog that removes a backend", () => {
 			cleanup();
 			await act(async () => {
 				readPlan.mock.calls[1][1]?.onStage("agents");
-				pending.resolve(read());
+				pending.resolve(
+					read({}, undefined, undefined, { pausedSchedules: ["late"] }),
+				);
 			});
+			expect(resumeSchedules).toHaveBeenCalledExactlyOnceWith("build", [
+				"late",
+			]);
 			expect(remove).not.toHaveBeenCalled();
 			expect(readPlan).toHaveBeenCalledTimes(2);
 		});
@@ -514,6 +581,7 @@ describe("the dialog that removes a backend", () => {
 				removal={{
 					readPlan: async () => read(),
 					remove: vi.fn(),
+					resumeSchedules: vi.fn(),
 					lookAgain: vi.fn(),
 					forget: vi.fn(),
 				}}

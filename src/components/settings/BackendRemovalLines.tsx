@@ -199,6 +199,24 @@ export function RemovalNotBegun({ profileId }: { profileId: string }) {
 	);
 }
 
+/** Schedules that a removal the person gave up paused, and that couldn't be
+ * turned on again. */
+export function SchedulesStillPaused({ profileId }: { profileId: string }) {
+	const why = useBackendRemovalStore((state) => state.stillPaused[profileId]);
+	if (why === undefined) return null;
+	return (
+		<>
+			<StepLine
+				step={{
+					text: t("settings.backends.remove.paused.still"),
+					tone: "failed",
+				}}
+			/>
+			<RunDetails detail={why} />
+		</>
+	);
+}
+
 /** Why this computer couldn't forget a backend, when the last try failed. */
 export function NotForgotten({ profileId }: { profileId: string }) {
 	const why = useBackendRemovalStore((state) => state.notForgotten[profileId]);

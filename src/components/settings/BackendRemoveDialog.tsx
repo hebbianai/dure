@@ -78,15 +78,24 @@ export function BackendRemoveDialog({
 	onClose: () => void;
 }) {
 	const [read, setRead] = useState<BackendRemovalPlanRead | null>(null);
-	const { readPlan } = removal;
+	const { readPlan, resumeSchedules } = removal;
 	const [stage, setStage] = useState<"schedules" | "agents" | null>(null);
 	// A second attempt only reports newly paused schedules.
 	const [paused, setPaused] = useState<readonly string[]>([]);
 	// Only the latest reading speaks, and none once the dialog has closed.
 	const latest = useRef(0);
+	// What this dialog paused is turned on again unless the removal goes on,
+	// also when the pause is still under way as the dialog closes.
+	const undo = useRef(new Set<string>());
+	const preparing = useRef<Promise<unknown>>(Promise.resolve());
+	const confirmed = useRef(false);
 	const look = useCallback(
-		(agents?: readonly RemovalAgent[]) => {
+		(
+			agents?: readonly RemovalAgent[],
+			schedules: readonly string[] = [],
+		) => {
 			const mine = ++latest.current;
+			const toUndo = undo.current;
 			setStage(agents ? "schedules" : null);
 			if (!agents) setRead(null);
 			const next = agents
@@ -97,7 +106,11 @@ export function BackendRemoveDialog({
 						},
 					})
 				: readPlan(profileId);
-			void next.then((answer) => {
+			preparing.current = next.then((answer) => {
+				// Without a plan nobody can say which of them were paused.
+				const pausedNow =
+					answer.kind === "plan" ? answer.plan.pausedSchedules : schedules;
+				for (const id of pausedNow ?? []) toUndo.add(id);
 				if (latest.current !== mine) return;
 				latest.current += 1;
 				setStage(null);
@@ -115,12 +128,19 @@ export function BackendRemoveDialog({
 		[readPlan, profileId],
 	);
 	useEffect(() => {
+		const toUndo = new Set<string>();
+		undo.current = toUndo;
+		confirmed.current = false;
 		setPaused([]);
 		look();
 		return () => {
 			latest.current += 1;
+			if (confirmed.current) return;
+			void preparing.current.then(() => {
+				if (toUndo.size > 0) void resumeSchedules(profileId, [...toUndo]);
+			});
 		};
-	}, [look]);
+	}, [look, profileId, resumeSchedules]);
 
 	const refusal =
 		read?.kind === "plan" ? backendRemovalRefusal(read.plan) : null;
@@ -273,17 +293,16 @@ export function BackendRemoveDialog({
 						)}
 						{!stage && blocked.length > 0 && (
 							<p className="text-sm wrap-anywhere">
-								{t("settings.backends.remove.agents.left")}
-								{names.length > 0 && (
-									<>
-										{" "}
-										<KeepWhole
-											text={listOf(names)}
-											name={names}
-											className={SERVER}
-										/>
-									</>
-								)}
+								<KeepWhole
+									text={t(
+										names.length > 0
+											? "settings.backends.remove.agents.leftNamed"
+											: "settings.backends.remove.agents.left",
+										{ agents: listOf(names), host: name },
+									)}
+									name={[...names, name]}
+									className={SERVER}
+								/>
 							</p>
 						)}
 						{stage && (
@@ -325,7 +344,7 @@ export function BackendRemoveDialog({
 						)}
 						disabled={stage !== null}
 						wholeLabel
-						onConfirm={() => look(agents)}
+						onConfirm={() => look(agents, plan?.stops.schedules ?? [])}
 					/>
 				) : updates ||
 					why === "unknown" ||
@@ -363,7 +382,10 @@ export function BackendRemoveDialog({
 					paused={paused.length}
 					onClose={onClose}
 					onConfirm={() => {
-						removal.remove({ profileId, hostId }, read.plan);
+						confirmed.current = true;
+						removal.remove({ profileId, hostId }, read.plan, [
+							...undo.current,
+						]);
 						onClose();
 					}}
 				/>

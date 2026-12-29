@@ -598,7 +598,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
       ...stoppedAgents.map((agent) => `Stopped and kept ${agentLabel(agent)}.`),
       ...(stopError ? [stopError] : []),
       ...(stoppedAgents.length && stoppedAgents.length < stopTotal ? [`${stoppedAgents.length} of ${stopTotal} agents are stopped.`] : []),
-      ...(stops.agents?.some((agent) => agent.cannotStop) ? ["Dure can't stop these from here."] : []),
+      ...(stops.agents?.some((agent) => agent.cannotStop) ? ["Dure can't stop these from here. Stop them on that server, then try again."] : []),
     ] : ["This only shows the plan: nothing was changed."]),
     ...(continues ? ["An earlier removal stopped halfway. This is what it left."] : []),
     ...(refusal ? ["", `${gone ? "Nothing to stop or remove" : "It can't be removed now"}: ${refusal.message.replace(/\.$/, "")}.`] : []),
