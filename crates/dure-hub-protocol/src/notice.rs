@@ -25,6 +25,10 @@ pub const LIMIT_FACTS_FEATURE: &str = "phone_hub.notify.limit_facts.v1";
 /// A Work-list tap. The remaining 32 hex digits are random, as on any notice.
 pub const WORK_NOTICE_PREFIX: &str = "w.";
 
+/// An alert of the answer to what the person typed at an agent (#3242). An
+/// app that knows it shows none while the person looks at that agent.
+pub const ANSWER_NOTICE_PREFIX: &str = "t.";
+
 /// How the English text about one agent at a limit begins.
 pub const STOPPED_AGENT: &str = "It stopped";
 
@@ -304,10 +308,38 @@ pub fn readable_limit_facts<'de, D: Deserializer<'de>>(
     serde_json::Value::deserialize(deserializer).map(|value| serde_json::from_value(value).ok())
 }
 
+/// The identity seen when the turn finished, never inferred from a later catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeReply {
+    TerminalEpoch(PushId),
+    InteractionSessionId(PushId),
+}
+
+/// An unknown target costs the action alone, as with unreadable limit facts.
+fn readable_reply<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NoticeReply>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(|value| serde_json::from_value(value).ok())
+}
+
+/// Only an answer to the person's own input uses this notice id.
+#[must_use]
+pub fn is_answer_notice(id: &str) -> bool {
+    id.strip_prefix(ANSWER_NOTICE_PREFIX)
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// What a computer answers a phone's `NoticeV1`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubNoticeAnswer {
     pub hub_notice_version: u16,
+    #[serde(
+        default,
+        deserialize_with = "readable_reply",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reply: Option<NoticeReply>,
     /// A Work summary. Older phones show the English text in `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_count: Option<u32>,
@@ -374,6 +406,7 @@ impl HubNoticeAnswer {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -391,6 +424,7 @@ impl HubNoticeAnswer {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Found {
                 text,
                 server: Some(server),
@@ -406,6 +440,7 @@ impl HubNoticeAnswer {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Gone,
         }
     }
@@ -486,6 +521,57 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_reply_is_optional_for_both_generations_of_phone() {
+        // The v1 reader before reply, including the flattened status.
+        #[derive(Deserialize)]
+        struct Old {
+            hub_notice_version: u16,
+            summary_count: Option<u32>,
+            limit_count: Option<u16>,
+            limit_facts: Option<LimitFacts>,
+            #[serde(flatten)]
+            status: NoticeStatus,
+        }
+        let original = HubNoticeAnswer::found("Done".into(), None, "agent".into());
+        let old = serde_json::to_value(&original).unwrap();
+        assert!(old.get("reply").is_none());
+        for reply in [
+            serde_json::json!({"terminalEpoch":"epoch-1"}),
+            serde_json::json!({"interactionSessionId":"chat-1"}),
+        ] {
+            let mut wire = old.clone();
+            wire["reply"] = reply;
+            let bytes = framed(&wire);
+            let current = read(&mut bytes.as_slice()).unwrap();
+            assert_eq!(serde_json::to_value(&current).unwrap(), wire);
+            let payload = frame::read_bytes(
+                &mut encode(&current).unwrap().as_slice(),
+                MAX_NOTICE_ANSWER_BYTES,
+            )
+            .unwrap();
+            let previous: Old = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(previous.hub_notice_version, 1);
+            assert!(
+                previous.summary_count.is_none()
+                    && previous.limit_count.is_none()
+                    && previous.limit_facts.is_none()
+            );
+            assert!(
+                matches!(previous.status, NoticeStatus::Found {text, key: Some(key), server: None} if text == "Done" && key == "agent")
+            );
+        }
+        for invalid in [
+            serde_json::json!({"terminalEpoch":"bad id"}),
+            serde_json::json!({"terminalEpoch":"p","interactionSessionId":"c"}),
+        ] {
+            let mut wire = old.clone();
+            wire["reply"] = invalid;
+            assert_eq!(read(&mut framed(&wire).as_slice()).unwrap(), original);
+        }
+        assert_eq!(read(&mut framed(&old).as_slice()).unwrap(), original);
+    }
 
     /// The answers a computer sends, as stored JSON, and what a phone reads:
     /// the English text of every one, and the facts of those it can word.
@@ -674,6 +760,7 @@ mod tests {
             summary_count: None,
             limit_count: None,
             limit_facts: None,
+            reply: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,

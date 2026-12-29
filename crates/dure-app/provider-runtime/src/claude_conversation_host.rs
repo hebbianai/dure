@@ -1414,9 +1414,10 @@ where
             client,
             snapshot,
             events,
-            terminal: _,
+            terminal,
         } = attached;
         let host_identity = host_identity_from_snapshot(snapshot)?;
+        let connection_id = client.connection_id();
         watch_compactions(
             Arc::downgrade(&self.routes),
             Arc::downgrade(&self.service),
@@ -1427,6 +1428,7 @@ where
             Arc::downgrade(&self.runtime_registry),
             Arc::downgrade(&self.service),
             events,
+            Some((host_identity.clone(), connection_id, terminal)),
         );
         Ok(ConnectedClaudeSdkHost {
             client,
@@ -1487,23 +1489,14 @@ where
         &self,
         host: &ClaudeDch1HostIdentity,
     ) -> Result<(), ClaudeConversationHostErrorV1> {
-        let mut routes = self.routes.write().await;
-        let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
-            .into_iter()
-            .partition(|(_, route)| route.host.host_identity == *host);
-        *routes = kept;
-        for (identity, route) in retired {
-            self.runtime_registry
-                .retire(
-                    &route.interaction_session_id,
-                    &AgentProviderRuntimeFenceV1 {
-                        runtime_generation: identity.runtime_generation,
-                        provider_epoch: identity.query_epoch,
-                    },
-                )
-                .map_err(registry_error)?;
-        }
-        Ok(())
+        retire_host_routes(
+            &self.routes,
+            &self.runtime_registry,
+            &self.service,
+            host,
+            None,
+        )
+        .await
     }
 
     async fn close_failed_query(
@@ -1682,51 +1675,168 @@ fn watch_compactions<S: AgentTimelineStore + 'static>(
     });
 }
 
-/// Commits each pushed event to its conversation, and retires a route as
-/// soon as it commits its Query's exit. It holds only weak references: the
-/// registry keeps each route's bridge and so this connection, and a strong
-/// one would keep a dropped controller attached to the host.
+struct ReplayRetry<S: AgentTimelineStore + 'static> {
+    route: Weak<ConversationRoute<S>>,
+    failures: u32,
+    next_attempt: tokio::time::Instant,
+}
+
+fn replay_retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1 << failures.saturating_sub(1).min(6)).min(60))
+}
+
+async fn wait_host_closed(
+    host: &mut Option<(
+        ClaudeDch1HostIdentity,
+        u64,
+        tokio::sync::watch::Receiver<Option<crate::claude_sdk_host_client::ClaudeDch1Error>>,
+    )>,
+) -> bool {
+    let Some((_, _, terminal)) = host.as_mut() else {
+        return std::future::pending().await;
+    };
+    terminal.wait_for(Option::is_some).await.is_ok()
+}
+
+/// Retires every route of a host (or one closed connection to that host) that
+/// is gone or let go, removing its commands from the registry under the route
+/// lock and waking readers and runtime recovery for each conversation whose
+/// runtime matches.
+async fn retire_host_routes<S>(
+    routes: &RwLock<RouteMap<S>>,
+    runtime_registry: &AgentConversationRuntimeRegistry,
+    service: &AgentConversationService<S>,
+    host: &ClaudeDch1HostIdentity,
+    connection_id: Option<u64>,
+) -> Result<(), ClaudeConversationHostErrorV1>
+where
+    S: AgentTimelineStore + 'static,
+{
+    let retired = {
+        let mut routes = routes.write().await;
+        let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
+            .into_iter()
+            .partition(|(_, route)| {
+                route.host.host_identity == *host
+                    && connection_id.is_none_or(|id| route.host.client.connection_id() == id)
+            });
+        *routes = kept;
+        for (identity, route) in &retired {
+            runtime_registry
+                .retire(
+                    &route.interaction_session_id,
+                    &AgentProviderRuntimeFenceV1 {
+                        runtime_generation: identity.runtime_generation.clone(),
+                        provider_epoch: identity.query_epoch.clone(),
+                    },
+                )
+                .map_err(registry_error)?;
+        }
+        retired
+    };
+    for (identity, route) in retired {
+        let runtime = AgentProviderRuntimeFenceV1 {
+            runtime_generation: identity.runtime_generation,
+            provider_epoch: identity.query_epoch,
+        };
+        if let Ok(Some(binding)) = service.binding(&route.interaction_session_id).await
+            && binding.runtime == runtime
+        {
+            let _ = service.invalidate_runtime(&binding).await;
+        }
+    }
+    Ok(())
+}
+
+/// Commits each pushed event to its conversation, retires a route as soon as
+/// it commits its Query's exit, and retires all routes of its connection when
+/// that connection ends. It holds only weak references: the registry keeps
+/// each route's bridge and so this connection, and a strong one would keep a
+/// dropped controller attached to the host.
 fn spawn_event_router<S>(
     routes: Weak<RwLock<RouteMap<S>>>,
     runtime_registry: Weak<AgentConversationRuntimeRegistry>,
     service: Weak<AgentConversationService<S>>,
     mut events: broadcast::Receiver<crate::claude_sdk_host_client::ClaudeDch1EventFrame>,
+    mut host: Option<(
+        ClaudeDch1HostIdentity,
+        u64,
+        tokio::sync::watch::Receiver<Option<crate::claude_sdk_host_client::ClaudeDch1Error>>,
+    )>,
 ) where
     S: AgentTimelineStore + 'static,
 {
     tokio::spawn(async move {
         // A failed commit leaves its event unacknowledged. A final event
         // has no later push to expose the gap, so replay even in silence.
-        let mut retry = BTreeMap::<ClaudeDch1QueryIdentity, Weak<ConversationRoute<S>>>::new();
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut retry = BTreeMap::<ClaudeDch1QueryIdentity, ReplayRetry<S>>::new();
+        enum RouterWake {
+            Event(
+                Result<
+                    crate::claude_sdk_host_client::ClaudeDch1EventFrame,
+                    broadcast::error::RecvError,
+                >,
+            ),
+            HostEnded(bool),
+            Retry,
+        }
         loop {
-            let event = tokio::select! {
-                event = events.recv() => Some(event),
-                _ = tick.tick(), if !retry.is_empty() => None,
+            let next_retry = retry.values().map(|entry| entry.next_attempt).min();
+            let wake = tokio::select! {
+                biased;
+                event = events.recv() => RouterWake::Event(event),
+                ended = wait_host_closed(&mut host), if host.is_some() => RouterWake::HostEnded(ended),
+                () = async {
+                    if let Some(at) = next_retry {
+                        tokio::time::sleep_until(at).await;
+                    }
+                }, if next_retry.is_some() => RouterWake::Retry,
             };
             let Some(routes) = routes.upgrade() else {
                 break;
             };
-            let (push, touched) = match event {
-                Some(Ok(frame)) => {
+            let (push, touched) = match wake {
+                RouterWake::Event(Ok(frame)) => {
                     let Some(route) = routes.read().await.get(&frame.identity).cloned() else {
                         continue;
                     };
                     (Some(frame), vec![route])
                 }
-                Some(Err(broadcast::error::RecvError::Lagged(_))) => {
+                RouterWake::Event(Err(broadcast::error::RecvError::Lagged(_))) => {
                     (None, routes.read().await.values().cloned().collect())
                 }
-                Some(Err(broadcast::error::RecvError::Closed)) => break,
-                None => {
+                RouterWake::Event(Err(broadcast::error::RecvError::Closed)) => break,
+                RouterWake::HostEnded(ended) => {
+                    if ended
+                        && let Some((host_identity, connection_id, _)) = host.as_ref()
+                        && let (Some(runtime_registry), Some(service)) =
+                            (runtime_registry.upgrade(), service.upgrade())
+                    {
+                        let _ = retire_host_routes(
+                            &routes,
+                            &runtime_registry,
+                            &service,
+                            host_identity,
+                            Some(*connection_id),
+                        )
+                        .await;
+                    }
+                    break;
+                }
+                RouterWake::Retry => {
                     let current = routes.read().await;
                     retry.retain(|id, old| {
                         current
                             .get(id)
-                            .is_some_and(|route| old.ptr_eq(&Arc::downgrade(route)))
+                            .is_some_and(|route| old.route.ptr_eq(&Arc::downgrade(route)))
                     });
-                    (None, retry.values().filter_map(Weak::upgrade).collect())
+                    let now = tokio::time::Instant::now();
+                    let due = retry
+                        .values()
+                        .filter(|entry| entry.next_attempt <= now)
+                        .filter_map(|entry| entry.route.upgrade())
+                        .collect();
+                    (None, due)
                 }
             };
             for route in touched {
@@ -1738,13 +1848,24 @@ fn spawn_event_router<S>(
                 if let Err(error) = result
                     && !route.bridge.query_exited()
                 {
-                    if retry
-                        .insert(identity.clone(), Arc::downgrade(&route))
-                        .is_none()
-                    {
+                    let weak = Arc::downgrade(&route);
+                    let failures = retry
+                        .get(identity)
+                        .filter(|old| old.route.ptr_eq(&weak))
+                        .map_or(1, |old| old.failures.saturating_add(1));
+                    if failures == 1 {
                         tracing::warn!(session = %route.interaction_session_id, %error,
                             "Claude timeline update failed, retrying provider replay");
                     }
+                    retry.insert(
+                        identity.clone(),
+                        ReplayRetry {
+                            route: weak,
+                            failures,
+                            next_attempt: tokio::time::Instant::now()
+                                + replay_retry_delay(failures),
+                        },
+                    );
                     continue;
                 }
                 // A duplicate push can succeed while a later event is missing.
@@ -2376,6 +2497,117 @@ mod tests {
         (host, attachment)
     }
 
+    #[test]
+    fn replay_retry_delay_grows_exponentially_to_cap() {
+        for (failures, seconds) in [
+            (1, 1),
+            (2, 2),
+            (3, 4),
+            (4, 8),
+            (5, 16),
+            (6, 32),
+            (7, 60),
+            (8, 60),
+            (u32::MAX, 60),
+        ] {
+            assert_eq!(replay_retry_delay(failures).as_secs(), seconds);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_replay_backs_off_with_growing_pauses_and_resets_after_success() {
+        use crate::claude_sdk_host_client::{ClaudeDch1EventFrame, encode_frame, read_frame};
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::{Duration, advance, pause, resume, timeout};
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, peer) = route_with_peer(&service, &binding, &identity).await;
+        let (host, _) = reattachment(home.path(), &service, &binding, &route).await;
+        let (tx, events) = broadcast::channel(4);
+        spawn_event_router(
+            Arc::downgrade(&host.routes),
+            Arc::downgrade(&host.runtime_registry),
+            Arc::downgrade(&service),
+            events,
+            None,
+        );
+        let (mut reader, mut writer) = peer.into_split();
+        let mut sequence = 0;
+        // A gap requests a replay immediately. An incomplete page then
+        // forces the router to retry even though no further push arrives.
+        for delays in [&[1_u64, 2, 4][..], &[1][..]] {
+            tx.send(ClaudeDch1EventFrame {
+                identity: identity.clone(),
+                event: serde_json::from_value(json!({"sequence":2, "kind":"turn_completed",
+                    "payload":{"clientMessageId":"first"}}))
+                .unwrap(),
+            })
+            .unwrap();
+            let mut delays = delays.iter();
+            loop {
+                let request = timeout(Duration::from_secs(5), read_frame(&mut reader))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let action = request["action"].as_str().unwrap();
+                let delay = if action == "replay" {
+                    delays.next()
+                } else {
+                    None
+                };
+                let result = match action {
+                    "ack_history" => json!({}),
+                    "replay" => {
+                        json!({"events":[], "latestSequence": u64::from(delay.is_some()), "hasMore":false})
+                    }
+                    "pending_snapshot" => json!({"observedThroughSequence":0, "requests":[]}),
+                    _ => panic!("unexpected command {action}"),
+                };
+                sequence += 1;
+                if delay.is_some() {
+                    pause();
+                }
+                writer
+                    .write_all(
+                        &encode_frame(json!({
+                            "hostGeneration":"host-1","kind":"response","ok":true,
+                            "requestSequence":request["requestSequence"],"serverSequence":sequence,
+                            "result":result,
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if let Some(&seconds) = delay {
+                    // The router drops this lock as it records the failure.
+                    // Keep the clock stopped while the socket response arrives.
+                    while route.reconcile_lock.try_lock().is_err() {
+                        tokio::task::yield_now().await;
+                    }
+                    advance(Duration::from_millis(seconds * 1000 - 10)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        route.reconcile_lock.try_lock().is_ok(),
+                        "retried before {seconds}s"
+                    );
+                    advance(Duration::from_millis(11)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        route.reconcile_lock.try_lock().is_err(),
+                        "missed retry at {seconds}s"
+                    );
+                    resume();
+                }
+                if action == "pending_snapshot" {
+                    drop(route.reconcile_lock.lock().await);
+                    break;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_failed_final_push_replays_without_another_event_or_prompt() {
         use crate::claude_sdk_host_client::{ClaudeDch1EventFrame, encode_frame, read_frame};
@@ -2408,6 +2640,7 @@ mod tests {
             Arc::downgrade(&host.runtime_registry),
             Arc::downgrade(&service),
             events,
+            None,
         );
         let end = json!({"sequence":2,"kind":"turn_completed",
             "payload":{"clientMessageId":"first-lost-message"}});
@@ -2460,6 +2693,55 @@ mod tests {
         .await
         .expect("the last event must be retried even when the Query goes silent");
         assert!(newest_page(&service, &binding).await.active_turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn claude_reattach_recovers_abandoned_queued_starts_only_when_idle() {
+        use crate::timeline_bridge_test_support::{
+            abandon_queued_start, conversation_with_reference, newest_page,
+        };
+        for count in [1, 4] {
+            for state in ["waiting_for_input", "running"] {
+                let (home, service, binding) = conversation_with_reference("claude", None).await;
+                abandon_queued_start(&home.path().join("domain.sqlite"), &binding, count).await;
+                let identity = query_of(&binding);
+                let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
+                route
+                    .bridge
+                    .validate_attached_snapshot(
+                        &json!({"queries": [{"identity":identity, "state":state}]}),
+                    )
+                    .unwrap();
+                let (host, attachment) =
+                    reattachment(home.path(), &service, &binding, &route).await;
+                let attaching = host.attach(attachment);
+                tokio::pin!(attaching);
+                tokio::select! {
+                    result = &mut attaching => result,
+                    _ = answer_reattach(&mut peer, &[]) => attaching.await,
+                }
+                .unwrap();
+                let page = newest_page(&service, &binding).await;
+                let idle = state == "waiting_for_input";
+                assert_eq!(page.active_turn.is_none(), idle);
+                let waiting: Vec<_> = page
+                    .queued_inputs
+                    .inputs
+                    .iter()
+                    .map(|item| item.client_message_id.as_str())
+                    .collect();
+                let expected = match (idle, count) {
+                    (false, _) => vec![],
+                    (true, 1) => vec!["client-delivery-1-queued"],
+                    _ => vec![
+                        "client-delivery-2-queued",
+                        "client-delivery-3-queued",
+                        "client-delivery-4-queued",
+                    ],
+                };
+                assert_eq!(waiting, expected);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2620,6 +2902,121 @@ mod tests {
             &registry.for_stop(&binding).unwrap(),
             &commands
         ));
+    }
+
+    #[tokio::test]
+    async fn a_closed_host_connection_retires_its_routes_and_invalidates_runtime() {
+        use crate::agent_conversation::AgentConversationNotificationKindV1;
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (stream1, peer1) = crate::fixture_stream::pair().await;
+        let (client1, events1, terminal1) = ClaudeDch1Client::from_stream(stream1, "host-1");
+        let connection_id_1 = client1.connection_id();
+        let bridge1 = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::clone(&service),
+                client1.clone(),
+                binding.interaction_session_id.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        let host_identity_1 = ClaudeDch1HostIdentity {
+            host_generation: "host-1".into(),
+            host_instance_id: "instance-1".into(),
+        };
+        let route1 = Arc::new(ConversationRoute {
+            host: ConnectedClaudeSdkHost {
+                client: client1,
+                host_identity: host_identity_1.clone(),
+                process_id: 1,
+            },
+            bridge: Arc::clone(&bridge1),
+            interaction_session_id: binding.interaction_session_id.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            turn_settings: Mutex::new((None, None)),
+            reconcile_lock: AsyncMutex::new(()),
+        });
+        let (host, _) = reattachment(home.path(), &service, &binding, &route1).await;
+        host.runtime_registry
+            .register(binding.clone(), bridge1)
+            .unwrap();
+
+        let other_identity = ClaudeDch1QueryIdentity {
+            runtime_generation: "other-generation".into(),
+            query_epoch: "other-epoch".into(),
+            relay_id: "relay-2".into(),
+        };
+        let (stream2, _peer2) = crate::fixture_stream::pair().await;
+        let (client2, _events2, _terminal2) = ClaudeDch1Client::from_stream(stream2, "host-1");
+        let other_binding = AgentInteractionBindingV1 {
+            interaction_session_id: AgentInteractionSessionIdV1::new("other-session").unwrap(),
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: other_identity.runtime_generation.clone(),
+                provider_epoch: other_identity.query_epoch.clone(),
+            },
+            ..binding.clone()
+        };
+        let other_bridge = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::clone(&service),
+                client2.clone(),
+                other_binding.interaction_session_id.clone(),
+                other_identity.clone(),
+            )
+            .unwrap(),
+        );
+        // Same host identity on a newer connection: closing the older
+        // connection must not evict routes attached on the reconnected client.
+        let other_route = Arc::new(ConversationRoute {
+            host: ConnectedClaudeSdkHost {
+                client: client2,
+                host_identity: host_identity_1.clone(),
+                process_id: 1,
+            },
+            bridge: Arc::clone(&other_bridge),
+            interaction_session_id: other_binding.interaction_session_id.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            turn_settings: Mutex::new((None, None)),
+            reconcile_lock: AsyncMutex::new(()),
+        });
+        host.routes
+            .write()
+            .await
+            .insert(other_identity.clone(), other_route);
+        host.runtime_registry
+            .register(other_binding.clone(), other_bridge)
+            .unwrap();
+
+        let mut changes = service.subscribe();
+        spawn_event_router(
+            Arc::downgrade(&host.routes),
+            Arc::downgrade(&host.runtime_registry),
+            Arc::downgrade(&service),
+            events1,
+            Some((host_identity_1, connection_id_1, terminal1)),
+        );
+        drop(peer1);
+
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(5), changes.recv())
+            .await
+            .expect("closing the host connection must invalidate its conversations")
+            .unwrap();
+        assert_eq!(
+            notice.interaction_session_id,
+            binding.interaction_session_id
+        );
+        assert!(
+            notice
+                .kinds
+                .contains(&AgentConversationNotificationKindV1::Runtime)
+        );
+        assert!(!host.routes.read().await.contains_key(&identity));
+        assert!(host.runtime_registry.for_stop(&binding).is_err());
+        assert!(host.routes.read().await.contains_key(&other_identity));
+        assert!(host.runtime_registry.for_stop(&other_binding).is_ok());
     }
 
     /// Even when the route has already left the map, retiring an exited

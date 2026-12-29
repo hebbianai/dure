@@ -375,6 +375,7 @@ async fn attached() -> (
         replies: Default::default(),
         established: AtomicBool::new(true),
         compaction: Default::default(),
+        idle: AtomicBool::new(false),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     };
@@ -1255,5 +1256,42 @@ async fn a_pi_that_stops_answering_changes_mid_turn_is_eventually_replaced() {
     assert!(
         !attached.connection.is_connected(),
         "a provider that no longer answers any read should be replaced"
+    );
+}
+
+#[tokio::test]
+async fn pi_with_pending_prompt_is_not_idle_during_attach() {
+    use crate::agent_conversation::registry::AgentConversationRuntimeRegistry;
+    use crate::timeline_bridge_test_support::abandon_queued_start;
+
+    let (root, service, binding) = conversation_fixture("pi", SESSION).await;
+    abandon_queued_start(&root.path().join("domain.sqlite"), &binding, 1).await;
+
+    let session = FakeSession {
+        running: false,
+        prompts: BTreeMap::from([("client-delivery-1".into(), "pending")]),
+        ..Default::default()
+    };
+    let (_pi, attached) =
+        attach_to_session(&root, &service, &binding, "pi-pending.sock", session).await;
+
+    assert!(
+        !attached.commands.attached_idle(),
+        "a pending prompt must not be treated as idle even before isStreaming flips"
+    );
+    let registry = AgentConversationRuntimeRegistry::default();
+    registry
+        .register_attached(&service, &binding, attached.commands.clone())
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert!(
+        page.active_turn.is_some(),
+        "pending prompt turn must stay open during reattach"
+    );
+    assert!(
+        page.queued_inputs.inputs.is_empty(),
+        "pending prompt must not be requeued as a duplicate"
     );
 }

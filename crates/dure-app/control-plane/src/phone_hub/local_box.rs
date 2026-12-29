@@ -115,9 +115,14 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.transcript(request)
     }
 
-    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
+    fn prompt(
+        &self,
+        request: PromptRequest,
+        permission: &PhonePermission,
+        source: dure_phone_hub::conversation::PromptSource,
+    ) -> HubAgentPromptResult {
         let session_id = request.session_id.clone();
-        let result = self.sink.prompt(request, permission);
+        let result = self.sink.prompt(request, permission, source);
         self.wrote(&session_id, result)
     }
 

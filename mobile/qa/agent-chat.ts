@@ -15,6 +15,8 @@
  * - `older`: a computer that does not say why, as today;
  * - `none`: a turn that went well. Add `&load=offer|waiting|writing|starting|
  *   failed|uncertain|compacting|held|held-two` for the handover row;
+ * - `reply-changed` and `reply-not-sent`: an alert reply returned to the
+ *   box because the agent moved to another conversation or it was not sent.
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
@@ -81,6 +83,7 @@ import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWir
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
 import { goesOn } from "../src/goesOn";
+import { agentBox, keepDraft } from "../src/personalKept";
 import { watchTextSize } from "../src/textSize";
 import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
@@ -301,11 +304,24 @@ const RECONNECT: AgentChatPending = {
 
 const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
-const items: AgentChatItem[] = shown === "notices" ? notices() : [
+const replyKey = shown === "reply-changed" || shown === "reply-not-sent" ? { hubId: "laptop", agentId: "qa" } : undefined;
+const items: AgentChatItem[] = shown === "notices" ? notices() : replyKey ? [] : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
 ];
-if (shown === "notices" || shown === "diff") {
+if (replyKey) {
+  const ko = document.documentElement.lang === "ko";
+  items.push(...turn("prompt-1", ko ? "로그인 테스트를 실행해 줘." : "Run the login suite now.", undefined,
+    ko ? "로그인 테스트 42개가 모두 통과했어요." : "All 42 login tests pass."));
+  const reply = shown === "reply-changed"
+    ? { text: ko ? "가입 테스트도 실행해 줘." : "Also run the signup suite.", conversationChanged: true }
+    : {
+        text: ko ? "마지막 로그인 테스트 실행 기록을 확인해 줘." : "Check the logs from the last run of the login suite.",
+        clientId: "alert-1",
+        interactionSessionId: "first",
+      };
+  keepDraft(localStorage, replyKey.hubId, agentBox(replyKey.agentId), { text: "", replies: [reply] }, () => true);
+} else if (shown === "notices" || shown === "diff") {
   // Its rows are all above.
 } else if (shown === "history") {
   items.push(
@@ -486,6 +502,7 @@ const held = load === "held" || load === "held-two";
 if (held) timeline.queued.push({ preview: "Then run the whole suite and write the changelog." });
 if (load === "held-two") timeline.queued.push({ preview: "Check the retry count too." });
 const chat = createAgentChatView({
+  replyKey,
   load: { hubId: "laptop", target: { boxId: "local", agentId: "qa" } },
   watch: load ? async (_, report) => {
     report({ agent_load_v1: true, agent_load: readAgentLoad({ agent_load: {

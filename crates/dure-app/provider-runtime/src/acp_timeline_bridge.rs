@@ -367,6 +367,17 @@ where
             Some(Receipt::Pending) => {
                 let _ = bridge.watches.send(Watch::Receipt(turn));
             }
+            // A previous backend can stop after claiming a queued start,
+            // before sending it. Leave the durable claim for registration to
+            // close as unconfirmed and retry once if it is Dure's own input.
+            Some(Receipt::Missing)
+                if service
+                    .has_abandoned_queued_start(binding, &turn.client_message_id)
+                    .await
+                    .map_err(store_error)? =>
+            {
+                bridge.state.lock().await.active = None;
+            }
             _ => bridge.end_turn(&turn, Err(lost())).await?,
         }
     }
@@ -907,6 +918,26 @@ impl<S> AgentProviderCommands for AcpTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
 {
+    fn attached_idle(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_ok_and(|state| state.active.is_none())
+    }
+
+    fn connection_open(&self) -> bool {
+        self.is_connected()
+    }
+
+    fn queue_ready<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            Ok(self.is_connected() && self.accepting.load(Ordering::SeqCst))
+        })
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,

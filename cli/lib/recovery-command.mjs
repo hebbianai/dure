@@ -138,9 +138,10 @@ shows "Continues at ..." on these agents' rows and leaves them out of Needs
 you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
 --go-on-with JSON, accounts of other providers in the form of --accounts (Codex
-for Claude today): at a usage limit, once no account of its own provider is
-open, a Chat agent goes on there by itself as the same agent, within the same
-organization rule, never from plan mode. It works with --enabled false too.
+for Claude, Claude for Codex): at a usage limit, once no account of its own
+provider is open, a Chat agent goes on there by itself as the same agent, within
+the same organization rule, never from plan mode, and never on an account last
+read used up. It works with --enabled false too.
 Naming one account allows its provider: the accounts that provider's own
 recovery switches between count too, not only the one named.
 Set it only when the person asked for it: from then on conversations go to the
@@ -264,7 +265,10 @@ export function parseRecoveryCommand(args) {
         ...(body?.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
         ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : []),
         ...(body?.goOnWith ? ["account_recovery.go_on_with.v1"] : []),
-        ...(body?.terminalsGoOnWith ? ["account_recovery.terminals_go_on_with.v1"] : [])],
+        ...(body?.terminalsGoOnWith ? ["account_recovery.terminals_go_on_with.v1"] : []),
+        ...([...(body?.goOnWith ?? []), ...(body?.terminalsGoOnWith ?? [])]
+          .some((account) => account?.profile?.providerId === "claude")
+          ? ["account_recovery.go_on_with.to_claude.v1"] : [])],
   };
 }
 

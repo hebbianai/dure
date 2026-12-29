@@ -493,6 +493,10 @@ describe("agent chat actions", () => {
   });
 
   it("gives a refused or uncertain message back to the composer", () => {
+    expect(actionNotice("send", { state: "refused", code: "conversation_changed" })).toEqual({
+      key: "chat.returned.identityChanged",
+      giveBack: true,
+    });
     expect(actionNotice("send", { state: "refused", code: "runtime_unavailable" })).toEqual({
       key: "agentChat.refused.runtimeUnavailable",
       giveBack: true,

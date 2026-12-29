@@ -170,16 +170,18 @@ impl AgentConversationRuntimeRegistry {
     }
 
     /// Settle inputs left open by an earlier backend before a new command
-    /// can observe them. Pi tracks start replies even though it cannot steer.
+    /// can observe them. Idle providers (including Pi and ACP) can also
+    /// disprove queued starts left open before the prompt was sent.
     pub async fn register_attached<S: AgentTimelineStore + 'static>(
         &self,
         service: &AgentConversationService<S>,
         binding: &AgentInteractionBindingV1,
         commands: Arc<dyn AgentProviderCommands>,
     ) -> Result<(), AgentConversationApiErrorV1> {
-        if commands.turn_replies().is_some() || commands.steers() {
+        let idle = commands.attached_idle();
+        if commands.turn_replies().is_some() || commands.steers() || idle {
             service
-                .recover_turn_effects(binding, commands.queues_steers())
+                .recover_turn_effects(binding, commands.queues_steers(), idle)
                 .await?;
         }
         self.register(binding.clone(), commands)

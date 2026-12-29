@@ -75,22 +75,33 @@ pub struct TestHub {
     fingerprint: String,
     /// The codes this hub redeems.
     pub codes: Arc<PairingCodes>,
-    root: tempfile::TempDir,
+    root: Arc<tempfile::TempDir>,
 }
 
 impl TestHub {
     /// Serve [`BOX_ID`] with what `serve` attaches to its services.
     pub fn start(serve: impl FnOnce(HubServices) -> HubServices) -> Self {
+        Self::start_in(Arc::new(tempfile::tempdir().unwrap()), serve)
+    }
+
+    pub fn start_in(
+        root: Arc<tempfile::TempDir>,
+        serve: impl FnOnce(HubServices) -> HubServices,
+    ) -> Self {
         static RAISED: std::sync::Once = std::sync::Once::new();
         // Each request holds four sockets through the relay, as at a host,
         // which raises its limit as it starts.
         RAISED.call_once(super::open_files::raise_at_startup);
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let root = tempfile::tempdir().unwrap();
         let certificate = Arc::new(identity::load_or_create_certificate(root.path()).unwrap());
         let server_id = identity::load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let phone = registry.register("test phone".into()).unwrap();
+        let phone = registry
+            .load()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| registry.register("test phone".into()).unwrap());
         registry.record_connection(&phone.device_id).unwrap();
         registry.decide_answers(&phone.device_id, true).unwrap();
         let codes = Arc::new(PairingCodes::default());

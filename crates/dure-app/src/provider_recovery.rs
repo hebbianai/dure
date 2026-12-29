@@ -848,13 +848,13 @@ pub trait ProviderRecoveryStore: Send + Sync {
         provider_id: &'a ProviderIdV1,
     ) -> DomainStoreFuture<'a, Vec<ProviderRecoverySignedOutV1>>;
 
-    /// The provider's logins whose recent stored usage or reported limit is
-    /// exhausted (`>= 100%`) at `observed_at_ms`, using the same freshness
-    /// rule as recovery account selection.
+    /// The provider's logins whose newest stored usage or reported limit is
+    /// exhausted (`>= 100%`): at `observed_at_ms`, by the freshness rule of
+    /// recovery account selection, or without a time however old it is.
     fn provider_recovery_exhausted<'a>(
         &'a self,
         provider_id: &'a ProviderIdV1,
-        observed_at_ms: i64,
+        observed_at_ms: Option<i64>,
     ) -> DomainStoreFuture<'a, Vec<ProviderCredentialProfileV1>>;
 
     /// The provider's registered logins Dure ran an Agent on, as this store

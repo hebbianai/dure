@@ -1413,6 +1413,9 @@ log_events! {
     /// needs its update.
     phone_notice_sent_plain();
 
+    /// The hub set aside a damaged terminal reply record after all reservations expired.
+    phone_terminal_replies_set_aside();
+
     /// This process may hold fewer files open than the phones can need, so
     /// their connections may fail. No limit when the system did not tell it.
     open_files_low(limit: Option<Count>, needed: Count, errno: Option<SystemCode>);

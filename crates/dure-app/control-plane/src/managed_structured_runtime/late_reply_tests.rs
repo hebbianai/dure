@@ -715,3 +715,69 @@ async fn queued_backend_steer_after_deadline_refused() {
 async fn queued_backend_steer_after_deadline_disconnected() {
     queued_steer_after_deadline(false, SteerAnswer::Disconnected).await;
 }
+
+#[tokio::test]
+async fn codex_reattach_recovers_abandoned_queued_starts_only_when_idle() {
+    for count in [1, 4] {
+        for busy in [false, true] {
+            let f = chat_fixture(Codex, None, busy.then_some("inProgress")).await;
+            crate::timeline_bridge_test_support::abandon_queued_start(
+                f.manager.store.database_path(),
+                &f.binding,
+                count,
+            )
+            .await;
+            f.manager
+                .attach_existing_runtime(&f.selection, &f.binding)
+                .await
+                .unwrap();
+            let page = conformance_support::page(&f.manager.conversation_service, &f.binding).await;
+            assert_eq!(page.active_turn.is_some(), busy);
+            assert_eq!(
+                page.queued_inputs.inputs.len(),
+                if busy {
+                    0
+                } else if count == 1 {
+                    1
+                } else {
+                    3
+                }
+            );
+            if !busy {
+                assert!(unconfirmed_lines(&page).contains(&"client-delivery-1"));
+            }
+            assert_eq!(f.asked("turn/start"), 0);
+            assert_eq!(f.asked("turn/steer"), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn idle_pi_reattach_releases_a_queued_start_the_driver_never_received() {
+    let f = chat_fixture(Pi, None, None).await;
+    crate::timeline_bridge_test_support::abandon_queued_start(
+        f.manager.store.database_path(),
+        &f.binding,
+        1,
+    )
+    .await;
+    let binding = f
+        .manager
+        .attach_existing_runtime(&f.selection, &f.binding)
+        .await
+        .unwrap();
+    assert_eq!(f.queued().await, 1);
+    assert_eq!(f.asked("prompt"), 0);
+    let api = AgentConversationApi::new(
+        f.manager.conversation_service.clone(),
+        f.manager.runtime_registry.clone(),
+    );
+    let retry = api.start_queued_turn(&binding).await.unwrap().unwrap();
+    assert!(
+        retry
+            .intent
+            .input
+            .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+    );
+    assert_eq!(f.asked("prompt"), 1);
+}

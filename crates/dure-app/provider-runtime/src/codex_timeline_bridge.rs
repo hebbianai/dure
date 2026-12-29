@@ -218,8 +218,8 @@ where
                 }
                 bridge.handled_through.store(sequence, Ordering::SeqCst);
             }
-            bridge.accepting_turns.store(false, Ordering::SeqCst);
             bridge.connected.store(false, Ordering::SeqCst);
+            bridge.accepting_turns.store(false, Ordering::SeqCst);
             bridge.client.disconnect();
             // A connection this backend let go of leaves the provider's
             // requests standing for the next backend, as one that ends with
