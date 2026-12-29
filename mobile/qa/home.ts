@@ -1,4 +1,5 @@
 import "../src/styles.css";
+import "./device.css";
 import {
 	renderHomeScreen,
 	type CensusActions,
@@ -75,6 +76,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&quiet=one|two` pairs only computers that have not answered for days (#2537).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 await applyQaStore(query);
 watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
@@ -261,6 +263,32 @@ if (quiet !== null) {
 	};
 }
 model = withChatDiff(model, query);
+const menu = query.get("menu");
+const follow = query.get("follow");
+if (menu && (follow === "on" || follow === "off")) {
+	model = {
+		...model,
+		hubs: model.hubs.map((hub) => ({
+			...hub,
+			sessions: hub.sessions.map((session) => {
+				if (session.session_id !== menu) return session;
+				const { followPullRequest: _ignored, ...rest } = session.presentation ?? {};
+				return {
+					...session,
+					presentation: {
+						...rest,
+						agentId: rest.agentId ?? `qa-agent-${menu}`,
+						agentSettings: [
+							...(rest.agentSettings ?? ["recovery_pinned", "notifications_muted"]),
+							"follow_pull_request",
+						],
+						...(follow === "on" ? { followPullRequest: true as const } : {}),
+					},
+				};
+			}),
+		})),
+	};
+}
 const root = document.getElementById("home-qa")!;
 function draw(): void {
 	root.replaceChildren(renderHomeScreen(model, actions));
@@ -335,7 +363,6 @@ if (at)
 
 /** The long-press menu over one row, with the items `app.ts` builds for an
  * agent: open, switch account, its settings, then its info. */
-const menu = query.get("menu");
 const held = menu && root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(menu)}"]`);
 if (menu && held) {
 	const rect = held.getBoundingClientRect();
