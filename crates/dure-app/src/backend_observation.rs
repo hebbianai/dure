@@ -40,6 +40,8 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_spawn.queue.get"
             | "agent_spawn.queue.limit.get"
             | "agent_spawn.queue.list"
+            | "agent_unfinished.changes.subscribe"
+            | "agent_unfinished.list"
             | "work_claim.list"
     )
 }
@@ -85,6 +87,8 @@ mod tests {
             "agent_spawn.queue.get",
             "agent_spawn.queue.limit.get",
             "agent_spawn.queue.list",
+            "agent_unfinished.changes.subscribe",
+            "agent_unfinished.list",
             "work_claim.list",
         ] {
             assert!(is_durable_agent_observation(operation), "{operation}");
@@ -109,6 +113,7 @@ mod tests {
             "agent_spawn.queue.remove",
             "agent_spawn.queue.reorder",
             "agent_spawn.queue.start_now",
+            "agent_unfinished.dismiss",
             "work_claim.put",
             "work_claim.release",
         ] {

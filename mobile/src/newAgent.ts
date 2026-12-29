@@ -124,6 +124,8 @@ export interface NewOffer {
 	}[];
 	models: { id: string; label: string }[];
 	efforts: string[];
+	/** Absent on computers predating provider-specific permission offers. */
+	commandApproval?: "asks" | "does_not_ask" | "unknown";
 	permissions: NonNullable<NewInput["permissionOverride"]>[];
 	/** Absent fields mean inherited. Only backend owners supply defaults. */
 	defaults: Partial<

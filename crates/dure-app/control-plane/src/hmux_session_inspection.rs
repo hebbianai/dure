@@ -806,9 +806,17 @@ impl AgentRuntimeState {
             }
     }
 
-    fn turn_completed_count(&self) -> u64 {
+    pub(crate) fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")
+    }
+
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.attention_since_unix_ms
+    }
+
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.background_work
     }
 
     pub(crate) fn revision(&self) -> &str {
@@ -969,11 +977,6 @@ impl AgentRuntimeState {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-    }
-
-    /// See [`HmuxSessionInspection::attention_since_unix_ms`].
-    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
-        self.attention_since_unix_ms
     }
 
     /// Why the provider's turn cannot go on without someone, from the

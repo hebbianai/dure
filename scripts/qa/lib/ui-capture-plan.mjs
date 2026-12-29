@@ -114,6 +114,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
+    page: "scripts/qa/gemini-extension.fixture.html",
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["local", "server", "terminal", "cancelled", "installed", "settings"].map((state) => `${state}-${lang}`)),
+    viewport: { width, height: 640 },
+    about: "Gemini extension on this computer and a server, its setup terminal, confirmation and Settings",
+  }])),
   "shared-project": {
     page: "scripts/qa/shared-project.fixture.html",
     viewport: { width: 720, height: 480 },
@@ -184,6 +191,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...launchAccount,
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
+  },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
+    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
   },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
@@ -505,8 +518,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
-    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, and the settings' row for each kind it is on for",
+    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
@@ -569,6 +582,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 320, height: 760 },
     scenes: ["ready", "ready-ko", "downloading", "failed"],
     about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
+  },
+  "macos-perms": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 760, height: 860 },
+    scenes: [
+      "v26-not-allowed",
+      "v27-not-allowed",
+      "v273-not-allowed",
+      "v273-allowed",
+      "v273-not-allowed-ko",
+      "v273-allowed-ko",
+    ],
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+  },
+  "macos-perms-narrow": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 420, height: 860 },
+    scenes: ["v273-not-allowed", "v273-allowed", "v273-not-allowed-ko", "v273-allowed-ko"],
+    about: "Settings › macOS permissions on macOS 27.3 in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

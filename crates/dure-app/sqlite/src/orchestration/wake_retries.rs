@@ -352,7 +352,7 @@ async fn wake_policy_survives_reopen_and_upgrades_an_existing_store() {
         .execute(&store.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 122")
+    sqlx::query("UPDATE store_metadata SET schema_version = 123")
         .execute(&store.pool)
         .await
         .unwrap();

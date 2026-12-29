@@ -19,6 +19,13 @@ describe("ui:capture arguments", () => {
     }
   });
 
+  it("captures provider rules and a saved Hermes bypass in both themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
+    for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows a slow server in the agent transcript in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
     for (const scene of ["transcript", "transcript-ko"]) {
@@ -80,6 +87,15 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
         .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
     );
   }
+});
+
+it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (width) => {
+  const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
+  expect(fixture?.viewport.width).toBe(width);
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "cancelled", "installed", "settings"]
+      .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
+  );
 });
 
 describe("ui:capture fixtures", () => {

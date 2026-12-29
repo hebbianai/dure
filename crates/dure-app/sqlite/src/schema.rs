@@ -2265,6 +2265,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pr_review::CREATE_MESSAGES,
     crate::pr_review::PENDING,
     crate::pr_review::CREATE_READERS,
+    crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4483,18 +4484,6 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
-            122 => {
-                migrate_schema(
-                    pool,
-                    &mut backup,
-                    metadata.migration,
-                    122,
-                    123,
-                    &[crate::orchestration::wake_retries::CREATE_WAKE_POLICIES],
-                    "migrate_v122_to_v123",
-                )
-                .await?;
-            }
             121 => {
                 migrate_schema(
                     pool,
@@ -4508,6 +4497,32 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
                     ],
                     "migrate_v121_to_v122",
+                )
+                .await?;
+            }
+            122 => {
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    122,
+                    123,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    "migrate_v122_to_v123",
+                )
+                .await?;
+            }
+            123 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    123,
+                    124,
+                    &[crate::orchestration::wake_retries::CREATE_WAKE_POLICIES],
+                    "migrate_v123_to_v124",
                 )
                 .await?;
             }
