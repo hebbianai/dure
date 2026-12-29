@@ -451,7 +451,7 @@ export const team: Record<string, string> = {
 	"team.space.description": "Discutez avec votre équipe depuis Dure.",
 	"team.personal.you": "Vous",
 	"team.personal.channelsTab": "Espace de travail personnel",
-	"team.personal.channelsTabDescription": "Affiche les alertes et le nombre de messages non lus des agents de cet ordinateur. Les messages sont conservés même si cette option est désactivée.",
+	"team.personal.channelsTabDescription": "Synchronise le nombre de messages non lus et l'état de lecture des messages des agents de cet ordinateur. Ce que vos agents vous envoient est conservé dans tous les cas.",
 	"team.notice.secretNotSent": "Dure n’a pas pu vérifier son backend sur cet ordinateur et n’a donc pas envoyé la valeur.",
 	"team.notice.personalOff": "Votre espace de travail personnel est désactivé. Vous pouvez l’activer dans Paramètres → {page}.",
 	"team.notice.personalOffNoSwitch": "Votre espace de travail personnel est désactivé.",

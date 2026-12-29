@@ -211,10 +211,8 @@ describe("the team space root", () => {
 		}
 	});
 
-	it("keeps personal alerts and unread senders with Channels hidden and no team host", async () => {
+	it("keeps personal unread senders and read state with Channels hidden and no team host", async () => {
 		vi.resetModules();
-		const alerts = vi.spyOn(await import("@/lib/team/chatAlertService"), "installChatAlerts");
-		const { senderName } = await import("@/lib/team/chatAlerts");
 		const { useTeamUnread } = await import("@/lib/team/teamUnreadStore");
 		const { conversationKey } = await import("@/lib/team/teamModel");
 		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
@@ -274,11 +272,6 @@ describe("the team space root", () => {
 		expect(useTeamUnread.getState().personal?.get(conversationKey("org-mine", "dm"))).toEqual({
 			unread: 2, lastSeq: 3, agentId: "ag-a",
 		});
-		const mine = alerts.mock.lastCall?.[0].getState().workspaces.get("org-mine");
-		alerts.mockRestore();
-		expect(senderName(mine, "prn-a")).toBe("Scout");
-		if (!mine) throw new Error("Missing personal workspace");
-		expect(senderName({ ...mine, workspace: { ...mine.workspace, personal: false } }, "prn-a")).toBeUndefined();
 		const operations = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "hub_personal").map(([, args]) => args.operation);
 		expect(operations).toContain("watch");
 		expect(operations).not.toContain("agents");

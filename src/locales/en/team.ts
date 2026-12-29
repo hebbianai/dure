@@ -444,7 +444,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.space.description": "Chat with teammates from Dure.",
 	"team.personal.you": "You",
 	"team.personal.channelsTab": "Personal workspace",
-	"team.personal.channelsTabDescription": "Show alerts and an unread count for messages from agents on this computer. Messages are saved even when this is off.",
+	"team.personal.channelsTabDescription": "Keep unread counts and read state in sync for messages from this computer's agents. What your agents send you is kept either way.",
 	"team.notice.secretNotSent": "Dure couldn't verify its backend on this computer, so it didn't send the value.",
 	"team.notice.personalOff": "Your personal workspace is off. You can turn it on in Settings → {page}.",
 	"team.notice.personalOffNoSwitch": "Your personal workspace is off.",

@@ -203,9 +203,13 @@ export function createPersonalTeamClient(
 				if ("refused" in answer || answer.answer !== "recent") break;
 				for (const row of answer.items) {
 					if (row.kind !== "dm") continue;
-					for (const { kind, agentId, principal, name } of row.with) {
-						if (kind !== "agent" || agentId === undefined || principal === person || found.has(agentId)) continue;
-						const agent = byId.get(agentId) ?? { id: agentId, name: name ?? agentId };
+					for (const { kind, agentId, principal, name, provider } of row.with) {
+						if (kind !== "agent" || !agentId || principal === person || found.has(agentId)) continue;
+						const agent = byId.get(agentId) ?? {
+							id: agentId,
+							name: name || agentId,
+							...(provider ? { provider } : {}),
+						};
 						found.set(agentId, { principal, agent });
 					}
 				}

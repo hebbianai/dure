@@ -451,7 +451,7 @@ export const team: Record<string, string> = {
 	"team.space.description": "Dure からチームメイトとチャットできます。",
 	"team.personal.you": "あなた",
 	"team.personal.channelsTab": "個人ワークスペース",
-	"team.personal.channelsTabDescription": "このコンピュータのエージェントからのメッセージの通知と未読件数を表示します。オフでもメッセージは保存されます。",
+	"team.personal.channelsTabDescription": "このコンピュータのエージェントからのメッセージの未読件数と既読状態を同期します。オフにしてもメッセージは保存されます。",
 	"team.notice.secretNotSent": "このコンピュータの Dure バックエンドを確認できなかったため、値を送信しませんでした。",
 	"team.notice.personalOff": "個人ワークスペースはオフです。設定 → {page}でオンにできます。",
 	"team.notice.personalOffNoSwitch": "個人ワークスペースはオフです。",

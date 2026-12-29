@@ -451,7 +451,7 @@ export const team: Record<string, string> = {
 	"team.space.description": "Dure에서 팀원과 채팅합니다.",
 	"team.personal.you": "나",
 	"team.personal.channelsTab": "개인 워크스페이스",
-	"team.personal.channelsTabDescription": "이 컴퓨터의 에이전트가 보낸 메시지의 알림과 읽지 않은 메시지 수를 표시합니다. 이 설정을 꺼도 메시지는 저장됩니다.",
+	"team.personal.channelsTabDescription": "이 컴퓨터의 에이전트가 보낸 메시지의 읽지 않은 수와 읽음 상태를 동기화합니다. 에이전트가 보낸 내용은 꺼 두어도 저장됩니다.",
 	"team.notice.secretNotSent": "이 컴퓨터의 Dure 백엔드를 확인할 수 없어 값을 보내지 않았습니다.",
 	"team.notice.personalOff": "개인 워크스페이스가 꺼져 있습니다. 설정 → {page}에서 켤 수 있습니다.",
 	"team.notice.personalOffNoSwitch": "개인 워크스페이스가 꺼져 있습니다.",

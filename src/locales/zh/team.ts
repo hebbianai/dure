@@ -451,7 +451,7 @@ export const team: Record<string, string> = {
 	"team.space.description": "在 Dure 中与团队成员聊天。",
 	"team.personal.you": "你",
 	"team.personal.channelsTab": "个人工作区",
-	"team.personal.channelsTabDescription": "显示这台电脑上代理发来的消息提醒和未读消息数。关闭后仍会保存消息。",
+	"team.personal.channelsTabDescription": "同步这台电脑上代理发来消息的未读数和已读状态。关闭后，代理发来的消息仍会保留。",
 	"team.notice.secretNotSent": "Dure 无法验证这台电脑上的 Dure 后端，因此未发送该值。",
 	"team.notice.personalOff": "你的个人工作区已关闭。你可以在“设置 → {page}”中打开。",
 	"team.notice.personalOffNoSwitch": "你的个人工作区已关闭。",
