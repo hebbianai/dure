@@ -2538,7 +2538,7 @@ fn ensure_overlay_with_codex_notify(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
