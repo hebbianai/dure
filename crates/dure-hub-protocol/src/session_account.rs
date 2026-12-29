@@ -308,8 +308,8 @@ pub struct SessionAccountChoice {
     /// Present when this computer's main window can carry out a confirmed
     /// switch to this outside-project account from an allowed phone (#4643
     /// Step B). Absent when allowed, when no main window serves this hub,
-    /// when a remote server goes by another computer's key, or from a desktop
-    /// that predates Step B.
+    /// or from a desktop that predates Step B. On a remote server that goes
+    /// by another computer's key, the phone learns that on refusal.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -77,8 +77,9 @@ export interface SessionAccountChoice {
   outside_project?: string | null;
   /** Present when the computer's main window can carry out a confirmed switch
    * to this outside-project account from an allowed phone (#4643 Step B).
-   * Absent when allowed, when no main window serves the hub, when a remote
-   * server goes by another computer's key, or from an older computer. */
+   * Absent when allowed, when no main window serves the hub, or from an older
+   * computer. On a remote server that goes by another computer's key, the
+   * phone learns that on refusal. */
   outside_project_confirm?: OutsideProjectConfirm | null;
 }
 

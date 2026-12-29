@@ -1031,6 +1031,49 @@ describe("createHubSessionAccountAnswerer", () => {
 		});
 		expect(authorized).toHaveLength(1);
 
+		// A project name with leading/trailing spaces is trimmed on both list and
+		// confirm sides so it matches rather than refusing forever (#4643).
+		const padded = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "  Client Portal  ",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => ({
+				projectId: "project-1",
+				restricted: true,
+				accounts: [{ providerId: "claude", accountId: "acct-work" }],
+				outsideAgents: [],
+				updatedAtMs: 1000,
+			}),
+			authorizeManualMove: async (_backendProfileId, _agentId, _target, run) =>
+				run({ kind: "local_permit", token: "permit-padded" }),
+		});
+		await padded.answer(read);
+		const paddedConfirm = padded.replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		)!.outsideProjectConfirm!;
+		expect(paddedConfirm.projectName).toBe("Client Portal");
+		await padded.answer({
+			request_id: "req-padded",
+			answer_within_ms: HUB_DEADLINE_MS,
+			session_id: "hmux-1",
+			switch: {
+				action_id: "press-padded",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: paddedConfirm.agentId,
+					project_id: paddedConfirm.projectId,
+					project_name: paddedConfirm.projectName,
+					set_tag: paddedConfirm.setTag,
+				},
+			},
+		});
+		expect(padded.replies[1].outcome).toBe("switched");
+
 		// A remote server that goes by another computer's key is never replaced
 		// from the phone: returns project_accounts_other_app with Step A's copy.
 		const otherApp = harness({

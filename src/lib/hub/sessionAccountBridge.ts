@@ -540,7 +540,7 @@ export function createHubSessionAccountAnswerer(
 			return answer(press, until);
 		}
 		const project = projectOf(agent);
-		const projectName = project?.name || agent.projectId;
+		const projectName = (project?.name || agent.projectId || "").trim();
 		const outsideConfirm = request.confirm_outside_project;
 		if (outsideConfirm) {
 			const backendProfileId = agentRuntimeTransitionBackendProfileId(
@@ -559,9 +559,9 @@ export function createHubSessionAccountAnswerer(
 				!ports.projectAccounts ||
 				!backendProfileId ||
 				!agent.projectId ||
-				outsideConfirm.agent_id !== agent.id ||
-				outsideConfirm.project_id !== agent.projectId ||
-				outsideConfirm.project_name !== projectName
+				outsideConfirm.agent_id.trim() !== agent.id ||
+				outsideConfirm.project_id.trim() !== agent.projectId ||
+				outsideConfirm.project_name.trim() !== projectName
 			) {
 				return staleRefusal();
 			}

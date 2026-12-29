@@ -39,11 +39,15 @@ const outsidePersonalConfirmable: SessionAccountChoice = {
 		project_name: outsideProjectLong,
 		set_tag: "v1:fixture",
 	},
-	usage: { used_percent: 8, window: "five_hour", resets_in: "4h 50m" },
-	agent_ran: true,
+	usage: { used_percent: 100, window: "five_hour", resets_in: "2h 10m" },
+	login_expires_at_ms: inDays(3),
+	agent_ran: false,
 };
 const accounts: SessionAccountChoice[] =
-	state === "outsideProject" || state === "outsideProjectConfirm" || state === "outsideProjectNotAllowed"
+	state === "outsideProject" ||
+	state === "outsideProjectList" ||
+	state === "outsideProjectConfirm" ||
+	state === "outsideProjectNotAllowed"
 	? [
 			{
 				account_id: "acct-work",
@@ -179,6 +183,7 @@ const isClaude =
 	state === "signedOut" ||
 	state === "expiring" ||
 	state === "outsideProject" ||
+	state === "outsideProjectList" ||
 	state === "outsideProjectConfirm" ||
 	state === "outsideProjectNotAllowed";
 document.querySelector("#root")?.replaceChildren(

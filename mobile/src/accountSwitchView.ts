@@ -19,7 +19,7 @@ import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
 import {
   type AccountNotice,
-  accountConfirmDescription,
+  accountConfirmCopy,
   accountName,
   canConfirmOutsideProject,
   limitReached,
@@ -128,11 +128,13 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
 
   if (stage.kind === "ready" && stage.confirm) {
     const name = accountName(stage.confirm);
+    const { lead, description } = accountConfirmCopy(stage.confirm, model.session);
     host.append(
       renderConfirmDialog(
         {
           title: t("account.confirm.title", { account: name }),
-          description: accountConfirmDescription(stage.confirm, model.session),
+          ...(lead ? { lead } : {}),
+          description,
           confirmLabel: t("account.confirm.action"),
         },
         { cancel: actions.cancelConfirm, confirm: actions.confirm },
@@ -223,39 +225,53 @@ function accountRow(
     !choice.current && !choice.pending && !cancels
       ? outsideProjectName(choice)
       : undefined;
-  if (outsideProject !== undefined) {
-    const line = canConfirmOutsideProject(choice)
-      ? t("account.outsideProject.pressable", { project: outsideProject })
-      : t("account.outsideProject", { project: outsideProject, computer });
-    copy.append(detailLine(line, "muted"));
-  } else if (choice.signed_out) {
-    if (choice.pending) {
-      copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
-    }
-    const text = choice.current
-      ? signedOutText(choice.signed_out, provider)
-      : signedOutSwitchText(choice.signed_out, provider);
-    copy.append(detailLine(text, choice.current ? "blocked" : "muted"));
+  const confirmableOutside =
+    outsideProject !== undefined && canConfirmOutsideProject(choice);
+  if (outsideProject !== undefined && !confirmableOutside) {
+    copy.append(
+      detailLine(
+        t("account.outsideProject", { project: outsideProject, computer }),
+        "muted",
+      ),
+    );
   } else {
-    const separate = choice.separate_limits ?? [];
-    const general = usageText(choice.usage);
-    const usage = general ?? t("account.usage.unknown");
-    // An account with no limit over every model (Antigravity's) is described
-    // by its separate limit alone, not by an "unknown" general line.
-    if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage) ? "limited" : "muted"));
-    else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
-    for (const limit of separate) {
-      copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+    if (confirmableOutside) {
+      copy.append(
+        detailLine(
+          t("account.outsideProject.pressable", { project: outsideProject }),
+          "muted",
+        ),
+      );
     }
-    const expiry = loginExpiryText(choice.login_expires_at_ms);
-    if (expiry) {
-      copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
+    if (choice.signed_out) {
+      if (choice.pending) {
+        copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
+      }
+      const text = choice.current
+        ? signedOutText(choice.signed_out, provider)
+        : signedOutSwitchText(choice.signed_out, provider);
+      copy.append(detailLine(text, choice.current ? "blocked" : "muted"));
+    } else {
+      const separate = choice.separate_limits ?? [];
+      const general = usageText(choice.usage);
+      const usage = general ?? t("account.usage.unknown");
+      // An account with no limit over every model (Antigravity's) is described
+      // by its separate limit alone, not by an "unknown" general line.
+      if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage) ? "limited" : "muted"));
+      else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
+      for (const limit of separate) {
+        copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+      }
+      const expiry = loginExpiryText(choice.login_expires_at_ms);
+      if (expiry) {
+        copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
+      }
     }
-  }
-  // A new session there may open on the provider's one-time notice, which
-  // waits for a person. Only the computer's "no" says so.
-  if (outsideProject === undefined && choice.agent_ran === false) {
-    copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+    // A new session there may open on the provider's one-time notice, which
+    // waits for a person. Only the computer's "no" says so.
+    if (choice.agent_ran === false) {
+      copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+    }
   }
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));

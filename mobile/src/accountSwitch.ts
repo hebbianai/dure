@@ -208,23 +208,39 @@ export function canConfirmOutsideProject(choice: SessionAccountChoice): boolean 
   return !choice.signed_out && outsideProjectConfirm(choice) !== undefined;
 }
 
-/** Confirmation dialog description: begins with the desktop's outside-project
- * sentence when switching outside the project's accounts, then the restart
- * description. */
-export function accountConfirmDescription(
+/** Confirmation dialog copy: places the desktop's outside-project sentence
+ * in its own leading paragraph when switching outside the project's accounts,
+ * with the restart description below it. */
+export function accountConfirmCopy(
   choice: SessionAccountChoice,
   agentName: string,
-): string {
+): { readonly lead?: string; readonly description: string } {
   const account = accountName(choice);
-  const restart = t("account.confirm.description", { account });
+  const description = t("account.confirm.description", { account });
   const project = outsideProjectName(choice);
-  if (project === undefined) return restart;
-  const outside = t("account.confirm.outsideProject", {
-    account,
-    project,
-    agent: agentName,
-  });
-  return `${outside} ${restart}`;
+  if (project === undefined) return { description };
+  return {
+    lead: t("account.confirm.outsideProject", {
+      account,
+      project,
+      agent: agentName,
+    }),
+    description,
+  };
+}
+
+function sameOutsideConfirm(
+  a: OutsideProjectConfirm | undefined,
+  b: OutsideProjectConfirm | undefined,
+): boolean {
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    a.agent_id === b.agent_id &&
+    a.project_id === b.project_id &&
+    a.project_name === b.project_name &&
+    a.set_tag === b.set_tag
+  );
 }
 
 /** Strips Step B confirmability from outside-project rows when a remote server
@@ -279,7 +295,14 @@ export async function resolveAccountSwitchAnswer(input: {
       const refreshed = await reloadAccounts();
       if (refreshed.outcome !== "refused") {
         const reask = refreshedChoiceToReask(refreshed.accounts, accountId);
-        if (reask) return { accounts: refreshed.accounts, confirm: reask };
+        // Re-open the question only if the account is now in the set or its
+        // confirmation facts changed since what was sent; otherwise show Step
+        // A's notice instead of looping on the same question.
+        const changed =
+          reask !== undefined &&
+          (outsideProjectName(reask) === undefined ||
+            !sameOutsideConfirm(outsideProjectConfirm(reask), confirmOutsideProject));
+        if (changed) return { accounts: refreshed.accounts, confirm: reask };
         return { accounts: refreshed.accounts, notice: notice(answer) };
       }
     } catch {
