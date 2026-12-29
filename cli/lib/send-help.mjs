@@ -29,7 +29,7 @@ Send and check
   By default Dure types the text and Enter in the current terminal or sends
   it to the Chat conversation. A terminal receipt proves only that Dure wrote
   to the PTY. The provider may queue or ignore it. There is no read receipt.
-  --urgent       Wake now, even during a digest (only when action can't wait).
+  --urgent       Wake the recipient now, also when it holds messages for a digest. Use it only for what it must act on before then.
   --quiet        Store in the inbox without waking. Both track; choose one.
   --track        Send through the inbox or Chat and keep a tracking file.
                  Leave a message without typing into a busy terminal.
@@ -57,16 +57,14 @@ Send and check
   message or a Chat turn took it up. Neither proves understanding or completion.
 
 If delivery is uncertain
-  Never resend a queued, held or uncertain message. A timeout or missing
-  receipt can mean it arrived. Check the tracking file as above, or inspect
-  the target with dure read NAME and dure inspect SESSION. For Chat use
-  dure transcript NAME. Check a client message with --status below.
+  Never resend a queued, held or uncertain message; a timeout or missing
+  receipt can mean it arrived. Check the tracking file, dure read NAME /
+  dure inspect SESSION, dure transcript NAME (Chat), or --status below.
   Errors go to stderr with a nonzero exit. In dure.send/v1 JSON, ok is false
-  and error.deliveryState is outcome_unknown if the message may have arrived.
-  Retry only after not_sent or confirmation it never arrived. Fix the cause first.
-  Dure checks uncertain tracked submissions before reporting them. It never
-  resubmits them. After a lost reply, Dure checks the same Chat input.
-  For app connection failures run dure diagnostics --json in the same channel.
+  and error.deliveryState is outcome_unknown when arrival is uncertain.
+  Retry only after not_sent or confirmation it never arrived, after fixing the
+  cause. Dure checks uncertain tracked sends and lost Chat replies without
+  resubmitting. For app connection errors run dure diagnostics --json.
 
 Drafts and questions (untracked input)
   --no-enter     Insert without submitting. For a Chat listed in the app,
