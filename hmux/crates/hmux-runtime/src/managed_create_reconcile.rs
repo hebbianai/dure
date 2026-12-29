@@ -16,6 +16,9 @@ use hmux_runtime_contract::{
 };
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+const RESERVED_HOST_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 const AUTHORITY_UNAVAILABLE_CODE: &str = "hmux_managed_create_reconcile_authority_unavailable";
 const REQUEST_INVALID_CODE: &str = "hmux_managed_create_reconcile_request_invalid";
@@ -287,6 +290,7 @@ where
         request,
         AbandonedCreateTransition::Reopen,
         recover_ready,
+        probe_local_process_generation,
     )? {
         StartedReconcileResolution::NotFound => Ok(ManagedCreateRetryReconcile::NotFound),
         StartedReconcileResolution::Completed(receipt) => {
@@ -312,6 +316,7 @@ where
         request,
         AbandonedCreateTransition::Terminalize,
         recover_ready,
+        probe_local_process_generation,
     )? {
         StartedReconcileResolution::NotFound => {
             Ok(ManagedCreateReconcileBrokerResponse::NotFound)
@@ -339,15 +344,21 @@ fn reconcile_started_with<F>(
     request: &ManagedCreateReconcileRequest,
     abandoned_transition: AbandonedCreateTransition,
     mut recover_ready: F,
+    mut probe_host: impl FnMut(
+        &ProcessDescriptor,
+    ) -> Result<LocalProcessGenerationStatus, hmux_client::ClientError>,
 ) -> Result<StartedReconcileResolution, String>
 where
     F: FnMut(&ProcessDescriptor) -> Result<Option<ManagedCreateReceipt>, String>,
 {
     let discovery = DiscoveryRoot::open(discovery_root)
         .map_err(|error| format!("managed create reconcile discovery is unavailable: {error}"))?;
-    let _maintenance = discovery.acquire_maintenance_shared().map_err(|error| {
-        format!("managed create reconcile maintenance authority is unavailable: {error}")
-    })?;
+    let acquire_maintenance = || {
+        discovery.acquire_maintenance_shared().map_err(|error| {
+            format!("managed create reconcile maintenance authority is unavailable: {error}")
+        })
+    };
+    let mut maintenance = acquire_maintenance()?;
     let state = managed_create_ledger::reconcile_identity(discovery_root, request)?;
     let (
         mut reservation,
@@ -447,10 +458,37 @@ where
     if provider_release_is_unproven {
         return Ok(StartedReconcileResolution::Pending);
     }
-    if !exact_generation_is_absent(&discovery, request, &host_process)? {
-        return Ok(StartedReconcileResolution::Pending);
+    // The broker can exit before its blocked Host runs again to see EOF.
+    // Only a retry of this unreleased reservation can wait for that exit.
+    let deadline = Instant::now() + RESERVED_HOST_EXIT_TIMEOUT;
+    while exact_manifest_is_absent(&discovery, request, &host_process)? {
+        let status = probe_host(&host_process).map_err(|error| {
+            format!("managed create reconcile process authority is unavailable: {error}")
+        })?;
+        if status == LocalProcessGenerationStatus::Absent {
+            return finish_abandoned_create(reservation, None, abandoned_transition);
+        }
+        if launch_released
+            || !matches!(abandoned_transition, AbandonedCreateTransition::Reopen)
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+
+        // Let maintenance proceed between probes. A concurrent broker may
+        // have released the Host or replaced the reservation in the meantime.
+        drop(maintenance);
+        std::thread::sleep(super::READY_POLL);
+        maintenance = acquire_maintenance()?;
+        if !matches!(
+            managed_create_ledger::reconcile_identity(discovery_root, request)?,
+            ManagedCreateReconcileLedgerState::SpawnReserved { host_process: current, .. }
+                if current == host_process
+        ) {
+            break;
+        }
     }
-    finish_abandoned_create(reservation, None, abandoned_transition)
+    Ok(StartedReconcileResolution::Pending)
 }
 
 fn finish_abandoned_create(
@@ -474,7 +512,7 @@ fn finish_abandoned_create(
     }
 }
 
-fn exact_generation_is_absent(
+fn exact_manifest_is_absent(
     discovery: &DiscoveryRoot,
     request: &ManagedCreateReconcileRequest,
     host_process: &ProcessDescriptor,
@@ -513,9 +551,62 @@ fn exact_generation_is_absent(
             ));
         }
     }
-    probe_local_process_generation(host_process)
-        .map(|status| status == LocalProcessGenerationStatus::Absent)
-        .map_err(|error| {
-            format!("managed create reconcile process authority is unavailable: {error}")
-        })
+    Ok(true)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn same_create_retry_observes_reserved_host_exit_after_first_live_probe() {
+    use std::process::{Command, Stdio};
+
+    let state = tempfile::tempdir().unwrap();
+    let root = DiscoveryRoot::create(state.path().join("discovery")).unwrap();
+    let request = ManagedCreateReconcileRequest::new("create", "session", "workspace").unwrap();
+    let managed_create_ledger::ManagedCreateLedgerState::Prepared(mut reservation) =
+        managed_create_ledger::reserve(
+            root.path(),
+            "workspace",
+            "session",
+            "create",
+            &"11".repeat(32),
+        )
+        .unwrap()
+    else {
+        panic!("expected a new create reservation")
+    };
+    reservation.checkpoint_pre_spawn_absence().unwrap();
+
+    // Like the inert Host, this child cannot finish until its launch pipe closes.
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let host = hmux_client::exact_local_process_generation(child.id()).unwrap();
+    reservation.mark_spawn_reserved(host.clone()).unwrap();
+    drop(reservation);
+
+    let mut observed = Vec::new();
+    let result = reconcile_started_with(
+        root.path(),
+        &request,
+        AbandonedCreateTransition::Reopen,
+        |_| panic!("the launch packet was never released"),
+        |process| {
+            assert_eq!(process, &host);
+            let status = probe_local_process_generation(process)?;
+            observed.push(status);
+            // Deliver EOF only after the retry observed the exact live child.
+            drop(child.stdin.take());
+            Ok(status)
+        },
+    );
+    assert!(child.wait().unwrap().success());
+    let result = result.unwrap();
+    assert_eq!(observed.first(), Some(&LocalProcessGenerationStatus::Live));
+    assert!(matches!(result, StartedReconcileResolution::Reopened));
+    assert_eq!(observed.last(), Some(&LocalProcessGenerationStatus::Absent));
+    assert!(matches!(
+        managed_create_ledger::reconcile_identity(root.path(), &request).unwrap(),
+        ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(_)
+    ));
 }
