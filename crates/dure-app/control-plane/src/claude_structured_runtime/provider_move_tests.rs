@@ -738,6 +738,33 @@ async fn a_codex_chat_is_taken_over_once_by_a_new_claude_conversation() {
     assert_goes_on(&again, codex);
     assert_eq!(again.binding_revision, moved.binding_revision + 1);
     assert_ne!(again.runtime, moved.runtime);
+
+    // Claude names the conversation after the start was recorded. The next
+    // start goes on in it, also when it is applied again.
+    let retry = resumed(transition, &again);
+    crate::service_fixture::sql(
+        &fixture.store,
+        "UPDATE agent_interaction_sessions SET provider_conversation_ref = 'named-later', \
+         binding_revision = binding_revision + 1, updated_at_ms = updated_at_ms + 1",
+    )
+    .await;
+    let named = manager
+        .prepare_structured_replacement(&request, &retry, None)
+        .await
+        .unwrap();
+    assert_goes_on(&named, codex);
+    assert_ne!(named.runtime, again.runtime);
+    assert_eq!(
+        named.provider_conversation_ref.as_deref(),
+        Some("named-later")
+    );
+    assert_eq!(
+        manager
+            .prepare_structured_replacement(&request, &retry, None)
+            .await
+            .unwrap(),
+        named
+    );
 }
 
 /// The whole launch on a real Hmux with the real relay and SDK host: a first
@@ -814,14 +841,31 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
     assert!(manager.live_generation(&unsettled).await.is_some());
 
     // Nobody recorded that this start succeeded, as when the backend ended
-    // right then. A resume stops its program before it starts another.
+    // right then. Claude named its conversation since. A resume stops its
+    // program before it starts another, in that conversation.
     let retry = resumed(&retry, &unsettled);
+    let conversation = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let agent = AgentTimelineStore::agent_interaction_for_agent(
+                fixture.store.as_ref(),
+                &codex.agent_id,
+            );
+            let current = agent.await.unwrap().unwrap();
+            if let Some(conversation) = current.provider_conversation_ref {
+                break conversation;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     let opened = manager
         .open_replacement(request, &retry, ProviderStateEnvironment::default())
         .await
         .map_err(|failure| (failure.error, failure.detail))
         .unwrap();
     assert_goes_on(&opened.binding, codex);
+    assert_eq!(opened.binding.provider_conversation_ref, Some(conversation));
     assert_ne!(opened.binding.runtime, unsettled.runtime);
     assert!(manager.live_generation(&unsettled).await.is_none());
     assert!(manager.live_generation(&opened.binding).await.is_some());
