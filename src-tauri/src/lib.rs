@@ -2457,6 +2457,7 @@ pub fn run() {
             mail::mail_connections,
             mail::mail_connect,
             mail::issues_connect,
+            mail::custom_connect,
             mail::mail_projects,
             mail::mail_project,
             mail::mail_reconnect,
