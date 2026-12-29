@@ -607,6 +607,7 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml mobile-rust",
       "public-repository.yml shared-protocol",
       "release-launch-check.yml launch",
+      "session-starter.yml sign",
       "windows-desktop.yml supply",
     ]);
   });
