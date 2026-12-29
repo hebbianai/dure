@@ -156,7 +156,9 @@ pub struct Message {
     pub ask: Option<Ask>,
     /// Words found in the text for a suggested reply when shown to the
     /// person. They never wait for an answer as an `ask` does and grant
-    /// no permission. Empty when written.
+    /// no permission. Empty when written. An answer has them at most on the
+    /// newest message it holds of a conversation: a client that reads older
+    /// ones shows them only under the conversation's last message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
     /// Which message of the same conversation this one answers or refers to.

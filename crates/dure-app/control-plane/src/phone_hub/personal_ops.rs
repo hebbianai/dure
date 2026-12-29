@@ -403,6 +403,10 @@ async fn query_answer(
 /// A watch can interleave conversations and edits of earlier messages.
 /// Pick the newest by sequence before checking who wrote it or what it says.
 async fn suggest_replies(opened: &Opened, answer: &mut Answer) {
+    // A search shows where words were said, not what to answer them.
+    if matches!(answer, Answer::Found(_)) {
+        return;
+    }
     let mut newest = BTreeMap::<_, &mut Message>::new();
     for message in answer.messages_mut() {
         if newest

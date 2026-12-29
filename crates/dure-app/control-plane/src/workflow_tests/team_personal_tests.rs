@@ -310,6 +310,17 @@ async fn only_the_newest_direct_question_offers_choices_on_the_page_and_watch() 
         assert_eq!(messages[1]["body"], text);
         assert_eq!(messages[1]["choices"], json!(["Here", "There"]));
     }
+    let search = Query::Search {
+        text: "There".into(),
+        kinds: Vec::new(),
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = query(&state, None, &search).await.unwrap();
+    let hits = found["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|hit| hit.get("choices").is_none()));
 
     let (workspace, home) = opened(&state, None).await.unwrap();
     let person = crate::team::Who::Person {
