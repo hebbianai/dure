@@ -382,6 +382,16 @@ async fn queue_request(
             };
             paired()?;
             let enqueue_body = build_undo_enqueue_body(&restore, &idempotency_key)?;
+            let caps = if enqueue_body["issue"].is_null() {
+                caps
+            } else {
+                dure_app::agent_start_queue_capabilities(
+                    AGENT_START_QUEUE_ENQUEUE_OPERATION,
+                    &enqueue_body,
+                )
+                .map(str::to_owned)
+                .collect()
+            };
             let mut result = agent_start_queue::invoke_operation(
                 state,
                 authority,
@@ -476,6 +486,9 @@ fn build_undo_enqueue_body(
         "source": restore.get("source").cloned().unwrap_or_else(|| json!("desktop_or_cli")),
     });
     if let Some(obj) = body.as_object_mut() {
+        if let Some(issue) = restore["issue"].as_str() {
+            obj.insert("issue".into(), json!(issue));
+        }
         if restore["permissionInherited"] == Value::Bool(true) {
             obj.insert("permissionInherited".into(), json!(true));
         }
@@ -1018,7 +1031,10 @@ async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
                 .as_ref()
                 .map(|login| login.usage.clone())
                 .filter(|usage| !usage.is_unknown()),
-            organization: observed.and_then(|login| login.organization),
+            organization: observed
+                .as_ref()
+                .and_then(|login| login.organization.clone()),
+            provider_identity: observed.and_then(|login| login.group_identity),
         };
         for report in &signed_out_reports {
             entry.apply_signed_out_report(report);
@@ -1043,6 +1059,19 @@ mod tests {
     use hmux_client::ProviderStateEnvironment;
     use std::path::Path;
     use std::pin::Pin;
+
+    #[test]
+    fn undo_without_an_issue_keeps_the_original_enqueue_shape() {
+        let restore =
+            json!({"start":{"idempotencyKey":"old","note":"task"},"permissionInherited":true});
+        assert_eq!(
+            build_undo_enqueue_body(&restore, "undo").unwrap(),
+            json!({
+                "schemaVersion":1, "idempotencyKey":"undo", "source":"desktop_or_cli",
+                "start":{"idempotencyKey":"undo","note":"task"}, "permissionInherited":true
+            })
+        );
+    }
 
     #[test]
     fn approval_switch_capability_is_published() {

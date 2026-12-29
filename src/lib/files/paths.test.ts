@@ -4,7 +4,9 @@ import {
 	isAbsolutePath,
 	normalizeSlashPath,
 	pathBasename,
+	pathInFolder,
 	pathKey,
+	pathKeyInFolder,
 	pathLastFolders,
 	pathParentName,
 	trimTrailingSlash,
@@ -67,6 +69,37 @@ describe("a Windows path", () => {
 
 	it("is told from a name that holds a backslash", () => {
 		expect(pathBasename("/work/odd\\name")).toBe("odd\\name");
+	});
+});
+
+describe("folder containment", () => {
+	it.each([
+		["c:/work/APP", "C:\\Work\\App\\", true],
+		["C:\\Work\\App\\src", "c:/work/app", true],
+		["\\\\?\\C:\\Work\\App", "C:/work/app", true],
+		["C:/work/app/src", "\\\\?\\C:\\Work\\App", true],
+		["C:\\work\\app2", "C:\\work\\app", false],
+		["c:/", "C:\\", true],
+		["C:/Work/App", "C:\\", true],
+		["D:\\Work", "C:\\", false],
+		["\\\\?\\UNC\\Server\\Share\\App", "//server/share", true],
+		["//SERVER/Share/App/src", "\\\\server\\share\\app\\", true],
+		["\\\\server\\share2", "//server/share", false],
+		["", "", false],
+		["", "/work", false],
+		["/work", "", false],
+		["/", "/", true],
+		["/work/app", "/", true],
+		["relative/path", "/", false],
+		["C:\\Work", "/", false],
+		["//server/share", "/", false],
+		["\\\\?\\UNC\\server\\share\\app", "/", false],
+		["/Work/App", "/work/app", false],
+		["/work/app\\sub", "/work/app", false],
+		["/work/odd\\name/sub", "/work/odd\\name", true],
+	])("checks %j against %j with paths and keys", (path, folder, expected) => {
+		expect(pathInFolder(path, folder)).toBe(expected);
+		expect(pathKeyInFolder(pathKey(path), pathKey(folder))).toBe(expected);
 	});
 });
 

@@ -10,7 +10,7 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { LINE_STAYS_MS } from "@/lib/team/readingLine";
@@ -520,6 +520,33 @@ describe("TeamMessageRow", () => {
 			onOpenThread={vi.fn()}
 		/>
 	);
+
+	it.each([
+		["en", true, "npm token: given, once", "npm token: Given once"],
+		["en", false, "npm token: not given", "npm token: Declined"],
+		["en", undefined, "npm token: given, once", "npm token: given, once"],
+		["ko", true, "npm token: given, once", "npm token: 한 번 줬습니다"],
+		["ko", false, "npm token: not given", "npm token: 거절했습니다"],
+		["ko", undefined, "npm token: given, once", "npm token: given, once"],
+	] as const)("shows and copies the secret reply in %s (given: %s)", async (lang, given, body, expected) => {
+		const previous = currentLang();
+		await ensureLangLoaded(lang);
+		setLang(lang);
+		try {
+			const reply = message({
+				id: "c:2", seq: 2, body,
+				answers: given === undefined ? { seq: 1 } : { seq: 1, value: { kind: "secret", given } },
+			});
+			// Works even when the answered question is on an earlier page.
+			const source = { snapshot: { ...snapshot(), messages: new Map([[C, [reply]]]) }, actions: actions() };
+			render(<TeamChannelsProvider source={source}>{row(reply)}</TeamChannelsProvider>);
+			expect(screen.getByText(expected)).toBeTruthy();
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: t("common.copy") })));
+			expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+		} finally {
+			setLang(previous);
+		}
+	});
 
 	const rays = (extra: Partial<TeamMessage> = {}) => message({ id: "c:3", seq: 3, author: "ray", body: "spam", ...extra });
 

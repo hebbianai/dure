@@ -3,6 +3,7 @@
 //! or an ambiguous response tears down this whole registration.
 
 use super::{Connection, Connections, Job, registered};
+use crate::person_request::nothing_more;
 use crate::project_catalog::ProjectCatalog;
 use crate::{BackendRequest, ServiceState, backend_request_response};
 use dure_app::app_sign_in::relay::{
@@ -153,7 +154,10 @@ pub(crate) async fn register(
         let answer = timeout(crate::REQUEST_DEADLINE, exchange(&mut desktop, &query))
             .await
             .ok()??;
-        if peer::desktop(desktop.get_ref()).as_ref() != Some(&signed) {
+        // An app whose sign-in ended says so and leaves.
+        if peer::desktop(desktop.get_ref()).as_ref() != Some(&signed)
+            || !(matches!(answer, Answer::Unavailable) || nothing_more(&desktop))
+        {
             return None;
         }
         let _ = reply.send(answer);

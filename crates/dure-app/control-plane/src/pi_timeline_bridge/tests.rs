@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
-use crate::hmux_session_inspection::AgentBusyReason;
+use crate::activity::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, replace_runtime,
     replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_boundaries,

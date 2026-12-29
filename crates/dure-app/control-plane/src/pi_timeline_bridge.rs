@@ -8,11 +8,11 @@ use dure_app::*;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1 as Error, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
 use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,

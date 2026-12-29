@@ -82,13 +82,25 @@ pub(super) async fn inspect_exact_session(
 pub(super) async fn read(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     let request: ReadEventsRequest = serde_json::from_value(body)
         .map_err(|_| BackendDispatchError::from("orchestration_request_invalid"))?;
-    serde_json::to_value(
-        state
-            .store
-            .interaction_service()
-            .read_events(request)
-            .await
-            .map_err(orchestration_service_error)?,
-    )
-    .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))
+    let receipt = state
+        .store
+        .interaction_service()
+        .read_events(request)
+        .await
+        .map_err(orchestration_service_error)?;
+    announce_read(state, &receipt.deliveries);
+    serde_json::to_value(receipt)
+        .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))
+}
+
+pub(super) fn announce_read(
+    state: &ServiceState,
+    deliveries: &[agent_orchestration::contract::DeliveryReceipt],
+) {
+    if deliveries
+        .iter()
+        .any(|d| d.wake.as_ref().is_some_and(|w| w.intentional_hold()))
+    {
+        state.agent_runtime_changes.announce_any();
+    }
 }

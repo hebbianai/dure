@@ -80,3 +80,18 @@ pub async fn other_end_left(stream: &LocalStream) -> bool {
         .await
         .is_ok_and(|ready| ready.is_write_closed())
 }
+
+pub fn nothing_waits(stream: &LocalStream) -> bool {
+    let mut byte = [0_u8];
+    // SAFETY: the stream holds the descriptor open, and the one byte is
+    // writable for the duration of this nonblocking peek.
+    let got = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            byte.as_mut_ptr().cast(),
+            byte.len(),
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+}

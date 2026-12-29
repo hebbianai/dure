@@ -9,11 +9,103 @@ use tempfile::TempDir;
 mod receipts;
 use receipts::trim_receipts;
 
-use crate::SqliteDomainStore;
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_outcome::ConversationOutcome;
+use crate::{SqliteDomainStore, now_ms};
 
 pub(crate) type ConversationService = AgentConversationService<SqliteDomainStore>;
+
+pub(crate) fn turn_intent(
+    binding: &AgentInteractionBindingV1,
+    key: &str,
+    input: &str,
+) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(format!("turn-{key}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("client-{key}")).unwrap(),
+        input: input.into(),
+        requested_at_ms: now_ms().unwrap(),
+    }
+}
+
+/// The child process prepares the inputs, then exits without settling them.
+pub(crate) async fn leave_inputs() {
+    let Ok(path) = std::env::var("DURE_EFFECT_TEST_DATABASE") else {
+        return;
+    };
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let binding =
+        serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
+    let count = std::env::var("DURE_EFFECT_TEST_QUEUED_START")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    if count > 0 {
+        for i in 1..=count {
+            let input = turn_intent(&binding, &format!("delivery-{i}"), "Prompt 1");
+            let route = if count > 1 && i == 1 {
+                AgentQueuedInputRouteV1::Sent
+            } else {
+                AgentQueuedInputRouteV1::Backend(None)
+            };
+            store.queue_agent_input(&input, None, route).await.unwrap();
+        }
+        let prepared = store
+            .prepare_queued_agent_turn(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            prepared.intent.input.contains("queued messages arrived"),
+            count > 1
+        );
+        return;
+    }
+    let start = turn_intent(&binding, "start", "Start");
+    store.record_agent_turn_intent(&start, None).await.unwrap();
+    let steer = |name| {
+        let mut msg = turn_intent(&binding, name, name);
+        msg.turn_id = start.turn_id.clone();
+        msg
+    };
+    store
+        .record_agent_background_steer_intent_from(&steer("background"), None)
+        .await
+        .unwrap();
+    store
+        .record_agent_steer_intent(&steer("sender"), None)
+        .await
+        .unwrap();
+    store
+        .record_agent_steer_intent(&steer("person"), Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let queued = turn_intent(&binding, "queued", "person");
+    store
+        .queue_agent_input(
+            &queued,
+            Some(AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_steer(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+}
 
 /// Leave prepared inputs in the database from a different backend process.
 pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {

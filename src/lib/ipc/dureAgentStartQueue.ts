@@ -82,6 +82,7 @@ export interface ComputerRoom {
 
 export interface QueuedStartRestore {
 	readonly start: Readonly<Record<string, unknown>>;
+	readonly issue?: string;
 	readonly permissionInherited: boolean;
 	readonly source: QueuedStartSource;
 	readonly notify: string | null;
@@ -171,6 +172,7 @@ export interface QueuedStartRemoveOutcome {
 export interface EnqueueAgentStartInput {
 	readonly idempotencyKey: string;
 	readonly start: Readonly<Record<string, unknown>>;
+	readonly issue?: string;
 	readonly permissionInherited?: boolean;
 	readonly source?: QueuedStartSource;
 	readonly notify?: string | null;
@@ -339,6 +341,7 @@ function parseRestore(raw: unknown): QueuedStartRestore | null {
 	if (!value || !start) return null;
 	return {
 		start,
+		...(nonEmptyString(value.issue) ? { issue: value.issue } : {}),
 		permissionInherited: value.permissionInherited === true,
 		source: value.source === "phone" ? "phone" : "desktop_or_cli",
 		notify: asNonEmptyString(value.notify) ?? null,
@@ -463,6 +466,7 @@ export async function enqueueAgentStart(
 		schemaVersion: 1,
 		idempotencyKey: input.idempotencyKey,
 		start: input.start,
+		...(input.issue ? { issue: input.issue } : {}),
 		...(input.permissionInherited ? { permissionInherited: true } : {}),
 		source: input.source ?? "desktop_or_cli",
 		...(input.notify ? { notify: input.notify } : {}),

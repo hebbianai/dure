@@ -2235,6 +2235,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     ADD_SCHEDULE_PROGRESS,
     ADD_SCHEDULE_AUTO_PAUSE,
     ADD_SCHEDULE_PROGRESS_START,
+    ADD_SCHEDULE_REMOVAL_PAUSE,
     crate::workflow_graph::schema::DEFINITIONS,
     crate::workflow_graph::schema::VERSIONS,
     crate::workflow_graph::schema::RECEIPTS,
@@ -2247,6 +2248,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_claims::ADD_PROOF_UPDATED_AT,
     crate::work_claims::ADD_OTHER_ISSUES,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::orchestration::wake_retries::CREATE_WAKE_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
@@ -4545,6 +4547,34 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     125,
                     &statements,
                     "migrate_v124_to_v125",
+                )
+                .await?;
+            }
+            125 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    125,
+                    126,
+                    &[crate::orchestration::wake_retries::CREATE_WAKE_POLICIES],
+                    "migrate_v125_to_v126",
+                )
+                .await?;
+            }
+            126 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "schedules", "removal_pause_revision").await? {
+                    statements.push(ADD_SCHEDULE_REMOVAL_PAUSE);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    126,
+                    127,
+                    &statements,
+                    "migrate_v126_to_v127",
                 )
                 .await?;
             }

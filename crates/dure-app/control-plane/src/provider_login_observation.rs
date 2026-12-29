@@ -63,6 +63,18 @@ pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
 
 pub(crate) type ScopedWindow<'a> = (&'static str, Option<(&'static str, &'a str)>, UsageWindowV1);
 
+/// What a login must have left for a task nobody sent there by name.
+pub(crate) const ROOM_PERCENT: f64 = 15.0;
+
+/// Whether a recent reading says how much of the plan is used.
+pub(crate) fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+    login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
+        (usage.five_hour.is_some() || usage.weekly.is_some())
+            && (usage.captured_at_ms)
+                .is_some_and(|at| dure_app::ProviderRecoveryUsageV1::is_recent(at, now))
+    })
+}
+
 impl ProviderLoginObservationV1 {
     /// A recovery group alone cannot identify the provider's ambient login.
     pub(crate) fn allows_alternative(&self, source: &dure_app::AgentExecutionProfileV1) -> bool {
@@ -515,6 +527,10 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// recovery treats as another organization than any agent's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<ProviderOrganizationV1>,
+    /// Exact provider account + organization identity pair (`group_identity`),
+    /// used when saving per-project allowed account sets (#4643).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_identity: Option<String>,
 }
 
 pub(crate) fn supersedes_report(

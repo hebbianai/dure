@@ -54,25 +54,43 @@ pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
 /// Its index is named: "names no parent Agent" fits most records, and SQLite
 /// would read those instead. The `+` takes the columns' text affinity away:
 /// with it, SQLite can't compare them through an index of expressions.
-pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
-    "SELECT operation_id FROM ( \
+macro_rules! children {
+    ($agent:literal) => {
+        concat!(
+            "SELECT operation_id FROM ( \
         SELECT operation_id FROM agent_spawn_receipts WHERE ",
-    plan_field!("request.parentAgent.agentId"),
-    " = ?2 UNION SELECT operation_id FROM agent_runtime_session_history AS mine \
+            plan_field!("request.parentAgent.agentId"),
+            " = ",
+            $agent,
+            " UNION SELECT operation_id FROM agent_runtime_session_history AS mine \
         CROSS JOIN agent_spawn_receipts INDEXED BY agent_spawn_receipts_by_parent_session \
-        WHERE mine.agent_id = ?2 AND ",
-    plan_field!("request.parent.sessionId"),
-    " = +mine.session_id AND ",
-    plan_field!("request.parent.workspaceId"),
-    " = +mine.runtime_workspace_id AND ",
-    plan_field!("request.parentAgent.agentId"),
-    " IS NULL AND planned_agent_id <> ?2 AND NOT EXISTS ( \
+        WHERE mine.agent_id = ",
+            $agent,
+            " AND ",
+            plan_field!("request.parent.sessionId"),
+            " = +mine.session_id AND ",
+            plan_field!("request.parent.workspaceId"),
+            " = +mine.runtime_workspace_id AND ",
+            plan_field!("request.parentAgent.agentId"),
+            " IS NULL AND planned_agent_id <> ",
+            $agent,
+            " AND NOT EXISTS ( \
             SELECT 1 FROM agent_runtime_session_history AS other \
             WHERE other.session_id = mine.session_id \
               AND other.runtime_workspace_id = mine.runtime_workspace_id \
-              AND other.agent_id NOT IN (?2, planned_agent_id)) \
-    ) WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
+              AND other.agent_id NOT IN (",
+            $agent,
+            ", planned_agent_id)) \
+    )"
+        )
+    };
+}
+
+pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
+    children!("?2"),
+    " WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
+pub(crate) const CLAIM_CHILDREN: &str = children!("e.agent_id");
 
 /// One page of a listing, in operation order, with one Run more than a page
 /// shows.

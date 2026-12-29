@@ -28,12 +28,12 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::time::Duration;
 
 use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
+use crate::activity::AgentActivityEvidence;
 use crate::agent_conversation::steer_unanswered;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1 as Error, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
-use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming, JsonRpcSocketIncomingV1,
 };

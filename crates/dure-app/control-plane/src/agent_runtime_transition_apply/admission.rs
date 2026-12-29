@@ -169,7 +169,11 @@ pub(super) fn load_or_admit_with_activation<'a>(
     fingerprint: &'a str,
     activation: TargetActivation,
     ended_conversation: Option<&'a deferred::EndedConversationV1>,
-    at_rest: &'a at_rest::AtRest,
+    context: (
+        &'a at_rest::AtRest,
+        Option<&'a crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+        Option<&'a mut bool>,
+    ),
 ) -> Pin<Box<dyn Future<Output = Result<AdmissionOutcome, crate::BackendDispatchError>> + Send + 'a>>
 {
     Box::pin(load_or_admit(
@@ -179,7 +183,7 @@ pub(super) fn load_or_admit_with_activation<'a>(
         fingerprint,
         activation,
         ended_conversation,
-        at_rest,
+        context,
     ))
 }
 
@@ -190,7 +194,11 @@ async fn load_or_admit(
     fingerprint: &str,
     activation: TargetActivation,
     ended_conversation: Option<&deferred::EndedConversationV1>,
-    at_rest: &at_rest::AtRest,
+    (at_rest, manual_override, used_override): (
+        &at_rest::AtRest,
+        Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+        Option<&mut bool>,
+    ),
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     if activation == TargetActivation::AtRest
@@ -357,6 +365,7 @@ async fn load_or_admit(
     // The busy answer of a request that asked to wait for its Agent's rest
     // (#3902), held until its target passed every check.
     let mut kept_busy = None;
+    let mut manual_override_target = None;
     let (
         source,
         source_authority,
@@ -444,6 +453,7 @@ async fn load_or_admit(
                     !activation.defers_target(),
                     &source,
                     target_provider,
+                    manual_override,
                 )
                 .await?,
             ),
@@ -514,13 +524,36 @@ async fn load_or_admit(
         let switching_account =
             target_provider.is_some() || target_execution_profile != source.execution_profile;
         if switching_account || (cloud && source_already_stopped) {
-            crate::project_accounts::check_agent_account_switch(
+            if let Err(err) = crate::project_accounts::check_agent_account_switch(
                 state,
                 &source.agent_id,
                 provider,
                 profile,
             )
-            .await?;
+            .await
+            {
+                let target = dure_provider_profile::ManualMovePermitTargetV1::Account {
+                    provider_id: provider.clone(),
+                    account_id: profile
+                        .reference_id()
+                        .unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                        .to_owned(),
+                };
+                if err.code == dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                    && crate::project_accounts::verify_manual_move_override(
+                        state,
+                        &source.agent_id,
+                        &target,
+                        manual_override,
+                        false,
+                    )
+                    .await?
+                {
+                    manual_override_target = Some(target);
+                } else {
+                    return Err(err);
+                }
+            }
         }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
@@ -983,6 +1016,12 @@ async fn load_or_admit(
             "agent_runtime_provider_conversation_unavailable",
         ));
     }
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &source_authority
+        && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && target_provider.is_none()
+    {
+        Box::pin(refuse_unread_handover(state, binding)).await?;
+    }
     source_authority
         .validate_for_transition(&source, &provider_conversation_ref)
         .map_err(store_error)?;
@@ -1146,6 +1185,24 @@ async fn load_or_admit(
     .going_on_with_another_model(at_rest.goes_on());
     // Boxed, as it reads the conversation: every apply holds this frame.
     let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
+    if let Some(target) = &manual_override_target {
+        if !crate::project_accounts::verify_manual_move_override(
+            state,
+            &intent.source.agent_id,
+            target,
+            manual_override,
+            true,
+        )
+        .await?
+        {
+            return Err(crate::BackendDispatchError::terminal(
+                dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+            ));
+        }
+        if let Some(used) = used_override {
+            *used = true;
+        }
+    }
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1201,13 +1258,6 @@ async fn load_or_admit(
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
-fn is_own_entries_check(detail: Option<&str>) -> bool {
-    matches!(
-        crate::runtime_login_failures::preparation_check(detail),
-        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
-    )
-}
-
 /// Convert a target login launch failure into its wire refusal, enriching
 /// occupied-folder conflicts (`credential_overlay_wrong_type` /
 /// `credential_overlay_wrong_target`) with the next usable account that has
@@ -1220,7 +1270,8 @@ async fn occupied_target_refusal(
     target_execution_profile: &AgentExecutionProfileV1,
     failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> crate::BackendDispatchError {
-    let own_entries = is_own_entries_check(failure.detail.as_deref());
+    let own_entries =
+        crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref());
     let mut refused = crate::BackendDispatchError::from(failure);
     if !own_entries || target_provider_id != &source.provider_id {
         return refused;
@@ -1289,7 +1340,7 @@ async fn refuse_occupied_or(
         .credential_profiles
         .check_launch_links(target_provider_id, target_execution_profile)
         .await
-        && is_own_entries_check(failure.detail.as_deref())
+        && crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref())
     {
         return occupied_target_refusal(
             state,
@@ -1757,4 +1808,26 @@ async fn chat_stopped_turn(
             None
         }
     }
+}
+
+/// A Chat that moved at rest and got no message since has its handover in the
+/// Chat alone (#2857): a terminal would start knowing nothing of the work.
+async fn refuse_unread_handover(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<(), crate::BackendDispatchError> {
+    use dure_app::AgentTimelineStore as _;
+    let session = &binding.interaction_session_id;
+    let unread = state.store.unread_handovers(session, "").await;
+    if unread.map_err(store_error)?.is_empty() {
+        return Ok(());
+    }
+    let provider = dure_app::provider_display_name(binding.provider_id.as_str());
+    Err(
+        crate::BackendDispatchError::terminal("agent_runtime_provider_conversation_unavailable")
+            .with_message(&format!(
+                "{provider} hasn't been told of the earlier work yet. Send the agent a message, \
+                 then switch"
+            )),
+    )
 }

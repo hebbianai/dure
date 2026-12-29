@@ -18,6 +18,18 @@ it.skipIf(process.platform === "win32")("creates nested entries literally in the
   }
 });
 
+it("titles a Windows subfolder by its nearest project and preserves fallback names", () => {
+  const projects = [
+    { id: "parent", name: "Parent", path: "\\\\?\\C:\\Work\\App", kind: "local" as const, isRepo: true },
+    { id: "nested", name: "Nested", path: "C:\\Work\\App\\ui", kind: "local" as const, isRepo: true },
+  ];
+  const title = (cwd: string) => filesPaneTitle({ source: "local", cwd, label: "" }, projects);
+  expect(title("c:/work/app/UI/src")).toBe("Nested");
+  expect(title("C:\\Work\\App2\\")).toBe("App2");
+  expect(title("C:\\Work\\Tools/.worktrees/Feat\\")).toBe("Tools");
+  expect(title("/work/App\\Sub")).toBe("App\\Sub");
+});
+
 it("uses the nearest matching project on the exact host, without reordering projects", () => {
   const projects = [
     { id: "parent", name: "Parent", path: "/repo", kind: "local" as const, isRepo: true },

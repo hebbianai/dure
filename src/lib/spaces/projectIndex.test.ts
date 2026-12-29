@@ -18,6 +18,36 @@ describe("projectIndexFor", () => {
 		expect(index.resolveByCwd("/elsewhere/x")?.id).toBe("other");
 	});
 
+	it.each(["\\\\?\\C:\\Work\\App", "C:\\Work\\App\\"])(
+		"prefers a nested project to its parent %s and returns the original records",
+		(path) => {
+			const parent = { id: "parent", path };
+			const nested = { id: "nested", path: "C:\\Work\\App\\ui" };
+			const index = projectIndexFor([parent, nested]);
+			expect(index.resolveByCwd("c:/work/app/UI/src")).toBe(nested);
+			expect(index.resolveByCwd("\\\\?\\C:\\Work\\App")).toBe(parent);
+			expect(index.resolveByCwd("C:\\Work\\App2")).toBeUndefined();
+		},
+	);
+
+	it("keeps registration order when different Windows spellings have the same key", () => {
+		const first = { id: "first", path: "//server/share/app" };
+		const second = { id: "second", path: "\\\\?\\UNC\\Server\\Share\\App" };
+		const index = projectIndexFor([first, second]);
+		expect(index.resolveByCwd("\\\\Server\\Share\\App\\src")).toBe(first);
+	});
+
+	it("matches POSIX names literally and keeps UNC paths outside the POSIX root", () => {
+		const root = { id: "root", path: "/" };
+		const app = { id: "app", path: "/work/app" };
+		const odd = { id: "odd", path: "/work/odd\\name" };
+		const index = projectIndexFor([root, app, odd]);
+		expect(index.resolveByCwd("/Work/App")).toBe(root);
+		expect(index.resolveByCwd("/work/app\\sub")).toBe(root);
+		expect(index.resolveByCwd("/work/odd\\name/sub")).toBe(odd);
+		expect(index.resolveByCwd("//server/share/app")).toBeUndefined();
+	});
+
 	it("never matches a sibling that only shares a string prefix", () => {
 		const index = projectIndexFor([{ id: "a", path: "/repo" }]);
 		// "/repo-two" starts with "/repo" as a string but is not inside it.
@@ -72,6 +102,21 @@ describe("projectIndexFor", () => {
 	it("returns the same index instance for the same array identity", () => {
 		expect(projectIndexFor(projects)).toBe(projectIndexFor(projects));
 		expect(projectIndexFor([...projects])).not.toBe(projectIndexFor(projects));
+	});
+
+	it("reads each project path only once across distinct cwd lookups", () => {
+		let reads = 0;
+		const index = projectIndexFor(projects.map(({ id, path }) => ({
+			id,
+			get path() {
+				reads++;
+				return path;
+			},
+		})));
+		expect(index.resolveByCwd("/repo/src")?.id).toBe("root");
+		expect(index.resolveByCwd("/repo/packages/app/ui")?.id).toBe("nested");
+		expect(index.resolveByCwd("/missing")).toBeUndefined();
+		expect(reads).toBe(projects.length);
 	});
 
 	it("memoizes per-cwd lookups including misses", () => {
