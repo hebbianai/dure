@@ -22,6 +22,7 @@ import {
   accountName,
   limitReached,
   loginExpiryText,
+  outsideProjectName,
   separateLimitText,
   signedOutSwitchText,
   signedOutText,
@@ -55,6 +56,8 @@ export interface AccountSheet {
   readonly hubId: string;
   /** The row's title when the sheet opened: a switch may replace the session, and the sheet must still say what it was about. */
   readonly title: string;
+  /** The session's project name, when known, for project-account refusal copy. */
+  readonly projectName?: string;
   readonly provider?: string | null;
   readonly stage: AccountSheetStage;
   /**
@@ -113,7 +116,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
     }
-    panel.append(accountList(stage.accounts, model.provider, stage.switching !== undefined, actions));
+    panel.append(accountList(stage.accounts, model.provider, model.computer, stage.switching !== undefined, actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -152,6 +155,7 @@ function notice(value: AccountNotice): HTMLElement {
 function accountList(
   accounts: readonly SessionAccountChoice[],
   provider: string | null | undefined,
+  computer: string,
   locked: boolean,
   actions: Pick<AccountSheetActions, "choose" | "cancelSwitch">,
 ): HTMLElement {
@@ -160,16 +164,21 @@ function accountList(
   const others = accounts.filter((choice) => !choice.current);
   if (current.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.current")));
-    for (const choice of current) list.append(accountRow(choice, provider));
+    for (const choice of current) list.append(accountRow(choice, provider, computer));
   }
   if (others.length > 0) {
+    // Choices outside the project's allowed accounts sit last, dimmed and not pressable.
+    const inSet = others.filter((choice) => outsideProjectName(choice) === undefined);
+    const outsideSet = others.filter((choice) => outsideProjectName(choice) !== undefined);
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
-    for (const choice of others) {
+    for (const choice of [...inSet, ...outsideSet]) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const blockedSwitch = Boolean(choice.signed_out) && !cancels;
+      const outsideProject = outsideProjectName(choice);
+      const blockedSwitch = (Boolean(choice.signed_out) || outsideProject !== undefined) && !cancels;
       const row = accountRow(
         choice,
         provider,
+        computer,
         blockedSwitch ? undefined : () => (cancels ? actions.cancelSwitch : actions.choose)(choice),
         cancels,
         blockedSwitch,
@@ -183,7 +192,8 @@ function accountList(
 
 function accountRow(
   choice: SessionAccountChoice,
-  provider?: string | null,
+  provider: string | null | undefined,
+  computer: string,
   press?: () => void,
   cancels = false,
   dimmed = false,
@@ -197,7 +207,15 @@ function accountRow(
 
   const copy = element("span", "account-sheet__copy");
   copy.append(element("span", "account-sheet__name", accountName(choice)));
-  if (choice.signed_out) {
+  const outsideProject = !choice.current ? outsideProjectName(choice) : undefined;
+  if (outsideProject !== undefined) {
+    copy.append(
+      detailLine(
+        t("account.outsideProject", { project: outsideProject, computer }),
+        "muted",
+      ),
+    );
+  } else if (choice.signed_out) {
     if (choice.pending) {
       copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
     }
@@ -223,7 +241,9 @@ function accountRow(
   }
   // A new session there may open on the provider's one-time notice, which
   // waits for a person. Only the computer's "no" says so.
-  if (choice.agent_ran === false) copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+  if (outsideProject === undefined && choice.agent_ran === false) {
+    copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
+  }
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));
   // The row says what its press does, where the others say nothing: they switch.

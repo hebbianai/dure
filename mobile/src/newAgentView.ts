@@ -17,6 +17,7 @@ import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
 import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
 import { cloudBlocked, cloudTrouble, draftCloud, mayBeThere } from "./newAgentCloud";
+import { accountSheetNote, projectAccountsStartBlock, projectPlaceSelection, reconcileDraftAccount } from "./newAgentProjectAccounts";
 import { newAgentRefusal, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
@@ -179,20 +180,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		frame.release();
 		redraw();
 	}
-	function accountLabel(): string {
-		const profile = defaulted("executionProfile");
-		const account = offer?.accounts.find(
-			(account) =>
-				JSON.stringify(account.executionProfile) === JSON.stringify(profile),
-		);
-		return account
-			? accountName(account)
-			: profile?.kind === "credential_reference"
-				? profile.reference_id
-				: profile
-					? t("new.providerDefault")
-					: inherit();
+	function accountLabel(profile = defaulted("executionProfile")): string {
+		const account = offer?.accounts.find((each) => JSON.stringify(each.executionProfile) === JSON.stringify(profile));
+		return account ? accountName(account) : profile?.kind === "credential_reference" ? profile.reference_id : profile ? t("new.providerDefault") : inherit();
 	}
+	const projectAccountsBlock = () => {
+		const hub = computer();
+		return !frozen() && !unreadable && hub?.reachable && hub.offered
+			? projectAccountsStartBlock(kept.draft, offer, defaulted("providerId"), hub.label, placeLabel())
+			: undefined;
+	};
 	const providerLabel = () =>
 		offer?.providers.find(
 			({ providerId }) => providerId === defaulted("providerId"),
@@ -314,30 +311,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		frame.input.readOnly = locked;
 		if (frame.input.value !== kept.draft.note)
 			frame.input.value = kept.draft.note;
-		frame.send.disabled =
-			locked ||
-			!kept.draft.note.trim() ||
-			!hub?.reachable ||
-			!hub.offered ||
-			loading ||
-			!defaulted("providerId");
+		const blockedByProjectAccounts = projectAccountsBlock();
+		frame.send.disabled = locked || !kept.draft.note.trim() || !hub?.reachable || !hub.offered || loading || !defaulted("providerId") || blockedByProjectAccounts !== undefined;
 		feedback.replaceChildren();
 		const error = failure ?? kept.attempt?.refusal;
+		const attemptProfile = kept.attempt?.input.executionProfile ?? defaulted("executionProfile");
 		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(
 			error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId"), offer?.accounts,
+			{ project: placeLabel(), account: attemptProfile ? accountLabel(attemptProfile) : t("new.providerDefault") },
 		) : undefined);
-		const text =
-			said?.next ??
-			(typeof notice === "string" ? notice : undefined) ??
-			(busy
-				? t("new.checking")
-				: !hub?.reachable
-					? t("new.offline")
-					: !hub.offered
-						? t("new.updateBackend")
-						: loading
-							? t("new.loading")
-							: undefined);
+		const text = said?.next ?? (typeof notice === "string" ? notice : undefined) ?? (busy ? t("new.checking") : !hub?.reachable ? t("new.offline") : !hub.offered ? t("new.updateBackend") : loading ? t("new.loading") : blockedByProjectAccounts);
 		if (said?.said) feedback.append(element("p", undefined, said.said));
 		const elsewhere = hub?.server && said?.folderQuestion ? hub.label : undefined;
 		if (elsewhere) {
@@ -468,6 +451,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							permissions: [],
 							commandApproval: undefined,
 							cloudProjects: undefined,
+							projectAccounts: undefined,
 							models: [],
 							efforts: [],
 							defaults: {},
@@ -482,6 +466,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		loading = true;
 		redraw();
 		let preselected = false;
+		let accountAdjusted = false;
 		try {
 			const answer = await ports.offer(kept.draft.hubId, {
 				schemaVersion: 1,
@@ -502,6 +487,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				if (!frozen() && picked && offer.permissions.includes("require_approvals") && !offer.permissions.includes(picked))
 					kept = { ...kept, draft: { ...kept.draft, permissionOverride: "require_approvals" } };
 				preselected = preselectOnce(offer);
+				const adjusted = !frozen() && !unreadable ? reconcileDraftAccount(kept.draft, offer) : undefined;
+				if (adjusted) {
+					kept = { ...kept, draft: { ...kept.draft, ...adjusted } };
+					accountAdjusted = adjusted.executionProfile !== undefined;
+				}
 				save();
 			} else failure = answer.error;
 		} catch {
@@ -512,8 +502,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				redraw();
 			}
 		}
-		// The preselected provider's own accounts, models and defaults.
-		if (preselected) await loadOffer();
+		// The preselected provider's or auto-picked account's own models and defaults.
+		if (preselected || accountAdjusted) await loadOffer();
 	}
 	async function refresh(): Promise<void> {
 		try {
@@ -557,14 +547,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			redraw();
 			return;
 		}
-		if (
-			!recovering &&
-			(!kept.draft.note.trim() ||
-				!computer()?.offered ||
-				!computer()?.reachable ||
-				!defaulted("providerId"))
-		)
-			return;
+		if (!recovering && (!kept.draft.note.trim() || !computer()?.offered || !computer()?.reachable || !defaulted("providerId") || projectAccountsBlock() !== undefined)) return;
 		notice = undefined;
 		failure = undefined;
 		try {
@@ -736,11 +719,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			});
 			for (const project of offer?.projects ?? [])
 				choose(project.name, () => {
-					edit({
-						place: { kind: "project", projectId: project.projectId },
-						placeLabel: project.name,
-					});
+					const picked = projectPlaceSelection(kept.draft, project, offer);
+					edit(picked.change);
 					show(undefined);
+					if (picked.reload) void loadOffer();
 				});
 			choose(t("new.chooseFolder"), () => {
 				sheet = undefined;
@@ -803,8 +785,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				});
 			}
 		} else {
-			for (const { label, change, reload, description } of runChoices(active, offer, defaulted("providerId")))
+			for (const { label, change, reload, description } of runChoices(active, offer, defaulted("providerId"), kept.draft.place))
 				choose(label, () => selected(change, reload), description);
+			const note = active === "account" ? accountSheetNote(kept.draft, offer, defaulted("providerId"), computer()?.label ?? "", placeLabel()) : undefined;
+			if (note) panel.append(element("p", "new-agent__note", note));
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));

@@ -44,6 +44,11 @@ import type {
 } from "@/lib/hub/sessionAccountWire";
 import type { SessionAccountSummary } from "@/lib/hub/sessionPresentation";
 import type { UsageRecentReport } from "@/lib/ipc";
+import type { ProjectAllowedAccountV1 } from "@/lib/ipc/dureProjectAccounts";
+import {
+	DEFAULT_ACCOUNT_ID,
+	savedEntryMatchesAccount,
+} from "@/lib/settings/projectAccountsModel";
 import {
 	type AccountUsageMeter,
 	providerAccountMeter,
@@ -195,6 +200,17 @@ export interface SessionAccountReadings {
 	 * (`provider_recovery.get`'s `agentRan`), or null when it was not asked
 	 * or did not say. */
 	readonly agentRan: readonly RecoveryProfile[] | null;
+	/** Observed provider+org identity of the provider's system default login,
+	 * when known from `provider_recovery.get`. */
+	readonly defaultProviderIdentity?: string;
+	/** The session's project's allowed account set, when restricted or
+	 * unreadable on the hosting backend. */
+	readonly projectAccounts?: {
+		readonly projectName: string;
+		readonly restricted: boolean;
+		readonly accounts: readonly ProjectAllowedAccountV1[];
+		readonly unreadable?: boolean;
+	} | null;
 }
 
 const UNREAD: SessionAccountReadings = {
@@ -263,6 +279,30 @@ export function sessionAccountChoices(
 			!signedOut && choice.reading?.loginExpiresAtMs != null
 				? choice.reading.loginExpiresAtMs
 				: undefined;
+		const restriction = readings.projectAccounts;
+		let outsideProject: string | undefined;
+		if (restriction?.restricted) {
+			const candidateId = choice.id ?? DEFAULT_ACCOUNT_ID;
+			const candidateIdentity =
+				choice.id === null
+					? readings.defaultProviderIdentity
+					: choice.reading?.providerIdentity;
+			const allowed =
+				!restriction.unreadable &&
+				restriction.accounts.some((saved) =>
+					savedEntryMatchesAccount(saved, {
+						providerId: agent.provider,
+						accountId: candidateId,
+						label: choice.name ?? candidateId,
+						...(candidateIdentity
+							? { providerIdentity: candidateIdentity }
+							: {}),
+					}),
+				);
+			if (!allowed && restriction.projectName.trim()) {
+				outsideProject = restriction.projectName.trim();
+			}
+		}
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
@@ -282,6 +322,7 @@ export function sessionAccountChoices(
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
 			...(signedOut ? { signedOut } : {}),
 			...(loginExpiresAtMs !== undefined ? { loginExpiresAtMs } : {}),
+			...(outsideProject !== undefined ? { outsideProject } : {}),
 		};
 	});
 }

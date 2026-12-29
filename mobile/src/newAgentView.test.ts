@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
-import { keepNew, NEW_DRAFT_KEY, type NewResult, readNew } from "./newAgent";
+import { keepNew, NEW_DRAFT_KEY, type NewOffer, type NewResult, readNew } from "./newAgent";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { currentLanguage, t } from "./i18n";
 
@@ -1257,4 +1257,124 @@ it("checks a saved start after shutdown without replaying it on an older compute
 	expect(ports.start).not.toHaveBeenCalled();
 	expect(root.textContent).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
 	expect(root.textContent).toContain(t("new.cloud.newNote"));
+});
+
+describe("per-project allowed accounts in New (#4643)", () => {
+	const restrictedOffer: NewOffer = {
+		...newOffer,
+		projects: [
+			{ projectId: "proj-client", name: "Client Portal", pathHint: "/work/client" },
+			{ projectId: "proj-empty", name: "Empty Project", pathHint: "/work/empty" },
+			{ projectId: "proj-bad", name: "Corrupt Project", pathHint: "/work/bad" },
+		],
+		accounts: [
+			{ label: "Provider default", executionProfile: { kind: "provider_default" } },
+			{ label: "Work", executionProfile: { kind: "credential_reference", reference_id: "acct-work" } },
+			{ label: "Personal", executionProfile: { kind: "credential_reference", reference_id: "acct-personal" } },
+		],
+		projectAccounts: {
+			"proj-client": { allowed: ["acct-work"] },
+			"proj-empty": { allowed: [] },
+			"proj-bad": { unreadable: true },
+		},
+	};
+
+	it("filters the account sheet with a quiet note and auto-selects the first allowed account when Inherited is excluded", async () => {
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer",
+				note: "Check the build",
+				place: { kind: "project", projectId: "proj-client" },
+				placeLabel: "Client Portal",
+				providerId: "claude",
+			},
+		});
+		const { root } = setup({ offer: async () => answered(restrictedOffer) });
+		await settle();
+
+		// Auto-picked Work and shows it by name in the run line.
+		expect(runLine(root).textContent).toContain("Work");
+
+		// Open Run -> Account: shows only Work (no Inherited, no Personal) + quiet note.
+		runLine(root).click();
+		choose(root, t("new.account"));
+		const choices = [...root.querySelectorAll<HTMLButtonElement>(".new-agent-sheet .new-agent__choice")].map(
+			(btn) => btn.textContent,
+		);
+		expect(choices).toEqual(["Work"]);
+		expect(root.querySelector(".new-agent__note")?.textContent).toBe(
+			"Client Portal uses only these accounts.",
+		);
+	});
+
+	it("disables Start and shows the explanation above Start for empty and unreadable sets", async () => {
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer",
+				note: "Check the build",
+				place: { kind: "project", projectId: "proj-empty" },
+				placeLabel: "Empty Project",
+				providerId: "claude",
+			},
+		});
+		const emptyView = setup({ offer: async () => answered(restrictedOffer) });
+		await settle();
+		expect(emptyView.send().disabled).toBe(true);
+		expect(emptyView.root.textContent).toContain(
+			"Empty Project has no account for Claude Code. Choose one in Dure on Laptop, under Settings → Agents.",
+		);
+
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer",
+				note: "Check the build",
+				place: { kind: "project", projectId: "proj-bad" },
+				placeLabel: "Corrupt Project",
+				providerId: "claude",
+			},
+		});
+		const badView = setup({ offer: async () => answered(restrictedOffer) });
+		await settle();
+		expect(badView.send().disabled).toBe(true);
+		expect(badView.root.textContent).toContain(
+			"Dure on Laptop can't read Corrupt Project's accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",
+		);
+	});
+
+	it("localizes project_accounts_not_allowed start refusal by code", async () => {
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer",
+				note: "Check the build",
+				place: { kind: "project", projectId: "proj-client" },
+				placeLabel: "Client Portal",
+				providerId: "claude",
+				executionProfile: { kind: "credential_reference", reference_id: "acct-personal" },
+			},
+		});
+		const start = vi.fn(async () => ({
+			hub_agent_spawn_version: 1 as const,
+			error: {
+				code: "project_accounts_not_allowed",
+				message: "Raw backend English error",
+				disposition: "terminal" as const,
+			},
+		}));
+		// Older/stale offer without projectAccounts lets Start send; computer refuses by code.
+		const view = setup({
+			offer: async () => answered({ ...restrictedOffer, projectAccounts: undefined }),
+			start,
+		});
+		await settle();
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain(
+			"Personal isn't one of Client Portal's accounts. Choose another account.",
+		);
+		expect(view.root.textContent).not.toContain("Raw backend English error");
+	});
 });

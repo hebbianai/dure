@@ -26,7 +26,35 @@ const todayAt = (hour: number, minute: number) =>
 	new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0).getTime();
 const inDays = (days: number) => now.getTime() + days * 24 * 60 * 60 * 1000;
 const home: SessionAccountChoice = { account_id: "acct-home", label: "home", current: false, pending: waits, agent_ran: true };
-const accounts: SessionAccountChoice[] = state === "expiring"
+const accounts: SessionAccountChoice[] = state === "outsideProject"
+	? [
+			{
+				account_id: "acct-work",
+				label: "work",
+				current: true,
+				pending: false,
+				usage: { used_percent: 42, window: "five_hour", resets_in: "2h 15m" },
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-backup",
+				label: "backup",
+				current: false,
+				pending: false,
+				usage: { used_percent: 15, window: "weekly", resets_in: "4d 3h" },
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-personal",
+				label: "personal",
+				current: false,
+				pending: false,
+				outside_project: "enterprise-billing-and-customer-portal-v2",
+				usage: { used_percent: 8, window: "five_hour", resets_in: "4h 50m" },
+				agent_ran: true,
+			},
+		]
+	: state === "expiring"
 	? [
 			{ current: false, pending: false },
 			{
@@ -119,7 +147,7 @@ const said = (outcome: SessionAccountOutcome["outcome"], waiting: boolean) => {
 };
 
 const nothing = () => {};
-const isClaude = state === "signedOut" || state === "expiring";
+const isClaude = state === "signedOut" || state === "expiring" || state === "outsideProject";
 document.querySelector("#root")?.replaceChildren(
 	renderAccountSheet(
 		{

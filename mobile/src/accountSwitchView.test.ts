@@ -444,4 +444,55 @@ describe("renderAccountSheet", () => {
       ?.click();
     expect(reload).toHaveBeenCalledOnce();
   });
+
+  it("lists outside-project choices last, dimmed and unpressable, with one line (#4643)", () => {
+    const choose = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false, usage: { used_percent: 20, window: "five_hour" } },
+      { account_id: "acct-personal", label: "Personal", current: false, pending: false, outside_project: "Enterprise Billing Platform", usage: { used_percent: 10, window: "five_hour" }, agent_ran: false },
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false, usage: { used_percent: 45, window: "five_hour" } },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    // Current first, then allowed Backup, then outside-project Personal last.
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-backup", "acct-personal"]);
+    const personal = rows[2]!;
+    expect(personal.tagName).toBe("DIV");
+    expect(personal.classList.contains("account-sheet__row--disabled")).toBe(true);
+    const details = [...personal.querySelectorAll(".account-sheet__detail")].map((el) => el.textContent);
+    expect(details).toEqual([
+      "Not one of Enterprise Billing Platform's accounts. Switch in Dure on Mac Studio.",
+    ]);
+    personal.click();
+    expect(choose).not.toHaveBeenCalled();
+
+    // Allowed Backup stays pressable.
+    expect(rows[1]!.tagName).toBe("BUTTON");
+    rows[1]!.click();
+    expect(choose).toHaveBeenCalledWith(accounts[2]);
+  });
+
+  it("ignores absent or unknown outside_project values from older or newer computers (#4643)", () => {
+    const choose = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false },
+      { account_id: "acct-older", label: "Older", current: false, pending: false },
+      { account_id: "acct-weird", label: "Weird", current: false, pending: false, outside_project: { unknown: true } as unknown as string },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>("button.account-sheet__row")];
+    expect(buttons.map((b) => b.dataset.account)).toEqual(["acct-older", "acct-weird"]);
+    buttons[1]!.click();
+    expect(choose).toHaveBeenCalledWith(accounts[2]);
+  });
 });

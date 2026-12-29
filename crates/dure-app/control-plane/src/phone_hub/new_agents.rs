@@ -777,6 +777,23 @@ async fn offer(
             accounts.push(row);
         }
         result["accounts"] = json!(accounts);
+        let project_ids: Vec<dure_app::ProjectIdV1> = projects
+            .projects()
+            .take(MAX_CHOICES)
+            .map(|project| project.projection().id.clone())
+            .collect();
+        let project_accounts = offer_project_accounts(
+            state,
+            &provider,
+            &project_ids,
+            &chosen,
+            &observed_by_generation,
+            crate::now_ms().unwrap_or_default(),
+        )
+        .await;
+        if !project_accounts.is_empty() {
+            result["projectAccounts"] = json!(project_accounts);
+        }
         if registered.len() > MAX_CHOICES {
             result["truncated"] = json!(true);
         }
@@ -959,6 +976,104 @@ fn bound_offer(offer: &mut Value) {
         offer[*key].as_array_mut().expect("list selected").pop();
         offer["truncated"] = json!(true);
     }
+    // Prune projectAccounts entries for any projects dropped during bounding.
+    if let Some(map) = offer.get("projectAccounts").and_then(Value::as_object) {
+        let kept: BTreeSet<&str> = offer["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get("projectId").and_then(Value::as_str))
+            .collect();
+        let filtered: serde_json::Map<String, Value> = map
+            .iter()
+            .filter(|(id, _)| kept.contains(id.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if filtered.is_empty() {
+            if let Some(obj) = offer.as_object_mut() {
+                obj.remove("projectAccounts");
+            }
+        } else {
+            offer["projectAccounts"] = Value::Object(filtered);
+        }
+    }
+}
+
+/// Computes per-project allowed accounts (or unreadable state) for `provider`
+/// across all listed projects, so the phone's New screen never works out sets
+/// itself or issues a second request when the project changes (#4643).
+async fn offer_project_accounts(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    project_ids: &[dure_app::ProjectIdV1],
+    chosen: &[ProviderCredentialProfileV1],
+    observed_by_generation: &BTreeMap<
+        String,
+        crate::provider_login_observation::RegisteredLoginObservationV1,
+    >,
+    now_ms: i64,
+) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    match crate::project_accounts::any_records_exist(&state.home) {
+        Ok(false) => return out,
+        Err(_) => {
+            for project_id in project_ids {
+                out.insert(project_id.to_string(), json!({ "unreadable": true }));
+            }
+            return out;
+        }
+        Ok(true) => {}
+    }
+    let default_identity = if dure_app::provider_reports_account_identity(provider) {
+        state
+            .credential_profiles
+            .observe_profile_login(provider, &AgentExecutionProfileV1::ProviderDefault, now_ms)
+            .await
+            .and_then(|login| login.group_identity)
+    } else {
+        None
+    };
+    for project_id in project_ids {
+        let record = match crate::project_accounts::read_record_for_project(state, project_id) {
+            Ok(None) => continue,
+            Ok(Some(record)) => record,
+            Err(_) => {
+                out.insert(project_id.to_string(), json!({ "unreadable": true }));
+                continue;
+            }
+        };
+        let set = dure_app::EffectiveAccountSetV1::from_record(Some(record));
+        let mut allowed = Vec::new();
+        if dure_app::decide_account_start(
+            &set,
+            provider,
+            &AgentExecutionProfileV1::ProviderDefault,
+            default_identity.as_deref(),
+        ) == dure_app::ProjectAccountDecisionV1::Allowed
+        {
+            allowed.push(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1.to_owned());
+        }
+        let mut seen = BTreeSet::new();
+        for profile in chosen {
+            if !seen.insert(&profile.credential_generation) {
+                continue;
+            }
+            let identity = observed_by_generation
+                .get(&profile.credential_generation)
+                .and_then(|login| login.provider_identity.as_deref());
+            if dure_app::decide_account_start(
+                &set,
+                provider,
+                &profile.execution_profile(),
+                identity,
+            ) == dure_app::ProjectAccountDecisionV1::Allowed
+            {
+                allowed.push(profile.reference_id.clone());
+            }
+        }
+        out.insert(project_id.to_string(), json!({ "allowed": allowed }));
+    }
+    out
 }
 
 /// Observes registered logins for the New-agent account list within `timeout`.
@@ -1194,5 +1309,146 @@ mod tests {
         assert!(offer["models"].as_array().unwrap().len() <= MAX_CHOICES);
         assert!(serde_json::to_vec(&offer).unwrap().len() <= MAX_ANSWER_BYTES - 1024);
         assert_eq!(offer["agents"][0]["agentId"], "agent-0");
+    }
+
+    #[test]
+    fn bound_offer_prunes_project_accounts_for_trimmed_projects() {
+        let mut projects = Vec::new();
+        let mut project_accounts = serde_json::Map::new();
+        for id in 0..(MAX_CHOICES + 2) {
+            let pid = format!("proj-{id}");
+            projects.push(json!({"projectId": pid, "name": pid, "pathHint": "/tmp"}));
+            project_accounts.insert(pid, json!({"allowed": ["work"]}));
+        }
+        let mut offer = json!({
+            "schemaVersion": 1,
+            "truncated": false,
+            "projects": projects,
+            "projectAccounts": project_accounts,
+        });
+        bound_offer(&mut offer);
+        let kept_ids: BTreeSet<&str> = offer["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["projectId"].as_str())
+            .collect();
+        let map = offer["projectAccounts"].as_object().unwrap();
+        assert_eq!(map.len(), kept_ids.len());
+        for key in map.keys() {
+            assert!(kept_ids.contains(key.as_str()));
+        }
+    }
+
+    #[tokio::test]
+    async fn offer_project_accounts_reports_allowed_empty_unreadable_and_omits_unrestricted() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::ServiceState::for_test(root.path().to_path_buf())
+            .await
+            .unwrap();
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let p_restricted = dure_app::ProjectIdV1::new("proj-restricted").unwrap();
+        let p_empty = dure_app::ProjectIdV1::new("proj-empty").unwrap();
+        let p_unreadable = dure_app::ProjectIdV1::new("proj-unreadable").unwrap();
+        let p_open = dure_app::ProjectIdV1::new("proj-open").unwrap();
+
+        let profile_work = ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: provider.clone(),
+            reference_id: "acct-work".into(),
+            credential_generation: "gen-work".into(),
+        };
+        let profile_resigned = ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: provider.clone(),
+            reference_id: "acct-resigned".into(),
+            credential_generation: "gen-resigned".into(),
+        };
+        let chosen = vec![profile_work.clone(), profile_resigned.clone()];
+
+        let obs = |generation: &str, id: Option<&str>| {
+            crate::provider_login_observation::RegisteredLoginObservationV1 {
+                first_setup_open: None,
+                credential_generation: generation.into(),
+                signed_in: Some(true),
+                signed_out: None,
+                login_expires_at_ms: None,
+                confirmed: true,
+                renewed_at_ms: None,
+                usage: None,
+                organization: None,
+                provider_identity: id.map(str::to_owned),
+            }
+        };
+        let mut observed = BTreeMap::new();
+        observed.insert("gen-work".into(), obs("gen-work", Some("u-work\0org-co")));
+        observed.insert(
+            "gen-resigned".into(),
+            obs("gen-resigned", Some("u-other\0org-personal")),
+        );
+
+        let all_ids = vec![
+            p_restricted.clone(),
+            p_empty.clone(),
+            p_unreadable.clone(),
+            p_open.clone(),
+        ];
+
+        // No records on disk -> empty map (field omitted).
+        assert!(
+            offer_project_accounts(&state, &provider, &all_ids, &chosen, &observed, 100)
+                .await
+                .is_empty()
+        );
+
+        // Write restricted, empty, and corrupt (unreadable) records; leave proj-open unrestricted.
+        dure_provider_profile::write_project_accounts(
+            &state.home,
+            &dure_app::ProjectAllowedAccountsRecordV1 {
+                schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+                project_id: p_restricted.clone(),
+                accounts: vec![
+                    dure_app::ProjectAllowedAccountV1 {
+                        provider_id: provider.clone(),
+                        account_id: "acct-work".into(),
+                        provider_identity: Some("u-work\0org-co".into()),
+                    },
+                    dure_app::ProjectAllowedAccountV1 {
+                        provider_id: provider.clone(),
+                        account_id: "acct-resigned".into(),
+                        provider_identity: Some("u-old\0org-co".into()),
+                    },
+                ],
+                updated_at_ms: 100,
+            },
+        )
+        .unwrap();
+        dure_provider_profile::write_project_accounts(
+            &state.home,
+            &dure_app::ProjectAllowedAccountsRecordV1 {
+                schema_version: dure_app::PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+                project_id: p_empty.clone(),
+                accounts: vec![],
+                updated_at_ms: 100,
+            },
+        )
+        .unwrap();
+        let bad_path =
+            dure_provider_profile::project_accounts_record_path(&state.home, &p_unreadable);
+        std::fs::write(&bad_path, b"{not json").unwrap();
+
+        let map =
+            offer_project_accounts(&state, &provider, &all_ids, &chosen, &observed, 100).await;
+        // acct-work matches its saved identity; acct-resigned does NOT match u-old\0org-co.
+        assert_eq!(
+            map.get("proj-restricted"),
+            Some(&json!({"allowed": ["acct-work"]}))
+        );
+        assert_eq!(map.get("proj-empty"), Some(&json!({"allowed": []})));
+        assert_eq!(
+            map.get("proj-unreadable"),
+            Some(&json!({"unreadable": true}))
+        );
+        assert!(!map.contains_key("proj-open"));
     }
 }

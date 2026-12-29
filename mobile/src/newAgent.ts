@@ -107,6 +107,11 @@ export interface NewOffer {
 	projects: { projectId: string; name: string; pathHint: string }[];
 	/** The projects whose tasks use this provider's cloud when possible. */
 	cloudProjects?: string[];
+	/** Per-project allowed account IDs (or unreadable marker) for the chosen provider. */
+	projectAccounts?: Record<
+		string,
+		{ allowed?: string[]; unreadable?: boolean }
+	>;
 	agents: {
 		agentId: string;
 		name: string;
