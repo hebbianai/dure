@@ -548,47 +548,10 @@ pub(crate) async fn invoke(
             let identities =
                 crate::agent_recovery::observe_grouped_provider_identities(state, observed_at_ms)
                     .await;
-            let raw_switches = state
-                .store
-                .agent_signed_out_switches_with(observed_at_ms, &identities)
-                .await
-                .map_err(store_error)?;
-            let mut signed_out_switches = Vec::with_capacity(raw_switches.len());
-            for switch in raw_switches {
-                let keep = if switch.moving_attention_id.is_some()
-                    || switch.stopped_attention_id.is_some()
-                {
-                    true
-                } else if let Some(selection) = state
-                    .store
-                    .agent_runtime_selection(&switch.agent_id)
+            let signed_out_switches =
+                crate::project_accounts::signed_out_switches(state, observed_at_ms, &identities)
                     .await
-                    .ok()
-                    .flatten()
-                {
-                    match crate::project_accounts::effective_recovery_policy_for_agent(
-                        state,
-                        &switch.agent_id,
-                        &selection.provider_id,
-                        observed_at_ms,
-                    )
-                    .await
-                    {
-                        Ok((set, Some(eff))) if set.is_restricted() => eff
-                            .accounts
-                            .iter()
-                            .any(|a| !a.profile.is_login(&selection.execution_profile)),
-                        Ok((set, None)) if set.is_restricted() => false,
-                        Ok(_) => true,
-                        Err(_) => false,
-                    }
-                } else {
-                    true
-                };
-                if keep {
-                    signed_out_switches.push(switch);
-                }
-            }
+                    .map_err(store_error)?;
             // Why a waiting Agent stays on its own account, when it does. A
             // list beside the waits, since a wait entry's keys are exact.
             let wait_attempts: std::collections::HashMap<&str, &dure_app::AgentRecoveryWaitV1> =

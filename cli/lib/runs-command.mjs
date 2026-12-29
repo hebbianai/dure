@@ -207,6 +207,9 @@ can't say which Agent has it starts a new one, and the preview and stderr say so
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
 --new-agent while an Agent has the conversation. The new Agent's receipt then names the
 dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
+If Dure's records name an Agent of another project for that conversation, continuing
+it into a project with a wider allowed account set is refused; where no record names
+the conversation, the start may go on.
 --provider names the provider that owns the conversation. For a new Agent --project or --path
 selects the registered project; without either the current directory selects it.
 It runs as a terminal session in the project's root folder, or with --worktree in

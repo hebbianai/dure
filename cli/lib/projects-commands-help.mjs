@@ -70,7 +70,8 @@ Only the person in the Dure app can widen a project's account set: the CLI
 never widens a set and never moves or starts an agent outside its set
 (--anyway included).
 Known limit: this keeps agents to the rule. It doesn't protect against a
-program that runs as your own user and changes Dure's files.
+program that runs as your own user and changes Dure's files. While a project's
+record can't be read, its agents also don't retry after a provider's passing error.
 Not covered: an agent that sends text to an agent of another project.`,
     },
     {

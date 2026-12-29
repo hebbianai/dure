@@ -98,14 +98,22 @@ where
     RF: Future<Output = HashMap<String, (String, Option<String>)>>,
 {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
-    let mut sign_out_moves: HashMap<String, SignOutMove> = state
-        .store
-        .agent_signed_out_switches(now)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
-        .collect();
+    let has_project_sets = crate::project_accounts::any_records_exist(&state.home);
+    let mut sign_out_moves: HashMap<String, SignOutMove> = match has_project_sets {
+        // Fast path when no project has a set, or untrusted folder (fails closed
+        // without reading login files): read once before `reasons_within`.
+        Ok(false) | Err(_) => {
+            crate::project_accounts::signed_out_switches(state, now, &HashMap::new())
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
+                .collect()
+        }
+        // When project sets exist, resolving them reads provider logins, so run
+        // that look inside `reasons_within` below.
+        Ok(true) => HashMap::new(),
+    };
     let waits = state.store.agent_recovery_waits().await;
     let faults_over = match &waits {
         Ok(waits) => faults_over(state, waits, now).await,
@@ -121,33 +129,37 @@ where
             continues_at_ms.insert(agent_id, at);
         }
     }
+    let project_sets_present = matches!(has_project_sets, Ok(true));
     let has_signed_out = state.phone_hub.has_signed_out_terminal()
         || sign_out_moves.values().any(|move_| {
             move_.moving_attention_id.is_some() || move_.stopped_attention_id.is_some()
         });
     let has_wait = !continues_at_ms.is_empty();
-    let held = if !has_signed_out && !has_wait {
+    let held = if !has_signed_out && !has_wait && !project_sets_present {
         HashMap::new()
     } else {
-        let store = &state.store;
         let resolved = tokio::time::timeout(reasons_within, async {
-            let identities = observe_identities().await;
-            let refined_sign_outs = if has_signed_out && !identities.is_empty() {
-                store
-                    .agent_signed_out_switches_with(now, &identities)
-                    .await
-                    .ok()
-                    .map(|switches| {
-                        switches
-                            .into_iter()
-                            .map(|switch| {
-                                (switch.agent_id.as_str().to_owned(), sign_out_move(switch))
-                            })
-                            .collect::<HashMap<_, _>>()
-                    })
+            let identities = if has_signed_out || has_wait {
+                observe_identities().await
             } else {
-                None
+                HashMap::new()
             };
+            let refined_sign_outs =
+                if project_sets_present || (has_signed_out && !identities.is_empty()) {
+                    crate::project_accounts::signed_out_switches(state, now, &identities)
+                        .await
+                        .ok()
+                        .map(|switches| {
+                            switches
+                                .into_iter()
+                                .map(|switch| {
+                                    (switch.agent_id.as_str().to_owned(), sign_out_move(switch))
+                                })
+                                .collect::<HashMap<_, _>>()
+                        })
+                } else {
+                    None
+                };
             let held = if has_wait {
                 reasons(identities)
                     .await

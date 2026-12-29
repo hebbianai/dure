@@ -2530,28 +2530,44 @@ async fn apply_agent_spawn_once(
         )
     });
     if !already_launched {
-        let project_set = project_accounts::effective_set_for_start(
+        let project_accounts::StartAccountSet {
+            set: project_set,
+            cross_project_helper,
+        } = project_accounts::effective_set_for_start(
             state,
             &receipt.plan.request.project_id,
             receipt.plan.request.parent_agent.as_ref(),
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.is_restricted() {
+        if project_set.is_restricted()
+            || receipt
+                .plan
+                .request
+                .provider_conversation_ref
+                .as_option()
+                .is_some()
+        {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-            let cross_project_helper = (receipt.plan.request.parent_agent.is_some()
-                || receipt.plan.request.parent.is_some())
-                && project_set
-                    .restrictions()
-                    .is_some_and(|sets| sets.len() > 1);
-            project_accounts::check_account_start(
+            if project_set.is_restricted() {
+                project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    now,
+                    cross_project_helper,
+                )
+                .await?;
+            }
+            project_accounts::check_conversation_resume(
                 state,
-                &project_set,
+                &receipt.plan.request.project_id,
                 &receipt.plan.request.provider_id,
                 &receipt.plan.request.execution_profile,
+                receipt.plan.request.provider_conversation_ref.as_option(),
                 now,
-                cross_project_helper,
             )
             .await?;
         }
@@ -4770,16 +4786,7 @@ async fn dispatch_authorized(
             .await
             {
                 Ok(value) => Ok(value),
-                Err(error)
-                    if error.details.is_some()
-                        || matches!(
-                            error.code.as_str(),
-                            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
-                                | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
-                        ) =>
-                {
-                    Err(error)
-                }
+                Err(error) if agent_spawn_preview::is_structured_refusal(&error) => Err(error),
                 Err(error) => {
                     Err(agent_spawn_preview_failure(state, &request.body, error.message).await)
                 }

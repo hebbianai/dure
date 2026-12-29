@@ -62,6 +62,7 @@ function whyHere(why, { providerId, executionProfile, backend }) {
     case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't choose it by itself. To use it there: ` +
       dureCommandLine(["run", "--cloud", "--account", why.id]);
     case "room": return `no ${providerId === "codex" ? "Codex" : "Claude"} account that can run this project in the cloud has room.`;
+    case "project_accounts": return "this project's allowed account set doesn't allow a cloud account for this task.";
     case "unmeasured": return `Dure can't tell how much of its plan ${account(executionProfile)} has left, and a task you don't send to the cloud yourself never uses paid usage.`;
     case "not_chosen": return "its repository doesn't use the cloud by itself any more.";
     case "unused": return `${cloud} isn't set up for this project and account yet, as far as Dure knows. Start one task there with ` +

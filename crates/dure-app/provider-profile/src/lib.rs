@@ -78,8 +78,8 @@ pub use cloud_use::{
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use project_accounts::{
     ProjectAccountsStorageErrorV1, ProjectAccountsUnreadableFileV1, clear_project_accounts,
-    list_project_accounts, project_accounts_dir, project_accounts_path, read_project_accounts,
-    write_project_accounts,
+    has_any_project_accounts, list_project_accounts, project_accounts_dir, project_accounts_path,
+    read_project_accounts, write_project_accounts,
 };
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,

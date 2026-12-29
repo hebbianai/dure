@@ -114,6 +114,9 @@ enum Why {
     Account { id: String },
     /// Something is missing that the start itself would be refused for.
     Setup { code: String },
+    /// This project's allowed account set forbids the account (or leaves no
+    /// allowed login for the cloud).
+    ProjectAccounts,
     /// No login that can run the project there has room.
     Room,
 }
@@ -244,7 +247,10 @@ async fn check(
     }
     let project = resolved.project.projection().id.clone();
     let start_intent = start_as(state, request, &project).await?;
-    let project_set = crate::project_accounts::effective_set_for_start(
+    let crate::project_accounts::StartAccountSet {
+        set: project_set,
+        cross_project_helper,
+    } = crate::project_accounts::effective_set_for_start(
         state,
         &start_intent.project_id,
         start_intent.parent_agent.as_ref(),
@@ -262,7 +268,7 @@ async fn check(
         provider,
         login,
         now,
-        false,
+        cross_project_helper,
     )
     .await;
     if let Err(ref error) = login_allowed
@@ -276,7 +282,7 @@ async fn check(
             .await
             .is_none();
     let mut why = if login_allowed.is_err() {
-        Some(Why::Room)
+        Some(Why::ProjectAccounts)
     } else if unused {
         Some(Why::Unused)
     } else if !has_room(own.as_ref()) {

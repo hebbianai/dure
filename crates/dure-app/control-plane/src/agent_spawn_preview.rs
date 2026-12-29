@@ -86,6 +86,20 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+/// Whether a preview refusal already carries a structured code, message, and
+/// disposition and should be returned directly instead of re-parsed through
+/// `agent_spawn_preview_failure`.
+pub(super) fn is_structured_refusal(error: &BackendDispatchError) -> bool {
+    error.details.is_some()
+        || matches!(
+            error.code.as_str(),
+            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                | dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1
+                | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+                | "agent_manager_chain_too_long"
+        )
+}
+
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -93,7 +107,13 @@ pub(super) async fn preview_agent_spawn(
 ) -> Result<Value, String> {
     preview_agent_spawn_at(state, authority, body, None)
         .await
-        .map_err(|error| error.code)
+        .map_err(|error| {
+            if error.message.starts_with(&format!("{}:", error.code)) {
+                error.message
+            } else {
+                error.code
+            }
+        })
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -272,7 +292,10 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
-    let effective_set = if existing.is_none() {
+    let crate::project_accounts::StartAccountSet {
+        set: effective_set,
+        cross_project_helper,
+    } = if existing.is_none() {
         crate::project_accounts::effective_set_for_start(
             state,
             &request.project_id,
@@ -281,12 +304,8 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     } else {
-        dure_app::EffectiveAccountSetV1::Unrestricted
+        crate::project_accounts::StartAccountSet::default()
     };
-    let cross_project_helper = (request.parent_agent.is_some() || request.parent.is_some())
-        && effective_set
-            .restrictions()
-            .is_some_and(|sets| sets.len() > 1);
     let provider_notice = if request.provider_id.as_str() == "auto" {
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
@@ -407,15 +426,29 @@ pub(crate) async fn preview_agent_spawn_at(
         }
         _ => preselected_notice,
     };
-    if existing.is_none() && effective_set.is_restricted() {
+    if existing.is_none()
+        && (effective_set.is_restricted()
+            || request.provider_conversation_ref.as_option().is_some())
+    {
         let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
-        crate::project_accounts::check_account_start(
+        if effective_set.is_restricted() {
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        }
+        crate::project_accounts::check_conversation_resume(
             state,
-            &effective_set,
+            &request.project_id,
             &request.provider_id,
             &request.execution_profile,
+            request.provider_conversation_ref.as_option(),
             now,
-            cross_project_helper,
         )
         .await?;
     }

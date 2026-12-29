@@ -9,6 +9,7 @@ import {
 } from "../cli/lib/project-accounts-client.mjs";
 import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
 import { collectRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
+import { here, placeLine } from "../cli/lib/run-place.mjs";
 
 const remoteError = (code, remoteMessage, extra = {}) =>
   new BackendTransportError("backend_transport_remote_error", {
@@ -137,8 +138,24 @@ describe("dure projects accounts (read-only)", () => {
       note.about?.includes("accounts"),
     );
     expect(accountsNote?.text).toContain("doesn't protect against a");
+    expect(accountsNote?.text).toContain("provider's passing error");
     expect(accountsNote?.text).toContain("sends text to an agent of another project");
     expect(accountsNote?.text).toContain("--anyway");
+  });
+
+  it("explains project_accounts reason in cloud placeLine instead of room", () => {
+    const line = placeLine(
+      {
+        context: {
+          providerId: "codex",
+          executionProfile: { kind: "credential_reference", reference_id: "acc-b" },
+          backend: { profile: BACKEND_PROFILE },
+        },
+        destination: here({ reason: "project_accounts" }),
+      },
+      { receipt: { plan: { request: { executionProfile: { kind: "credential_reference", reference_id: "acc-b" } } } } },
+    );
+    expect(line).toContain("this project's allowed account set doesn't allow a cloud account");
   });
 });
 

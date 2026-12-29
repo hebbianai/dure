@@ -199,13 +199,19 @@ impl EffectiveAccountSetV1 {
     }
 
     /// Intersects two effective sets (used for cross-project helper starts).
+    /// Equal constituent lists are kept once so a helper in its parent's own
+    /// project does not count the same set twice.
     #[must_use]
     pub fn intersect(self, other: Self) -> Self {
         match (self, other) {
             (Self::Unrestricted, other) => other,
             (other, Self::Unrestricted) => other,
             (Self::Restricted(mut left), Self::Restricted(right)) => {
-                left.extend(right);
+                for list in right {
+                    if !left.contains(&list) {
+                        left.push(list);
+                    }
+                }
                 Self::Restricted(left)
             }
         }
@@ -1180,6 +1186,10 @@ mod tests {
         ]);
         let set_a = EffectiveAccountSetV1::restricted(vec![entry("claude", "a", Some("ua\0oa"))]);
         let set_c = EffectiveAccountSetV1::restricted(vec![entry("claude", "c", Some("uc\0oc"))]);
+
+        // Intersecting the same set keeps its constituent list once.
+        let same = set_ab.clone().intersect(set_ab.clone());
+        assert_eq!(same.restrictions().map(<[_]>::len), Some(1));
 
         // Intersection {a, b} ∩ {b, c} allows only `b`.
         let inter = set_ab.clone().intersect(set_bc.clone());

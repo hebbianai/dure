@@ -342,14 +342,17 @@ pub(crate) async fn candidate(
                 .first_setup_open(provider, source)
                 .await);
     let project_set = match need {
-        Need::Start(launch) => crate::project_accounts::effective_set_for_start(
-            state,
-            &launch.request.project_id,
-            launch.request.parent_agent.as_ref(),
-            launch.request.parent.as_ref(),
-        )
-        .await
-        .ok()?,
+        Need::Start(launch) => {
+            crate::project_accounts::effective_set_for_start(
+                state,
+                &launch.request.project_id,
+                launch.request.parent_agent.as_ref(),
+                launch.request.parent.as_ref(),
+            )
+            .await
+            .ok()?
+            .set
+        }
         Need::Move { agent, .. } => crate::project_accounts::effective_set_for_agent(state, agent)
             .await
             .ok()?,

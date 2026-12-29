@@ -116,7 +116,9 @@ no other account in the set can take the agent. Cross-provider moves still
 require --go-on-with for that provider. Only the person in the Dure app can
 widen a project's account set (this keeps agents to the rule; it doesn't
 protect against a program that runs as your own user and changes Dure's files,
-and does not cover an agent that sends text to an agent of another project).
+while a project's record can't be read its agents also don't retry after a
+provider's passing error, and it does not cover an agent that sends text to an
+agent of another project).
 Whatever holds it, the agent waits for its limit to reset when
 --continue-after-reset is on, and otherwise stops at the limit.
 --continue-after-reset true (off unless given, so each put states it): when no

@@ -79,6 +79,34 @@ pub fn project_accounts_path(dure_home: &Path, project_id: &ProjectIdV1) -> Path
     project_accounts_dir(dure_home).join(format!("{digest:x}.json"))
 }
 
+/// Fast check whether any per-project account set file exists under `dure_home`.
+///
+/// - `Ok(false)`: `<dure_home>/project-accounts` does not exist, or is a valid
+///   owner-only directory with no entries. Callers can return `Unrestricted`
+///   immediately without walking parent spawn chains.
+/// - `Ok(true)`: at least one entry exists in the private directory.
+/// - `Err(Unreadable(_))`: the folder path is a symlink, not a directory, not
+///   owner-only, or cannot be read. Callers must fail closed.
+pub fn has_any_project_accounts(dure_home: &Path) -> Result<bool, ProjectAccountsStorageErrorV1> {
+    let dir = project_accounts_dir(dure_home);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(ProjectAccountsStorageErrorV1::Unreadable(
+                    "project-accounts path is not a private directory".into(),
+                ));
+            }
+            assert_owner_directory(&dir)
+                .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(ProjectAccountsStorageErrorV1::Unreadable(error.to_string())),
+    }
+    let mut entries = fs::read_dir(&dir)
+        .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
+    Ok(entries.next().is_some())
+}
+
 /// Reads the private account set record for `project_id`.
 ///
 /// - `Ok(None)`: no record file exists (project is unrestricted).
@@ -409,6 +437,46 @@ mod tests {
             provider_id: ProviderIdV1::new(provider).unwrap(),
             account_id: id.to_owned(),
             provider_identity: identity.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn has_any_answers_false_when_missing_or_empty_and_refuses_untrusted_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(!has_any_project_accounts(home).unwrap());
+
+        // Write then clear: empty private directory still answers false.
+        let pid = project("proj-a");
+        write_project_accounts(home, &record("proj-a", Vec::new())).unwrap();
+        assert!(has_any_project_accounts(home).unwrap());
+        clear_project_accounts(home, &pid).unwrap();
+        assert!(!has_any_project_accounts(home).unwrap());
+
+        // Symlink folder is refused as unreadable.
+        #[cfg(unix)]
+        {
+            let other = tempfile::tempdir().unwrap();
+            let sym_home = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(other.path(), project_accounts_dir(sym_home.path()))
+                .unwrap();
+            assert!(matches!(
+                has_any_project_accounts(sym_home.path()),
+                Err(ProjectAccountsStorageErrorV1::Unreadable(_))
+            ));
+        }
+
+        // Group/world-readable folder is refused as unreadable.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let pa_dir = project_accounts_dir(home);
+            fs::set_permissions(&pa_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(matches!(
+                has_any_project_accounts(home),
+                Err(ProjectAccountsStorageErrorV1::Unreadable(_))
+            ));
+            fs::set_permissions(&pa_dir, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
 

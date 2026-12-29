@@ -1,76 +1,185 @@
 //! Architectural enforcement test for per-project allowed account sets (#4643, #3734).
 //!
 //! Lists EVERY production site in `dure-control-plane` that picks an account,
+//! reads the global recovery policy, computes signed-out automatic switches,
 //! observes a recovery pool, checks an account/provider move boundary, or moves
-//! an agent between projects, and fails if:
-//! 1. A new call site is added anywhere in `control-plane/src/` without going
-//!    through `project_accounts` and being registered here.
-//! 2. Any registered site stops calling `project_accounts` (or its audited
+//! an agent between projects, with EXACT per-file counts for every tracked
+//! pattern.
+//!
+//! Fails if:
+//! 1. A new call site is added anywhere in `control-plane/src/` — even inside
+//!    an already-listed file such as `lib.rs` — without being audited here.
+//! 2. Any enforced site stops calling `project_accounts::` (or its audited
 //!    single owner).
-//! 3. Any production file outside `project_accounts.rs` bypasses
-//!    `project_accounts` by calling raw `cross_provider_move_boundary(`,
-//!    `.may_move_with(`, `prepare_agent_recovery(`,
-//!    `reselect_agent_recovery_target(`, or `prepare_agent_recovery_turn(`.
+//! 3. Any production file outside `project_accounts.rs` calls a raw bypass
+//!    function (`cross_provider_move_boundary(`, `.may_move_with(`,
+//!    `.prepare_agent_recovery(`, `.reselect_agent_recovery_target(`,
+//!    `.prepare_agent_recovery_turn(`, or `.agent_signed_out_switches*(`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SiteRole {
+    /// Routes account selection, move admission, or recovery policy directly
+    /// through `crate::project_accounts::`.
+    Enforced,
+    /// Delegates strictly to a single audited owner symbol.
+    Delegates(&'static str),
+    /// Display-only: reads the global recovery policy only to show or report
+    /// status, never to pick or move an account.
+    DisplayOnly,
+}
+
+struct AuditedSite {
+    file: &'static str,
+    role: SiteRole,
+    /// Exact non-zero counts of `TRACKED_PATTERNS` in this production file.
+    counts: &'static [(&'static str, usize)],
+}
+
 /// Every production file under `crates/dure-app/control-plane/src/` that picks
-/// an account, evaluates a move/start boundary, or moves an agent between
-/// projects.
-///
-/// Each entry states whether it calls `crate::project_accounts::` directly
-/// (`true`) or delegates strictly to an audited owner in this table (`false`,
-/// with the delegated symbol that must be present).
-const AUDITED_SITES: &[(&str, bool, Option<&str>)] = &[
-    // Automatic & explicit agent starts, cloud starts, cross-project helpers.
-    ("agent_spawn_preview.rs", true, None),
-    // Automatic account selection (New, cloud `for_cloud`, limit moves, suggestions).
-    ("agent_spawn_preview/account.rs", true, None),
-    // Auto provider choice (`providerId: "auto"`).
-    ("agent_spawn_preview/provider.rs", true, None),
-    // Auto provider suggestion (`agent_spawn.suggest_provider`).
-    ("agent_spawn_preview/provider/suggest.rs", true, None),
-    // Cloud destination choice (`agent_spawn.choose_place`) and blocked-account hint.
-    ("agent_start/destination.rs", true, None),
-    // Automatic account recovery (same-provider + cross-provider `go_on_with`).
-    ("agent_recovery.rs", true, None),
-    // Recovery pool observation (used by recovery, New account choice, and moves).
-    ("provider_credential_profile.rs", true, None),
-    // Manual / CLI / recovery account switches and cloud resumes.
-    ("agent_runtime_transition_apply/admission.rs", true, None),
-    // Repair/replacement successor account switches.
-    ("agent_runtime_transition_apply/replacement.rs", true, None),
-    // Cross-provider moves (`go_on_with` / explicit provider move).
-    (
-        "agent_runtime_transition_apply/provider_move.rs",
-        true,
-        None,
-    ),
-    // Moving an agent between projects (widening refusal for CLI/agent).
-    ("agent_runtime_transition_apply/project_move.rs", true, None),
+/// an account, reads the global recovery policy, evaluates a move/start
+/// boundary, or moves an agent between projects.
+const AUDITED_SITES: &[AuditedSite] = &[
+    // Lead usage notice recovery pool look (calls `project_accounts::` + `observe_pool`).
+    AuditedSite {
+        file: "account_usage/lead_notices.rs",
+        role: SiteRole::Enforced,
+        counts: &[("observe_pool(", 1), (".provider_recovery_policy(", 1)],
+    },
     // Recovery turn preparation (passes effective per-project policy from `agent_recovery.rs`).
-    (
-        "agent_conversation.rs",
-        false,
-        Some("prepare_agent_recovery_turn_with_policy("),
-    ),
+    AuditedSite {
+        file: "agent_conversation.rs",
+        role: SiteRole::Delegates("prepare_agent_recovery_turn_with_policy("),
+        counts: &[("prepare_agent_recovery_turn_with_policy(", 1)],
+    },
+    // Automatic account recovery (same-provider + cross-provider `go_on_with`).
+    AuditedSite {
+        file: "agent_recovery.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            ("observe_pool(", 3),
+            ("observe_recovery_pool(", 1),
+            ("prepare_agent_recovery_with_policy(", 1),
+            ("reselect_agent_recovery_target_with_policy(", 4),
+            (".provider_recovery_policy(", 10),
+        ],
+    },
+    // Manual / CLI / recovery account switches and cloud resumes.
+    AuditedSite {
+        file: "agent_runtime_transition_apply/admission.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Moving an agent between projects (widening refusal for CLI/agent).
+    AuditedSite {
+        file: "agent_runtime_transition_apply/project_move.rs",
+        role: SiteRole::Enforced,
+        counts: &[("AgentRuntimeWorkspaceMoveV1", 2)],
+    },
+    // Cross-provider moves (`go_on_with` / explicit provider move).
+    AuditedSite {
+        file: "agent_runtime_transition_apply/provider_move.rs",
+        role: SiteRole::Enforced,
+        counts: &[(".provider_recovery_policy(", 2)],
+    },
+    // Repair/replacement successor account switches.
+    AuditedSite {
+        file: "agent_runtime_transition_apply/replacement.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Automatic & explicit agent starts, cloud starts, cross-project helpers.
+    AuditedSite {
+        file: "agent_spawn_preview.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Automatic account selection (New, cloud `for_cloud`, limit moves, suggestions).
+    AuditedSite {
+        file: "agent_spawn_preview/account.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            ("best_launch_account(", 1),
+            ("observe_pool(", 1),
+            ("observe_recovery_pool(", 1),
+            (".provider_recovery_policy(", 2),
+        ],
+    },
+    // Auto provider choice (`providerId: "auto"`).
+    AuditedSite {
+        file: "agent_spawn_preview/provider.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            ("best_provider_for_launch(", 1),
+            (".provider_recovery_policy(", 1),
+        ],
+    },
+    // Auto provider suggestion (`agent_spawn.suggest_provider`).
+    AuditedSite {
+        file: "agent_spawn_preview/provider/suggest.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Cloud destination choice (`agent_spawn.choose_place`) and blocked-account hint.
+    AuditedSite {
+        file: "agent_start/destination.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            ("agent_spawn_preview::for_cloud(", 1),
+            (".provider_recovery_policy(", 1),
+        ],
+    },
+    // Apply-time spawn re-check and `workflow.delegate_once` launch check.
+    AuditedSite {
+        file: "lib.rs",
+        role: SiteRole::Enforced,
+        counts: &[("workflow_launch::launch_independent(", 1)],
+    },
+    // Display-only: reports whether global recovery is on for an unattempted limit stop.
+    AuditedSite {
+        file: "limit_stop.rs",
+        role: SiteRole::DisplayOnly,
+        counts: &[(".provider_recovery_policy(", 1)],
+    },
     // Limit-move offer picker (delegates to `agent_spawn_preview::candidate`
     // and checks every member's project set via `project_accounts::`).
-    ("phone_hub/limit_moves.rs", true, None),
-    // Phone hub recovery hold projection (calls `project_accounts::recovery_hold_for_attempt`).
-    ("phone_hub/recovery.rs", true, None),
-    // Recovery suggestion & pin/waits API (calls `project_accounts::` + `candidate`).
-    ("provider_recovery_api.rs", true, None),
-    // Lead usage notice recovery pool look (calls `project_accounts::` + `observe_pool`).
-    ("account_usage/lead_notices.rs", true, None),
-    // Apply-time spawn re-check and `workflow.delegate_once` launch check.
-    ("lib.rs", true, None),
+    AuditedSite {
+        file: "phone_hub/limit_moves.rs",
+        role: SiteRole::Enforced,
+        counts: &[("agent_spawn_preview::candidate(", 1)],
+    },
+    // Phone hub recovery hold and signed-out switch projection.
+    AuditedSite {
+        file: "phone_hub/recovery.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Phone hub signed-out recovery alert watch.
+    AuditedSite {
+        file: "phone_hub/watch.rs",
+        role: SiteRole::Enforced,
+        counts: &[],
+    },
+    // Recovery pool observation (used by recovery, New account choice, and moves).
+    AuditedSite {
+        file: "provider_credential_profile.rs",
+        role: SiteRole::Enforced,
+        counts: &[("observe_recovery_pool(", 1)],
+    },
+    // Recovery API: enforces `project_accounts::` for waits/holds/switches;
+    // the single `.provider_recovery_policy(` is display-only (`provider_recovery.get`).
+    AuditedSite {
+        file: "provider_recovery_api.rs",
+        role: SiteRole::Enforced,
+        counts: &[(".provider_recovery_policy(", 1)],
+    },
 ];
 
-/// Account-picking / move-boundary patterns that must NEVER appear in an
-/// unaudited production file under `crates/dure-app/control-plane/src/`.
+/// Account-picking, global recovery list, signed-out switch, and move-boundary
+/// patterns counted per production file under `crates/dure-app/control-plane/src/`.
 const TRACKED_PATTERNS: &[&str] = &[
     "best_launch_account(",
     "best_provider_for_launch(",
@@ -88,6 +197,8 @@ const TRACKED_PATTERNS: &[&str] = &[
     "agent_spawn_preview::for_cloud(",
     "workflow_launch::launch_independent(",
     "AgentRuntimeWorkspaceMoveV1",
+    ".provider_recovery_policy(",
+    "agent_signed_out_switches",
 ];
 
 /// Raw boundary/store calls that bypass per-project account sets and must not
@@ -98,6 +209,9 @@ const FORBIDDEN_RAW_CALLS: &[&str] = &[
     ".prepare_agent_recovery(",
     ".reselect_agent_recovery_target(",
     ".prepare_agent_recovery_turn(",
+    ".agent_signed_out_switches(",
+    ".agent_signed_out_switches_with(",
+    ".agent_signed_out_switches_with_policies(",
 ];
 
 fn src_root() -> PathBuf {
@@ -183,35 +297,64 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
         );
     }
 
-    let audited_map: BTreeMap<&str, (bool, Option<&str>)> = AUDITED_SITES
-        .iter()
-        .map(|&(file, direct, delegated)| (file, (direct, delegated)))
-        .collect();
+    let tracked_set: BTreeSet<&str> = TRACKED_PATTERNS.iter().copied().collect();
+    let mut expected_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
 
-    // 2. Every audited site must exist and still route through `project_accounts`.
-    for &(file, calls_project_accounts_directly, delegated) in AUDITED_SITES {
+    // 2. Every audited site must exist, honor its role, and list only valid
+    // non-zero tracked patterns without duplicates.
+    let mut seen_files = BTreeSet::new();
+    for site in AUDITED_SITES {
+        assert!(
+            seen_files.insert(site.file),
+            "duplicate audited site entry: {}",
+            site.file
+        );
         let source = files
-            .get(file)
-            .unwrap_or_else(|| panic!("audited account-picking file missing: {file}"));
-        if calls_project_accounts_directly {
+            .get(site.file)
+            .unwrap_or_else(|| panic!("audited account-picking file missing: {}", site.file));
+        match site.role {
+            SiteRole::Enforced => {
+                assert!(
+                    source.contains("project_accounts::"),
+                    "audited enforced file `{}` no longer calls `project_accounts::`",
+                    site.file
+                );
+            }
+            SiteRole::Delegates(symbol) => {
+                assert!(
+                    source.contains(symbol),
+                    "audited delegating file `{}` no longer calls `{symbol}`",
+                    site.file
+                );
+            }
+            SiteRole::DisplayOnly => {}
+        }
+        for &(pattern, count) in site.counts {
             assert!(
-                source.contains("project_accounts::"),
-                "audited file `{file}` no longer calls `project_accounts::`"
+                tracked_set.contains(pattern),
+                "audited file `{}` references untracked pattern `{pattern}`",
+                site.file
             );
-        } else {
-            let expected = delegated.expect("delegated symbol");
             assert!(
-                source.contains(expected),
-                "audited delegating file `{file}` no longer calls `{expected}`"
+                count > 0,
+                "audited file `{}` lists zero count for `{pattern}`",
+                site.file
+            );
+            assert!(
+                expected_counts
+                    .insert((site.file, pattern), count)
+                    .is_none(),
+                "duplicate pattern `{pattern}` in audited file `{}`",
+                site.file
             );
         }
     }
 
-    // 3. No unaudited production file may call any tracked account-picking or
-    // move-boundary symbol, and no production file outside `project_accounts.rs`
-    // may call raw bypass functions.
-    let mut unaudited_hits = BTreeSet::new();
+    // 3. Every production file outside `project_accounts.rs` must have zero raw
+    // bypass calls and must match the exact per-file counts for every tracked
+    // pattern.
     let mut raw_bypass_hits = Vec::new();
+    let mut count_mismatches = Vec::new();
     for (rel, source) in &files {
         if rel == "project_accounts.rs" {
             continue;
@@ -221,12 +364,16 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
                 raw_bypass_hits.push(format!("{rel}: calls raw `{pattern}`"));
             }
         }
-        if audited_map.contains_key(rel.as_str()) {
-            continue;
-        }
-        for pattern in TRACKED_PATTERNS {
-            if source.contains(pattern) {
-                unaudited_hits.insert(format!("{rel} (matches `{pattern}`)"));
+        for &pattern in TRACKED_PATTERNS {
+            let actual = source.matches(pattern).count();
+            let expected = expected_counts
+                .get(&(rel.as_str(), pattern))
+                .copied()
+                .unwrap_or(0);
+            if actual != expected {
+                count_mismatches.push(format!(
+                    "{rel}: `{pattern}` expected {expected}, found {actual}"
+                ));
             }
         }
     }
@@ -237,9 +384,8 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
         raw_bypass_hits.join("\n")
     );
     assert!(
-        unaudited_hits.is_empty(),
-        "Found new account-picking / boundary call site(s) not routed through `project_accounts` \
-         and listed in `AUDITED_SITES`:\n{}",
-        unaudited_hits.into_iter().collect::<Vec<_>>().join("\n")
+        count_mismatches.is_empty(),
+        "Account-picking / recovery-policy / boundary pattern counts drifted from `AUDITED_SITES`:\n{}",
+        count_mismatches.join("\n")
     );
 }

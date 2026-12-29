@@ -400,14 +400,7 @@ pub(crate) async fn start(
     .await
     {
         Ok(planned) => planned,
-        Err(error)
-            if error.details.is_some()
-                || matches!(
-                    error.code.as_str(),
-                    dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
-                        | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
-                ) =>
-        {
+        Err(error) if crate::agent_spawn_preview::is_structured_refusal(&error) => {
             return Err(error);
         }
         Err(error) => {

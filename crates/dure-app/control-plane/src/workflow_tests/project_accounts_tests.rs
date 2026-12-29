@@ -26,14 +26,14 @@
 use base64::Engine as _;
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRecoveryHoldV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionStore as _, DomainStore as _, PROJECT_ACCOUNTS_CAPABILITY_V1,
-    PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1, PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
-    PROJECT_ACCOUNTS_SIGNED_CAPABILITY_V1, PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
-    ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1, ProjectIdV1,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryGroupV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, ScheduleBlockReasonV1, ScheduleIdV1,
-    SchedulePutRequestV1, ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleWorkspacePolicyV1,
-    WorkspaceIdV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnJournalStore as _, DomainStore as _,
+    PROJECT_ACCOUNTS_CAPABILITY_V1, PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1,
+    PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1, PROJECT_ACCOUNTS_SIGNED_CAPABILITY_V1,
+    PROJECT_ACCOUNTS_UNREADABLE_CODE_V1, ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1,
+    ProjectIdV1, ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    ScheduleBlockReasonV1, ScheduleIdV1, SchedulePutRequestV1, ScheduleRunTemplateV1,
+    ScheduleTargetV1, ScheduleWorkspacePolicyV1, WorkspaceIdV1,
 };
 use dure_phone_hub::signed_answers::{
     KEY_FILE, SignedProjectAccount, project_accounts_clear_bytes, project_accounts_set_bytes,
@@ -653,9 +653,36 @@ async fn preview_enforces_project_set_cloud_starts_and_cross_project_helper_inte
     .await;
     assert_eq!(ok["kind"], "dure.backend.response", "{ok}");
 
-    // 4. Cross-project helper: parent in proj-a ({acc-a, acc-b}) starts helper
-    // in proj-b ({acc-b, acc-c}) -> intersection is {acc-b}.
+    // 4. Same-project helper on an account outside the project's set must say
+    // this project's set refused it, NOT that two projects share no account.
     let parent_a = known_agent_on(&state, "parent-in-a", "proj-a", "claude").await;
+    let same_project_helper_refused = preview_start(
+        "proj-a",
+        "helper-same-project-outside",
+        "claude",
+        &acc_c,
+        json!({ "kind": "project_root" }),
+        Some(parent_a.as_str()),
+    )
+    .await;
+    assert_eq!(
+        same_project_helper_refused["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+        "{same_project_helper_refused}"
+    );
+    let same_project_msg = same_project_helper_refused["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        same_project_msg.contains("not in this project's allowed account set"),
+        "same-project helper refusal must name this project's set: {same_project_msg}"
+    );
+    assert!(
+        !same_project_msg.contains("both the parent agent's project and the target project"),
+        "same-project helper refusal must not claim two projects share no account: {same_project_msg}"
+    );
+
+    // 5. Cross-project helper: parent in proj-a ({acc-a, acc-b}) starts helper
+    // in proj-b ({acc-b, acc-c}) -> intersection is {acc-b}.
     let helper_a_refused = preview_start(
         "proj-b",
         "helper-only-in-a",
@@ -668,6 +695,13 @@ async fn preview_enforces_project_set_cloud_starts_and_cross_project_helper_inte
     assert_eq!(
         helper_a_refused["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
         "{helper_a_refused}"
+    );
+    assert!(
+        helper_a_refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("both the parent agent's project and the target project"),
+        "cross-project helper refusal must name both projects: {helper_a_refused}"
     );
     let helper_c_refused = preview_start(
         "proj-b",
@@ -1167,4 +1201,721 @@ async fn manual_account_switch_outside_project_set_is_refused() {
         res["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
         "{res}"
     );
+}
+
+async fn bind_native_terminal_agent(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    project_id: &str,
+    provider: &ProviderIdV1,
+    account: &ProviderCredentialProfileV1,
+) {
+    let workspace_id = format!("ws-{project_id}");
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: provider.clone(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: account.execution_profile(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    let binding = dure_app::SessionBindingRecordV1 {
+        agent_id: agent_id.clone(),
+        runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+        session_id: format!("session-{}", agent_id.as_str()),
+        provider_conversation_id: Some(format!("conv-{}", agent_id.as_str())),
+        credential_reference_id: Some(account.reference_id.clone()),
+        binding_generation: 1,
+        bound_at_ms: 10,
+    };
+    state.store.upsert_session_binding(&binding).await.unwrap();
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
+            schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding,
+            runtime_workspace_id: workspace_id,
+            runner_principal: "runner-principal-1".into(),
+            runner_instance: "runner-instance-1".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-instance-1".into(),
+            terminal_epoch: format!("epoch-{}", agent_id.as_str()),
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn signed_out_switches_unify_api_phone_rows_and_unlisted_project_accounts() {
+    let (_root, home, state) = project_accounts_fixture().await;
+    let claude = ProviderIdV1::new("claude").unwrap();
+
+    // Global policy lists ONLY {acc-a, acc-c}; acc-b and acc-d are unlisted globally.
+    let acc_a = register_account(&state, "claude", "acc-a", "claude-a").await;
+    let acc_b = register_account(&state, "claude", "acc-b", "claude-b").await;
+    let acc_c = register_account(&state, "claude", "acc-c", "claude-c").await;
+    let acc_d = register_account(&state, "claude", "acc-d", "claude-d").await;
+    write_login(&home, "claude", Some("claude-a"), "ua", "org-a", "team");
+    write_login(&home, "claude", Some("claude-b"), "ub", "org-b", "team");
+    write_login(&home, "claude", Some("claude-c"), "uc", "org-a", "team");
+    write_login(&home, "claude", Some("claude-d"), "ud", "org-d", "team");
+
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: claude.clone(),
+                expected_revision: 0,
+                idempotency_key: "policy-switches".into(),
+                enabled: true,
+                accounts: vec![
+                    ProviderRecoveryAccountV1 {
+                        profile: acc_a.clone(),
+                        name: "A".into(),
+                    },
+                    ProviderRecoveryAccountV1 {
+                        profile: acc_c.clone(),
+                        name: "C".into(),
+                    },
+                ],
+                continue_after_reset: false,
+                groups: Vec::new(),
+                go_on_with: None,
+            },
+            1,
+        )
+        .await
+        .unwrap();
+
+    // proj-narrow allows ONLY acc-a -> agent on acc-a cannot move to acc-c.
+    write_set(
+        &home,
+        "proj-narrow",
+        vec![allowed("claude", "acc-a", Some(("ua", "org-a")))],
+    );
+    // proj-unlisted allows {acc-b, acc-d} (both unlisted globally!) -> agent on acc-b CAN move to acc-d.
+    write_set(
+        &home,
+        "proj-unlisted",
+        vec![
+            allowed("claude", "acc-b", Some(("ub", "org-b"))),
+            allowed("claude", "acc-d", Some(("ud", "org-d"))),
+        ],
+    );
+    let _ = acc_d;
+
+    let agent_narrow = known_agent_on(&state, "agent-narrow", "proj-narrow", "claude").await;
+    bind_native_terminal_agent(&state, &agent_narrow, "proj-narrow", &claude, &acc_a).await;
+    let agent_unlisted = known_agent_on(&state, "agent-unlisted", "proj-unlisted", "claude").await;
+    bind_native_terminal_agent(&state, &agent_unlisted, "proj-unlisted", &claude, &acc_b).await;
+
+    let now = crate::now_ms().unwrap();
+    let now_u = u64::try_from(now).unwrap();
+
+    // 1. Direct owner (used by phone_hub/watch.rs):
+    let direct: Vec<String> = crate::project_accounts::signed_out_switches_on(
+        &state.home,
+        &state.store,
+        &state.credential_profiles,
+        now,
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|s| s.agent_id.as_str().to_owned())
+    .collect();
+    assert!(
+        !direct.contains(&"agent-narrow".to_owned()),
+        "narrowed set must not report moving: {direct:?}"
+    );
+    assert!(
+        direct.contains(&"agent-unlisted".to_owned()),
+        "unlisted-globally allowed set must report moving: {direct:?}"
+    );
+
+    // 2. Phone rows (`phone_hub/recovery.rs`):
+    let phone_rows = crate::phone_hub::recovery::recovery(&state, now_u).await;
+    assert!(
+        !phone_rows.sign_out_moves.contains_key("agent-narrow"),
+        "phone rows must suppress narrowed set: {:?}",
+        phone_rows.sign_out_moves
+    );
+    assert!(
+        phone_rows.sign_out_moves.contains_key("agent-unlisted"),
+        "phone rows must include unlisted-globally project accounts: {:?}",
+        phone_rows.sign_out_moves
+    );
+
+    // 3. Recovery waits API (`provider_recovery_api.rs`):
+    let waits = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.waits",
+        "account_recovery.waits.v1",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(waits["kind"], "dure.backend.response", "{waits}");
+    let api_ids: Vec<&str> = waits["result"]["signedOutSwitches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["agentId"].as_str())
+        .collect();
+    assert!(!api_ids.contains(&"agent-narrow"), "{api_ids:?}");
+    assert!(api_ids.contains(&"agent-unlisted"), "{api_ids:?}");
+
+    // 4. Corrupting `proj-unlisted`'s record stops reporting moves in all three.
+    fs::write(
+        project_accounts_path(&home, &ProjectIdV1::new("proj-unlisted").unwrap()),
+        "{broken",
+    )
+    .unwrap();
+    let phone_after = crate::phone_hub::recovery::recovery(&state, now_u).await;
+    assert!(
+        !phone_after.sign_out_moves.contains_key("agent-unlisted"),
+        "unreadable record must suppress sign-out moves: {:?}",
+        phone_after.sign_out_moves
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn untrusted_project_accounts_folder_fails_closed_for_starts_and_signed_out_switches() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_root, home, state) = project_accounts_fixture().await;
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let acc_a = register_account(&state, "claude", "acc-a", "claude-a").await;
+    let acc_b = register_account(&state, "claude", "acc-b", "claude-b").await;
+    write_login(&home, "claude", Some("claude-a"), "ua", "org-a", "team");
+    write_login(&home, "claude", Some("claude-b"), "ub", "org-a", "team");
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: claude.clone(),
+                expected_revision: 0,
+                idempotency_key: "policy-untrusted".into(),
+                enabled: true,
+                accounts: vec![
+                    ProviderRecoveryAccountV1 {
+                        profile: acc_a.clone(),
+                        name: "A".into(),
+                    },
+                    ProviderRecoveryAccountV1 {
+                        profile: acc_b.clone(),
+                        name: "B".into(),
+                    },
+                ],
+                continue_after_reset: false,
+                groups: Vec::new(),
+                go_on_with: None,
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let agent = known_agent_on(&state, "agent-open", "proj-clean", "claude").await;
+    bind_native_terminal_agent(&state, &agent, "proj-clean", &claude, &acc_a).await;
+
+    // Empty `project-accounts` directory with world-readable permissions (0o755)
+    // is untrusted even though it contains no record files.
+    let dir = dure_provider_profile::project_accounts_dir(&home);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let project_id = ProjectIdV1::new("proj-clean").unwrap();
+    let err = crate::project_accounts::effective_set_for_start(&state, &project_id, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PROJECT_ACCOUNTS_UNREADABLE_CODE_V1);
+    assert_eq!(
+        err.disposition,
+        crate::BackendFailureDispositionV1::RetrySame
+    );
+
+    let now = crate::now_ms().unwrap();
+    let switches = crate::project_accounts::signed_out_switches(
+        &state,
+        now,
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        switches.is_empty(),
+        "untrusted project-accounts folder must suppress new signed-out switches: {switches:?}"
+    );
+
+    // Restoring 0o700 on the empty folder restores the fast "no records" path.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let restored =
+        crate::project_accounts::effective_set_for_start(&state, &project_id, None, None)
+            .await
+            .unwrap();
+    assert!(!restored.set.is_restricted());
+    let switches_ok = crate::project_accounts::signed_out_switches(
+        &state,
+        now,
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(switches_ok.len(), 1);
+    assert_eq!(switches_ok[0].agent_id.as_str(), "agent-open");
+}
+
+struct CloudPreflightRuntime;
+
+impl structured_provider_runtime::StructuredProviderRuntime for CloudPreflightRuntime {
+    fn cloud_preflight(
+        &self,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open(
+        &self,
+        _: structured_provider_runtime::StructuredProviderOpenRequestV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn attach_existing<'a>(
+        &'a self,
+        _: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async move { Ok(binding.clone()) })
+    }
+
+    fn open_replacement<'a>(
+        &'a self,
+        _: structured_provider_runtime::StructuredProviderOpenRequestV1,
+        _: &'a AgentRuntimeTransitionRecordV1,
+        _: hmux_runtime_contract::ProviderStateEnvironment,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_replacement_source<'a>(
+        &'a self,
+        _: &'a AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn retire_replacement_source<'a>(
+        &'a self,
+        _: &'a AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        dure_app::AgentRuntimeReplacementAuthorityV1,
+    > {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_current<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+}
+
+#[tokio::test]
+async fn cloud_choose_place_names_project_accounts_when_account_not_allowed() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let home = _root.path().canonicalize().unwrap();
+    state.home = home.clone();
+    state.agent_providers = Arc::new(provider_extension::test_local_agent_provider_registry());
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            ProviderIdV1::new("codex").unwrap(),
+            Arc::new(CloudPreflightRuntime),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.clone(),
+            Arc::clone(&state.store),
+            Arc::new(
+                provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                    home.clone(),
+                    Some(home.clone()),
+                ),
+            ),
+        ),
+    );
+    let state = Arc::new(state);
+    let repo_dir = register_project_on(&state, &home, "proj-cloud").await;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Dure QA",
+                "-c",
+                "user.email=qa@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo_dir.join("README.md"), "hello").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "init"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/proj-cloud",
+    ]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+
+    let acc_a = register_account(&state, "codex", "acc-a", "codex-a").await;
+    let acc_b = register_account(&state, "codex", "acc-b", "codex-b").await;
+    write_login(&home, "codex", Some("codex-a"), "ua", "org-a", "team");
+    write_login(&home, "codex", Some("codex-b"), "ub", "org-b", "plus");
+    write_set(
+        &home,
+        "proj-cloud",
+        vec![allowed("codex", "acc-a", Some(("ua", "org-a")))],
+    );
+    let _ = acc_a;
+
+    // Ask `choose_place` with `acc-b` (disallowed) and `accountFixed: false`,
+    // with no allowed cloud environment available: must report
+    // `reason: "project_accounts"` instead of `"room"`.
+    let res = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_spawn.choose_place",
+        "agent_spawn.choose_place.v1",
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "choose-place-project-accounts-1",
+            "providerId": "codex",
+            "executionProfile": acc_b.execution_profile(),
+            "accountFixed": false,
+            "place": {
+                "kind": "project",
+                "projectId": "proj-cloud",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(res["kind"], "dure.backend.response", "{res}");
+    assert_eq!(res["result"]["destination"]["kind"], "here", "{res}");
+    assert_eq!(
+        res["result"]["destination"]["why"]["reason"], "project_accounts",
+        "disallowed account must name project_accounts, not room: {res}"
+    );
+}
+
+#[tokio::test]
+async fn project_accounts_set_succeeds_without_outside_agents_if_store_read_fails() {
+    let (root, home, state) = project_accounts_fixture().await;
+    put_app_key(&state, 19);
+
+    // Drop `agent_runtime_selections` so `outside_agents` fails after the
+    // signed write succeeds (signed replay check uses `signed_answers`).
+    let db_url = format!("sqlite://{}", root.path().join("domain.sqlite").display());
+    let pool = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    sqlx::query("DROP TABLE agent_runtime_selections")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let accounts = vec![allowed("claude", "work-1", Some(("uw", "org-co")))];
+    let res = request_over_test_connection(
+        Arc::clone(&state),
+        SET,
+        PROJECT_ACCOUNTS_SIGNED_CAPABILITY_V1,
+        signed_set_body(&state, 19, "proj-set-ok", &accounts, now_u64()),
+    )
+    .await;
+    assert_eq!(res["kind"], "dure.backend.response", "{res}");
+    assert_eq!(res["result"]["restricted"], true, "{res}");
+    assert_eq!(res["result"]["accounts"].as_array().unwrap().len(), 1);
+    assert!(
+        res["result"].get("outsideAgents").is_none(),
+        "outsideAgents must be omitted when reading open agents fails after writing: {res}"
+    );
+    assert!(
+        project_accounts_path(&home, &ProjectIdV1::new("proj-set-ok").unwrap()).is_file(),
+        "written set record must persist on disk"
+    );
+}
+
+#[tokio::test]
+async fn conversation_resume_into_wider_project_is_refused_in_preview_and_apply() {
+    let (_root, home, state) = project_accounts_fixture().await;
+    let _dir_a = register_project_on(&state, &home, "proj-a").await;
+    let _dir_b = register_project_on(&state, &home, "proj-b").await;
+
+    let acc_a = register_account(&state, "claude", "acc-a", "claude-a").await;
+    let acc_b = register_account(&state, "claude", "acc-b", "claude-b").await;
+    write_login(&home, "claude", Some("claude-a"), "ua", "org-a", "team");
+    write_login(&home, "claude", Some("claude-b"), "ub", "org-b", "team");
+
+    // Project A allows only `acc-a`; project B has NO set (unrestricted).
+    write_set(
+        &home,
+        "proj-a",
+        vec![allowed("claude", "acc-a", Some(("ua", "org-a")))],
+    );
+
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let agent_a = known_agent_on(&state, "agent-in-a", "proj-a", "claude").await;
+    bind_native_terminal_agent(&state, &agent_a, "proj-a", &claude, &acc_a).await;
+    // `bind_native_terminal_agent` records `conv-agent-in-a` in `session_bindings`.
+
+    // 1. Previewing `resume --conversation` for A's conversation into B (wider)
+    // must be refused with `project_accounts_move_widens`, and no receipt stored.
+    let preview_refused = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_spawn.preview",
+        "agent_spawn.preview.v2",
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "resume-conv-a-in-b-preview",
+            "projectId": "proj-b",
+            "providerId": "claude",
+            "executionProfile": acc_b.execution_profile(),
+            "agentName": "resumed-in-b",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "project_root" },
+            "providerConversationRef": "conv-agent-in-a",
+            "promptDigest": null,
+        }),
+    )
+    .await;
+    assert_eq!(
+        preview_refused["kind"], "dure.backend.error",
+        "{preview_refused}"
+    );
+    assert_eq!(
+        preview_refused["error"]["code"], PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1,
+        "{preview_refused}"
+    );
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("resume-conv-a-in-b-preview")
+            .await
+            .unwrap()
+            .is_none(),
+        "refused conversation resume preview must not persist a receipt"
+    );
+
+    // 2. An unrecorded conversation may still start in B.
+    let unknown_ok = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_spawn.preview",
+        "agent_spawn.preview.v2",
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "resume-unknown-conv-in-b",
+            "projectId": "proj-b",
+            "providerId": "claude",
+            "executionProfile": acc_b.execution_profile(),
+            "agentName": "unknown-conv-in-b",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "project_root" },
+            "providerConversationRef": "conv-never-recorded",
+            "promptDigest": null,
+        }),
+    )
+    .await;
+    assert_eq!(unknown_ok["kind"], "dure.backend.response", "{unknown_ok}");
+
+    // 3. Apply-time re-check: if a preview was created BEFORE the conversation's
+    // project got a set, `agent_spawn.apply` must refuse it once the set exists.
+    let _dir_c = register_project_on(&state, &home, "proj-c").await;
+    let agent_c = known_agent_on(&state, "agent-in-c", "proj-c", "claude").await;
+    bind_native_terminal_agent(&state, &agent_c, "proj-c", &claude, &acc_a).await;
+
+    let planned = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_spawn.preview",
+        "agent_spawn.preview.v2",
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "resume-conv-c-in-b-apply",
+            "projectId": "proj-b",
+            "providerId": "claude",
+            "executionProfile": acc_b.execution_profile(),
+            "agentName": "resumed-c-in-b",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "project_root" },
+            "providerConversationRef": "conv-agent-in-c",
+            "promptDigest": null,
+        }),
+    )
+    .await;
+    assert_eq!(planned["kind"], "dure.backend.response", "{planned}");
+    let receipt: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(planned["result"]["receipt"].clone()).unwrap();
+
+    // Now restrict `proj-c` to `{acc-a}` before apply runs!
+    write_set(
+        &home,
+        "proj-c",
+        vec![allowed("claude", "acc-a", Some(("ua", "org-a")))],
+    );
+    let apply_refused = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_spawn.apply",
+        "agent_spawn.apply",
+        json!({
+            "schemaVersion": 1,
+            "operationId": receipt.operation_id,
+            "planToken": receipt.plan.plan_token,
+            "expectedLastSequence": receipt.last_sequence,
+        }),
+    )
+    .await;
+    assert_eq!(
+        apply_refused["kind"], "dure.backend.error",
+        "{apply_refused}"
+    );
+    assert_eq!(
+        apply_refused["error"]["code"], PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1,
+        "{apply_refused}"
+    );
+}
+
+#[tokio::test]
+async fn ancestor_chain_exceeding_limit_refuses_instead_of_silently_dropping_parent_set() {
+    let (_root, home, state) = project_accounts_fixture().await;
+    let _dir_root = register_project_on(&state, &home, "proj-root").await;
+    let dir_free = register_project_on(&state, &home, "proj-free").await;
+    let acc_a = register_account(&state, "claude", "acc-a", "claude-a").await;
+    write_login(&home, "claude", Some("claude-a"), "ua", "org-a", "team");
+    write_set(
+        &home,
+        "proj-root",
+        vec![allowed("claude", "acc-a", Some(("ua", "org-a")))],
+    );
+
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let root_agent = known_agent_on(&state, "chain-0", "proj-root", "claude").await;
+    let free_project_id = ProjectIdV1::new("proj-free").unwrap();
+    let _ = dir_free;
+    let free_projection = crate::projects_catalog(&state)
+        .await
+        .unwrap()
+        .project("proj-free")
+        .unwrap()
+        .projection()
+        .clone();
+
+    // Build a chain of 257 descendants (`chain-1` .. `chain-257`) in `proj-free`
+    // under `chain-0` (which is in restricted `proj-root`).
+    let mut prev_agent = root_agent;
+    let mut agent_at_256 = None;
+    for depth in 1..=257usize {
+        let receipt = crate::agent_spawn_api::preview(
+            &state.store,
+            state.agent_providers.as_ref(),
+            &state.descriptor.backend_id,
+            &state.descriptor.generation,
+            free_projection.clone(),
+            dure_app::AgentSpawnPreviewIntentV1 {
+                schema_version: 1,
+                idempotency_key: format!("chain-depth-{depth}"),
+                project_id: free_project_id.clone(),
+                provider_id: claude.clone(),
+                execution_profile: acc_a.execution_profile(),
+                agent_name: format!("chain-{depth}"),
+                worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot {},
+                provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::default(),
+                permission_override: None,
+                prompt_digest: Some(dure_app::AgentSpawnPromptDigestV1::sha256("chain step")),
+                setup_command: None,
+                model: None,
+                effort: None,
+                interaction_preference: None,
+                parent: None,
+                parent_agent: Some(dure_app::AgentSpawnParentAgentV1 {
+                    agent_id: prev_agent.clone(),
+                }),
+                parent_client: None,
+                send_delivery: None,
+                agent_name_supplied: true,
+            },
+            1_000 + depth as i64,
+        )
+        .await
+        .unwrap();
+        prev_agent = receipt.plan.agent_id;
+        if depth == 256 {
+            agent_at_256 = Some(prev_agent.clone());
+        }
+    }
+    let agent_at_256 = agent_at_256.unwrap();
+    let agent_at_257 = prev_agent;
+
+    // At depth 256 (within limit), the root parent's set STILL applies!
+    let at_256 = crate::project_accounts::effective_set_for_agent(&state, &agent_at_256)
+        .await
+        .unwrap();
+    assert!(
+        at_256.is_restricted(),
+        "ancestor set at hop 256 must still apply"
+    );
+
+    // At depth 257 (past the 256-hop limit), MUST refuse rather than silently
+    // dropping `proj-root`'s set!
+    let at_257 = crate::project_accounts::effective_set_for_agent(&state, &agent_at_257)
+        .await
+        .unwrap_err();
+    assert_eq!(at_257.code, "agent_manager_chain_too_long");
+
+    // Starting a new child under `agent_at_256` (which would be hop 257) MUST
+    // also refuse with `agent_manager_chain_too_long`!
+    let start_257 = crate::project_accounts::effective_set_for_start(
+        &state,
+        &free_project_id,
+        Some(&dure_app::AgentSpawnParentAgentV1 {
+            agent_id: agent_at_256,
+        }),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(start_257.code, "agent_manager_chain_too_long");
 }

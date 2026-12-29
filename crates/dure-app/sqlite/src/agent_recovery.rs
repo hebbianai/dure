@@ -1697,6 +1697,18 @@ async fn latest_native_attempts_on(
     .map_err(|error| map_sqlx("read_latest_native_recoveries", error))
 }
 
+/// Per-agent effective recovery policies for [`SqliteDomainStore::agent_signed_out_switches_with_policies`].
+#[derive(Default)]
+pub struct SignedOutSwitchPoliciesV1 {
+    /// Effective per-project recovery policies overriding the global policy.
+    pub overrides: HashMap<AgentIdV1, ProviderRecoveryPolicyV1>,
+    /// Agents whose project account set is unreadable or leaves no policy.
+    pub blocked_agents: std::collections::HashSet<AgentIdV1>,
+    /// True when the `project-accounts` directory itself is untrusted/unreadable:
+    /// no new automatic sign-out moves are reported while active moves keep reporting.
+    pub block_all: bool,
+}
+
 /// The Agents whose expired sign-in the owner would move now, or is moving,
 /// in Agent order. It would move one within its native scope, with switching
 /// accounts on, the Agent not kept on its account, a login in the pool the
@@ -1706,6 +1718,7 @@ async fn signed_out_switches_on(
     connection: &mut SqliteConnection,
     at_ms: i64,
     identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
+    project_policies: &SignedOutSwitchPoliciesV1,
 ) -> Result<Vec<AgentSignedOutSwitchV1>, DomainStoreErrorV1> {
     let mut pools = RecoveryPools::at(at_ms);
     let mut switches = BTreeMap::new();
@@ -1714,29 +1727,56 @@ async fn signed_out_switches_on(
         if !scope.has_conversation {
             continue;
         }
-        let registered = pools
-            .registered_on(connection, &scope.policy.provider_id)
-            .await?
-            .profiles(&scope.policy.provider_id);
-        let provider_identities = identities
-            .get(&scope.policy.provider_id)
-            .unwrap_or(&empty_identities);
-        let (targets, _) = first_targets_on(
-            connection,
-            &mut pools,
-            &scope.policy,
-            &scope.login,
-            scope.pin.as_ref(),
-            false,
-        )
-        .await?;
-        let targets = targets.retain_group_allowed(
-            &scope.policy,
-            &registered,
-            provider_identities,
-            &scope.selection.execution_profile,
-        );
-        if !targets.is_empty() {
+        let agent_id = &scope.selection.agent_id;
+        if project_policies.block_all || project_policies.blocked_agents.contains(agent_id) {
+            continue;
+        }
+        let has_target = if let Some(override_policy) = project_policies.overrides.get(agent_id) {
+            let kept = scope
+                .pin
+                .as_ref()
+                .filter(|pin| pin.pinned)
+                .map(|_| AgentRecoveryHoldV1::Pinned);
+            if override_policy.enabled
+                && kept.is_none()
+                && pools_accounts(&override_policy.provider_id)
+            {
+                let open = crate::provider_recovery_usage::open_accounts_on(
+                    connection,
+                    &override_policy.accounts,
+                    at_ms,
+                )
+                .await?;
+                !open.usable_from(&scope.login, &[]).is_empty()
+            } else {
+                false
+            }
+        } else {
+            let registered = pools
+                .registered_on(connection, &scope.policy.provider_id)
+                .await?
+                .profiles(&scope.policy.provider_id);
+            let provider_identities = identities
+                .get(&scope.policy.provider_id)
+                .unwrap_or(&empty_identities);
+            let (targets, _) = first_targets_on(
+                connection,
+                &mut pools,
+                &scope.policy,
+                &scope.login,
+                scope.pin.as_ref(),
+                false,
+            )
+            .await?;
+            let targets = targets.retain_group_allowed(
+                &scope.policy,
+                &registered,
+                provider_identities,
+                &scope.selection.execution_profile,
+            );
+            !targets.is_empty()
+        };
+        if has_target {
             let agent_id = scope.selection.agent_id;
             switches.insert(
                 agent_id.clone(),
@@ -2059,7 +2099,61 @@ impl SqliteDomainStore {
             .begin()
             .await
             .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
-        let switches = signed_out_switches_on(&mut transaction, observed_at_ms, identities).await?;
+        let switches = signed_out_switches_on(
+            &mut transaction,
+            observed_at_ms,
+            identities,
+            &SignedOutSwitchPoliciesV1::default(),
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+        Ok(switches)
+    }
+
+    /// Open native terminal Agents eligible for account recovery, so callers
+    /// can compute per-project effective recovery policies without scanning
+    /// unrelated Agents.
+    pub async fn open_native_recovery_agents(
+        &self,
+        observed_at_ms: i64,
+    ) -> Result<Vec<(AgentIdV1, ProviderIdV1)>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_open_native_recovery_agents", error))?;
+        let mut pools = RecoveryPools::at(observed_at_ms);
+        let scopes = native_scopes_on(&mut connection, &mut pools, None).await?;
+        Ok(scopes
+            .into_iter()
+            .filter(|scope| scope.has_conversation)
+            .map(|scope| (scope.selection.agent_id, scope.selection.provider_id))
+            .collect())
+    }
+
+    /// Like [`SqliteDomainStore::agent_signed_out_switches_with`], applying
+    /// per-project effective recovery policies and fail-closed blocks.
+    pub async fn agent_signed_out_switches_with_policies(
+        &self,
+        observed_at_ms: i64,
+        identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
+        project_policies: &SignedOutSwitchPoliciesV1,
+    ) -> Result<Vec<AgentSignedOutSwitchV1>, DomainStoreErrorV1> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+        let switches = signed_out_switches_on(
+            &mut transaction,
+            observed_at_ms,
+            identities,
+            project_policies,
+        )
+        .await?;
         transaction
             .commit()
             .await
