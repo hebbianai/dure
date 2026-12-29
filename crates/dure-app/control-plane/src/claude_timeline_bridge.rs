@@ -140,6 +140,7 @@ pub struct ClaudeTimelineBridge<S, T> {
     /// Set once this bridge committed its Query's exit: the host no longer
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
+    idle: AtomicBool,
     history_released: AtomicBool,
     replay_gap_observed: AtomicBool,
     identity: ClaudeDch1QueryIdentity,
@@ -171,6 +172,7 @@ where
         Ok(Self {
             conversation_observer: None,
             moves: None,
+            idle: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
             replay_gap_observed: AtomicBool::new(false),
@@ -236,6 +238,10 @@ where
         let Some(query) = found else {
             return Err(ClaudeTimelineBridgeError::new("query_missing"));
         };
+        self.idle.store(
+            query.get("state").and_then(Value::as_str) == Some("waiting_for_input"),
+            Ordering::Release,
+        );
         if let Some(session_id) = query.get("providerSessionId").and_then(Value::as_str) {
             self.turn_settings.note_provider_session_id(session_id);
         }
@@ -708,6 +714,17 @@ where
             .commit_provider_event(&commit)
             .await
             .map_err(conversation_error)?;
+        if !duplicate {
+            match event.kind.as_str() {
+                "user_message_accepted" | "turn_started" | "query_exited" => {
+                    self.idle.store(false, Ordering::Release)
+                }
+                "turn_completed" | "turn_failed" | "provider_turn_failed" => {
+                    self.idle.store(true, Ordering::Release)
+                }
+                _ => {}
+            }
+        }
         if let Some(plan) = turn_settings_plan {
             plan.apply(&self.turn_settings);
         }
@@ -936,6 +953,10 @@ where
     S: AgentTimelineStore + 'static,
     T: ClaudeDch1Transport,
 {
+    fn attached_idle(&self) -> bool {
+        self.idle.load(Ordering::Acquire)
+    }
+
     fn compacting_since_ms(&self) -> Option<u64> {
         self.transport.compacting_since(&self.identity)
     }

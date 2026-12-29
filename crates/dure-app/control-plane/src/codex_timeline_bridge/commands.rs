@@ -4,6 +4,12 @@ impl<S> AgentProviderCommands for CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
 {
+    fn attached_idle(&self) -> bool {
+        self.active_turn
+            .try_lock()
+            .is_ok_and(|active| active.is_none())
+    }
+
     fn compacting_since_ms(&self) -> Option<u64> {
         self.connected
             .load(Ordering::SeqCst)

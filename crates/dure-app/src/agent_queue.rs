@@ -388,6 +388,13 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         quiet: Option<&'a crate::AgentTimelineActiveTurnV1>,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
+    /// Earliest retry of a clean refusal in the currently running turn.
+    fn next_queued_steer_retry_at_ms<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+    ) -> DomainStoreFuture<'a, Option<i64>>;
+
     /// As [`Self::claim_queued_agent_steer`], for a caller that needs only
     /// the claim's effect.
     fn prepare_queued_agent_steer<'a>(
@@ -405,7 +412,7 @@ pub trait AgentQueuedTurnStore: Send + Sync {
     /// Claims the oldest queued input that can join the running turn. One
     /// that carries the person's message takes the person's input, then what
     /// was sent to the agent ([`AgentQueuedInputRouteV1::Sent`]), and no
-    /// other. Input already refused as a steer waits for a new turn.
+    /// other. Clean refusals pause before another offer to this turn.
     /// The claim and steering intent commit together.
     fn claim_queued_agent_steer<'a>(
         &'a self,

@@ -17,11 +17,24 @@ pub(crate) type ConversationService = AgentConversationService<SqliteDomainStore
 
 /// Leave prepared inputs in the database from a different backend process.
 pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {
+    leave_effects(path, binding, 0).await;
+}
+
+pub(crate) async fn abandon_queued_start(
+    path: &std::path::Path,
+    binding: &AgentInteractionBindingV1,
+    count: usize,
+) {
+    leave_effects(path, binding, count).await;
+}
+
+async fn leave_effects(path: &std::path::Path, binding: &AgentInteractionBindingV1, count: usize) {
     // Let the parent finish releasing its SQLite connections while the
     // other process opens the same database.
     let child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .arg("leaves_inputs_for_the_process_that_asked")
         .env("DURE_EFFECT_TEST_DATABASE", path)
+        .env("DURE_EFFECT_TEST_QUEUED_START", count.to_string())
         .env(
             "DURE_EFFECT_TEST_BINDING",
             serde_json::to_string(binding).unwrap(),

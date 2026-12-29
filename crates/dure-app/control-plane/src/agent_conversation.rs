@@ -285,6 +285,11 @@ pub trait AgentProviderCommands: Send + Sync {
         false
     }
 
+    /// True only when the attached provider reports no running turn.
+    fn attached_idle(&self) -> bool {
+        false
+    }
+
     /// A cloud steer enters the provider's own queue. Losing the receipt
     /// cannot tell us whether that input will start another turn.
     fn queues_steers(&self) -> bool {
@@ -435,10 +440,22 @@ where
         &self,
         binding: &AgentInteractionBindingV1,
         queues_steers: bool,
+        provider_idle: bool,
     ) -> Result<(), AgentConversationErrorV1> {
         Ok(self
             .store
-            .recover_agent_turn_effects(binding, now_ms()?, queues_steers)
+            .recover_agent_turn_effects_with_idle(binding, now_ms()?, queues_steers, provider_idle)
+            .await?)
+    }
+
+    pub(crate) async fn has_abandoned_queued_start(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        client_message_id: &dure_app::AgentClientMessageIdV1,
+    ) -> Result<bool, AgentConversationErrorV1> {
+        Ok(self
+            .store
+            .has_abandoned_queued_start(binding, client_message_id)
             .await?)
     }
 

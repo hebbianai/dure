@@ -1682,6 +1682,16 @@ fn watch_compactions<S: AgentTimelineStore + 'static>(
     });
 }
 
+struct ReplayRetry<S: AgentTimelineStore + 'static> {
+    route: Weak<ConversationRoute<S>>,
+    failures: u32,
+    next_attempt: tokio::time::Instant,
+}
+
+fn replay_retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1 << failures.saturating_sub(1).min(6)).min(60))
+}
+
 /// Commits each pushed event to its conversation, and retires a route as
 /// soon as it commits its Query's exit. It holds only weak references: the
 /// registry keeps each route's bridge and so this connection, and a strong
@@ -1697,14 +1707,17 @@ fn spawn_event_router<S>(
     tokio::spawn(async move {
         // A failed commit leaves its event unacknowledged. A final event
         // has no later push to expose the gap, so replay even in silence.
-        let mut retry = BTreeMap::<ClaudeDch1QueryIdentity, Weak<ConversationRoute<S>>>::new();
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut retry = BTreeMap::<ClaudeDch1QueryIdentity, ReplayRetry<S>>::new();
         loop {
-            let event = tokio::select! {
-                event = events.recv() => Some(event),
-                _ = tick.tick(), if !retry.is_empty() => None,
-            };
+            let event =
+                if let Some(next_retry) = retry.values().map(|entry| entry.next_attempt).min() {
+                    tokio::select! {
+                        event = events.recv() => Some(event),
+                        _ = tokio::time::sleep_until(next_retry) => None,
+                    }
+                } else {
+                    Some(events.recv().await)
+                };
             let Some(routes) = routes.upgrade() else {
                 break;
             };
@@ -1724,9 +1737,15 @@ fn spawn_event_router<S>(
                     retry.retain(|id, old| {
                         current
                             .get(id)
-                            .is_some_and(|route| old.ptr_eq(&Arc::downgrade(route)))
+                            .is_some_and(|route| old.route.ptr_eq(&Arc::downgrade(route)))
                     });
-                    (None, retry.values().filter_map(Weak::upgrade).collect())
+                    let now = tokio::time::Instant::now();
+                    let due = retry
+                        .values()
+                        .filter(|entry| entry.next_attempt <= now)
+                        .filter_map(|entry| entry.route.upgrade())
+                        .collect();
+                    (None, due)
                 }
             };
             for route in touched {
@@ -1738,13 +1757,24 @@ fn spawn_event_router<S>(
                 if let Err(error) = result
                     && !route.bridge.query_exited()
                 {
-                    if retry
-                        .insert(identity.clone(), Arc::downgrade(&route))
-                        .is_none()
-                    {
+                    let weak = Arc::downgrade(&route);
+                    let failures = retry
+                        .get(identity)
+                        .filter(|old| old.route.ptr_eq(&weak))
+                        .map_or(1, |old| old.failures.saturating_add(1));
+                    if failures == 1 {
                         tracing::warn!(session = %route.interaction_session_id, %error,
                             "Claude timeline update failed, retrying provider replay");
                     }
+                    retry.insert(
+                        identity.clone(),
+                        ReplayRetry {
+                            route: weak,
+                            failures,
+                            next_attempt: tokio::time::Instant::now()
+                                + replay_retry_delay(failures),
+                        },
+                    );
                     continue;
                 }
                 // A duplicate push can succeed while a later event is missing.
@@ -2376,6 +2406,116 @@ mod tests {
         (host, attachment)
     }
 
+    #[test]
+    fn replay_retry_delay_grows_exponentially_to_cap() {
+        for (failures, seconds) in [
+            (1, 1),
+            (2, 2),
+            (3, 4),
+            (4, 8),
+            (5, 16),
+            (6, 32),
+            (7, 60),
+            (8, 60),
+            (u32::MAX, 60),
+        ] {
+            assert_eq!(replay_retry_delay(failures).as_secs(), seconds);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_replay_backs_off_with_growing_pauses_and_resets_after_success() {
+        use crate::claude_sdk_host_client::{ClaudeDch1EventFrame, encode_frame, read_frame};
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::{Duration, advance, pause, resume, timeout};
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, peer) = route_with_peer(&service, &binding, &identity).await;
+        let (host, _) = reattachment(home.path(), &service, &binding, &route).await;
+        let (tx, events) = broadcast::channel(4);
+        spawn_event_router(
+            Arc::downgrade(&host.routes),
+            Arc::downgrade(&host.runtime_registry),
+            Arc::downgrade(&service),
+            events,
+        );
+        let (mut reader, mut writer) = peer.into_split();
+        let mut sequence = 0;
+        // A gap requests a replay immediately. An incomplete page then
+        // forces the router to retry even though no further push arrives.
+        for delays in [&[1_u64, 2, 4][..], &[1][..]] {
+            tx.send(ClaudeDch1EventFrame {
+                identity: identity.clone(),
+                event: serde_json::from_value(json!({"sequence":2, "kind":"turn_completed",
+                    "payload":{"clientMessageId":"first"}}))
+                .unwrap(),
+            })
+            .unwrap();
+            let mut delays = delays.iter();
+            loop {
+                let request = timeout(Duration::from_secs(5), read_frame(&mut reader))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let action = request["action"].as_str().unwrap();
+                let delay = if action == "replay" {
+                    delays.next()
+                } else {
+                    None
+                };
+                let result = match action {
+                    "ack_history" => json!({}),
+                    "replay" => {
+                        json!({"events":[], "latestSequence": u64::from(delay.is_some()), "hasMore":false})
+                    }
+                    "pending_snapshot" => json!({"observedThroughSequence":0, "requests":[]}),
+                    _ => panic!("unexpected command {action}"),
+                };
+                sequence += 1;
+                if delay.is_some() {
+                    pause();
+                }
+                writer
+                    .write_all(
+                        &encode_frame(json!({
+                            "hostGeneration":"host-1","kind":"response","ok":true,
+                            "requestSequence":request["requestSequence"],"serverSequence":sequence,
+                            "result":result,
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if let Some(&seconds) = delay {
+                    // The router drops this lock as it records the failure.
+                    // Keep the clock stopped while the socket response arrives.
+                    while route.reconcile_lock.try_lock().is_err() {
+                        tokio::task::yield_now().await;
+                    }
+                    advance(Duration::from_millis(seconds * 1000 - 10)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        route.reconcile_lock.try_lock().is_ok(),
+                        "retried before {seconds}s"
+                    );
+                    advance(Duration::from_millis(11)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        route.reconcile_lock.try_lock().is_err(),
+                        "missed retry at {seconds}s"
+                    );
+                    resume();
+                }
+                if action == "pending_snapshot" {
+                    drop(route.reconcile_lock.lock().await);
+                    break;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_failed_final_push_replays_without_another_event_or_prompt() {
         use crate::claude_sdk_host_client::{ClaudeDch1EventFrame, encode_frame, read_frame};
@@ -2460,6 +2600,55 @@ mod tests {
         .await
         .expect("the last event must be retried even when the Query goes silent");
         assert!(newest_page(&service, &binding).await.active_turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn claude_reattach_recovers_abandoned_queued_starts_only_when_idle() {
+        use crate::timeline_bridge_test_support::{
+            abandon_queued_start, conversation_with_reference, newest_page,
+        };
+        for count in [1, 4] {
+            for state in ["waiting_for_input", "running"] {
+                let (home, service, binding) = conversation_with_reference("claude", None).await;
+                abandon_queued_start(&home.path().join("domain.sqlite"), &binding, count).await;
+                let identity = query_of(&binding);
+                let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
+                route
+                    .bridge
+                    .validate_attached_snapshot(
+                        &json!({"queries": [{"identity":identity, "state":state}]}),
+                    )
+                    .unwrap();
+                let (host, attachment) =
+                    reattachment(home.path(), &service, &binding, &route).await;
+                let attaching = host.attach(attachment);
+                tokio::pin!(attaching);
+                tokio::select! {
+                    result = &mut attaching => result,
+                    _ = answer_reattach(&mut peer, &[]) => attaching.await,
+                }
+                .unwrap();
+                let page = newest_page(&service, &binding).await;
+                let idle = state == "waiting_for_input";
+                assert_eq!(page.active_turn.is_none(), idle);
+                let waiting: Vec<_> = page
+                    .queued_inputs
+                    .inputs
+                    .iter()
+                    .map(|item| item.client_message_id.as_str())
+                    .collect();
+                let expected = match (idle, count) {
+                    (false, _) => vec![],
+                    (true, 1) => vec!["client-delivery-1-queued"],
+                    _ => vec![
+                        "client-delivery-2-queued",
+                        "client-delivery-3-queued",
+                        "client-delivery-4-queued",
+                    ],
+                };
+                assert_eq!(waiting, expected);
+            }
+        }
     }
 
     #[tokio::test]

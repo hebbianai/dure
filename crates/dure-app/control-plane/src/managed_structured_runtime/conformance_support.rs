@@ -380,6 +380,35 @@ async fn leaves_inputs_for_the_process_that_asked() {
     let store = SqliteDomainStore::open(path).await.unwrap();
     let binding =
         serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
+    let count = std::env::var("DURE_EFFECT_TEST_QUEUED_START")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    if count > 0 {
+        for i in 1..=count {
+            let input = turn_intent(&binding, &format!("delivery-{i}"), "Prompt 1");
+            let route = if count > 1 && i == 1 {
+                AgentQueuedInputRouteV1::Sent
+            } else {
+                AgentQueuedInputRouteV1::Backend(None)
+            };
+            store.queue_agent_input(&input, None, route).await.unwrap();
+        }
+        let prepared = store
+            .prepare_queued_agent_turn(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            prepared.intent.input.contains("queued messages arrived"),
+            count > 1
+        );
+        return;
+    }
     let start = turn_intent(&binding, "start", "Start");
     store.record_agent_turn_intent(&start, None).await.unwrap();
     let steer = |name| {

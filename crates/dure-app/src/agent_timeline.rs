@@ -2015,7 +2015,28 @@ pub trait AgentTimelineStore: Send + Sync {
         binding: &'a AgentInteractionBindingV1,
         at_ms: i64,
         queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()> {
+        self.recover_agent_turn_effects_with_idle(binding, at_ms, queues_steers, false)
+    }
+
+    /// An idle provider can disprove a queued start left open by a previous backend.
+    fn recover_agent_turn_effects_with_idle<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+        provider_idle: bool,
     ) -> DomainStoreFuture<'a, ()>;
+
+    /// Whether `client_message_id` is a queued turn start left `prepared` by a
+    /// previous backend process on `binding`.
+    fn has_abandoned_queued_start<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _client_message_id: &'a AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
 
     fn complete_agent_turn_effect<'a>(
         &'a self,
