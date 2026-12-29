@@ -32,14 +32,13 @@ import type { Provider } from "@/types";
  * turn whose provider-reported failure justifies them; never inferred from a
  * generic failure. `switchAccount` is the pane-scoped switch to a
  * named other account (the same authority as the toolbar switcher), present
- * only when the pane has one; otherwise the pane offers account management. */
+ * only when the pane has one; `chooseAccount` opens the full account picker
+ * alongside it (or alone when no recommended target exists); otherwise the
+ * pane offers account management. */
 export interface ChatTurnFailureRecovery {
 	readonly switchAccount?: {
 		readonly targetName: string;
 		readonly run: () => void;
-		/** The last press failed for a reason that may pass: `chooseAccount`
-		 * stays beside this one. */
-		readonly again?: true;
 	};
 	readonly manageAccounts?: () => void;
 	readonly chooseAccount?: () => void;
@@ -498,7 +497,7 @@ export function ChatTurnFailureActions({
 		if (!action || (kind === "choose_model" && withModel && withModel.waits === undefined)) return [];
 		const menu =
 			kind === "switch_account" &&
-			recovery?.switchAccount?.again &&
+			recovery?.switchAccount &&
 			recovery.chooseAccount;
 		const step = kind === "set_up_environment" || kind === "sign_in";
 		return [
@@ -553,14 +552,17 @@ export function ChatTurnFailureActions({
 	return (
 		<div
 			data-turn-failure-actions
-			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
+			className="mt-2 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
 				// What it waits for, or why it didn't move, is a sentence: the
 				// buttons start below it.
 				<span
 					key={note}
-					className={cn((note === withModel?.waits || note === moveFailure || recovery?.continuesAtMs !== undefined) && "basis-full")}
+					className={cn(
+						"text-muted-foreground",
+						(note === withModel?.waits || note === moveFailure || recovery?.continuesAtMs !== undefined) && "basis-full",
+					)}
 				>
 					{note}
 				</span>
@@ -581,7 +583,9 @@ export function ChatTurnFailureActions({
 			))}
 			{children}
 			{actionNotes.map((note) => (
-				<span key={note}>{note}</span>
+				<span key={note} className="text-muted-foreground">
+					{note}
+				</span>
 			))}
 		</div>
 	);
