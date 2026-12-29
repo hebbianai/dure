@@ -6,8 +6,10 @@ mod git;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dure_app::{
     AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentGoalStatusV1,
@@ -53,10 +55,24 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_unfinished.changes.subscribe";
 pub(crate) const MAX_AGENTS: usize = 128;
 pub(crate) const REST_AFTER_MS: i64 = 60 * 60 * 1_000;
 const MAX_CACHED_AGENTS: usize = 2048;
+/// Retention window for the last dedicated-worktree git reading per Agent,
+/// reused as a fallback when a whole-list `agent_unfinished.list` call spends
+/// its `LIST_WORKTREE_BUDGET` (#4859).
+const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(300);
+/// Whole-list wall-clock budget for git worktree probes so a full 128-agent
+/// `agent_unfinished.list` always finishes inside `REQUEST_DEADLINE`.
+const LIST_WORKTREE_BUDGET: Duration = Duration::from_secs(4);
+/// Minimum remaining budget needed to start a fresh git probe.
+const MIN_WORKTREE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// Base exponential backoff after a single Agent's Git probe exceeds `GIT_TIMEOUT`
+/// so a permanently slow worktree is not re-probed every 15 s (#4859).
+const WORKTREE_TIMEOUT_BASE_BACKOFF: Duration = Duration::from_secs(30);
+/// Upper bound on per-Agent Git timeout backoff (5 minutes).
+const WORKTREE_TIMEOUT_MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 /// Live terminal snapshots (from the shared Host pass), last-seen active turn
-/// counts per terminal Agent, scheduled rest-crossing deadlines, and the change
-/// announcement topic.
+/// counts per terminal Agent, scheduled rest-crossing deadlines, short-TTL
+/// worktree readings, and the change announcement topic.
 pub(crate) struct AgentUnfinished {
     changes: AgentChangeTopic,
     terminals: Mutex<BTreeMap<AgentIdV1, ObservedTerminal>>,
@@ -66,6 +82,46 @@ pub(crate) struct AgentUnfinished {
     last_terminal_turn: Mutex<BTreeMap<AgentIdV1, (String, u64)>>,
     /// Wall-clock ms at which a quiet Chat or hibernated Agent crosses `REST_AFTER_MS`.
     rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
+    /// Short-TTL dedicated-worktree inspection cache keyed by Agent.
+    worktrees: Mutex<BTreeMap<AgentIdV1, CachedWorktree>>,
+    /// Cold Agents whose worktree probe was deferred by `LIST_WORKTREE_BUDGET`;
+    /// drained and announced on the existing shared `host_pass`.
+    deferred_worktrees: Mutex<BTreeSet<AgentIdV1>>,
+    /// Per-Agent exponential backoff after a Git probe timeout so a permanently
+    /// slow worktree is not re-probed on every 15 s pass.
+    worktree_timeout_backoffs: Mutex<BTreeMap<AgentIdV1, WorktreeTimeoutBackoff>>,
+    /// Last observed active-turn flag for Chat timeline notifications so
+    /// mid-turn tool appends don't spam `agent_unfinished.changes`.
+    chat_working: Mutex<BTreeMap<AgentIdV1, bool>>,
+    /// Rotating start index for `agent_unfinished.list` so repeated calls never
+    /// starve tail Agents when a slow batch spends `LIST_WORKTREE_BUDGET`.
+    list_cursor: AtomicUsize,
+}
+
+#[derive(Clone, Debug)]
+struct WorktreeTimeoutBackoff {
+    attempts: u32,
+    retry_after: Instant,
+    announced: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CachedWorktree {
+    root: PathBuf,
+    base_commit_sha: String,
+    observed_at: Instant,
+    worktree: Option<AgentUnfinishedWorktreeV1>,
+}
+
+#[derive(Clone, Copy)]
+enum WorktreeRead {
+    /// Always run Git now with its full per-probe timeout (used by
+    /// `child_result_delivery`) and record the reading for fallback.
+    Fresh,
+    /// Probe Git while the whole-list `deadline` leaves room, and reuse the
+    /// last cached reading (within `WORKTREE_CACHE_TTL`) when the list budget
+    /// is exhausted or cuts off a slow probe (used by `list`).
+    Bounded { deadline: Instant },
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +179,11 @@ impl AgentUnfinished {
             terminals: Mutex::default(),
             last_terminal_turn: Mutex::default(),
             rest_deadlines: Mutex::default(),
+            worktrees: Mutex::default(),
+            deferred_worktrees: Mutex::default(),
+            worktree_timeout_backoffs: Mutex::default(),
+            chat_working: Mutex::default(),
+            list_cursor: AtomicUsize::new(0),
         })
     }
 
@@ -140,16 +201,51 @@ impl AgentUnfinished {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
+        self.worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+        self.deferred_worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+        self.worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
         self.changes.announce(agent_id);
     }
 
-    /// Announces any quiet Chat or hibernated Agents whose 1 h rest deadline
-    /// has passed. Called at the end of the shared 15 s Host pass (no extra loop).
-    pub(crate) fn sweep_due_rests(&self) {
-        let Ok(now) = now_ms() else {
-            return;
+    /// Suppresses redundant `agent_unfinished.changes` announcements during
+    /// routine mid-turn `Timeline` appends while an Agent stays actively working.
+    pub(crate) fn chat_timeline_changed(&self, agent_id: &AgentIdV1, working: bool) {
+        let already_working = {
+            let mut map = self
+                .chat_working
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if map.len() >= MAX_CACHED_AGENTS && !map.contains_key(agent_id) {
+                map.pop_first();
+            }
+            map.insert(agent_id.clone(), working) == Some(true)
         };
-        let due: Vec<AgentIdV1> = {
+        if already_working && working {
+            return;
+        }
+        self.runtime_changed(agent_id);
+    }
+
+    /// Announces any quiet Chat or hibernated Agents whose 1 h rest deadline
+    /// has passed, any cold Agents deferred by `LIST_WORKTREE_BUDGET`, and any
+    /// timed-out worktrees whose exponential backoff has elapsed. Called at
+    /// the end of the shared 15 s Host pass (no extra loop).
+    pub(crate) fn sweep_due_rests(&self) {
+        self.sweep_due_rests_at(Instant::now());
+    }
+
+    fn sweep_due_rests_at(&self, now_instant: Instant) {
+        let mut announce = BTreeSet::new();
+        if let Ok(now) = now_ms() {
             let mut map = self
                 .rest_deadlines
                 .lock()
@@ -159,12 +255,31 @@ impl AgentUnfinished {
                 .filter(|&(_, &at)| at <= now)
                 .map(|(id, _)| id.clone())
                 .collect();
-            for id in &due {
-                map.remove(id);
+            for id in due {
+                map.remove(&id);
+                announce.insert(id);
             }
-            due
-        };
-        for id in &due {
+        }
+        {
+            let mut deferred = self
+                .deferred_worktrees
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            announce.extend(std::mem::take(&mut *deferred));
+        }
+        {
+            let mut backoffs = self
+                .worktree_timeout_backoffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, entry) in backoffs.iter_mut() {
+                if !entry.announced && now_instant >= entry.retry_after {
+                    entry.announced = true;
+                    announce.insert(id.clone());
+                }
+            }
+        }
+        for id in &announce {
             self.changes.announce(id);
         }
     }
@@ -190,7 +305,129 @@ impl AgentUnfinished {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(agent_id);
+            self.worktrees
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
+            self.deferred_worktrees
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
+            self.worktree_timeout_backoffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
+            self.chat_working
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
         }
+    }
+
+    fn record_worktree_timeout(&self, agent_id: &AgentIdV1, now: Instant) -> Duration {
+        let mut backoffs = self
+            .worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if backoffs.len() >= MAX_CACHED_AGENTS && !backoffs.contains_key(agent_id) {
+            backoffs.pop_first();
+        }
+        let attempts = backoffs
+            .get(agent_id)
+            .map_or(1, |entry| entry.attempts.saturating_add(1));
+        let factor = 1u32 << attempts.saturating_sub(1).min(4);
+        let delay = WORKTREE_TIMEOUT_BASE_BACKOFF
+            .saturating_mul(factor)
+            .min(WORKTREE_TIMEOUT_MAX_BACKOFF);
+        backoffs.insert(
+            agent_id.clone(),
+            WorktreeTimeoutBackoff {
+                attempts,
+                retry_after: now + delay,
+                announced: false,
+            },
+        );
+        delay
+    }
+
+    fn worktree_in_timeout_backoff(&self, agent_id: &AgentIdV1, now: Instant) -> bool {
+        self.worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent_id)
+            .is_some_and(|entry| now < entry.retry_after)
+    }
+
+    fn clear_worktree_timeout(&self, agent_id: &AgentIdV1) {
+        self.worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+    }
+
+    fn defer_worktree(&self, agent_id: &AgentIdV1) {
+        let mut deferred = self
+            .deferred_worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if deferred.len() < MAX_CACHED_AGENTS {
+            deferred.insert(agent_id.clone());
+        }
+    }
+
+    fn clear_deferred_worktree(&self, agent_id: &AgentIdV1) {
+        self.deferred_worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+    }
+
+    fn cached_worktree(
+        &self,
+        agent_id: &AgentIdV1,
+        root: &Path,
+        base_commit_sha: &str,
+        now: Instant,
+    ) -> Option<Option<AgentUnfinishedWorktreeV1>> {
+        let map = self
+            .worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = map.get(agent_id)?;
+        if entry.root == root
+            && entry.base_commit_sha == base_commit_sha
+            && now.saturating_duration_since(entry.observed_at) < WORKTREE_CACHE_TTL
+        {
+            Some(entry.worktree.clone())
+        } else {
+            None
+        }
+    }
+
+    fn cache_worktree(
+        &self,
+        agent_id: &AgentIdV1,
+        root: PathBuf,
+        base_commit_sha: String,
+        worktree: Option<AgentUnfinishedWorktreeV1>,
+        now: Instant,
+    ) {
+        let mut map = self
+            .worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_CACHED_AGENTS && !map.contains_key(agent_id) {
+            map.pop_first();
+        }
+        map.insert(
+            agent_id.clone(),
+            CachedWorktree {
+                root,
+                base_commit_sha,
+                observed_at: now,
+                worktree,
+            },
+        );
     }
 
     fn last_active_turn(&self, agent_id: &AgentIdV1) -> Option<(String, u64)> {
@@ -389,7 +626,7 @@ fn unavailable() -> BackendDispatchError {
 }
 
 fn request_invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("backend_request_invalid")
+    BackendDispatchError::terminal("agent_activity_request_invalid")
 }
 
 pub(crate) async fn list(
@@ -423,16 +660,46 @@ pub(crate) async fn list(
         .into_iter()
         .map(|row| (row.agent_id, row.episode))
         .collect();
+    let worktree_read = WorktreeRead::Bounded {
+        deadline: Instant::now() + LIST_WORKTREE_BUDGET,
+    };
+    let len = agent_ids.len();
+    let start = state.agent_unfinished.list_cursor.load(Ordering::Relaxed) % len;
+    let mut first_deferred_offset = None;
     let mut unfinished = Vec::new();
-    for agent_id in &agent_ids {
+    for offset in 0..len {
+        let agent_id = &agent_ids[(start + offset) % len];
         if scheduled.contains(agent_id) {
             continue;
         }
         let dismissed = dismissals.get(agent_id).map(String::as_str);
-        if let Some(entry) = evaluate_with(state, agent_id, dismissed, None, now).await? {
+        let mut deferred = false;
+        if let Some(entry) = evaluate_with(
+            state,
+            agent_id,
+            dismissed,
+            None,
+            now,
+            worktree_read,
+            &mut deferred,
+        )
+        .await?
+        {
             unfinished.push(entry);
         }
+        if deferred && first_deferred_offset.is_none() {
+            first_deferred_offset = Some(offset);
+        }
     }
+    let next_cursor = match first_deferred_offset {
+        Some(offset) => (start + offset) % len,
+        None => 0,
+    };
+    state
+        .agent_unfinished
+        .list_cursor
+        .store(next_cursor, Ordering::Relaxed);
+    unfinished.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
     Ok(json!({ "schemaVersion": 1, "unfinished": unfinished }))
 }
 
@@ -499,12 +766,15 @@ pub(crate) async fn evaluate(
         .agent_unfinished_dismissal(agent_id)
         .await
         .map_err(|_| unavailable())?;
+    let mut deferred = false;
     evaluate_with(
         state,
         agent_id,
         dismissal.as_ref().map(|r| r.episode.as_str()),
         host,
         now,
+        WorktreeRead::Fresh,
+        &mut deferred,
     )
     .await
 }
@@ -526,7 +796,15 @@ pub(crate) async fn worktree_for_agent(
     {
         return None;
     }
-    inspect_dedicated_worktree(state, &receipt).await
+    let mut deferred = false;
+    inspect_dedicated_worktree(
+        state,
+        agent_id,
+        &receipt,
+        WorktreeRead::Fresh,
+        &mut deferred,
+    )
+    .await
 }
 
 /// True when `dismissed` already covers `episode`. For a terminal without a
@@ -614,6 +892,8 @@ async fn evaluate_with(
     dismissed: Option<&str>,
     host: Option<&HmuxSessionInspection>,
     now: i64,
+    worktree_read: WorktreeRead,
+    deferred: &mut bool,
 ) -> Result<Option<AgentUnfinishedV1>, BackendDispatchError> {
     let observed = read_from(&state.store, agent_id)
         .await
@@ -666,7 +946,9 @@ async fn evaluate_with(
         return Ok(None);
     }
     let worktree = match receipt.as_ref() {
-        Some(receipt) => inspect_dedicated_worktree(state, receipt).await,
+        Some(receipt) => {
+            inspect_dedicated_worktree(state, agent_id, receipt, worktree_read, deferred).await
+        }
         None => None,
     };
     let qualifies = match cand.trigger {
@@ -1360,7 +1642,10 @@ async fn terminal_error_held(
 
 async fn inspect_dedicated_worktree(
     state: &ServiceState,
+    agent_id: &AgentIdV1,
     receipt: &AgentSpawnJournalReceiptV1,
+    mode: WorktreeRead,
+    deferred: &mut bool,
 ) -> Option<AgentUnfinishedWorktreeV1> {
     let AgentSpawnWorktreePolicyV1::Dedicated {
         base_commit_sha, ..
@@ -1374,11 +1659,114 @@ async fn inspect_dedicated_worktree(
         .await
         .ok()
         .flatten()?;
-    git::inspect_worktree(
-        PathBuf::from(workspace.root_path),
-        Some(base_commit_sha.clone()),
+    let root = PathBuf::from(workspace.root_path);
+    inspect_worktree_with_cache(
+        &state.agent_unfinished,
+        agent_id,
+        root,
+        base_commit_sha,
+        mode,
+        deferred,
     )
     .await
+}
+
+fn apply_worktree_probe(
+    unfinished: &AgentUnfinished,
+    agent_id: &AgentIdV1,
+    root: PathBuf,
+    base_commit_sha: &str,
+    probe: git::WorktreeProbe,
+    now: Instant,
+    deferred: &mut bool,
+) -> Option<AgentUnfinishedWorktreeV1> {
+    match probe {
+        git::WorktreeProbe::Observed(result) => {
+            unfinished.cache_worktree(
+                agent_id,
+                root,
+                base_commit_sha.to_owned(),
+                result.clone(),
+                now,
+            );
+            unfinished.clear_deferred_worktree(agent_id);
+            unfinished.clear_worktree_timeout(agent_id);
+            result
+        }
+        git::WorktreeProbe::TimedOut => {
+            *deferred = true;
+            unfinished.clear_deferred_worktree(agent_id);
+            unfinished.record_worktree_timeout(agent_id, now);
+            unfinished
+                .cached_worktree(agent_id, &root, base_commit_sha, now)
+                .flatten()
+        }
+    }
+}
+
+async fn inspect_worktree_with_cache(
+    unfinished: &AgentUnfinished,
+    agent_id: &AgentIdV1,
+    root: PathBuf,
+    base_commit_sha: &str,
+    mode: WorktreeRead,
+    deferred: &mut bool,
+) -> Option<AgentUnfinishedWorktreeV1> {
+    let now = Instant::now();
+    match mode {
+        WorktreeRead::Fresh => {
+            let probe = git::inspect_worktree_probe_within(
+                root.clone(),
+                Some(base_commit_sha.to_owned()),
+                git::GIT_TIMEOUT,
+            )
+            .await;
+            let mut ignored = false;
+            apply_worktree_probe(
+                unfinished,
+                agent_id,
+                root,
+                base_commit_sha,
+                probe,
+                Instant::now(),
+                &mut ignored,
+            )
+        }
+        WorktreeRead::Bounded { deadline } => {
+            if unfinished.worktree_in_timeout_backoff(agent_id, now) {
+                return unfinished
+                    .cached_worktree(agent_id, &root, base_commit_sha, now)
+                    .flatten();
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            if remaining < MIN_WORKTREE_PROBE_TIMEOUT {
+                *deferred = true;
+                return match unfinished.cached_worktree(agent_id, &root, base_commit_sha, now) {
+                    Some(hit) => hit,
+                    None => {
+                        unfinished.defer_worktree(agent_id);
+                        None
+                    }
+                };
+            }
+            let probe_timeout = git::GIT_TIMEOUT.min(remaining);
+            let probe = git::inspect_worktree_probe_within(
+                root.clone(),
+                Some(base_commit_sha.to_owned()),
+                probe_timeout,
+            )
+            .await;
+            apply_worktree_probe(
+                unfinished,
+                agent_id,
+                root,
+                base_commit_sha,
+                probe,
+                Instant::now(),
+                deferred,
+            )
+        }
+    }
 }
 
 async fn has_merged_pr(
@@ -1567,6 +1955,206 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_millis(20), feed.next())
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn worktree_cache_respects_ttl_timeout_deferral_and_timeline_filter() {
+        let unfinished = AgentUnfinished::new();
+        let mut feed = unfinished.feed();
+        let agent = AgentIdV1::new("agent-wt").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let sha = "a".repeat(40);
+        let sample = AgentUnfinishedWorktreeV1 {
+            uncommitted_files: 2,
+            unpushed_commits: 0,
+            branch: None,
+        };
+        let now = Instant::now();
+        unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample.clone()), now);
+
+        // Within TTL, cached fallback succeeds when the whole-list budget is already expired.
+        let expired = WorktreeRead::Bounded {
+            deadline: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+        };
+        let mut deferred = false;
+        assert_eq!(
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                expired,
+                &mut deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+        assert!(deferred);
+
+        // A timed-out Git probe never overwrites a cached dirty reading with None,
+        // enters exponential backoff instead of immediate 15 s retry, skips Git
+        // while in backoff, and announces once backoff elapses.
+        let mut timed_out_deferred = false;
+        assert_eq!(
+            apply_worktree_probe(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                git::WorktreeProbe::TimedOut,
+                now,
+                &mut timed_out_deferred,
+            ),
+            Some(sample.clone())
+        );
+        assert!(timed_out_deferred);
+        assert_eq!(
+            unfinished.cached_worktree(&agent, &root, &sha, now),
+            Some(Some(sample.clone()))
+        );
+        assert!(unfinished.worktree_in_timeout_backoff(&agent, now));
+        // Sweeping before the 30 s backoff elapses does NOT announce prematurely.
+        unfinished.sweep_due_rests_at(now + Duration::from_secs(15));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
+        // Active budget still skips Git during backoff and returns the cached reading.
+        let active_budget = WorktreeRead::Bounded {
+            deadline: Instant::now() + LIST_WORKTREE_BUDGET,
+        };
+        let mut during_backoff_deferred = false;
+        assert_eq!(
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                active_budget,
+                &mut during_backoff_deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+        assert!(!during_backoff_deferred);
+        // Consecutive timeouts double backoff up to WORKTREE_TIMEOUT_MAX_BACKOFF (5 min).
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(240)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            WORKTREE_TIMEOUT_MAX_BACKOFF
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            WORKTREE_TIMEOUT_MAX_BACKOFF
+        );
+        // Once backoff elapses, sweep announces the agent once (and not twice).
+        unfinished.sweep_due_rests_at(now + WORKTREE_TIMEOUT_MAX_BACKOFF);
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+        unfinished.sweep_due_rests_at(now + WORKTREE_TIMEOUT_MAX_BACKOFF + Duration::from_secs(15));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
+
+        // Clearing backoff (via Observed probe) allows a fresh probe within budget.
+        let mut obs_deferred = false;
+        assert_eq!(
+            apply_worktree_probe(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                git::WorktreeProbe::Observed(Some(sample.clone())),
+                now,
+                &mut obs_deferred,
+            ),
+            Some(sample.clone())
+        );
+        assert!(!unfinished.worktree_in_timeout_backoff(&agent, now));
+        let mut fresh_deferred = false;
+        assert_eq!(
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                active_budget,
+                &mut fresh_deferred,
+            )
+            .await,
+            None
+        );
+        assert!(!fresh_deferred);
+
+        // Re-populate cache to verify TTL expiry, runtime_changed invalidation,
+        // and cold deferral announcement on sweep_due_rests.
+        unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample), now);
+        assert_eq!(
+            unfinished.cached_worktree(&agent, &root, &sha, now + WORKTREE_CACHE_TTL),
+            None
+        );
+        unfinished.runtime_changed(&agent);
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+        assert_eq!(unfinished.cached_worktree(&agent, &root, &sha, now), None);
+
+        let mut cold_deferred = false;
+        assert_eq!(
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root,
+                &sha,
+                expired,
+                &mut cold_deferred
+            )
+            .await,
+            None
+        );
+        assert!(cold_deferred);
+        unfinished.sweep_due_rests();
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+
+        // Routine mid-turn Timeline appends while working=true suppress spam,
+        // while turn-start and turn-end transitions announce once.
+        unfinished.chat_timeline_changed(&agent, true);
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+        unfinished.chat_timeline_changed(&agent, true);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
+        unfinished.chat_timeline_changed(&agent, false);
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent])
         );
     }
 }

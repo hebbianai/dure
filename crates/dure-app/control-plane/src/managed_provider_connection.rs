@@ -10,6 +10,9 @@ use crate::agent_conversation::AgentProviderCommands;
 use crate::hmux_session_inspection::AgentActivityEvidence;
 pub(crate) use crate::json_rpc_socket_client::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_turn_settings::ProviderTurnSettings;
+use crate::structured_provider_runtime::{
+    StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
+};
 
 /// What a connection reports its provider doing ([`ManagedProviderConnection::activity`]).
 pub(crate) type ActivityFuture<'a> =
@@ -123,4 +126,32 @@ pub(crate) struct AttachedProviderConnection {
     pub(crate) connection: Arc<dyn ManagedProviderConnection>,
     pub(crate) commands: Arc<dyn AgentProviderCommands>,
     pub(crate) handler: tokio::task::JoinHandle<()>,
+}
+
+pub(crate) fn safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn unavailable() -> Error {
+    Error::new(
+        ErrorKind::RuntimeUnavailable,
+        "managed_provider_unavailable",
+    )
+}
+
+pub(crate) fn conflict() -> Error {
+    Error::new(
+        ErrorKind::RuntimeConflict,
+        "managed_provider_runtime_conflict",
+    )
+}
+
+pub(crate) const LAUNCH_FAILED: &str = "managed_provider_launch_failed";
+
+pub(crate) fn launch_failed() -> Error {
+    Error::new(ErrorKind::LaunchFailed, LAUNCH_FAILED)
 }
