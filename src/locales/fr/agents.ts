@@ -657,6 +657,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.listening": "À l’écoute. Parlez une seule langue pour éviter les omissions. Échap efface les mots dictés.",
 	"agents.chat.dictation.reading": "Conversion de votre voix en texte… Échap annule.",
 	"agents.chat.dictation.readingSlowly": "La conversion de votre voix en texte continue. Elle est lente, car sur cet ordinateur Dure utilise le processeur et non une puce graphique. Échap annule.",
+	"agents.chat.dictation.useFaster": "Utiliser un modèle plus rapide",
+	"agents.chat.dictation.downloadFaster": "Utiliser un modèle plus rapide ({size})",
 	"agents.chat.dictation.downloadQuestion": "La dictée convertit votre voix en texte sur cet ordinateur et ne l'envoie nulle part. Il lui faut d'abord un modèle vocal d'environ {size}.",
 	"agents.chat.dictation.download": "Télécharger",
 	"agents.chat.dictation.downloading": "Téléchargement du modèle vocal : {percent} %",

@@ -1269,9 +1269,9 @@ export const settingsEnglishTranslations = {
 	"settings.general.dictation.error.saveFailed": "Couldn't save your speech model choice. Try again.",
 	"settings.general.dictation.error.modelInUse": "That speech model is in use and can't be removed.",
 	"settings.general.dictation.error.removeFailed": "That speech model couldn't be removed. Try again.",
-	"settings.general.dictation.model.base.tradeoff": "About 17 times as fast as the default. Good for English; rougher for Korean and mixed speech.",
-	"settings.general.dictation.model.small.tradeoff": "About 5 times as fast as the default. Good for English and Korean; misses more mixed terms.",
-	"settings.general.dictation.model.turbo.tradeoff": "The default: balanced speed and accuracy for English, Korean and mixed speech.",
-	"settings.general.dictation.model.large.tradeoff": "About 10–15% slower than the default. Most accurate for Korean; like the default for English and mixed speech.",
+	"settings.general.dictation.model.base.tradeoff": "About 17 times as fast as Turbo. Good for English, less accurate for Korean and mixed speech.",
+	"settings.general.dictation.model.small.tradeoff": "About 5 times as fast as Turbo. Good for English and Korean, but misses more mixed terms.",
+	"settings.general.dictation.model.turbo.tradeoff": "Balances speed and accuracy for English, Korean and mixed speech.",
+	"settings.general.dictation.model.large.tradeoff": "About 10–15% slower than Turbo. Most accurate for Korean and similar to Turbo for English and mixed speech.",
 	"settings.general.dictation.model.unknown.tradeoff": "Local speech-to-text model.",
 } satisfies EnglishTranslationDictionary;

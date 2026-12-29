@@ -6,6 +6,7 @@ import {
 	type DictationStatus,
 	nativeDictation,
 } from "@/lib/dictation/dictationProvider";
+import { dictationModelSettingError } from "@/lib/dictation/dictationModels";
 import { dictationFailure } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
@@ -34,7 +35,10 @@ export interface Dictation {
 	cancellable: boolean;
 	/** The reading takes long, because no graphics chip does it. */
 	slow: boolean;
-	/** The last status read, while downloading or listening. */
+	/** Changes only the model for future recordings. */
+	chooseFasterModel?(): void;
+	fasterError?: string;
+	/** The last status read, while downloading, listening or reading. */
 	status: DictationStatus | null;
 	/** Starts dictating, or stops and hands over what was said. A microphone
 	 * that is still opening it closes. */
@@ -64,6 +68,8 @@ export function useDictation({
 	const [status, setStatus] = useState<DictationStatus | null>(null);
 	const [held, setHeld] = useState<string>();
 	const [slow, setSlow] = useState(false);
+	const [choice, setChoice] = useState<"pending" | "selected" | { error: string }>();
+	const readingTurn = useRef(0);
 	const current = useRef(phase);
 	current.current = phase;
 	const waiting = useRef(held);
@@ -121,6 +127,8 @@ export function useDictation({
 		async (cut: DictationStatus["ended"]) => {
 			const said = turn.current;
 			turn.current = 0;
+			readingTurn.current = said;
+			setChoice(undefined);
 			setPhase("reading");
 			// The app may need a while to stop; the composer is free at once.
 			const left = new Promise<null>((resolve) => {
@@ -131,6 +139,7 @@ export function useDictation({
 			});
 			const read = await Promise.race([provider.finish(said), left]).finally(() => {
 				leave.current = null;
+				readingTurn.current = 0;
 			});
 			setPhase("idle");
 			if (!read) return;
@@ -206,18 +215,51 @@ export function useDictation({
 		};
 	}, [phase, onGraphicsChip]);
 
+	// Let finish keep delivering this turn. Only the next recording uses the
+	// new model, even if its download finishes before this reading does.
+	const faster = phase === "reading" && slow ? status?.fasterModel : undefined;
+	const changing = choice === "pending" || choice === "selected";
+	const select = !changing && !faster?.downloading && provider.chooseFasterModel;
+	const fasterError = typeof choice === "object" ? choice.error : faster?.downloadFailure;
+
+	async function chooseFasterModel() {
+		const id = readingTurn.current;
+		if (!id || !faster || !select) return;
+		setChoice("pending");
+		try {
+			await select(id, faster);
+			if (readingTurn.current !== id) return;
+			if (faster.installed) return setChoice("selected");
+			setStatus((last) => last && {
+				...last,
+				fasterModel: { ...faster, downloading: true, receivedBytes: 0, downloadFailure: null },
+			});
+			setChoice(undefined);
+		} catch (code) {
+			if (readingTurn.current === id) {
+				setChoice({ error: typeof code === "string" ? code : "model_download_failed" });
+			}
+		}
+	}
+
 	useEffect(() => {
-		if (phase !== "downloading" && phase !== "listening") return;
+		const followReading = phase === "reading" && slow && provider.chooseFasterModel && !changing;
+		if (phase !== "downloading" && phase !== "listening" && !followReading) return;
 		let live = true;
 		let pending = false;
 		const read = async () => {
 			if (pending) return;
 			pending = true;
-			const next = await provider.status(turn.current || undefined).catch(() => null);
+			const next = await provider.status(followReading ? readingTurn.current : turn.current || undefined).catch(() => null);
 			pending = false;
 			// Its words may be on their way to being read since this was asked.
 			if (!live || !next || (phase === "listening" && !turn.current)) return;
 			setStatus(next);
+			if (phase === "reading") {
+				// Base or switched: this reading has no more offers to follow.
+				if (!next.fasterModel) clearInterval(timer);
+				return;
+			}
 			if (phase === "listening") {
 				// Stopped from somewhere else: there is nothing left to hand over.
 				if (next.recording !== turn.current) {
@@ -237,13 +279,13 @@ export function useDictation({
 				else setPhase("idle");
 			}
 		};
-		void read();
 		const timer = setInterval(read, phase === "listening" ? LEVEL_POLL_MS : DOWNLOAD_POLL_MS);
+		void read();
 		return () => {
 			live = false;
 			clearInterval(timer);
 		};
-	}, [phase, provider, failed, run, finish]);
+	}, [phase, provider, failed, run, finish, slow, changing]);
 
 	// A composer that goes away while it listens leaves no microphone open.
 	useEffect(() => {
@@ -259,7 +301,12 @@ export function useDictation({
 	const cancellable = open || phase === "reading" || held !== undefined;
 	const available = provider.available();
 	const canToggle = available && (open || (!locked && phase === "idle" && held === undefined));
-	return { available, canToggle, phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
+	return {
+		available, canToggle, phase: held !== undefined ? "reading" : phase,
+		open, cancellable, slow, status, toggle, download, cancel,
+		chooseFasterModel: faster && select ? chooseFasterModel : undefined,
+		fasterError: faster && !changing && fasterError ? dictationModelSettingError(fasterError) : undefined,
+	};
 }
 
 /** Its own among all composers of all windows. */

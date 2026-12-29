@@ -1263,9 +1263,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.error.saveFailed": "音声モデルの選択を保存できませんでした。もう一度お試しください。",
 	"settings.general.dictation.error.modelInUse": "使用中の音声モデルは削除できません。",
 	"settings.general.dictation.error.removeFailed": "音声モデルを削除できませんでした。もう一度お試しください。",
-	"settings.general.dictation.model.base.tradeoff": "既定モデルより約17倍高速。英語は良好ですが、韓国語と混在発話は粗くなります。",
-	"settings.general.dictation.model.small.tradeoff": "既定モデルより約5倍高速。英語と韓国語は良好ですが、混在用語の誤認識が増えます。",
-	"settings.general.dictation.model.turbo.tradeoff": "既定モデル：英語、韓国語、混在発話の全体で速度と精度のバランスに優れています。",
-	"settings.general.dictation.model.large.tradeoff": "既定モデルより約10〜15%低速。韓国語の精度が最も高く、英語と混在発話は既定モデルと同程度です。",
+	"settings.general.dictation.model.base.tradeoff": "Turbo の約17倍の速さです。英語の認識は良好ですが、韓国語や英語と韓国語が混ざった発話では精度が下がります。",
+	"settings.general.dictation.model.small.tradeoff": "Turbo の約5倍の速さです。英語と韓国語の認識は良好ですが、両言語が混ざった用語の誤認識が増えます。",
+	"settings.general.dictation.model.turbo.tradeoff": "英語、韓国語、両言語が混ざった発話で速度と精度のバランスが取れています。",
+	"settings.general.dictation.model.large.tradeoff": "Turbo より約10〜15%低速です。韓国語の精度が最も高く、英語や両言語が混ざった発話では Turbo と同程度です。",
 	"settings.general.dictation.model.unknown.tradeoff": "ローカル音声認識モデル。",
 };

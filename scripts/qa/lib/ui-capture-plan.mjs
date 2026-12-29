@@ -517,11 +517,17 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
+  "chat-dictation": {
+    page: "scripts/qa/chat-dictation.fixture.html",
+    viewport: { width: 640, height: 220 },
+    scenes: ["download", "download-ko", "installed", "installed-ko"],
+    about: "Slow CPU dictation in a composer with a faster model to download or already installed",
+  },
   "settings-dictation": {
     page: "scripts/qa/settings-dictation.fixture.html",
     viewport: { width: 760, height: 760 },
-    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
-    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko", "cpu", "cpu-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, fresh install, and a CPU default with Turbo still in use",
   },
   "settings-dictation-narrow": {
     page: "scripts/qa/settings-dictation.fixture.html",

@@ -1266,9 +1266,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.error.saveFailed": "음성 모델 선택을 저장하지 못했습니다. 다시 시도하세요.",
 	"settings.general.dictation.error.modelInUse": "사용 중인 음성 모델은 삭제할 수 없습니다.",
 	"settings.general.dictation.error.removeFailed": "음성 모델을 삭제하지 못했습니다. 다시 시도하세요.",
-	"settings.general.dictation.model.base.tradeoff": "기본 모델보다 약 17배 빠릅니다. 영어는 좋지만 한국어와 한영 혼용은 거칩니다.",
-	"settings.general.dictation.model.small.tradeoff": "기본 모델보다 약 5배 빠릅니다. 영어와 한국어는 무난하지만 한영 혼용 용어에서 오인식이 늘어납니다.",
-	"settings.general.dictation.model.turbo.tradeoff": "기본 모델입니다. 영어, 한국어, 한영 혼용 전반에서 속도와 정확도의 균형이 좋습니다.",
-	"settings.general.dictation.model.large.tradeoff": "기본 모델보다 약 10~15% 느립니다. 한국어 정확도가 가장 높고 영어와 한영 혼용은 기본 모델과 비슷합니다.",
+	"settings.general.dictation.model.base.tradeoff": "Turbo보다 약 17배 빠릅니다. 영어는 잘 인식하지만 한국어와 한영 혼용은 정확도가 떨어집니다.",
+	"settings.general.dictation.model.small.tradeoff": "Turbo보다 약 5배 빠릅니다. 영어와 한국어는 잘 인식하지만 한영 혼용 용어를 더 자주 놓칩니다.",
+	"settings.general.dictation.model.turbo.tradeoff": "영어, 한국어, 한영 혼용 전반에서 속도와 정확도의 균형이 좋습니다.",
+	"settings.general.dictation.model.large.tradeoff": "Turbo보다 약 10~15% 느립니다. 한국어 정확도가 가장 높고 영어와 한영 혼용은 Turbo와 비슷합니다.",
 	"settings.general.dictation.model.unknown.tradeoff": "로컬 음성 인식 모델입니다.",
 };

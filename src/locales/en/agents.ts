@@ -660,6 +660,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.dictation.listening": "Listening. Use one language so no sentence is skipped. Esc takes back the dictated words.",
 	"agents.chat.dictation.reading": "Turning your speech into text… Esc cancels.",
 	"agents.chat.dictation.readingSlowly": "Still turning your speech into text. It's slow because on this computer Dure uses the processor, not a graphics chip. Esc cancels.",
+	"agents.chat.dictation.useFaster": "Use a faster model",
+	"agents.chat.dictation.downloadFaster": "Use a faster model ({size})",
 	"agents.chat.dictation.downloadQuestion": "Dictation reads your speech on this computer and sends it nowhere. It needs a speech model first, about {size}.",
 	"agents.chat.dictation.download": "Download",
 	"agents.chat.dictation.downloading": "Downloading the speech model: {percent}%",

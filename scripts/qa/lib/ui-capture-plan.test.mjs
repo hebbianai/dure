@@ -76,6 +76,18 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures both faster model offers and a CPU default in both themes", () => {
+    for (const [name, scenes] of [
+      ["chat-dictation", ["download", "installed"]],
+      ["settings-dictation", ["cpu"]],
+    ]) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[name]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
