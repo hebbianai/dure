@@ -1560,6 +1560,7 @@ dependencies = [
  "dure-source-control",
  "dure-team",
  "dure-team-qa",
+ "flate2",
  "fs2",
  "gdkx11",
  "getrandom 0.4.3",

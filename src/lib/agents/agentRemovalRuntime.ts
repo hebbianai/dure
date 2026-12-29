@@ -37,6 +37,7 @@ import {
 	resolveManagedAgentStopTarget,
 	stopPreparedManagedAgentProvider,
 } from "@/lib/sessions/managed/managedAgentStop";
+import { hostToolsWorded } from "@/lib/ssh/hostToolsFailure";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import {
 	bindingForAgent,
@@ -573,7 +574,7 @@ export async function executeAgentRemovalDispatch(
 					finalizationIdentity: dispatch.finalizationIdentity,
 				};
 			}
-			throw error;
+			throw hostToolsWorded(error);
 		}
 	}
 	if (dispatch.kind === "standalone") {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 	messagesStoppedWithHost: vi.fn(),
 	askBackendRemoval: vi.fn(),
 	openSettingsPage: vi.fn(),
+	updateHostTools: vi.fn(),
 	acceptedKeys: new Map<string, import("@/lib/ipc").SshAcceptedKey[]>(),
 	keyAsks: [] as import("@/lib/ipc").SshKeyAsk[],
 }));
@@ -106,6 +108,10 @@ vi.mock("@/lib/settings/settingsBus", async (original) => ({
 	...(await original<typeof import("@/lib/settings/settingsBus")>()),
 	openSettingsPage: mocks.openSettingsPage,
 }));
+vi.mock("@/lib/ssh/hostTools", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/hostTools")>()),
+	updateHostTools: mocks.updateHostTools,
+}));
 vi.mock("@/lib/ssh/dureAcceptedKeys", () => ({
 	useDureAcceptedKeys: () => mocks.acceptedKeys,
 }));
@@ -117,6 +123,7 @@ vi.mock("@/lib/ssh/sshKeyAsks", async (original) => ({
 import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
 import { currentLang, setLang, t } from "@/lib/i18n";
+import { noteHostTools } from "@/lib/ssh/hostTools";
 import { useStore } from "@/store";
 
 const PROD_HOST: SshHostConfig = {
@@ -263,6 +270,47 @@ describe("SshHostsSection", () => {
 		);
 		expect(screen.queryByTestId("add-remote-project-dialog")).toBeNull();
 		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("says under its host that the tools' download failed, and tries again", async () => {
+		mocks.updateHostTools.mockResolvedValue(undefined);
+		useStore.setState({ sshHosts: [PROD_HOST] });
+		const said = { host: PROD_HOST.host, port: 2222, user: "ubuntu", received: 0, total: null };
+		render(<SshHostsSection onClose={vi.fn()} />);
+		const retry = () => screen.queryByRole("button", { name: t("common.retry") });
+
+		act(() => noteHostTools({ ...said, done: false, error: null }));
+		expect(document.querySelector("[data-ssh-host]")?.textContent).toContain(t("ssh.hostTools.downloading"));
+		expect(retry()).toBeNull();
+
+		act(() => noteHostTools({ ...said, done: false, error: "host_tools_unreachable: timed out" }));
+		expect(screen.getByRole("status").textContent).toContain(t("ssh.hostTools.unreachable"));
+		fireEvent.click(retry()!);
+		await waitFor(() => expect(mocks.updateHostTools).toHaveBeenCalledWith([PROD_HOST], PROD_HOST));
+
+		// Another failure takes the sentence's place, without codes or numbers.
+		const row = () => screen.getByRole("status").textContent;
+		const code = "remote_git_checkout_capability_unavailable: ";
+		const tryAgain = async (failure: string) => {
+			mocks.updateHostTools.mockRejectedValueOnce(new Error(code + failure));
+			await waitFor(() => expect(retry()).toHaveProperty("disabled", false));
+			fireEvent.click(retry()!);
+		};
+		await tryAgain("could not reach 10.0.0.1:2222 over SSH: Connection refused (os error 111)");
+		await waitFor(() =>
+			expect(row()).toBe(
+				t("ssh.hostTools.hostUnreachable", { host: PROD_HOST.name, reason: "Connection refused" }),
+			),
+		);
+		await tryAgain("No space left on device (os error 28)");
+		await waitFor(() =>
+			expect(row()).toBe(
+				t("ssh.hostTools.notSetUp", { host: PROD_HOST.name, reason: "No space left on device" }),
+			),
+		);
+
+		act(() => noteHostTools({ ...said, done: true, error: null }));
+		expect(retry()).toBeNull();
 	});
 
 	it("hides port forwarding action when remote ports are unsupported", async () => {
