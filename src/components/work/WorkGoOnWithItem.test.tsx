@@ -14,6 +14,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { WorkGoOnWithItem } from "@/components/work/WorkGoOnWithItem";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import { closeAgentProviderMoveQuestion } from "@/lib/agents/agentProviderMoveRequest";
 import { t } from "@/lib/i18n";
@@ -35,7 +36,7 @@ const calls = vi.hoisted(() => ({
 	mainWindow: vi.fn(() => true),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
-	...(await original<typeof import("@tauri-apps/api/core")>()),
+	...(await original<object>()),
 	invoke: calls.authorize,
 }));
 vi.mock("@/lib/workspace/window/windows", async (original) => ({
@@ -228,7 +229,9 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		titleMenu();
 		await choose("Codex work");
 		const question = await screen.findByRole("dialog");
-		expect(within(question).getByText(/Codex work isn't one of Docs site's accounts/)).toBeTruthy();
+		expect(question.textContent).toContain(
+			t("agents.projectAccounts.switchConfirm", { account: "Codex work", project: "Docs site", agent: agentDisplayName(chat) }),
+		);
 		expect(calls.move).toHaveBeenCalledOnce();
 		expect(calls.authorize).not.toHaveBeenCalled();
 		fireEvent.click(within(question).getByRole("button", { name: goOnThere }));
