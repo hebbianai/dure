@@ -1,11 +1,10 @@
-//! Only the status slot above an identified, empty editor. Never look for
+//! Only the status slot above an identified editor. Never look for
 //! a spinner in arbitrary text. Rows are zero-based, as is the top rule.
 use ProgramStatusState::{Done, Error, Idle, Working};
 use hmux_session_protocol::{AgentProvider, ProgramStatusState};
 
 pub(super) fn read(
     provider: AgentProvider,
-    width: u16,
     top: u16,
     row: impl Fn(u16) -> Option<(String, bool)>,
 ) -> Option<ProgramStatusState> {
@@ -44,8 +43,7 @@ pub(super) fn read(
                 '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏' => {
                     Some(Working)
                 }
-                '❯' => Some(ProgramStatusState::Blocked),
-                '*' if queued => Some(ProgramStatusState::Blocked),
+                '*' if queued => None,
                 '*' if action.1 && text.starts_with("Error: ") => Some(Error),
                 '*' => Some(Done),
                 _ => None,
@@ -108,6 +106,16 @@ pub(super) fn read(
             } else {
                 line
             };
+            // A long action (notably automatic compaction) can wrap the
+            // elapsed time and token count together onto the next line.
+            let wrapped = progress
+                .strip_prefix('•')
+                .and_then(|rest| rest.split_once("•↓"));
+            let progress = if wrapped.is_some() {
+                &above.next()??.0
+            } else {
+                &progress
+            };
             let body = progress
                 .strip_prefix(' ')?
                 .strip_prefix(['·', '✧', '⌘', '◇', '☆', '○'])?
@@ -116,17 +124,31 @@ pub(super) fn read(
             if action.is_empty() {
                 return None;
             }
-            // At 60 columns only the token count fits after the action.
-            if width == 60 && action.ends_with('…') && digits(details) {
+            if let Some((elapsed, tokens)) = wrapped {
+                return (details == "esc to interrupt" && duration(elapsed) && token_count(tokens))
+                    .then_some(Working);
+            }
+            // Ink drops the clock and interrupt hint when they won't fit.
+            if token_count(details) {
                 return Some(Working);
             }
             let (elapsed, tokens) = details
                 .strip_prefix("esc to interrupt • ")?
                 .split_once(" • ↓ ")?;
-            (duration(elapsed) && digits(tokens)).then_some(Working)
+            (duration(elapsed) && token_count(tokens)).then_some(Working)
         }
         _ => None,
     }
+}
+
+fn token_count(text: &str) -> bool {
+    let Some(short) = text.strip_suffix('k') else {
+        return digits(text);
+    };
+    short.split_once('.').map_or_else(
+        || digits(short),
+        |(whole, fraction)| digits(whole) && fraction.len() == 1 && digits(fraction),
+    )
 }
 
 fn digits(text: &str) -> bool {
@@ -149,18 +171,31 @@ pub(super) mod tests {
 
     // Linux PTY against a loopback model, Cline 3.0.77, Continue 1.5.47
     // and Command Code 1.100.3. The header gives case, ms from spawn,
-    // zero-based top rule of the editor and observation. Only the relevant
-    // rows above the rule are stored, numbered, with blank rows omitted.
+    // zero-based top rule of the editor and observation, then an optional
+    // draft. The first line may give an input or resize and its time.
+    // Numbered rows omit blank lines and stop at the top rule.
     pub(crate) struct Frame {
         pub case: &'static str,
         pub ms: u64,
         pub rows: Vec<&'static str>,
         pub observation: &'static str,
+        pub draft: Option<&'static str>,
+        pub event: Option<(&'static str, u64)>,
     }
 
     impl Frame {
         pub fn width(&self) -> u16 {
-            if self.case.ends_with("narrow") {
+            if matches!(self.event, Some(("resize", _))) {
+                72
+            } else {
+                Self::case_width(self.case)
+            }
+        }
+
+        pub fn case_width(case: &str) -> u16 {
+            if let Some(width) = case.strip_prefix("width-") {
+                width.parse().unwrap()
+            } else if case.ends_with("narrow") {
                 60
             } else {
                 80
@@ -177,20 +212,26 @@ pub(super) mod tests {
         };
         recording.split("@ ").skip(1).map(|section| {
             let mut lines = section.lines();
-            let mut header = lines.next().unwrap().split_ascii_whitespace();
+            let mut header = lines.next().unwrap().splitn(5, ' ');
             let case = header.next().unwrap();
             let ms = header.next().unwrap().parse().unwrap();
             let mut rows = vec![""; header.next().unwrap().parse().unwrap()];
             let observation = header.next().unwrap();
+            let mut event = None;
             for line in lines {
                 let (index, text) = line.split_once(' ').unwrap();
-                rows[index.parse::<usize>().unwrap()] = text;
+                match index {
+                    "ctrl-c" | "escape" | "resize" => event = Some((index, text.parse().unwrap())),
+                    _ => rows[index.parse::<usize>().unwrap()] = text,
+                }
             }
             Frame {
                 case,
                 ms,
                 rows,
                 observation,
+                draft: header.next(),
+                event,
             }
         })
     }
@@ -199,7 +240,7 @@ pub(super) mod tests {
     fn recorded_turns_use_only_the_gutter_or_status_slot_next_to_the_editor() {
         for provider in [Cline, Continue, CommandCode] {
             for frame in frames(provider) {
-                let status = read(provider, frame.width(), frame.rows.len() as u16, |i| {
+                let status = read(provider, frame.rows.len() as u16, |i| {
                     // Cline prints a red star for a model error, blue for
                     // an answer with exactly the same words.
                     Some((frame.rows[usize::from(i)].into(), frame.case == "error"))
@@ -208,7 +249,7 @@ pub(super) mod tests {
                     "work" => Some(Working),
                     "error" => Some(Error),
                     "cancel" if provider == Continue => Some(Idle),
-                    "gap" if provider == Cline => Some(ProgramStatusState::Blocked),
+                    "gap" if provider == Cline => None,
                     "done" | "cancel" | "resume" | "gap" => Some(Done),
                     "clipped" => None,
                     other => panic!("{other}"),
@@ -231,10 +272,7 @@ pub(super) mod tests {
         ] {
             let rows = [text, " ❯ another prompt", "new status format"];
             assert_eq!(
-                read(provider, 80, 3, |i| Some((
-                    rows[usize::from(i)].into(),
-                    false
-                ))),
+                read(provider, 3, |i| Some((rows[usize::from(i)].into(), false))),
                 None
             );
         }

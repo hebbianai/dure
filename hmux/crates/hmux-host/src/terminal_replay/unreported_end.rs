@@ -41,8 +41,8 @@ use super::{
 
 impl TerminalReplay {
     /// Follow only the launched program's own editor, on complete paints.
-    /// A dialog, draft or split repaint interrupts a rest without completing
-    /// the turn. An unfamiliar status row leaves just the original estimate.
+    /// Only a dialog blocks a turn. An unreadable editor or a missing
+    /// status row falls back to the estimate after one repaint.
     pub(super) fn follow_drawn_work(
         &mut self,
         now: Instant,
@@ -51,19 +51,27 @@ impl TerminalReplay {
             self.program_status.forget_drawn_work();
             return Ok(None);
         };
-        let state = if self.synchronized_update.is_open() || self.terminal_dialog_open() {
+        let state = if self.synchronized_update.is_open() || self.drawn_dialog_repainting() {
+            None
+        } else if self.terminal_dialog_open() {
             Some(ProgramStatusState::Blocked)
         } else {
             editor.turn(self, provider)
         };
         let previous = self.program_status.turn_state();
         let Some(state) = state else {
-            self.program_status.forget_drawn_work();
-            self.rest_beside_turn = None;
+            self.drawn_work_unreadable(now);
             return Ok(None);
         };
         self.program_status.drawn(provider, state, now);
         self.program_work_changed(previous, now)
+    }
+
+    pub(super) fn drawn_work_unreadable(&mut self, now: Instant) {
+        if self.program_status.drawn_work() {
+            self.rest_beside_turn = None;
+            self.program_status.drawn_unreadable(now);
+        }
     }
 
     /// Work reported by the running program itself, never a substitute
@@ -164,8 +172,7 @@ impl TerminalReplay {
             if failed {
                 end.attention = AgentRuntimeAttention::Error;
             }
-            // Cline and Command Code paint the same finish after Escape.
-            let cancelled = self.program_status.drawn_work() && self.interrupt_requested;
+            let cancelled = self.program_status.drawn_interrupted();
             let completed = done && !cancelled && !self.empty_launch_turn();
             let published = self.fold_agent_runtime_observation(end, completed, false, now)?;
             if !done || cancelled {

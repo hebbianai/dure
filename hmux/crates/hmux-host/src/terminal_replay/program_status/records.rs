@@ -20,13 +20,15 @@ struct StoredRecord {
 
 /// Only the root can confirm a turn. A drawn indicator occupies the same
 /// slot as a report, but is never published as an OSC record.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RootWork {
     Reported(Instant),
     Drawn {
         provider: AgentProvider,
         working_at: Instant,
         state: ProgramStatusState,
+        unreadable_since: Option<Instant>,
+        interrupted_at: Option<Instant>,
     },
 }
 
@@ -311,16 +313,17 @@ mod tests {
         let mut records = ProgramStatusRecords::default();
         let now = Instant::now();
         records.mark_managed_shell(AgentProvider::Continue);
-        records.work = Some(RootWork::Drawn {
+        let drawn = Some(RootWork::Drawn {
             provider: AgentProvider::Continue,
             working_at: now,
             state: ProgramStatusState::Working,
+            unreadable_since: None,
+            interrupted_at: None,
         });
+        records.work = drawn;
         apply(&mut records, "state=working:id=task");
         apply(&mut records, "state=clear:id=task");
-        assert!(
-            matches!(records.work, Some(RootWork::Drawn { provider: AgentProvider::Continue, working_at, state: ProgramStatusState::Working }) if working_at == now)
-        );
+        assert_eq!(records.work, drawn);
         assert!(records.root().is_none());
         apply(&mut records, "state=idle:app=other");
         assert!(records.work.is_none());

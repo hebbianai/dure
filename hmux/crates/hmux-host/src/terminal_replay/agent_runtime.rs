@@ -513,6 +513,13 @@ impl PendingControllerInput {
     }
 }
 
+/// A key whose effect on a running turn depends on the program.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterruptKey {
+    Escape,
+    ControlC,
+}
+
 /// One change to the provider's unsubmitted line, derived from accepted
 /// controller input: the Host counts the characters it wrote and the
 /// Backspaces that erase them, keeps the start of that text (`DraftText`),
@@ -1272,21 +1279,33 @@ impl TerminalReplay {
     /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
-    /// the pane look idle. For drawn work the same key prevents
-    /// a partial answer from counting as a completed turn. An Escape may also dismiss a dialog the
+    /// the pane look idle. An Escape may also dismiss a dialog the
     /// program reports open, which ends a raised wait for it, or close the
     /// confirmation of a sign-in (see `terminal_dialog`); returns the
     /// projection to publish then.
     pub fn record_controller_interrupt_request(
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_controller_interrupt_key_at(InterruptKey::Escape, Instant::now())
+    }
+
+    pub(crate) fn record_controller_interrupt_key_at(
+        &mut self,
+        key: InterruptKey,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        if !self.terminal_dialog_open() {
+            self.program_status.drawn_interrupt(key, now);
+        }
+        // Ctrl+C has no effect on hook-based prompt admission or Escape
+        // handling. Keep the normal non-inserting edit in every program.
+        if key == InterruptKey::ControlC {
+            return self.record_controller_non_inserting_key();
+        }
         self.record_controller_write();
         self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
-            (state.source == AgentRuntimeStateSource::ProviderEvent
-                || (self.program_status.drawn_work()
-                    && self.program_status.turn_state() == Some(ProgramStatusState::Working)
-                    && !self.terminal_dialog_open()))
+            state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.lifecycle == AgentRuntimeLifecycle::Running
                 && state.activity == AgentRuntimeActivity::Working
                 && !state.background_work
@@ -1304,7 +1323,6 @@ impl TerminalReplay {
             self.finish_compaction();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
-        let now = Instant::now();
         self.person_answered_dialog(now);
         self.republish_presentation(now)
     }

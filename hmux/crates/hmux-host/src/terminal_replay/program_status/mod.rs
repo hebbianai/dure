@@ -73,9 +73,10 @@ mod records;
 mod report;
 
 use super::agent_runtime::InputAcknowledgement;
+use super::line_reading::LINE_SETTLE;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::provider_prompt::REPORT_DELAY;
-use super::{TerminalReplay, TerminalReplayError};
+use super::{InterruptKey, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentProvider, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
@@ -322,6 +323,8 @@ impl ProgramStatus {
         self.empty_launch_turn = None;
         if !continuing || self.turn_state().is_none_or(at_rest) {
             self.records.work = None;
+        } else if let Some(RootWork::Drawn { interrupted_at, .. }) = &mut self.records.work {
+            *interrupted_at = None;
         }
     }
 
@@ -336,7 +339,11 @@ impl ProgramStatus {
 
     pub(super) fn turn_state(&self) -> Option<ProgramStatusState> {
         match self.records.work {
-            Some(RootWork::Drawn { state, .. }) => Some(state),
+            Some(RootWork::Drawn {
+                state,
+                unreadable_since,
+                ..
+            }) => unreadable_since.is_none().then_some(state),
             _ => self.state(),
         }
     }
@@ -351,6 +358,58 @@ impl ProgramStatus {
         }
     }
 
+    /// A split repaint hides the reading and interrupts rest. Repeated
+    /// fragments cannot renew it. A real dialog instead reports Blocked.
+    pub(super) fn drawn_unreadable(&mut self, now: Instant) {
+        if let Some(RootWork::Drawn {
+            unreadable_since, ..
+        }) = &mut self.records.work
+        {
+            unreadable_since.get_or_insert(now);
+        }
+    }
+
+    pub(super) fn expire_drawn_repaint(&mut self, now: Instant) {
+        if let Some(RootWork::Drawn {
+            unreadable_since: Some(start),
+            ..
+        }) = self.records.work
+            && now.saturating_duration_since(start) >= LINE_SETTLE
+        {
+            self.records.work = None;
+        }
+    }
+
+    /// Cline clears a draft on Ctrl+C (or exits without one). Continue
+    /// draws an explicit interrupted outcome. Only these combinations
+    /// paint a cancellation like an ordinary answer.
+    pub(super) fn drawn_interrupt(&mut self, key: InterruptKey, now: Instant) {
+        self.expire_drawn_repaint(now);
+        if let Some(RootWork::Drawn {
+            provider,
+            state: ProgramStatusState::Working,
+            interrupted_at,
+            ..
+        }) = &mut self.records.work
+            && matches!(
+                (*provider, key),
+                (AgentProvider::Cline, InterruptKey::Escape) | (AgentProvider::CommandCode, _)
+            )
+        {
+            *interrupted_at = Some(now);
+        }
+    }
+
+    pub(super) fn drawn_interrupted(&self) -> bool {
+        matches!(
+            self.records.work,
+            Some(RootWork::Drawn {
+                interrupted_at: Some(_),
+                ..
+            })
+        )
+    }
+
     /// A standing answer, including one on resume, cannot start a turn.
     pub(super) fn drawn(
         &mut self,
@@ -358,18 +417,37 @@ impl ProgramStatus {
         state: ProgramStatusState,
         now: Instant,
     ) {
-        let working_at = if state == ProgramStatusState::Working {
-            now
-        } else if let Some(RootWork::Drawn { working_at, .. }) = self.records.work {
-            working_at
-        } else {
-            return;
-        };
-        self.records.work = Some(RootWork::Drawn {
-            provider,
+        // A complete screen may arrive before the next periodic tick.
+        self.expire_drawn_repaint(now);
+        if let Some(RootWork::Drawn {
             working_at,
-            state,
-        });
+            state: previous,
+            unreadable_since,
+            interrupted_at,
+            ..
+        }) = &mut self.records.work
+        {
+            *previous = state;
+            *unreadable_since = None;
+            if state == ProgramStatusState::Working {
+                *working_at = now;
+                // Cancellation repainted within 59 ms in the PTY. If the
+                // spinner keeps drawing, the key may just have closed a menu.
+                if interrupted_at.is_some_and(|key| {
+                    now.saturating_duration_since(key) >= Duration::from_millis(250)
+                }) {
+                    *interrupted_at = None;
+                }
+            }
+        } else if state == ProgramStatusState::Working {
+            self.records.work = Some(RootWork::Drawn {
+                provider,
+                working_at: now,
+                state,
+                unreadable_since: None,
+                interrupted_at: None,
+            });
+        }
     }
 
     fn controller_work(&self, provider: AgentProvider) -> Option<(Instant, Duration)> {
@@ -380,12 +458,13 @@ impl ProgramStatus {
                 (expected, at, rest)
             }
             // Linux PTY: up to 105 ms between queued messages, 688 ms
-            // to the last repaint. Allow a second on a loaded machine.
+            // to the last repaint and 427 ms on resize. Use the same
+            // one-second interval for rest and incomplete repaints.
             RootWork::Drawn {
                 provider,
                 working_at,
                 ..
-            } => (provider, working_at, Duration::from_secs(1)),
+            } => (provider, working_at, LINE_SETTLE),
         };
         (provider == expected).then_some((working_at, rest))
     }
@@ -633,6 +712,9 @@ impl TerminalReplay {
         if self.controller_rest(now).is_some() {
             self.may_have_left_work |= !self.empty_launch_turn();
             let state = self.program_status.turn_state();
+            if self.program_status.drawn_work() && state == Some(ProgramStatusState::Working) {
+                self.working_deadline = self.default_working_deadline(now);
+            }
             let before = self.rest_beside_turn.filter(|_| state == previous);
             self.rest_beside_turn = state
                 .is_some_and(at_rest)
@@ -748,6 +830,53 @@ mod tests {
 
     fn state(status: &ProgramStatus) -> Option<ProgramStatusState> {
         status.root().map(|root| root.state)
+    }
+
+    #[test]
+    fn drawn_interrupts_belong_to_one_program_and_one_repaint() {
+        use AgentProvider::{Cline, CommandCode, Continue};
+        use InterruptKey::{ControlC, Escape};
+        use ProgramStatusState::{Done, Working};
+
+        for (provider, key, cancels) in [
+            (Cline, Escape, true),
+            (Cline, ControlC, false),
+            (CommandCode, Escape, true),
+            (CommandCode, ControlC, true),
+            (Continue, ControlC, false),
+        ] {
+            let mut status = ProgramStatus::default();
+            let now = Instant::now();
+            status.drawn(provider, Working, now);
+            status.drawn_unreadable(now);
+            status.drawn_interrupt(key, now);
+            status.drawn(provider, Working, now + Duration::from_millis(20));
+            assert_eq!(status.drawn_interrupted(), cancels);
+            let later = now + Duration::from_millis(500);
+            status.drawn(provider, Working, later);
+            status.drawn(provider, Done, later);
+            assert!(!status.drawn_interrupted());
+            status.drawn_interrupt(key, later);
+            assert!(!status.drawn_interrupted());
+        }
+    }
+
+    #[test]
+    fn unreadable_frames_cannot_extend_a_repaint_or_confirm_a_stale_finish() {
+        let mut status = ProgramStatus::default();
+        let now = Instant::now();
+        let provider = AgentProvider::Cline;
+        status.drawn(provider, ProgramStatusState::Working, now);
+        status.drawn_unreadable(now);
+        status.drawn_unreadable(now + Duration::from_millis(800));
+        assert!(status.drawn_work());
+        assert_eq!(status.turn_state(), None);
+        status.drawn(
+            provider,
+            ProgramStatusState::Done,
+            now + Duration::from_secs(1),
+        );
+        assert!(!status.drawn_work());
     }
 
     #[test]

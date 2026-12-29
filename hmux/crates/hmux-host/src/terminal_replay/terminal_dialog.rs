@@ -142,6 +142,11 @@ impl TerminalReplay {
         was_open != self.drawn_dialog.is_some()
     }
 
+    pub(super) fn drawn_dialog_repainting(&self) -> bool {
+        self.drawn_dialog
+            .is_some_and(|dialog| dialog.repaint.is_some())
+    }
+
     pub(super) fn expire_dialog_repaint(&mut self, now: Instant) {
         if let Some(start) = self.drawn_dialog.and_then(|d| d.repaint)
             && now.saturating_duration_since(start) >= LINE_SETTLE

@@ -81,6 +81,7 @@
 0  ❯ test cancel
 2  ⠋ Thinking... (esc to cancel)
 @ cancel 8895 18 cancel
+escape 8857
 1  ❯ test cancel
 3  * Answer 1
 @ error 7302 18 work
@@ -240,3 +241,91 @@
 14  ❯ next
 16  * Answer 2
 17                                                                                ▄
+@ draft 9796 18 work
+1  ❯ test draft
+3  ⠧ Answer 1
+@ draft 9811 18 work next request
+1  ❯ test draft
+3  ⠧ Answer 1
+@ draft 12640 18 done next request
+1  ❯ test draft
+3  * Answer 1
+@ key-draft-esc 8736 18 work next request
+1  ❯ test key-draft-esc
+3  ⠦ Answer 1
+@ key-draft-esc 9372 18 cancel next request
+escape 9330
+1  ❯ test key-draft-esc
+3  * Answer 1
+@ key-draft-ctrl 8990 18 work next request
+1  ❯ test key-draft-ctrl
+3  ⠧ Answer 1
+@ key-draft-ctrl 9592 18 work
+ctrl-c 9583
+1  ❯ test key-draft-ctrl
+3  ⠼ Answer 1
+@ key-draft-ctrl 11824 18 done
+1  ❯ test key-draft-ctrl
+3  * Answer 1
+@ picker 8818 18 work
+1  ❯ test key-draft-picker-esc
+3  ⠦ Answer 1
+@ picker 9351 18 clipped /co
+1  ❯ test key-draft-picker-esc
+3  ⠹ Answer 1
+12 ╭──────────────────────────────────────────────────────────────────────────────╮
+13 │ ❯ /compact                                                   Compact context │
+14 │   /account                                                View Cline account │
+15 │   /settings                                       Modify agent configuration │
+16 │   /theme                                                  Change color theme │
+17 ╰──────────────────────────────────────────────────────────────────────────────╯
+@ picker 9535 18 work /co
+escape 9489
+1  ❯ test key-draft-picker-esc
+3  ⠼ Answer 1
+@ picker 10004 18 work /co
+1  ❯ test key-draft-picker-esc
+3  ⠋ Answer 1
+@ picker 11744 18 done /co
+1  ❯ test key-draft-picker-esc
+3  * Answer 1
+@ compact 8415 18 work
+1  ❯ test smallauto
+3  ⠹ Thinking... (esc to cancel)
+@ compact 10984 18 work
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ⠇ ✻ Auto compacting messages ✻ ────────────────────────────────────────
+8  ⠧ Thinking... (esc to cancel)
+@ compact 12443 18 work
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ── ✻ Context compacted · 8k → 8k tokens · 3 → 3 messages ✻ ─────────────────
+8  ⠴ Thinking... (esc to cancel)
+@ compact 15284 18 done
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ── ✻ Context compacted · 8k → 8k tokens · 3 → 3 messages ✻ ─────────────────
+8  * Answer 3
+@ draft-long 8714 18 work
+1  ❯ test draft-long
+3  ⠦ Answer 1
+@ draft-long 9136 14 work
+1  ❯ test draft-long
+3  ⠦ Answer 1
+@ draft-long 11619 14 done
+1  ❯ test draft-long
+3  * Answer 1
+@ resize 9225 18 work
+1  ❯ test resize
+3  ⠏ Answer 1
+@ resize 9301 18 done
+1  ❯ test resize
+3  * Answer 1
+@ resize 9537 18 done
+resize 9428
+1  ❯ test resize
+3  * Answer 1

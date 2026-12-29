@@ -91,6 +91,7 @@
 14 ● test cancel
 16  ⣿⣿⣿  ( 0s • esc to interrupt )
 @ cancel 8282 17 cancel
+escape 8264
 14 ● test cancel
 16  Interrupted by user - Press enter to continue
 @ error 6856 17 work
@@ -210,3 +211,86 @@
 13   line 75
 15 ● next
 17 ● Answer 2
+@ draft 5022 17 work
+14 ● test draft
+16  ⠺⠾⠾  ( 1s • esc to interrupt )
+@ draft 5081 17 work next request
+14 ● test draft
+16  ⠺⠾⠾  ( 1s • esc to interrupt )
+@ draft 7944 18 done next request
+14 ● test draft
+16 ● Answer 1
+@ key-draft-esc 3894 17 work next request
+14 ● test key-draft-esc
+16  ⠻⠾⠻  ( 1s • esc to interrupt )
+@ key-draft-esc 4464 17 cancel next request
+escape 4448
+14 ● test key-draft-esc
+16  Interrupted by user - Press enter to continue
+@ key-draft-ctrl 4071 17 work next request
+14 ● test key-draft-ctrl
+16  ⠾⠺⠽  ( 1s • esc to interrupt )
+@ key-draft-ctrl 4666 17 work
+ctrl-c 4628
+14 ● test key-draft-ctrl
+16  ⠠⢀⠂  ( 1s • esc to interrupt )
+@ key-draft-ctrl 6880 18 done
+14 ● test key-draft-ctrl
+16 ● Answer 1
+@ compact 3249 17 work
+14 ● test smallfull
+16  ⣿⣿⣿  ( 0s • esc to interrupt )
+@ compact 5083 19 work
+6 ● test smallfull
+8 ● Bash(seq 1 3300)
+9   ⎿  Terminal output:
+10     (previous 2301 lines truncated)
+12     2302
+13     2303
+14     ... +998 lines
+16 Approaching context limit (5K tokens). Auto-compacting chat history...
+18  ⡀⠈⠄  ( 1s • esc to interrupt )
+@ compact 7463 19 work
+6 ● test smallfull
+8 ● Bash(seq 1 3300)
+9   ⎿  Terminal output:
+10     (previous 2301 lines truncated)
+12     2302
+13     2303
+14     ... +998 lines
+16 ────────────────────────────────────────────────────────────────────────────────
+18  ⣿⣿⣿  ( 4s • esc to interrupt )
+@ compact 10516 19 work
+2 ● test smallfull
+4 ● Bash(seq 1 3300)
+5   ⎿  Terminal output:
+6     (previous 2301 lines truncated)
+8     2302
+9     2303
+10     ... +998 lines
+12 ───────────────────────────────────────────────────────────────────────────────
+14   Answer 3
+16 ● continue
+18  ⠝⠵⠳  ( 7s • esc to interrupt )
+@ compact 13257 19 done
+1 ● test smallfull
+3 ● Bash(seq 1 3300)
+4   ⎿  Terminal output:
+5     (previous 2301 lines truncated)
+7     2302
+8     2303
+9     ... +998 lines
+11 ───────────────────────────────────────────────────────────────────────────────
+13   Answer 3
+15 ● continue
+17 ● Answer 4
+@ resize 8747 17 work
+14 ● test resize
+16  ⠛⠳⠧  ( 1s • esc to interrupt )
+@ resize 8871 18 done
+14 ● test resize
+16 ● Answer 1
+@ resize 9417 18 done
+resize 8990
+14 ● test resize
+16 ● Answer 1

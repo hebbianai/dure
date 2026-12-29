@@ -310,8 +310,8 @@ impl<'a> PreparedInput<'a> {
                 DraftFold::Edit(edit) if start == 0 => host
                     .record_controller_draft_edit(fence, edit, read)
                     .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::InterruptRequest if start == 0 => host
-                    .record_controller_interrupt_request(fence)
+                DraftFold::InterruptRequest(key) if start == 0 => host
+                    .record_controller_interrupt_key(fence, key)
                     .map_err(InputTransactionFailure::after_write)?,
                 DraftFold::NonInsertingKey if start == 0 => host
                     .record_controller_non_inserting_key(fence)
@@ -320,7 +320,7 @@ impl<'a> PreparedInput<'a> {
                     .record_controller_suggestion_key(fence, read)
                     .map_err(InputTransactionFailure::after_write)?,
                 DraftFold::Edit(_)
-                | DraftFold::InterruptRequest
+                | DraftFold::InterruptRequest(_)
                 | DraftFold::NonInsertingKey
                 | DraftFold::MayAcceptSuggestion
                 | DraftFold::WriteOnly => {

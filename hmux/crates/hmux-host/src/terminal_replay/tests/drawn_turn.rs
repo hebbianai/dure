@@ -9,7 +9,7 @@ fn session(provider: AgentProvider, case: &str) -> TerminalReplay {
     let mut replay = TerminalReplay::new(
         fence(),
         if case == "short" { 12 } else { 24 },
-        if case.ends_with("narrow") { 60 } else { 80 },
+        Frame::case_width(case),
         TerminalReplayLimits::default(),
     )
     .unwrap();
@@ -35,44 +35,82 @@ fn screen(provider: AgentProvider, frame: &Frame) -> String {
         rows = rows.replace(" * Error:", " \x1b[38;5;203m* Error:\x1b[0m");
     }
     let (modes, editor, position) = match provider {
-        Cline => (
-            "\x1b[?1049h\x1b[?25h\x1b[?2004h",
-            format!(
-                "{border}\r\n❯ \x1b[90mAsk anything...\x1b[0m\r\n{border}\r\n gpt-4o ██████ (10) $0.00  ○ Plan ● Act (Tab)\r\n project\r\n ▶▶ Auto-approve all enabled (Shift+Tab)"
-            ),
-            (top + 2, 3),
-        ),
+        Cline => {
+            let (input, col) = if frame.case == "draft-long" && top == 14 {
+                // Five visible rows of a 100-word draft, clipped at the top.
+                let wrapped = format!("{}\r\n  ", "text ".repeat(15));
+                (wrapped.repeat(4) + &"text ".repeat(10), 53)
+            } else if let Some(draft) = frame.draft {
+                (draft.to_owned(), draft.len() + 3)
+            } else {
+                ("\x1b[90mAsk anything...\x1b[0m".to_owned(), 3)
+            };
+            let cursor = top + 1 + input.lines().count();
+            (
+                "\x1b[?1049h\x1b[?25h\x1b[?2004h",
+                format!(
+                    "{border}\r\n❯ {input}\r\n{border}\r\n gpt-4o ██████ (10) $0.00  ○ Plan ● Act (Tab)\r\n project\r\n ▶▶ Auto-approve all enabled (Shift+Tab)"
+                ),
+                (cursor, col),
+            )
+        }
         Continue => {
             let rule = "─".repeat(width - 2);
             let mut editor = format!("╭{rule}╮\r\n");
-            let hints: &[&str] = if width == 60 {
-                &[
+            let hints: &[&str] = match width {
+                60 => &[
                     "● ▋Ask anything, @ for context, / for slash commands, !",
                     "  for shell mode",
-                ]
-            } else {
-                &["● ▋Ask anything, @ for context, / for slash commands, ! for shell mode"]
+                ],
+                72 => &[
+                    "● ▋Ask anything, @ for context, / for slash commands, ! for shell",
+                    "  mode",
+                ],
+                _ => &["● ▋Ask anything, @ for context, / for slash commands, ! for shell mode"],
             };
-            for hint in hints {
+            if let Some(draft) = frame.draft {
                 editor.push_str(&format!(
-                    "│ \x1b[90m{hint:<pad$}\x1b[0m│\r\n",
-                    pad = width - 3
+                    "│ ● {draft}\x1b[7m \x1b[0m{}│\r\n",
+                    " ".repeat(width - draft.len() - 6)
                 ));
+            } else {
+                for hint in hints {
+                    editor.push_str(&format!(
+                        "│ \x1b[90m{hint:<pad$}\x1b[0m│\r\n",
+                        pad = width - 3
+                    ));
+                }
             }
             editor.push_str(&format!(
                 "╰{rule}╯\r\n{:>pad$}",
                 "◉ Continue CLI",
                 pad = width - 2
             ));
-            ("\x1b[?25l\x1b[?2004l", editor, (top + hints.len() + 4, 1))
+            let cursor = top + editor.lines().count() + 1;
+            ("\x1b[?25l\x1b[?2004l", editor, (cursor, 1))
         }
-        CommandCode => (
-            "\x1b[?25l\x1b[?2004h",
-            format!(
-                "{border}\r\n❯ \x1b[7mA\x1b[27;90msk your question...\x1b[0m\r\n{border}\r\n  fixture/model-a · v1.100.3\r\n  ? for shortcuts · taste off (byok)"
-            ),
-            (top + 9, 1),
-        ),
+        CommandCode => {
+            let (input, shortcuts) = if let Some(draft) = frame.draft {
+                (format!("{draft}\x1b[7m "), "")
+            } else {
+                (
+                    "\x1b[7mA\x1b[27;90msk your question...".to_owned(),
+                    "  ? for shortcuts · taste off (byok)",
+                )
+            };
+            let permission = if frame.case == "compact" {
+                "  » permission bypass on [shift+tab]\r\n"
+            } else {
+                ""
+            };
+            (
+                "\x1b[?25l\x1b[?2004h",
+                format!(
+                    "{border}\r\n❯ {input}\x1b[0m\r\n{border}\r\n  fixture/model-a · v1.100.3\r\n{permission}{shortcuts}"
+                ),
+                (top + 9 + permission.lines().count(), 1),
+            )
+        }
         _ => unreachable!(),
     };
     format!(
@@ -100,7 +138,10 @@ fn replay_case(provider: AgentProvider, case: &str) {
     for frame in frames(provider).filter(|f| f.case == case) {
         now = start + Duration::from_millis(frame.ms);
         if read {
-            replay.expire_agent_runtime_state(now).unwrap();
+            let before = frame
+                .event
+                .map_or(now, |(_, ms)| start + Duration::from_millis(ms));
+            replay.expire_agent_runtime_state(before).unwrap();
             let current = replay.agent_runtime_state().unwrap();
             assert_eq!(
                 current.activity, Working,
@@ -118,19 +159,35 @@ fn replay_case(provider: AgentProvider, case: &str) {
             submit(&mut replay);
             queued = true;
         }
-        if frame.observation == "cancel" {
-            replay.record_controller_interrupt_request().unwrap();
+        let mut paint = screen(provider, &frame);
+        if let Some((event, at)) = frame.event {
+            let key = match event {
+                "ctrl-c" => InterruptKey::ControlC,
+                "escape" => InterruptKey::Escape,
+                _ => panic!("{event}"),
+            };
+            let pressed = start + Duration::from_millis(at);
+            if case.starts_with("key-draft") {
+                replay
+                    .ingest_output_at(b"\x1b[?2026h\x1b[2J", pressed)
+                    .unwrap();
+                paint.push_str("\x1b[?2026l");
+            }
+            replay
+                .record_controller_interrupt_key_at(key, pressed)
+                .unwrap();
             assert!(!replay.has_interrupt_request());
         }
-        replay
-            .ingest_output_at(screen(provider, &frame).as_bytes(), now)
-            .unwrap();
+        replay.ingest_output_at(paint.as_bytes(), now).unwrap();
+        if case == "draft-long" && read {
+            assert_eq!(replay.program_status.turn_state(), None);
+        }
         replay.expire_agent_runtime_state(now).unwrap();
         read = true;
     }
     assert!(read);
     assert_eq!(queued, case == "queue");
-    let clipped = provider == Cline && case == "scroll";
+    let clipped = provider == Cline && matches!(case, "scroll" | "draft-long");
     replay
         .expire_agent_runtime_state(now + Duration::from_secs(2))
         .unwrap();
@@ -148,7 +205,9 @@ fn replay_case(provider: AgentProvider, case: &str) {
             AgentRuntimeAttention::None
         }
     );
-    let completed = !clipped && !case.starts_with("error") && !matches!(case, "cancel" | "resume");
+    let cancelled = matches!(case, "cancel" | "key-draft-esc")
+        || (provider == CommandCode && case.ends_with("-ctrl"));
+    let completed = !clipped && !case.starts_with("error") && !cancelled && case != "resume";
     assert_eq!(
         state.turn_completed_count,
         u64::from(completed),
@@ -175,11 +234,16 @@ fn replay_case(provider: AgentProvider, case: &str) {
 
 #[test]
 fn only_finished_answers_reach_the_parent_once() {
+    for case in ["width-50", "width-61", "width-72"] {
+        replay_case(CommandCode, case);
+    }
+    replay_case(Cline, "draft-long");
     replay_case(CommandCode, "error-fast");
     replay_case(CommandCode, "error-narrow");
     for provider in [Cline, Continue, CommandCode] {
         for case in [
             "plain",
+            "compact",
             "fast",
             "three",
             "quiet",
@@ -258,33 +322,133 @@ fn silence_and_a_question_do_not_end_a_drawn_turn() {
 }
 
 #[test]
-fn an_unrecognized_version_keeps_the_original_controller_deadline() {
+fn a_finished_answer_beside_a_draft_and_the_submitted_draft_count_separately() {
     for provider in [Cline, Continue, CommandCode] {
-        let mut replay = session(provider, "plain");
-        submit(&mut replay);
-        let mut frame = frames(provider).next().unwrap();
-        if provider == CommandCode {
-            let unknown = screen(provider, &frame).replace("v1.100.3", "v9.0.0");
-            replay.ingest_output(unknown.as_bytes()).unwrap();
-            assert!(replay.controller_rest(Instant::now()).is_none());
+        let mut replay = session(provider, "draft");
+        let mut now = Instant::now();
+        for (case, count) in [("draft", 1), ("plain", 2)] {
+            submit(&mut replay);
+            let mut typed = false;
+            for frame in frames(provider).filter(|frame| frame.case == case) {
+                if let Some(draft) = frame.draft
+                    && !typed
+                {
+                    replay
+                        .record_controller_draft_edit(
+                            ControllerDraftEdit::inserted(draft),
+                            ProgramStatusRead::Settled,
+                        )
+                        .unwrap();
+                    typed = true;
+                }
+                replay
+                    .ingest_output_at(screen(provider, &frame).as_bytes(), now)
+                    .unwrap();
+                assert!(replay.controller_rest(now).is_some(), "{provider:?} {case}");
+            }
+            now += Duration::from_secs(2);
+            replay.expire_agent_runtime_state(now).unwrap();
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, Waiting, "{provider:?} {case}");
+            assert_eq!(state.turn_completed_count, count);
+            assert_eq!(replay.has_unsubmitted_controller_draft(), case == "draft");
         }
-        let row = frame.rows.iter_mut().rev().find(|r| !r.is_empty()).unwrap();
-        *row = "new status format";
-        let due = replay.working_deadline.unwrap().expires_at;
+    }
+}
+
+#[test]
+fn an_unrecognized_screen_falls_back_to_thirty_seconds_from_the_last_work_row() {
+    for provider in [Cline, Continue, CommandCode] {
+        for missing in ["unknown", "pager", "split", "resize"] {
+            let mut replay = session(provider, "plain");
+            submit(&mut replay);
+            let mut frame = frames(provider).next().unwrap();
+            let work = screen(provider, &frame);
+            let start = Instant::now();
+            replay.ingest_output_at(work.as_bytes(), start).unwrap();
+            let last = start + Duration::from_secs(20);
+            replay.ingest_output_at(work.as_bytes(), last).unwrap();
+            assert!(replay.controller_rest(last).is_some());
+            let row = frame.rows.iter_mut().rev().find(|r| !r.is_empty()).unwrap();
+            *row = "new status format";
+            let unknown = screen(provider, &frame);
+            let bytes = match missing {
+                "unknown" => unknown.as_bytes(),
+                "pager" => b"\x1b[2J\x1b[H(END)".as_slice(),
+                "split" => b"\x1b[?2026h\x1b[2J".as_slice(),
+                _ => {
+                    replay.resize(30, 72).unwrap();
+                    b"".as_slice()
+                }
+            };
+            for delay in [0, 300, 700] {
+                if !bytes.is_empty() {
+                    replay
+                        .ingest_output_at(bytes, last + Duration::from_millis(delay))
+                        .unwrap();
+                }
+            }
+            let expired = last + Duration::from_secs(1);
+            replay.expire_agent_runtime_state(expired).unwrap();
+            assert!(
+                replay.controller_rest(expired).is_none(),
+                "{provider:?} {missing}"
+            );
+            let due = last + Duration::from_secs(30);
+            replay
+                .expire_agent_runtime_state(due - Duration::from_millis(1))
+                .unwrap();
+            assert_eq!(replay.agent_runtime_state().unwrap().activity, Working);
+            replay.expire_agent_runtime_state(due).unwrap();
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, Waiting);
+            assert_eq!(state.turn_completed_count, 0);
+        }
+    }
+}
+
+#[test]
+fn resize_during_rest_requires_a_complete_repaint_and_a_fresh_rest() {
+    for provider in [Cline, Continue, CommandCode] {
+        let mut replay = session(provider, "resize");
+        submit(&mut replay);
+        let mut paints = frames(provider).filter(|f| f.case == "resize");
+        let now = Instant::now();
+        for frame in paints.by_ref().take(2) {
+            let paint = screen(provider, &frame).replace("v1.100.3", "v9.0.0");
+            replay.ingest_output_at(paint.as_bytes(), now).unwrap();
+        }
+        let old = replay.program_rest_deadline(now).unwrap();
+        let end = paints.next().unwrap();
+        let ("resize", at) = end.event.unwrap() else {
+            panic!("missing resize")
+        };
+        replay.resize(24, end.width()).unwrap();
+        assert!(replay.program_rest_deadline(now).is_none());
+        let repainted = now + Duration::from_millis(end.ms - at);
         replay
-            .ingest_output_at(screen(provider, &frame).as_bytes(), Instant::now())
+            .ingest_output_at(screen(provider, &end).as_bytes(), repainted)
             .unwrap();
-        replay
-            .expire_agent_runtime_state(due - Duration::from_millis(1))
-            .unwrap();
+        replay.expire_agent_runtime_state(old).unwrap();
         assert_eq!(replay.agent_runtime_state().unwrap().activity, Working);
-        replay.expire_agent_runtime_state(due).unwrap();
-        assert_eq!(replay.agent_runtime_state().unwrap().activity, Waiting);
+        replay
+            .expire_agent_runtime_state(repainted + Duration::from_secs(1))
+            .unwrap();
         assert_eq!(
             replay.agent_runtime_state().unwrap().turn_completed_count,
-            0
+            1
         );
     }
+}
+
+#[test]
+fn only_cancel_keys_that_stop_work_suppress_completion() {
+    for provider in [Cline, Continue, CommandCode] {
+        replay_case(provider, "key-draft-esc");
+        replay_case(provider, "key-draft-ctrl");
+    }
+    replay_case(CommandCode, "key-ctrl");
+    replay_case(Cline, "picker");
 }
 
 #[test]

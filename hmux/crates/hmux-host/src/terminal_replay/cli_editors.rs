@@ -180,11 +180,18 @@ impl CliEditor {
         provider: AgentProvider,
     ) -> Option<ProgramStatusState> {
         let (cursor, _) = replay.terminal.cursor_position();
-        let (height, width) = replay.terminal.size();
+        let height = replay.terminal.size().0;
         let alternate = replay.terminal.alternate_screen();
         let paste = replay.terminal.bracketed_paste();
-        let Some((Editor::Empty, top)) = self.with_top(replay) else {
-            return Some(ProgramStatusState::Blocked);
+        let (editor, top) = self.with_top(replay)?;
+        let draft = match editor {
+            Editor::Empty => None,
+            Editor::Draft {
+                layout: DraftLayout::Complete,
+                lines,
+                ..
+            } => Some(lines.len()),
+            _ => return None,
         };
         let known = match self {
             Self::Cline => {
@@ -195,12 +202,14 @@ impl CliEditor {
                     && row_text(replay, height - 3)?.ends_with(" (Tab)")
             }
             Self::Continue => !alternate && !paste && continue_footer(replay, cursor),
-            Self::CommandCode => !alternate && paste && command_code_footer(replay, top, cursor),
+            Self::CommandCode => {
+                !alternate && paste && command_code_footer(replay, top, cursor, draft)
+            }
         };
         if !known {
             return None;
         }
-        turn_rows::read(provider, width, top, |row| {
+        turn_rows::read(provider, top, |row| {
             let line = row_text(replay, row)?;
             let mut styles = Vec::new();
             let error = self == Self::Cline
@@ -677,25 +686,25 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
     ))
 }
 
-// The model/version and permission rows are optional. If a version is
-// printed, require the one whose screens we recorded.
-fn command_code_footer(replay: &TerminalReplay, top: u16, cursor: u16) -> bool {
-    if !matches!(cursor.checked_sub(top), Some(7..=9))
-        || !row_text(replay, cursor - 4).is_some_and(|line| line.starts_with("  ? for shortcuts"))
-    {
-        return false;
-    }
-    (top + 3..cursor - 4).all(|row| {
-        row_text(replay, row).is_some_and(|line| {
-            line.starts_with("  ")
-                && line.trim().split(" · ").all(|part| {
-                    part == "v1.100.3"
-                        || !part
-                            .strip_prefix('v')
-                            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-                })
+// The shortcuts disappear beside a draft. The model and permission
+// rows are optional, but must occupy their slots below the lower rule.
+fn command_code_footer(
+    replay: &TerminalReplay,
+    top: u16,
+    cursor: u16,
+    draft: Option<usize>,
+) -> bool {
+    let bottom = top + 1 + draft.unwrap_or(1) as u16;
+    matches!(cursor.checked_sub(bottom), Some(5..=7))
+        && row_text(replay, cursor - 4).is_some_and(|line| {
+            if draft.is_some() {
+                line.is_empty()
+            } else {
+                line.starts_with("  ? for shortcuts")
+            }
         })
-    })
+        && (bottom + 1..cursor - 4)
+            .all(|row| row_text(replay, row).is_some_and(|line| line.starts_with("  ")))
 }
 
 // Command Code 1.100.3 leaves the cursor on an empty row under its

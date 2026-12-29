@@ -58,7 +58,7 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
-    ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
+    ControllerDraftEdit, DraftGuardScope, InterruptKey, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{
     ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
@@ -2290,6 +2290,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
         self.expire_dialog_repaint(now);
+        self.program_status.expire_drawn_repaint(now);
         // Bound a lost end, without expiring the turn or its working lease.
         self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
@@ -2878,7 +2879,7 @@ impl TerminalReplay {
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
         self.drawn_dialog = None;
-        self.program_status.forget_drawn_work();
+        self.drawn_work_unreadable(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)
