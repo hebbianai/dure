@@ -154,7 +154,12 @@ pub(super) async fn admit_replacement(
     if let Some(provider) = body.provider_move_from(&current.intent.source.provider_id) {
         let source = &current.intent.source;
         Box::pin(crate::folder_questions::moves::admit(
-            state, source, provider, &move_id, body,
+            state,
+            source,
+            provider,
+            &move_id,
+            body,
+            crate::folder_questions::moves::Asks::ThePerson(at_rest.wait()),
         ))
         .await?;
     }

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::{Asked, Outcome, WAITING, forget, held, whole_path};
 use crate::agent_conversation_outcome as outcome;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
+use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1, AskedV1};
 use crate::agent_spawn_support::store_error;
 use crate::asked_folders::{AskedFolder, MadeWorktree};
 use crate::owner_write_access::SystemAccounts;
@@ -45,6 +45,10 @@ struct WaitingMove {
     /// asked. One that ended since stays ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ended: bool,
+    /// Its person asked for it once the Agent rests. The question alone keeps
+    /// the move until it is answered; the change that waits keeps it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wait: Option<AskedV1>,
     /// Recovery made it, for a stop that it doesn't outlive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<Recovery>,
@@ -204,20 +208,39 @@ async fn untrusted(
     })))
 }
 
+/// Who can answer whether a move's target may trust the Agent's folder.
+pub(crate) enum Asks<'a> {
+    /// The person, about a move asked for now, or for the Agent's rest.
+    ThePerson(Option<&'a AskedV1>),
+    /// A move that waited applies itself: its person was asked when they chose
+    /// it, and may be gone.
+    Nobody,
+}
+
 /// Lets a move go on where its target trusts the Agent's folder, and otherwise
-/// keeps it as a question and refuses it. The caller holds the Agent's lock and
-/// has stopped nothing for it.
+/// refuses it, and keeps it as a question where someone can answer. The caller
+/// holds the Agent's lock and has stopped nothing for it.
 pub(crate) async fn admit(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     operation_id: &OperationIdV1,
     body: &AgentRuntimeTransitionApplyBodyV1,
+    asks: Asks<'_>,
 ) -> Result<(), BackendDispatchError> {
     let agent_id = &source.agent_id;
     let Some(place) = untrusted(state, source, provider, body).await? else {
         settled(state, agent_id).await?;
         return Ok(());
+    };
+    let Asks::ThePerson(wait) = asks else {
+        return Err(
+            BackendDispatchError::terminal(WAITING).with_message(&format!(
+                "{} doesn't trust {} any more. The agent stays as it is.",
+                dure_app::provider_display_name(provider.as_str()),
+                place.folder
+            )),
+        );
     };
     let recovery = state
         .store
@@ -269,6 +292,7 @@ pub(crate) async fn admit(
             ended: ended(state, agent_id, read_locked(state, agent_id).await?)
                 .await
                 .unwrap_or(false),
+            wait: wait.cloned(),
             recovery,
         };
         keep(state, agent_id, &waiting, place).await?;
@@ -318,7 +342,7 @@ async fn keep(
 }
 
 /// Forgets the question of an Agent that has moved, or won't.
-async fn settled(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
+pub(crate) async fn settled(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
     if forget(state, &row_of(agent_id)?).await? {
         state.folder_questions.changes().announce(agent_id);
     }
@@ -471,12 +495,18 @@ pub(super) async fn settle(
     }
     // A key of its own: recovery's names its attempt's own move.
     let key = format!("trusted-{}", waiting.operation_id);
-    let moved = Box::pin(agent_runtime_transition_apply::apply_asked_locked(
-        state,
-        &key,
-        waiting.body,
-    ))
-    .await;
+    let body = waiting.body;
+    let moved = match waiting.wait {
+        // A change its person cancelled or replaced meanwhile refuses it.
+        Some(asked) => {
+            let asked = agent_runtime_transition_apply::ask_locked(state, &key, body, asked);
+            Box::pin(asked).await.map(drop)
+        }
+        None => {
+            let applied = agent_runtime_transition_apply::apply_asked_locked(state, &key, body);
+            Box::pin(applied).await.map(drop)
+        }
+    };
     match moved {
         // In the words the app and the phones have for work that goes on.
         Ok(_) => Ok(answer("completed")),

@@ -446,17 +446,20 @@ async fn load_or_admit(
             return Err(cloud_move_refusal());
         }
         let target_launch_selection = match &target_provider {
-            Some(target_provider) => Some(
-                provider_move::admit(
+            Some(target_provider) => {
+                let admitted = provider_move::admit(
                     state,
                     body,
                     activation,
                     &source,
                     target_provider,
                     manual_override,
-                )
-                .await?,
-            ),
+                );
+                match admitted.await {
+                    Ok(launch) => Some(launch),
+                    Err(refused) => return refused_target(activation, refused),
+                }
+            }
             None => body.target_launch_selection.clone(),
         };
         let effective_launch =
@@ -645,14 +648,17 @@ async fn load_or_admit(
                     }
                 };
                 if let Some(target_provider) = &target_provider {
-                    provider_move::admit_terminal(
+                    let admitted = provider_move::admit_terminal(
                         state,
                         &source,
                         target_provider,
-                        &inspection,
+                        // A move that waits for rest waits for unsent text too.
+                        (!at_rest.never_ends_work()).then_some(&inspection),
                         provider_conversation_ref.as_option(),
-                    )
-                    .await?;
+                    );
+                    if let Err(refused) = admitted.await {
+                        return refused_target(activation, refused);
+                    }
                 }
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
@@ -778,8 +784,21 @@ async fn load_or_admit(
                 // limit at once and over unsent text, as without the move.
                 // A person's change that asks for no wait goes into Chat as
                 // before, and so does one that may not wait.
+                // The same holds a move to another provider (#2857), which ends
+                // those prompts and is told of them. At a limit none of them
+                // runs: it goes, as its person's own press does. Text that
+                // was not sent holds it there too.
+                let moves_at_rest = target_provider.is_some() && at_rest.never_ends_work();
+                if busy.is_none()
+                    && moves_at_rest
+                    && !inspection.is_exited_exact()
+                    && inspection.holds_unsent_text()
+                {
+                    busy = Some(source_busy(AgentBusyReason::InputPending, None));
+                }
                 if busy.is_none()
                     && !inspection.is_exited_exact()
+                    && !(moves_at_rest && goes_at_limit)
                     && at_rest::scheduled_prompts_hold_the_move(
                         at_rest.never_ends_work(),
                         &source,
@@ -886,13 +905,15 @@ async fn load_or_admit(
                 if let (Some(target_provider), AgentRuntimeBindingAuthorityV1::NativeCli { .. }) =
                     (&target_provider, &authority)
                 {
-                    provider_move::admit_conversation(
+                    let admitted = provider_move::admit_conversation(
                         state,
                         &source,
                         target_provider,
                         authority.provider_conversation_ref(),
-                    )
-                    .await?;
+                    );
+                    if let Err(refused) = admitted.await {
+                        return refused_target(activation, refused);
+                    }
                 }
                 let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
@@ -967,6 +988,26 @@ async fn load_or_admit(
                     rests_after_failure = stopped_turn.map(|reason| AgentRestAfterFailureV1 {
                         reason: Some(reason),
                     });
+                }
+                // As a terminal's: prompts scheduled for later hold a move to
+                // another provider that waits for rest, but not at a limit.
+                if kept_busy.is_none()
+                    && !source_already_stopped
+                    && target_provider.is_some()
+                    && at_rest.never_ends_work()
+                    && !stopped_turn.is_some_and(crate::limit_stop::is_limit)
+                    && let Err(refusal) = refuse_recorded_work(
+                        state,
+                        &source,
+                        authority.provider_conversation_ref(),
+                        None,
+                    )
+                    .await
+                {
+                    if !at_rest.asked_to_wait() {
+                        return Err(refusal);
+                    }
+                    kept_busy = Some(refusal);
                 }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
@@ -1118,22 +1159,34 @@ async fn load_or_admit(
     };
     let prepared = match target_checks.await {
         Ok(prepared) => prepared,
-        // Its source rests and its target can't be used: the change ends
-        // with why instead of trying again at every rest (#3902). A check
-        // that could not be made says nothing of the target.
-        Err(refused)
-            if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) =>
-        {
-            return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
-        }
-        Err(refused) => return Err(refused),
+        Err(refused) => return refused_target(activation, refused),
     };
+    // Last, so that the person is asked only about a move that can follow, and
+    // before one is kept: they are there now, not when their Agent rests.
+    if let Some(provider) = &target_provider {
+        let trusted = Box::pin(crate::folder_questions::moves::admit(
+            state,
+            &source,
+            provider,
+            &operation_id,
+            body,
+            if activation == TargetActivation::AtRest {
+                crate::folder_questions::moves::Asks::Nobody
+            } else {
+                crate::folder_questions::moves::Asks::ThePerson(at_rest.wait())
+            },
+        ));
+        if let Err(refused) = trusted.await {
+            return refused_target(activation, refused);
+        }
+    }
     // The person must not read "when it rests" for a change that could never
     // apply, so the busy answer waited for the checks above (#3902).
     if let Some(refusal) = kept_busy {
         return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
-            choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
+            choice: at_rest::kept_choice(
                 &source,
+                target_provider.as_ref(),
                 body.target_interaction_profile,
                 &target_execution_profile,
                 &effective_launch,
@@ -1141,18 +1194,6 @@ async fn load_or_admit(
             source,
             refusal,
         })));
-    }
-
-    // Last, so that the person is asked only about a move that can follow.
-    if let Some(provider) = &target_provider {
-        Box::pin(crate::folder_questions::moves::admit(
-            state,
-            &source,
-            provider,
-            &operation_id,
-            body,
-        ))
-        .await?;
     }
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(
@@ -1294,6 +1335,20 @@ async fn occupied_target_refusal(
         refused = refused.with_details(details);
     }
     refused
+}
+
+/// What a refusal by a check of the target comes to. Its source rests and its
+/// target can't be used: a change that waited ends with why instead of trying
+/// again at every rest (#3902). A check that could not be made says nothing of
+/// the target, and is the refusal it is for any other request.
+fn refused_target(
+    activation: TargetActivation,
+    refused: crate::BackendDispatchError,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) {
+        return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
+    }
+    Err(refused)
 }
 
 /// Before refusing a person's switch to another login as busy, check whether

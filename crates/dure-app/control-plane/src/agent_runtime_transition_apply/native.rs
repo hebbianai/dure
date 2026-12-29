@@ -668,8 +668,14 @@ async fn source_stop_fence(
             held =
                 super::recorded_running_work(state, &intent.source, inspection, conversation).await;
         }
-        // Its move into Chat ends no prompt scheduled for later either.
+        // Its move into Chat or to another provider ends no prompt scheduled
+        // for later either; at a limit, where none runs, it goes to another.
+        let moves_at_limit = intent.moves_provider()
+            && intent
+                .continues_turn_stopped_by
+                .is_some_and(crate::limit_stop::is_limit);
         if held.is_none()
+            && !moves_at_limit
             && super::at_rest::scheduled_prompts_hold_the_move(
                 true,
                 &intent.source,
