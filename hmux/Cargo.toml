@@ -7,6 +7,7 @@ members = [
     "crates/hmux-runtime",
     "crates/hmux-runtime-contract",
     "crates/hmux-session-protocol",
+    "crates/hmux-session-starter",
     "crates/hmux-ssh-transport",
     "crates/terminal-core-ghostty",
     "crates/terminal-state-protocol",

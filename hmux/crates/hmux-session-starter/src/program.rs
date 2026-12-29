@@ -1,0 +1,98 @@
+//! The starter itself.
+
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use dure_code_signature::AuditToken;
+
+use crate::desk::{self, Report};
+use crate::order::Order;
+
+/// Dure waits at the service when launchd starts this program.
+const ORDER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Asks the Mach service `service` for an order, and starts it when `trusts`
+/// accepts who gave it. Returns when there was nothing to start. Otherwise it
+/// waits for what it started, and then takes its own job out of launchd.
+pub fn serve(service: &str, trusts: impl Fn(&AuditToken) -> bool) -> io::Result<()> {
+    let Some(given) = desk::ask(service, trusts, Instant::now() + ORDER_TIMEOUT)? else {
+        return Ok(());
+    };
+    let order = match Order::decode(&given.order) {
+        Ok(order) => order,
+        Err(error) => {
+            let _ = given.desk.tell(Report::NotStarted(libc::EPROTO));
+            return Err(error);
+        }
+    };
+    // Dure may have ended by the time there is something to tell. The session
+    // goes on without it.
+    match start(&order, given.files) {
+        Ok(mut host) => {
+            let _ = given.desk.tell(Report::Started(host.id()));
+            let status = host.wait()?;
+            let _ = given.desk.tell(Report::Ended(status));
+        }
+        Err(error) => {
+            let code = error.raw_os_error().unwrap_or(libc::EINVAL);
+            let _ = given.desk.tell(Report::NotStarted(code));
+        }
+    }
+    Err(leave(&order.label))
+}
+
+/// Starts it in a session of its own, as Dure would. The files are its alone
+/// afterwards, so that Dure sees when it closes them.
+fn start(order: &Order, files: [OwnedFd; 3]) -> io::Result<Child> {
+    let [input, output, errors] = files.map(Stdio::from);
+    let mut command = Command::new(&order.program);
+    command
+        .args(&order.arguments)
+        .env_clear()
+        .envs(order.environment.iter().map(|(name, value)| (name, value)))
+        .current_dir(&order.folder)
+        .stdin(input)
+        .stdout(output)
+        .stderr(errors);
+    let (umask, open_files) = (order.umask, order.open_files);
+    // SAFETY: only async-signal-safe calls, on this closure's own memory.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::umask(umask as libc::mode_t);
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = open_files.min(limit.rlim_max);
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// Becomes the `launchctl` that takes the ended job out, so that launchd keeps
+/// no list of ended sessions. What the session left running stays. Returns
+/// only the error when that could not start.
+fn leave(label: &str) -> io::Error {
+    // SAFETY: getuid has no arguments and cannot fail.
+    let job = format!("gui/{}/{label}", unsafe { libc::getuid() });
+    Command::new("/bin/launchctl")
+        .args(["bootout", &job])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .exec()
+}
