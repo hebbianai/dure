@@ -491,3 +491,7 @@ INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example
 -- step 120 -> 121
 UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
 UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';
+
+-- step 121 -> 122
+INSERT INTO pull_request_review_messages (slot, state, speaker, answered_by)
+VALUES (1, 'yes', 'agent-2', 'person');

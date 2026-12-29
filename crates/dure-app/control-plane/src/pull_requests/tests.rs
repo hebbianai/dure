@@ -27,6 +27,7 @@ pub(crate) const MINUTE: i64 = 60_000;
 /// A host that answers from a script and remembers every request.
 #[derive(Default)]
 pub(crate) struct ScriptedForge {
+    together: Option<tokio::sync::Barrier>,
     /// Pull requests by branch.
     pull_requests: Mutex<BTreeMap<String, Vec<HeadPullRequest>>>,
     /// Refusals by repository.
@@ -103,7 +104,12 @@ impl PullRequestForge for ScriptedForge {
                 })
             }
         };
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            if let Some(barrier) = &self.together {
+                barrier.wait().await;
+            }
+            answer
+        })
     }
 }
 
@@ -1686,6 +1692,16 @@ async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_revie
     assert!(messages[0].contains("#pullrequestreview-2"));
     assert!(!messages[0].contains("#pullrequestreview-1"));
 }
+
+pub(crate) fn answer_together(state: &mut ServiceState, pull: HeadPullRequest) {
+    let forge = ScriptedForge {
+        together: Some(tokio::sync::Barrier::new(2)),
+        ..Default::default()
+    };
+    forge.show("agent/untrusted", pull);
+    state.pull_requests.forge = Arc::new(forge);
+}
+
 pub(crate) fn review_forge(
     state: &mut ServiceState,
 ) -> impl Fn(&str, dure_source_control::forge::HeadRevision) + use<> {

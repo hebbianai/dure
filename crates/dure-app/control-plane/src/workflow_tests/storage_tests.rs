@@ -1036,48 +1036,43 @@ async fn conversation_storage_remove_refuses_non_desktop_ssh_gateway_agent_desce
         "providers": ["claude"]
     });
 
-    // 1. Default non-desktop process connecting over the local socket is refused.
-    let non_desktop = remove_conversations(&state, body.clone()).await;
-    assert_eq!(
-        non_desktop["error"]["code"],
-        "backend_operation_unavailable"
-    );
-    assert!(old_file.exists());
-
-    // 2. Internal dispatch_authorized (no verified local socket) is refused.
-    let internal_req: BackendRequest = serde_json::from_value(test_request(
+    desktop_refusals(
         &state,
         "storage.conversations.remove",
-        &["storage.conversations.remove.v1"],
-        body.clone(),
-    ))
-    .unwrap();
-    let internal_err = dispatch(&state, &internal_req).await.unwrap_err();
-    assert_eq!(internal_err.code, "backend_operation_unavailable");
-    assert!(old_file.exists());
-
-    // 3. Even with desktop caller allowed in fixture, SSH gateway requests are refused.
-    state.storage_inspection.set_test_allow_desktop_caller(true);
-    let ssh_request = test_request(
-        &state,
-        "storage.conversations.remove",
-        &[
-            "storage.conversations.remove.v1",
-            "backend.transport.ssh_gateway",
-        ],
-        body.clone(),
-    );
-    let ssh_response: Value = serde_json::from_slice(
-        &exchange_over_test_connection(Arc::clone(&state), &ssh_request).await,
+        "storage.conversations.remove.v1",
+        body,
+        || assert!(old_file.exists()),
     )
-    .unwrap();
-    assert_eq!(
-        ssh_response["error"]["code"],
-        "backend_operation_unavailable"
-    );
-    assert!(old_file.exists());
+    .await;
+}
 
-    // 4. A caller process descended from a live agent session is refused.
+pub(super) async fn desktop_refusals(
+    state: &Arc<ServiceState>,
+    op: &str,
+    cap: &str,
+    body: Value,
+    unchanged: impl Fn(),
+) {
+    let refused = "backend_operation_unavailable";
+    let send = async |caps: &[&str]| {
+        let req = test_request(state, op, caps, body.clone());
+        let reply: Value =
+            serde_json::from_slice(&exchange_over_test_connection(state.clone(), &req).await)
+                .unwrap();
+        assert_eq!(reply["error"]["code"], refused, "{reply}");
+        unchanged();
+    };
+    state
+        .storage_inspection
+        .set_test_allow_desktop_caller(false);
+    send(&[cap]).await;
+    let internal = serde_json::from_value(test_request(state, op, &[cap], body.clone())).unwrap();
+    assert_eq!(dispatch(state, &internal).await.unwrap_err().code, refused);
+    unchanged();
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    send(&[cap, "backend.transport.ssh_gateway"]).await;
+    send(&[]).await;
+    // A caller process descended from a live agent session is refused.
     let self_pid = std::process::id();
     {
         let mut fixture = state.phone_hub.secrets.test();
@@ -1090,9 +1085,7 @@ async fn conversation_storage_remove_refuses_non_desktop_ssh_gateway_agent_desce
         );
         fixture.parents = Some([(self_pid, 999_999)].into());
     }
-    let from_agent = remove_conversations(&state, body).await;
-    assert_eq!(from_agent["error"]["code"], "backend_operation_unavailable");
-    assert!(old_file.exists());
+    send(&[cap]).await;
 }
 
 #[tokio::test]

@@ -81,61 +81,65 @@ pub fn review_paths(checkout: &Path) -> Vec<String> {
 
 /// Only a complete comparison can exempt a pull request. With rename
 /// detection off a move is a deletion and an addition, so both names count.
-pub fn changes_owned_file(checkout: &Path, base: &str, branch: &str, head: &str) -> bool {
+pub fn changed_owned_files(
+    checkout: &Path,
+    base: &str,
+    branch: &str,
+    head: &str,
+) -> Option<Vec<String>> {
     let end = Instant::now() + Duration::from_secs(5);
-    let compare = || {
-        if !valid(base) || !valid(head) {
+    if !valid(base) || !valid(head) {
+        return None;
+    }
+    // A partial checkout may not have the forge's latest base. Pin
+    // its tracking ref once so both reads compare the same local commit.
+    let tracked;
+    let (base, rules) = if let Some(rules) = owners(checkout, base, end) {
+        (base, rules)
+    } else {
+        if output(review_command(checkout), &["cat-file", "-e", base], end).is_some() {
             return None;
         }
-        // A partial checkout may not have the forge's latest base. Pin
-        // its tracking ref once so both reads compare the same local commit.
-        let tracked;
-        let (base, rules) = if let Some(rules) = owners(checkout, base, end) {
-            (base, rules)
-        } else {
-            if output(review_command(checkout), &["cat-file", "-e", base], end).is_some() {
-                return None;
-            }
-            tracked = output(
-                review_command(checkout),
-                &[
-                    "show-ref",
-                    "--verify",
-                    "--hash",
-                    &format!("refs/remotes/origin/{branch}"),
-                ],
-                end,
-            )?;
-            let id = tracked.trim();
-            if !valid(id) {
-                return None;
-            }
-            (id, owners(checkout, id, end)?)
-        };
-        let names = output(
+        tracked = output(
             review_command(checkout),
             &[
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=none",
-                "--merge-base",
-                base,
-                head,
-                "--",
+                "show-ref",
+                "--verify",
+                "--hash",
+                &format!("refs/remotes/origin/{branch}"),
             ],
             end,
         )?;
-        Some(
-            names
-                .split_terminator('\0')
-                .any(|name| rules.as_ref().is_none_or(|r| r.owns(name))),
-        )
+        let id = tracked.trim();
+        if !valid(id) {
+            return None;
+        }
+        (id, owners(checkout, id, end)?)
     };
-    compare().unwrap_or(true)
+    let names = output(
+        review_command(checkout),
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--merge-base",
+            base,
+            head,
+            "--",
+        ],
+        end,
+    )?;
+    Some(
+        names
+            .split_terminator('\0')
+            .filter(|name| rules.as_ref().is_none_or(|r| r.owns(name)))
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 /// Git proves the resulting tree is the clean merge of these ordered parents

@@ -121,6 +121,7 @@ pub(super) fn policy_for(
         | crate::pull_requests::review::READER
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
+        | crate::pull_requests::review::PERSON_ANSWER
         | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
@@ -344,6 +345,7 @@ mod tests {
             crate::pull_requests::review::READER,
             crate::pull_requests::review::REVIEW,
             crate::pull_requests::review::ANSWER,
+            "agent_runtime.pr_review.person_answer.v1",
             "agent_runtime.hibernate",
             "agent_runtime.wake",
             "agent_runtime.stop",

@@ -106,7 +106,14 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
 pub(crate) struct Seen {
     head: String,
     empty_since: Option<i64>,
-    comparison: Option<(String, String, bool)>,
+    comparison: Option<Comparison>,
+}
+
+#[derive(Debug)]
+struct Comparison {
+    base: String,
+    branch: String,
+    files: Option<Vec<String>>,
 }
 
 impl Seen {
@@ -124,11 +131,10 @@ impl Seen {
         now.saturating_sub(*self.empty_since.get_or_insert(now)) >= 5 * 60 * 1000
     }
 
-    fn owned(&self, rev: &HeadRevision) -> Option<bool> {
+    fn comparison(&self, rev: &HeadRevision) -> Option<&Comparison> {
         self.comparison
             .as_ref()
-            .filter(|(base, branch, _)| base == &rev.base_ref_oid && branch == &rev.base_ref_name)
-            .map(|(_, _, owned)| *owned)
+            .filter(|c| c.base == rev.base_ref_oid && c.branch == rev.base_ref_name)
     }
 }
 
@@ -180,8 +186,16 @@ async fn consider(
     let rev = open_head(pull)?;
     let store = &state.store;
     let head = &rev.head_ref_oid;
-    store.retire_review(opening, head).await.map_err(failed)?;
-    if !seen.ready(pull, rev, now) || rev.is_draft || seen.owned(rev) == Some(false) {
+    store
+        .retire_review(opening, head, None)
+        .await
+        .map_err(failed)?;
+    if !seen.ready(pull, rev, now)
+        || rev.is_draft
+        || seen
+            .comparison(rev)
+            .is_some_and(|c| c.files.as_ref().is_some_and(Vec::is_empty))
+    {
         return Ok(());
     }
     let version = store.review_version(opening).await.map_err(failed)?;
@@ -209,23 +223,15 @@ async fn consider(
         return Ok(());
     }
     let checkout = source.checkout;
-    if seen.owned(rev).is_none()
-        && let Some(dir) = checkout.clone()
-    {
-        #[cfg(test)]
-        state
-            .pull_requests
-            .comparisons
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (base, head) = (rev.base_ref_oid.clone(), head.clone());
-        let branch = rev.base_ref_name.clone();
-        let owned = tokio::task::spawn_blocking(move || {
-            dure_git_checkout::changes_owned_file(Path::new(&dir), &base, &branch, &head)
-        })
-        .await
-        .unwrap_or(true);
-        seen.comparison = Some((rev.base_ref_oid.clone(), rev.base_ref_name.clone(), owned));
-        if !owned {
+    if seen.comparison(rev).is_none() {
+        let files = owned_files(state, checkout.as_deref(), rev).await;
+        let unowned = files.as_ref().is_some_and(Vec::is_empty);
+        seen.comparison = Some(Comparison {
+            base: rev.base_ref_oid.clone(),
+            branch: rev.base_ref_name.clone(),
+            files,
+        });
+        if unowned {
             return Ok(());
         }
     }
@@ -253,6 +259,7 @@ async fn consider(
         &reader.id,
         rev,
         Observation {
+            files: seen.comparison(rev).and_then(|c| c.files.clone()),
             current: lost.filter(|q| q.reader == reader.id),
             version,
             checkout,

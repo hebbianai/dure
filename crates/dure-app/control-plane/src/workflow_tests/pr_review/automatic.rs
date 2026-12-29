@@ -30,7 +30,7 @@ struct Project {
     _root: TempDir,
     repo: TempDir,
     checkout: PathBuf,
-    state: ServiceState,
+    state: Arc<ServiceState>,
     author: AgentIdV1,
     reader: AgentIdV1,
     next: AgentIdV1,
@@ -114,7 +114,7 @@ impl Project {
             _root: root,
             repo,
             checkout,
-            state,
+            state: Arc::new(state),
             author,
             reader,
             next,
@@ -133,6 +133,12 @@ impl Project {
         crate::dispatch(&self.state, &wire).await.unwrap()
     }
 
+    async fn enabled() -> Self {
+        let p = Self::new(None, "").await;
+        p.enable().await;
+        p
+    }
+
     async fn enable(&self) {
         let value = self.setting(json!({"readerId":self.reader})).await;
         assert_eq!(value["readerId"], json!(self.reader), "{value}");
@@ -149,15 +155,22 @@ impl Project {
 
     async fn see(&mut self) {
         let pull = self.passed();
-        observe_heads(&mut self.state, vec![pull]).await;
+        observe_heads(Arc::get_mut(&mut self.state).unwrap(), vec![pull]).await;
     }
 
     async fn at(&mut self, observer: &mut PullRequestObserver, at: i64) {
-        observe_at(&mut self.state, vec![self.pull.clone()], observer, at).await;
+        observe_at(
+            Arc::get_mut(&mut self.state).unwrap(),
+            vec![self.pull.clone()],
+            observer,
+            at,
+        )
+        .await;
     }
 
     async fn manual(&mut self) -> Value {
-        let show = crate::pull_requests::tests::review_forge(&mut self.state);
+        let show =
+            crate::pull_requests::tests::review_forge(Arc::get_mut(&mut self.state).unwrap());
         show("OPEN", self.pull.revision.clone().unwrap());
         let mut wire = orchestration_backend_request(&self.state, "manual", "", Value::Null);
         wire.operation = REVIEW.into();
@@ -178,6 +191,32 @@ impl Project {
             )
             .await
             .unwrap()
+    }
+
+    async fn answer(
+        &self,
+        reader: &AgentIdV1,
+        q: &dure_app_sqlite::pr_review::Review,
+        choice: &str,
+        reason: Option<String>,
+    ) {
+        let event = self
+            .state
+            .store
+            .review_opening(&q.opening)
+            .await
+            .unwrap()
+            .unwrap();
+        decide(
+            &self.state,
+            &event,
+            reader,
+            self.pull.revision.as_ref().unwrap(),
+            None,
+            Some((q, choice, reason)),
+        )
+        .await
+        .unwrap();
     }
 
     async fn listed(&self) -> Vec<Value> {
@@ -311,7 +350,7 @@ async fn only_open_ready_heads_with_no_checks_or_success_are_asked() {
             reopen_fixture_service_state(&p.state, p.state.store.database_path()).await;
         make_fixture_mutation_authority(&mut next);
         next.workflow_prompt_deliverer = Arc::new(p.prompts.clone());
-        p.state = next;
+        p.state = Arc::new(next);
         for id in [&p.reader, &p.author] {
             let b = p
                 .state
@@ -337,8 +376,7 @@ async fn only_open_ready_heads_with_no_checks_or_success_are_asked() {
 
 #[tokio::test]
 async fn never_asks_about_a_closed_or_merged_pull_request() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     for state in ["CLOSED", "MERGED"] {
         p.pull.state = state.into();
         p.see().await;
@@ -429,8 +467,7 @@ async fn an_old_manual_request_wins_and_only_a_clean_merge_carries_its_yes() {
 
 #[tokio::test]
 async fn forty_openings_send_one_question_at_a_time_in_opening_order_even_after_off() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     let pulls = (1..=40)
         .rev()
         .map(|n| {
@@ -441,7 +478,7 @@ async fn forty_openings_send_one_question_at_a_time_in_opening_order_even_after_
             pull
         })
         .collect();
-    observe_heads(&mut p.state, pulls).await;
+    observe_heads(Arc::get_mut(&mut p.state).unwrap(), pulls).await;
     p.setting(json!({"off":true})).await;
     let history = p
         .state
@@ -486,8 +523,7 @@ async fn forty_openings_send_one_question_at_a_time_in_opening_order_even_after_
 
 #[tokio::test]
 async fn a_new_reader_only_gets_new_heads_and_a_busy_reader_holds_the_author_notice() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     let binding = p
         .state
         .store
@@ -564,8 +600,7 @@ async fn the_first_base_file_wins_and_an_ownerless_exception_is_visible() {
 
 #[tokio::test]
 async fn a_reader_ended_with_keep_cannot_receive_a_queued_or_new_question() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     p.see().await;
     let queued = p.question().await.unwrap();
     super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
@@ -594,8 +629,7 @@ async fn a_reader_ended_with_keep_cannot_receive_a_queued_or_new_question() {
 
 #[tokio::test]
 async fn a_draft_push_retires_the_last_question_even_before_checks_finish() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     p.see().await;
     let first = p.question().await.unwrap();
     p.push("new");
@@ -620,8 +654,7 @@ async fn a_draft_push_retires_the_last_question_even_before_checks_finish() {
 
 #[tokio::test]
 async fn no_checks_requires_five_minutes_on_this_head_in_this_observer() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     let mut observer = PullRequestObserver::default();
     let now = crate::now_ms().unwrap();
     p.at(&mut observer, now).await;
@@ -689,8 +722,7 @@ async fn a_missing_base_uses_only_the_remote_tracking_branch_of_the_target() {
 
 #[tokio::test]
 async fn the_setting_reports_a_temporarily_unavailable_reader_until_it_can_answer() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     let root = p
         .state
         .phone_hub
@@ -722,13 +754,12 @@ async fn two(p: &mut Project) {
     other.number = 13;
     other.url = "https://github.com/example/app/pull/13".into();
     let pulls = vec![other, p.passed()];
-    observe_heads(&mut p.state, pulls).await;
+    observe_heads(Arc::get_mut(&mut p.state).unwrap(), pulls).await;
 }
 
 #[tokio::test]
 async fn reader_status_counts_the_queue_and_identifies_the_delivered_question() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     assert!(p.setting(json!({})).await["question"].is_null());
     two(&mut p).await;
     assert!(p.setting(json!({})).await["question"].is_null());
@@ -745,23 +776,7 @@ async fn reader_status_counts_the_queue_and_identifies_the_delivered_question() 
         p.setting(json!({})).await["question"],
         json!({"number":12,"sinceMs":delivered,"waiting":1})
     );
-    let event = p
-        .state
-        .store
-        .review_opening(&q.opening)
-        .await
-        .unwrap()
-        .unwrap();
-    decide(
-        &p.state,
-        &event,
-        &p.reader,
-        p.pull.revision.as_ref().unwrap(),
-        None,
-        Some((&q, "yes", None)),
-    )
-    .await
-    .unwrap();
+    p.answer(&p.reader, &q, "yes", None).await;
     p.deliver().await;
     let shown = p.setting(json!({})).await;
     assert_eq!(shown["question"]["number"], 13);
@@ -770,8 +785,7 @@ async fn reader_status_counts_the_queue_and_identifies_the_delivered_question() 
 
 #[tokio::test]
 async fn an_uncertain_question_warns_once_releases_the_queue_and_allows_explicit_retry() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     two(&mut p).await;
     p.prompts
         .outcomes
@@ -783,66 +797,29 @@ async fn an_uncertain_question_warns_once_releases_the_queue_and_allows_explicit
     assert_eq!(q.delivery, "uncertain");
     p.deliver().await;
     p.deliver().await;
-    let messages = p.prompts.requests();
     let warning = format!(
         "Dure can't tell whether Finch got the question about PR #12 on {}. Don't merge yet. Ask again: dure runs review {} 12 --reader {}",
         &q.head[..7],
         p.author,
         p.reader
     );
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|r| r.handoff.contains(&warning))
-            .count(),
-        1
-    );
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|r| r.handoff.contains("review PR #13"))
-            .count(),
-        1
-    );
-    assert!(!messages.iter().any(|r| r.handoff.contains("PR #12 waits")));
+    assert_eq!(p.told(&warning), 1);
+    assert_eq!(p.told("review PR #13"), 1);
+    assert_eq!(p.told("PR #12 waits"), 0);
     assert_eq!(p.setting(json!({})).await["question"]["number"], 13);
     let retry = p.manual().await;
     assert_eq!(retry["retried"], true, "{retry}");
     assert_eq!(retry["id"], q.id.to_string());
     p.deliver().await;
-    assert_eq!(
-        p.prompts
-            .requests()
-            .iter()
-            .filter(|r| r.handoff.contains("review PR #12"))
-            .count(),
-        2
-    );
-    let event = p
-        .state
-        .store
-        .review_opening(&q.opening)
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(p.told("review PR #12"), 2);
     let fresh = p.question().await.unwrap();
-    decide(
-        &p.state,
-        &event,
-        &p.reader,
-        p.pull.revision.as_ref().unwrap(),
-        None,
-        Some((&fresh, "yes", None)),
-    )
-    .await
-    .unwrap();
+    p.answer(&p.reader, &fresh, "yes", None).await;
     assert_eq!(p.manual().await["state"], "yes");
 }
 
 #[tokio::test]
 async fn a_new_reader_gets_what_an_ended_reader_left_unanswered_one_after_the_other() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     two(&mut p).await;
     p.deliver().await;
     assert_eq!(p.told("review PR #12"), 1);
@@ -862,23 +839,7 @@ async fn a_new_reader_gets_what_an_ended_reader_left_unanswered_one_after_the_ot
     assert_eq!(p.told("review PR #12"), 2);
     assert_eq!(p.told("PR #12 waits for Wren's yes"), 1);
     assert_eq!(p.told("review PR #13"), 0);
-    let event = p
-        .state
-        .store
-        .review_opening(&q.opening)
-        .await
-        .unwrap()
-        .unwrap();
-    decide(
-        &p.state,
-        &event,
-        &p.next,
-        p.pull.revision.as_ref().unwrap(),
-        None,
-        Some((&q, "yes", None)),
-    )
-    .await
-    .unwrap();
+    p.answer(&p.next, &q, "yes", None).await;
     for _ in 0..2 {
         two(&mut p).await;
         p.deliver().await;
@@ -890,8 +851,7 @@ async fn a_new_reader_gets_what_an_ended_reader_left_unanswered_one_after_the_ot
 
 #[tokio::test]
 async fn a_reader_that_comes_back_gets_the_question_cancelled_while_it_was_away() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     p.see().await;
     super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
     p.deliver().await;
@@ -899,11 +859,7 @@ async fn a_reader_that_comes_back_gets_the_question_cancelled_while_it_was_away(
     assert_eq!(p.question().await.unwrap().delivery, "cancelled");
     assert!(p.prompts.requests().is_empty());
 
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(p.state.store.database_path()),
-    )
-    .await
-    .unwrap();
+    let pool = review_db(&p.state).await;
     sqlx::query("DELETE FROM agent_runtime_closes")
         .execute(&pool)
         .await
@@ -920,8 +876,7 @@ async fn a_reader_that_comes_back_gets_the_question_cancelled_while_it_was_away(
 
 #[tokio::test]
 async fn the_author_hears_why_the_next_reader_cannot_take_over_a_lost_question() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     p.see().await;
     p.deliver().await;
     super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
@@ -936,50 +891,25 @@ async fn the_author_hears_why_the_next_reader_cannot_take_over_a_lost_question()
 
 #[tokio::test]
 async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     p.see().await;
     let q = p.question().await.unwrap();
-    let event = p
-        .state
-        .store
-        .review_opening(&q.opening)
-        .await
-        .unwrap()
-        .unwrap();
     let mut expected = json!({"state":"waiting","reader":"Finch","head":q.head,"reason":""});
     assert_eq!(p.listed().await[0]["review"], expected);
-    decide(
-        &p.state,
-        &event,
-        &p.reader,
-        p.pull.revision.as_ref().unwrap(),
-        None,
-        Some((&q, "yes", None)),
-    )
-    .await
-    .unwrap();
+    p.answer(&p.reader, &q, "yes", None).await;
     expected["state"] = json!("yes");
     assert_eq!(p.listed().await[0]["review"], expected);
 
     p.push("db/pushed.sql");
     let mut running = p.passed();
     running.checks.as_mut().unwrap().state = "PENDING".into();
-    observe_heads(&mut p.state, vec![running]).await;
+    observe_heads(Arc::get_mut(&mut p.state).unwrap(), vec![running]).await;
     assert_eq!(p.listed().await[0]["review"], expected);
     p.see().await;
     let next = p.question().await.unwrap();
     let reason = "  the migration drops old payments.\nCheck again.  ";
-    decide(
-        &p.state,
-        &event,
-        &p.reader,
-        p.pull.revision.as_ref().unwrap(),
-        None,
-        Some((&next, "not-yet", Some(reason.into()))),
-    )
-    .await
-    .unwrap();
+    p.answer(&p.reader, &next, "not-yet", Some(reason.into()))
+        .await;
     assert_eq!(
         p.listed().await[0]["review"],
         json!({"state":"not-yet","reader":"Finch","head":next.head,"reason":reason})
@@ -988,17 +918,16 @@ async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question(
 
 #[tokio::test]
 async fn pull_request_listing_excludes_cancellations_and_explanations() {
-    let mut p = Project::new(None, "").await;
-    p.enable().await;
+    let mut p = Project::enabled().await;
     let mut other = p.passed();
     other.number = 13;
     other.url = "https://github.com/example/app/pull/13".into();
     let pulls = vec![p.passed(), other];
-    observe_heads(&mut p.state, pulls).await;
+    observe_heads(Arc::get_mut(&mut p.state).unwrap(), pulls).await;
     let q = p.question().await.unwrap();
     p.state
         .store
-        .retire_review(&q.opening, &"b".repeat(40))
+        .retire_review(&q.opening, &"b".repeat(40), None)
         .await
         .unwrap();
     let listed = p.listed().await;
@@ -1010,3 +939,5 @@ async fn pull_request_listing_excludes_cancellations_and_explanations() {
     related.see().await;
     assert!(related.listed().await[0].get("review").is_none());
 }
+
+mod person;

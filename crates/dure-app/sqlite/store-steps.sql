@@ -2627,3 +2627,6 @@ CREATE TABLE IF NOT EXISTS project_readers (
 -- step 120 -> 121 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
 ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;
+
+-- step 121 -> 122 (oldest reader 53, oldest writer 53)
+ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;
