@@ -9,16 +9,19 @@
 //! provider reports, as a Host reports it (`AgentActivityV1::add_background_work`).
 //! Clients that predate the field ignore it.
 
+use std::sync::{Arc, Mutex};
+
 use dure_app::{
-    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentQueuedInputWaitV1,
-    AgentQueuedTurnStore as _, DomainStore as _, ProviderIdV1, WorkflowSessionGenerationV1,
+    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
+    AgentQueuedInputWaitV1, AgentQueuedTurnStore as _, DomainStore as _, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 use tokio::time::Instant;
 
-use crate::agent_conversation_activity::{AgentActivityV1, observe};
+use crate::agent_conversation_activity::{AgentActivityV1, observe_with};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_reading;
 use crate::runtime_login_failures::wire_reason_code;
@@ -31,6 +34,59 @@ const FIELD: &str = "chatRuntime";
 /// catalog bound still fits what clients read of a listing (that bound and
 /// 128 KiB more). A row adds a few hundred bytes; rows past it carry none.
 const MAX_ADDED_BYTES: usize = 96 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedInputs {
+    #[serde(flatten)]
+    wait: AgentQueuedInputWaitV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_completed_while_waiting: Option<bool>,
+}
+
+/// Private to one runtime registration. The queue position and request
+/// time can both be reused, so compare the actual first eligible input.
+#[derive(Default)]
+pub(crate) struct QueueWait(Mutex<Option<Observation>>);
+
+struct Observation {
+    session: WorkflowSessionGenerationV1,
+    first: AgentClientMessageIdV1,
+    since_ms: i64,
+    through: i64,
+    completed: i64,
+    finished: bool,
+}
+
+impl QueueWait {
+    fn update(&self, current: Option<Observation>, now: i64) -> bool {
+        let Ok(mut last) = self.0.lock() else {
+            return false;
+        };
+        let Some(mut current) = current.filter(|o| {
+            o.since_ms > 0 && o.since_ms <= now && (0..=o.through).contains(&o.completed)
+        }) else {
+            *last = None;
+            return false;
+        };
+        if let Some(previous) = last.as_ref() {
+            // Concurrent listings can finish out of order.
+            if current.through < previous.through || current.completed < previous.completed {
+                return false;
+            }
+            if current.session == previous.session
+                && current.first == previous.first
+                && current.since_ms == previous.since_ms
+            {
+                // A later completion must also be beyond the earlier queue snapshot.
+                current.finished = previous.finished || current.completed > previous.through;
+            }
+        }
+        let show = current.finished && now - current.since_ms >= 15 * 60_000;
+        *last = Some(current);
+        show
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +105,7 @@ struct SessionChatRuntimeV1 {
     /// The messages that wait in its conversation's queue. Absent when none
     /// does, and when the store cannot say (#4189).
     #[serde(skip_serializing_if = "Option::is_none")]
-    queued_inputs: Option<AgentQueuedInputWaitV1>,
+    queued_inputs: Option<QueuedInputs>,
     /// Why its last turn failed, while it waits on that error, as a terminal
     /// row's Host names it (#2672).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,12 +161,12 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
     // One answer waits on its rows' providers for one read's time in all; a
     // row whose provider hasn't answered by then leaves the fact out.
     let deadline = Instant::now() + BACKGROUND_WORK_READ;
-    for (index, binding) in indices.into_iter().zip(bindings) {
+    for ((index, session), binding) in indices.into_iter().zip(sessions).zip(bindings) {
         let Some(binding) = binding else {
             continue;
         };
         let queued = waits.remove(&binding.interaction_session_id);
-        let Some(chat) = chat_runtime(state, binding, queued, deadline).await else {
+        let Some(chat) = chat_runtime(state, session, binding, queued, deadline).await else {
             continue;
         };
         added += chat.to_string().len();
@@ -123,17 +179,59 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
 
 async fn chat_runtime(
     state: &ServiceState,
+    session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
     queued_inputs: Option<AgentQueuedInputWaitV1>,
     deadline: Instant,
 ) -> Option<Value> {
-    let mut activity = observe(
-        &state.store,
-        &state.agent_conversation_runtimes,
-        &binding.agent_id,
-    )
+    let runtimes = &state.agent_conversation_runtimes;
+    let prior = runtimes.queue_wait(&binding);
+    let mut head = None;
+    let observed = observe_with(&state.store, runtimes, &binding.agent_id, false, |page| {
+        // The listing batch and activity page are separate reads. Require
+        // agreement on the binding and as much of the count as the page shows.
+        let inputs = &page.queued_inputs;
+        let len = inputs.inputs.len() as i64;
+        if page.binding.same_runtime_authority(&binding)
+            && page.recovery.is_none()
+            && page.latest_failure.is_none()
+            && let Some(wait) = queued_inputs
+            && let Some(first) = inputs.inputs.first()
+            && (wait.count == len && inputs.next_after.is_none()
+                || wait.count > len && inputs.next_after.is_some())
+        {
+            head = Some((
+                first.client_message_id.clone(),
+                page.final_cursor.sequence,
+                wait.since_ms,
+            ));
+        }
+    })
     .await
-    .ok()??;
+    .ok()
+    .flatten();
+    let current = head.and_then(|(first, through, since_ms)| {
+        let activity = observed.as_ref()?;
+        if activity.activity != "working" || activity.attention != "none" {
+            return None;
+        }
+        Some(Observation {
+            session,
+            first,
+            since_ms,
+            through,
+            completed: activity.turn_completed_sequence.parse().ok()?,
+            finished: false,
+        })
+    });
+    // A reconnect during the read invalidates even a matching generation.
+    let finished = match (prior, runtimes.queue_wait(&binding)) {
+        (Some(before), Some(after)) if Arc::ptr_eq(&before, &after) => {
+            before.update(current, now_ms().unwrap_or_default())
+        }
+        _ => false,
+    };
+    let mut activity = observed?;
     // The Agent's chat runtime has moved on from this Session's conversation.
     if activity.interaction_session_id != binding.interaction_session_id {
         return None;
@@ -175,7 +273,10 @@ async fn chat_runtime(
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
-        queued_inputs,
+        queued_inputs: queued_inputs.map(|wait| QueuedInputs {
+            wait,
+            turn_completed_while_waiting: finished.then_some(true),
+        }),
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms: limit.as_ref().and_then(|limit| limit.stop.resets_at_ms),
         limit_models: limit.and_then(|limit| limit.window?.models()),
@@ -201,4 +302,48 @@ fn live_generation(row: &Value) -> Option<WorkflowSessionGenerationV1> {
         host_instance_id: field("host_instance_id")?,
         terminal_epoch: field("terminal_epoch")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_needs_comparable_observations_and_fifteen_minutes() {
+        let wait = QueueWait::default();
+        let floor = 1 + 15 * 60_000;
+        let sample = |epoch: &str, through, completed| {
+            Some(Observation {
+                session: WorkflowSessionGenerationV1 {
+                    session_id: "session".into(),
+                    workspace_id: "workspace".into(),
+                    provider_id: ProviderIdV1::new("codex").unwrap(),
+                    runner_principal: "principal".into(),
+                    runner_instance: "runner".into(),
+                    channel_epoch: "1".into(),
+                    host_instance_id: "host".into(),
+                    terminal_epoch: epoch.into(),
+                },
+                first: AgentClientMessageIdV1::new("first").unwrap(),
+                since_ms: 1,
+                through,
+                completed,
+                finished: false,
+            })
+        };
+        assert!(!wait.update(sample("a", 5, 0), floor - 2));
+        assert!(!wait.update(sample("a", 6, 6), floor - 1));
+        assert!(wait.update(sample("a", 6, 6), floor));
+        assert!(!wait.update(sample("b", 7, 7), floor));
+        assert!(!wait.update(sample("b", 5, 0), floor));
+        assert!(!wait.update(sample("b", 7, 7), floor));
+        // A completion committed after the page was read cannot be compared.
+        assert!(!wait.update(sample("b", 7, 8), floor));
+        assert!(!wait.update(sample("b", 8, 8), floor));
+        assert!(!wait.update(None, floor));
+        assert!(!wait.update(sample("b", 9, 9), floor));
+        assert!(wait.update(sample("b", 10, 10), floor));
+        assert!(!wait.update(sample("c", 15, 10), floor));
+        assert!(!wait.update(sample("c", 16, 12), floor));
+    }
 }

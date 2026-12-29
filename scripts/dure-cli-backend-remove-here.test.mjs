@@ -85,6 +85,16 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     expect(there.state.runs).toBe(false);
   });
 
+  it.each([".dure", ".local/share/hebbian-ide-cli"])("preserves Gemini for the channel in %s", async (root) => {
+    const there = server();
+    const extension = ".gemini/extensions/dure-lifecycle-v2/gemini-extension.json";
+    const paths = [extension, `.dure/accounts/gemini-work/${extension}`];
+    for (const path of paths) there.file(path, "{}");
+    there.file(`${root}/channels/dev/keep`, "dev");
+    await there.remove();
+    for (const path of paths) expect(existsSync(there.at(path)), path).toBe(true);
+  });
+
   it("takes out what Dure put there and leaves everything else as it was", async () => {
     const there = server({ answers: {
       "phone_hub.devices": async () => ({ devices: there.asked.includes("phone_hub.disable") ? [] : [{ label: "Pixel" }, { label: "iPad" }] }),

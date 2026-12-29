@@ -115,6 +115,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
+    page: "scripts/qa/gemini-extension.fixture.html",
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["local", "server", "terminal", "cancelled", "installed", "settings"].map((state) => `${state}-${lang}`)),
+    viewport: { width, height: 640 },
+    about: "Gemini extension on this computer and a server, its setup terminal, confirmation and Settings",
+  }])),
   "shared-project": {
     page: "scripts/qa/shared-project.fixture.html",
     viewport: { width: 720, height: 480 },

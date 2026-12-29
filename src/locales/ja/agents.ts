@@ -1,4 +1,12 @@
 export const agents: Record<string, string> = {
+	"agents.geminiExtension.local": "このエージェントの作業中、完了、承認依頼の状態を Dure で確認するには、Gemini に Dure の拡張機能が必要です。",
+	"agents.geminiExtension.server": "このエージェントの作業中、完了、承認依頼の状態を Dure で確認するには、{server} の Gemini に Dure の拡張機能が必要です。",
+	"agents.geminiExtension.install": "拡張機能をインストール",
+	"agents.geminiExtension.later": "後で",
+	"agents.geminiExtension.title": "Gemini 用の Dure 拡張機能をインストール",
+	"agents.geminiExtension.serverTitle": "{server} に Gemini 用の Dure 拡張機能をインストール",
+	"agents.geminiExtension.installed": "インストールしました。このエージェントは次回の起動から、新しいエージェントは今から Dure に状態を報告します。",
+	"agents.geminiExtension.settings": "ここの Gemini には Dure の拡張機能がインストールされていません。",
 	"agents.handover.action": "引き継ぎを書いて新しい会話を開始",
 	"agents.handover.title": "新しい会話を始めますか？",
 	"agents.handover.body": "まずエージェントが目標、完了した作業、残っている作業、変更点を引き継ぎにまとめます。同じフォルダー、アカウント、モデルで、その内容から新しい会話を始めます。この会話は履歴に残ります。",

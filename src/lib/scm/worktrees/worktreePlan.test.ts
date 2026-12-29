@@ -451,6 +451,9 @@ describe("planFromDialog", () => {
     expect(defaultWorktreePath("\\\\server\\share\\repo", "win-fix")).toBe(
       "\\\\server\\share\\repo\\.worktrees\\win-fix",
     );
+    expect(defaultWorktreePath("//server/share/repo", "win-fix")).toBe(
+      "\\\\server\\share\\repo\\.worktrees\\win-fix",
+    );
     expect(defaultWorktreePath("\\\\?\\UNC\\server\\share\\repo\\", "win-fix")).toBe(
       "\\\\server\\share\\repo\\.worktrees\\win-fix",
     );

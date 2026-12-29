@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { isAbsolutePath } from "@/lib/files/paths";
 import {
 	isHmuxManagedGenerationV1,
 	sameHmuxManagedGeneration,
@@ -288,7 +289,7 @@ function validIntent(value: unknown): value is DelegateOnceIntentV1 {
 		boundedText(coordinator.displayName, 512, "none") &&
 		domainId(coordinator.projectId) &&
 		plainText(coordinator.worktreePath, 4096) &&
-		coordinator.worktreePath.startsWith("/") &&
+		isAbsolutePath(coordinator.worktreePath) &&
 		plainText(coordinator.branch, 512) &&
 		token(coordinator.sessionId) &&
 		token(coordinator.workspaceId) &&
