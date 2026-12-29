@@ -25,7 +25,7 @@ function focusReason(field: HTMLTextAreaElement | null) {
 function WriteToReader({ question, projectId }: { question: WaitingReview; projectId: string }) {
 	const { reader, readerId } = question;
 	const key = useWorkReaderKey(readerId);
-	const link = "inline h-auto max-w-full whitespace-normal p-0 text-left align-baseline text-link underline [overflow-wrap:anywhere]";
+	const link = "inline h-auto max-w-full whitespace-normal border-0 p-0 text-left align-baseline font-[inherit] text-[length:inherit] text-link underline decoration-link/40 underline-offset-2 hover:decoration-link [overflow-wrap:anywhere]";
 	const choose = (
 		<Button role="link" variant="link" size="xs" className={link} onClick={() => openSettingsPage("agents", { readerProject: projectId })}>
 			{t(key ? "work.review.choose" : "work.review.chooseAlone", { settings: t("settings.dialog.title") })}

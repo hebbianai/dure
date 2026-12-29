@@ -4,7 +4,6 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { answerWaitingReview, installWaitingReviews, refreshWaitingReviews } from "@/lib/agents/waitingReviews";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { waitingReview } from "@/test/waitingReviewFixture";
 
@@ -30,7 +29,6 @@ const refresh = async (...missingCapabilities: string[]) => {
 let stop: () => void;
 beforeEach(() => {
 	vi.useFakeTimers();
-	setDesktopPlatform("macos");
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useBackendCompatibilityStore.setState({ profiles: [] });
 	request.mockReset().mockResolvedValue(listed(question));
@@ -95,20 +93,12 @@ it("stops probing a backend whose transport reports the list capability missing"
 	expect(request).toHaveBeenCalledTimes(1);
 });
 
-it.each([
-	["macos", [], true], ["macos", [answer], false], ["linux", [answer], false], ["windows", [], false],
-] as const)("respects the answer capability on %s", async (platform, missing, allowed) => {
-	setDesktopPlatform(platform);
+it.each([[[], true], [[answer], false]] as const)("offers an answer unless the backend lacks %j", async (missing, allowed) => {
 	await refresh(...missing);
 	expect(reviews()).toEqual([{ ...waitingReview, canAnswer: allowed }]);
 });
 
-it.each([
-	{ platform: "linux", build: "Linux" },
-	{ platform: "windows", build: "Windows" },
-	{ platform: "macos", build: "unsigned macOS" },
-] as const)("keeps the facts without answers when $build reports false", async ({ platform }) => {
-	setDesktopPlatform(platform);
+it("keeps the facts without answers when the backend can't prove who answers", async () => {
 	const list = listed(question);
 	request.mockResolvedValue({ ...list, result: { ...list.result, canAnswer: false } });
 	await refresh();

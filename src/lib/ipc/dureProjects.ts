@@ -1,4 +1,3 @@
-import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
 import { pathKey } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { createDureBackendRequester, type DureBackendRequester, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
@@ -7,7 +6,6 @@ import { isDureSlugV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
 import { backendProfileDeclares, type DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
-import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export interface DureProjectOption {
 	id: string;
@@ -139,8 +137,7 @@ export function isReviewHead(head: unknown): head is string {
 	return typeof head === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(head) && !/^0+$/.test(head);
 }
 
-/** Local operations need this build's platform capability as well as the
- * profile. The transport checks the actual generation before sending. */
+/** The transport checks the actual generation before sending. */
 export async function readWaitingReviews(profiles: readonly DureBackendProfileSummary[]): Promise<WaitingReview[] | undefined> {
 	if (!backendProfileDeclares("local", profiles, WAITING)) return [];
 	const response = await localRequest()(WAITING, { schemaVersion: 1 }, { kind: "complete_selected_snapshot" })
@@ -151,12 +148,9 @@ export async function readWaitingReviews(profiles: readonly DureBackendProfileSu
 	if (!response) return;
 	const { result, routeAuthority: authority } = response;
 	if (authority.profileId !== "local" || authority.target.source !== "local" || !Array.isArray(result.questions)) invalidReader();
-	// The backend also checks the build and its signature. An old list
-	// without its explicit permission can only show the facts.
-	const platform = detectDesktopPlatform();
-	const canAnswer = result.canAnswer === true && (platform === "linux" || platform === "macos") &&
-		backendIdentity.identity.platformCapabilities[platform].includes(PERSON_ANSWER) &&
-		backendProfileDeclares("local", profiles, PERSON_ANSWER);
+	// The backend alone knows whether it can prove who answers: the check
+	// that refuses an answer also fills this field.
+	const canAnswer = result.canAnswer === true && backendProfileDeclares("local", profiles, PERSON_ANSWER);
 	return result.questions.map((value): WaitingReview => {
 		const question = asRecord(value);
 		if (!question) invalidReader();
