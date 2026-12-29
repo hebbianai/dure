@@ -90,7 +90,8 @@ pub(super) fn policy_for(
             action: ResponseDeadlineAction::CancelOperation,
         },
         client_outbox::READ => RequestExecutionPolicy {
-            response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
+            response_deadline: request_deadline
+                .saturating_add(crate::request_deadlines::OUTBOX_READ_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
         },
         // A usage refresh waits for its round that long, and then answers
@@ -156,16 +157,6 @@ pub(super) fn policy_for(
     }
 }
 
-/// The longest response deadline `policy_for` can assign. A relay that
-/// forwards requests without reading their operation must allow this long, or
-/// it reports a failure for work the backend is still allowed to finish.
-pub(super) fn longest_response_deadline(
-    request_deadline: Duration,
-    workflow_deadline: Duration,
-) -> Duration {
-    request_deadline.max(workflow_deadline)
-}
-
 /// Runs `operation` under `policy`. `client_gone` completes once the client that
 /// asked has gone; a caller inside this process never goes.
 pub(super) async fn execute<F, T>(
@@ -215,6 +206,7 @@ mod tests {
     use tokio::sync::{Semaphore, oneshot};
 
     use super::*;
+    use crate::request_deadlines::longest_response_deadline;
 
     const REQUEST: Duration = Duration::from_secs(20);
     const WORKFLOW: Duration = Duration::from_secs(180);

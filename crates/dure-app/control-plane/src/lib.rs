@@ -203,6 +203,7 @@ mod provider_timeline_journal;
 mod provider_turn_boundary;
 mod provider_turn_settings;
 mod pull_requests;
+mod request_deadlines;
 mod request_execution;
 mod reread;
 mod run_links;
@@ -210,6 +211,7 @@ mod runtime_login_failures;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
+use request_deadlines::{REQUEST_DEADLINE, REQUEST_IO_TIMEOUT, WORKFLOW_REQUEST_DEADLINE};
 mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
@@ -362,14 +364,7 @@ pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
 use workflow_tests::hmux_query::HMUX_TEST_QUERY_LOCK;
-const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-// Response deadlines bound client waiting. request_execution keeps admitted,
-// durable effects alive so a disconnect cannot leave their journaled state
-// half-applied. The larger budget still avoids needless retry traffic on a
-// loaded machine (owner decision 2026-09-01).
-const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
-const WORKFLOW_REQUEST_DEADLINE: Duration = Duration::from_secs(180);
 const MAX_ACTIVE_REQUESTS: usize = 16;
 const MAX_ACTIVE_SUBSCRIPTIONS: usize = 64;
 const MAX_ACTIVE_TURNS: usize = heavy_turn::MAX_ACTIVE_TURNS;

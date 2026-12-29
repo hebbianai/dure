@@ -84,7 +84,6 @@ mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
 mod first_prompt_tests;
-mod gateway_relay_tests;
 mod graph_runtime_tests;
 mod heavy_turn_tests;
 pub(super) mod hmux_query;

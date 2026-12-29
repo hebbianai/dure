@@ -1,10 +1,31 @@
+#[cfg(unix)]
+use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
-use super::*;
-use crate::gateway::relay_gateway;
+use dure_backend_client::local_stream::LocalStream;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+
+use crate::ControlPlaneError;
 #[cfg(unix)]
-use crate::gateway::{output_peer_closed, relay_gateway_watching};
+use crate::output::output_peer_closed;
+use crate::relay::relay_gateway_watching;
+use crate::request_deadlines::{
+    OUTBOX_READ_WAIT, REQUEST_DEADLINE, REQUEST_IO_TIMEOUT, WORKFLOW_REQUEST_DEADLINE,
+};
+
+async fn relay_gateway<R, W>(
+    stream: LocalStream,
+    input: R,
+    output: W,
+) -> Result<(), ControlPlaneError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    relay_gateway_watching(stream, input, output, std::future::pending()).await
+}
 
 const REQUEST: &[u8] = b"request\n";
 const RESPONSE: &[u8] = b"response\n";
@@ -167,7 +188,7 @@ async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
 /// relays an answer that comes at the read's whole response deadline.
 #[tokio::test(start_paused = true)]
 async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
-    let read = REQUEST_DEADLINE + crate::client_outbox::READ_WAIT;
+    let read = REQUEST_DEADLINE + OUTBOX_READ_WAIT;
     assert_eq!(read, Duration::from_secs(45));
     let (gateway, backend) = crate::fixture_stream::pair().await;
     let mut output = Vec::new();

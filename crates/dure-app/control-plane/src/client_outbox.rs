@@ -28,10 +28,10 @@ use tokio::time::Instant;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnParentClientV1,
-    CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
-    ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
-    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore, OperationIdV1,
+    CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1,
+    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
+    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1, DomainStore,
+    OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -144,10 +144,6 @@ impl Drop for HeldRead<'_> {
         }
     }
 }
-
-/// How long a read may hold its request, beyond what an ordinary request
-/// may: the longest wait it may ask for.
-pub(crate) const READ_WAIT: Duration = Duration::from_millis(CLIENT_OUTBOX_MAX_WAIT_MS_V1);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
