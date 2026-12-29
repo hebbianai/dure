@@ -75,7 +75,7 @@ impl ConsentKeys {
         if keychain::release_signed() {
             return Self {
                 place: Place::Keychain {
-                    path: crate::owner_write_access::account_home().map(|home| {
+                    path: crate::owner_write_access::account::home().map(|home| {
                         home.join("Library")
                             .join("Keychains")
                             .join("login.keychain-db")

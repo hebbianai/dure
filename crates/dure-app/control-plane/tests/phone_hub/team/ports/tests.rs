@@ -37,8 +37,11 @@ fn the_stand_in_is_a_key_that_opens_nothing() {
 /// generator. The core reads them without cryptography; this host
 /// checks them with it.
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../../../team/testdata/identity-v1.json"))
-        .expect("the vectors read")
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../team/testdata/identity-v1.json"
+    )))
+    .expect("the vectors read")
 }
 
 fn bytes(hex: &Value) -> Vec<u8> {

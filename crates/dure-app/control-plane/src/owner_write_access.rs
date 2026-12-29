@@ -16,8 +16,7 @@ use std::sync::{Mutex, PoisonError};
 use dure_private_files::Entry;
 
 #[path = "owner_write_access/account.rs"]
-mod account;
-pub(crate) use account::account_home;
+pub(crate) mod account;
 #[cfg(unix)]
 use account::{c_bytes, with_entry_buffer};
 

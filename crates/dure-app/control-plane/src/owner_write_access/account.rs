@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// process runs as, whatever `$HOME` says: a disposable test root sets
 /// `HOME` too, so only the record tells the person's own home from it.
 #[cfg(unix)]
-pub(crate) fn account_home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     let uid = unsafe { libc::geteuid() };
     with_entry_buffer(|buffer| {
         let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
@@ -62,6 +62,6 @@ pub(super) fn c_bytes(value: *const libc::c_char) -> Vec<u8> {
 /// No account database lookup here yet. An environment override cannot
 /// prove a disposable team test home is outside the person's real home.
 #[cfg(windows)]
-pub(crate) fn account_home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     None
 }

@@ -16,7 +16,7 @@ pub(crate) fn taken(dure_home: &Path) -> bool {
         cfg!(debug_assertions),
         flag.as_deref(),
         dure_home,
-        crate::owner_write_access::account_home,
+        crate::owner_write_access::account::home,
     );
     if taken {
         crate::backend_log::record(crate::backend_log::event::team_test_keys_on());
