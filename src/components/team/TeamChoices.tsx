@@ -1,11 +1,12 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { settlePost } from "@/lib/team/composerSend";
-import { type ConversationKey, conversationOf, type TeamNotice } from "@/lib/team/teamModel";
+import { holdReply, usePressedReplies } from "@/lib/team/suggestedReplies";
+import { type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
@@ -52,10 +53,11 @@ export function SuggestedReplies({ conversation, seq, choices }: {
 	choices: readonly string[];
 }) {
 	const { actions } = useTeamChannels();
-	const [busy, setBusy] = useState(false);
-	const [sent, setSent] = useState(false);
-	const [notice, setNotice] = useState<TeamNotice>();
-	const pressed = useRef(false);
+	const held = () => {
+		const reply = usePressedReplies.getState().pressed.get(conversation);
+		return reply?.seq === seq ? reply : undefined;
+	};
+	const pressed = usePressedReplies(held);
 	const place = draftPlace(conversation);
 	const sending = useComposerDrafts((state) => draftAt(state, place).sending);
 	// A typed post can finish before the watch brings it. A refusal leaves
@@ -64,39 +66,34 @@ export function SuggestedReplies({ conversation, seq, choices }: {
 		() => useComposerDrafts.subscribe((now, before) => {
 			if (!draftAt(before, place).sending) return;
 			const draft = draftAt(now, place);
-			if (!draft.sending && !draft.notice) setSent(true);
+			if (!draft.sending && !draft.notice) holdReply(conversation, { seq, state: "sent" });
 		}),
-		[place],
+		[conversation, place, seq],
 	);
 
-	if (sent || sending) return null;
+	if (pressed?.state === "sent" || sending) return null;
 	const send = async (body: string) => {
-		if (pressed.current) return;
-		pressed.current = true;
-		setBusy(true);
-		setNotice(undefined);
+		if (held()?.state === "sending") return;
+		holdReply(conversation, { seq, state: "sending" });
 		useWorkConversationStore.getState().requestComposer(conversationOf(conversation));
 		const outcome = await settlePost(() =>
 			actions.post(conversation, { body, answers: seq, mentions: [], files: [] }),
 		);
-		if (outcome.taken || outcome.kept) {
-			setSent(true);
-			return;
-		}
-		pressed.current = false;
-		setBusy(false);
-		setNotice(outcome.notice);
+		// A later message may have brought replies of its own by now.
+		if (!held()) return;
+		const gone = outcome.taken || outcome.kept;
+		holdReply(conversation, { seq, state: gone ? "sent" : "refused", notice: outcome.notice });
 	};
 	return (
 		<>
 			<ChoiceGroup label={t("team.message.suggestedReplies")}>
 				{choices.map((choice) => (
-					<ChoiceButton key={choice} disabled={busy} onClick={() => void send(choice)}>
+					<ChoiceButton key={choice} disabled={pressed?.state === "sending"} onClick={() => void send(choice)}>
 						{choice}
 					</ChoiceButton>
 				))}
 			</ChoiceGroup>
-			{notice && <TeamInlineNotice notice={notice} />}
+			{pressed?.notice && <TeamInlineNotice notice={pressed.notice} />}
 		</>
 	);
 }

@@ -24,6 +24,7 @@ import * as recovery from "@/lib/sessions/managed/managedConversationRecovery";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { usePressedReplies } from "@/lib/team/suggestedReplies";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -333,7 +334,10 @@ describe("suggested replies in Work", () => {
 	const choices = ["Here", "Over there"];
 	const draft = () => draftAt(useComposerDrafts.getState(), place);
 
-	afterEach(() => useComposerDrafts.setState(useComposerDrafts.getInitialState()));
+	afterEach(() => {
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
+		usePressedReplies.setState(usePressedReplies.getInitialState());
+	});
 
 	function show() {
 		const app = agent("solo");
@@ -347,9 +351,13 @@ describe("suggested replies in Work", () => {
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>
 		);
-		const { rerender } = render(view());
+		const { rerender, unmount } = render(view());
 		return {
 			post,
+			leaveAndReturn: () => {
+				unmount();
+				render(view());
+			},
 			finish: (result: TeamOutcome) => act(async () => finish(result)),
 			kept: () => rerender(view({
 				...snapshot, unsent: new Map([[key, [{ change: "post", message: "kept", body: choices[0] }]]]),
@@ -380,6 +388,21 @@ describe("suggested replies in Work", () => {
 		expect(group()).toBeNull();
 		expect(document.activeElement).toBe(box());
 		expect(draft()).toBe(before);
+	});
+
+	it("sends a reply once when the conversation is left and opened again before the host answers", async () => {
+		const send = show();
+		fireEvent.click(await screen.findByRole("button", { name: choices[1] }));
+		send.leaveAndReturn();
+		const again = await screen.findByRole("button", { name: choices[1] });
+		expect(again).toHaveProperty("disabled", true);
+		fireEvent.click(again);
+		expect(send.post).toHaveBeenCalledOnce();
+		await send.finish({ taken: true });
+		expect(group()).toBeNull();
+		send.leaveAndReturn();
+		await screen.findByText("Where?");
+		expect(group()).toBeNull();
 	});
 
 	it("allows another choice after refusal and leaves a kept reply to the usual unsent list", async () => {
