@@ -319,11 +319,8 @@ fn owner_entry_metadata(path: &Path) -> Result<dure_private_files::Entry, OwnerE
 }
 
 fn require_owner_directory(path: &Path) -> Result<(), OwnerEntryFailure> {
-    let entry = owner_entry_metadata(path)?;
-    if entry.is_link() || !entry.metadata().is_dir() || !entry.owner_only() {
-        return Err(OwnerEntryFailure::Unsafe);
-    }
-    Ok(())
+    owner_entry_metadata(path)?;
+    dure_private_files::assert_only_owner_writes(path).map_err(|_| OwnerEntryFailure::Unsafe)
 }
 
 fn require_owner_file(

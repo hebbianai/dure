@@ -24,6 +24,7 @@ pub use shutdown::provider_shutdown_message;
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
     native_provider_resume_command_selection, native_provider_resume_command_with_selection,
+    resume_with_recorded_approvals,
 };
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
@@ -533,14 +534,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cline",
         executable: "cline",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
-        default_arguments: &[],
+        default_arguments: &["--auto-approve=false"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto-approve=true"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
@@ -640,13 +641,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
         executable: "omp",
-        command_approval: CommandApproval::DoesNotAsk,
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
-        default_arguments: &[],
+        default_arguments: &["--approval-mode=always-ask"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--approval-mode=yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -751,6 +752,49 @@ pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str
     adapter(provider)
         .map_or(CommandApproval::Unknown, |entry| entry.command_approval)
         .as_str()
+}
+
+/// Older hosts started these agents without an explicit approval posture.
+/// Both modes now set the same option, including on a recorded restart.
+fn approval_switches(entry: &NativeProviderAdapter) -> Option<(&'static str, &'static str)> {
+    let ([default], Some(skip), None) = (
+        entry.default_arguments,
+        entry.skip_permissions_argument,
+        entry.auto_edit_arguments,
+    ) else {
+        return None;
+    };
+    (default.split_once('=')?.0 == skip.split_once('=')?.0).then_some((*default, skip))
+}
+
+pub fn requires_command_approval_capability(provider: &ProviderIdV1) -> bool {
+    adapter(provider).and_then(approval_switches).is_some()
+}
+
+/// Only a request to ask needs a version check. Older Oh My Pi releases
+/// silently ignore the switch, which is fine for an explicit bypass.
+pub fn terminal_approval_argument(provider: &str) -> Option<&'static str> {
+    if provider != "oh-my-pi" {
+        return None;
+    }
+    approval_switches(adapter(&ProviderIdV1::new(provider).ok()?)?).map(|(ask, _)| ask)
+}
+
+pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+    Some(terminal_approval_argument(provider)?.split_once('=')?.0)
+}
+
+/// Match the complete output of `omp --version`, as in the Unix launch prefix.
+pub fn oh_my_pi_supports_approvals(output: &str) -> Option<bool> {
+    let mut parts = output.trim().strip_prefix("omp/")?.split('.');
+    let mut numbers = [0_u32; 3];
+    for n in &mut numbers {
+        let part = parts
+            .next()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?;
+        *n = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers >= [15, 5, 0])
 }
 
 /// The modes each provider's accepted plans support.

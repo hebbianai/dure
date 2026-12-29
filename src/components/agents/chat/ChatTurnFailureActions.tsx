@@ -68,6 +68,8 @@ export interface ChatTurnFailureRecovery {
 	 * receipt. */
 	readonly goOnWith?: {
 		readonly provider: Provider;
+		/** The login's name, once another login couldn't take the agent. */
+		readonly account?: string;
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
@@ -461,8 +463,10 @@ export function ChatTurnFailureActions({
 					label: t(
 						moving
 							? "agents.chat.recovery.goOnWithMoving"
-							: "agents.chat.recovery.goOnWith",
-						{ provider: PROVIDERS[goOnWith.provider].label },
+							: goOnWith.account
+								? "agents.chat.recovery.goOnWithAccount"
+								: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label, account: goOnWith.account ?? "" },
 					),
 					run: goOnWith.run,
 					...(!moveFailure && {

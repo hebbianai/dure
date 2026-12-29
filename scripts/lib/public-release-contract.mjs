@@ -63,6 +63,8 @@ export const RELEASE_RUN_JOBS = Object.freeze([
   "verification",
   "host-preflight",
   "version",
+  "macos-hmux",
+  "macos-backend",
   "build",
   "linux-manifests",
   LINUX_SIGNING_JOB,
@@ -79,6 +81,23 @@ export function isReleaseRunJob(name) {
   return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
     LINUX_BACKEND_PAYLOADS.some(({ arch }) => name === `linux-manifests (${arch})`) ||
     CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/** Verifies every required release build job succeeded, including the parallel
+ * macOS workspace jobs (`macos-hmux`, `macos-backend`) when present (#5257). */
+export function verifyRequiredReleaseJobs(jobs) {
+  for (const name of ["source", "candidate", "version", "build"]) {
+    const matches = jobs.filter((job) => job.name === name);
+    assert.equal(matches.length, 1, `release_job_missing: ${name}`);
+    assert.equal(matches[0].conclusion, "success", `release_job_not_successful: ${name}`);
+  }
+  for (const name of ["macos-hmux", "macos-backend"]) {
+    const matches = jobs.filter((job) => job.name === name);
+    assert(matches.length <= 1, `release_job_ambiguous: ${name}`);
+    if (matches.length === 1) {
+      assert.equal(matches[0].conclusion, "success", `release_job_not_successful: ${name}`);
+    }
+  }
 }
 
 export function releaseVersion(tag) {

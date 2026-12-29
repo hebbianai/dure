@@ -1,0 +1,1142 @@
+@ tools
+5756 BEL 11;?
+6588 ST 7501;?
+6588 BEL 0;π >
+6588 BEL 0;π ⠙
+6588 ST 7501;state=working:app=omp
+6588 ST 7501;?
+6589 BEL 0;π ⠙ room
+6877 BEL 0;π ⠸ room
+8148 BEL 0;π ! room
+8160 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhlbGxv
+12274 shell 80 24 3 18 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 4.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:10 │ Command: echo hello                                                          │
+:11 │ ❯ Approve                                                                    │
+:12 │   Approve bash for this session                                              │
+:13 │   Deny                                                                       │
+:14 ├──────────────────────────────────────────────────────────────────────────────┤
+:15 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:16 ╰──────────────────────────────────────────────────────────────────────────────╯
+:17  ⣠ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:18 ╰─
+12568 BEL 0;π ⠸ room
+12568 ST 7501;state=working:app=omp
+12771 answered 80 24 3 10 visible none normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 4.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9  ⠇ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:10 ╰─
+12869 BEL 0;π ⢰ room
+13121 BEL 0;π ⣠ room
+13583 BEL 0;π ⣄ room
+13729 BEL 0;π ! room
+13729 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogZWRpdCBGaWxlOiB0ZXN0LnR4dA==
+14237 edit 80 24 3 20 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:7 │ hello                                                                        │
+:8 ╰─── ⏱ 760ms/5m ───────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11 ╭─ Allow tool: edit ───────────────────────────────────────────────────────────╮
+:12 │ File: test.txt                                                               │
+:13 │ ❯ Approve                                                                    │
+:14 │   Approve edit for this session                                              │
+:15 │   Deny                                                                       │
+:16 ├──────────────────────────────────────────────────────────────────────────────┤
+:17 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:18 ╰──────────────────────────────────────────────────────────────────────────────╯
+:19  ⣄ 7s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:20 ╰─
+14421 BEL 0;π ⣄ room
+14421 ST 7501;state=working:app=omp
+14866 BEL 0;π ⡆ room
+15522 BEL 0;π ⠇ room
+15933 BEL 0;π ! room
+15937 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogd3JpdGUgUGF0aDogdGVzdC50eHQgwrcgQ29udGVudDogYWZ0ZXIg4oCm
+18339 BEL 0;π ⠇ room
+18339 ST 7501;state=working:app=omp
+18480 BEL 0;π ⠋ room
+19164 BEL 0;π ⠙ room
+20166 BEL 0;π > room
+20166 ST 7501;state=idle:app=omp
+20694 end 80 24 3 16 visible none normal
+:2 ╭──────────────────────────────────────────────────────────────────────────────╮
+:3 │   print("hello")                                                             │
+:4 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:5 │ hello                                                                        │
+:6 ╰─── ⏱ 760ms/5m ───────────────────────────────────────────────────────────────╯
+:8 ╭─── ✎ Write: 🗒 test.txt · 2 lines ────────────────────────────────────────────╮
+:9 │   1 after                                                                    │
+:10 │   2                                                                          │
+:11 ╰──────────────────────────────────────────────────────────────────────────────╯
+:13  ⏱ 12.7s · 45 tok this turn
+:15  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:16 ╰─
+@ more
+30360 BEL 11;?
+31427 ST 7501;?
+31427 BEL 0;π >
+31427 BEL 0;π ⠙
+31427 ST 7501;state=working:app=omp
+31427 ST 7501;?
+31427 BEL 0;π ⠙ room
+31555 BEL 0;π ⠸ room
+32507 BEL 0;π ⢰ room
+36404 BEL 0;π ⣠ room
+41751 BEL 0;π ⣄ room
+42812 BEL 0;π ⡆ room
+43721 BEL 0;π ! room
+43721 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogd3JpdGUgUGF0aDogdGVzdC50eHQgwrcgQ29udGVudDogYWZ0ZXIg4oCm
+45909 write 80 24 3 19 visible permission normal
+:1  TEST
+:4 ╭─── Write: 🗒 test.txt ────────────────────────────────────────────────────────╮
+:5 │   1 after                                                                    │
+:6 │   2                                                                          │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10 ╭─ Allow tool: write ──────────────────────────────────────────────────────────╮
+:11 │ Path: test.txt · Content: after …                                            │
+:12 │ ❯ Approve                                                                    │
+:13 │   Approve write for this session                                             │
+:14 │   Deny                                                                       │
+:15 ├──────────────────────────────────────────────────────────────────────────────┤
+:16 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:17 ╰──────────────────────────────────────────────────────────────────────────────╯
+:18  ⠋ 8s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:19 ╰─
+46048 BEL 0;π ⡆ room
+46048 ST 7501;state=working:app=omp
+46441 BEL 0;π ⠇ room
+47011 BEL 0;π ⠋ room
+47688 BEL 0;π ! room
+47688 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogZXZhbCBMYW5ndWFnZTogamF2YXNjcmlwdCDCtyBDb2RlOiAxKzI=
+50088 eval 80 24 3 17 visible permission normal
+:1  TEST
+:4 ╭─── ✎ Write: ⌘ … ─────────────────────────────────────────────────────────────╮
+:5 ╰──────────────────────────────────────────────────────────────────────────────╯
+:7   ⎋ Working…
+:8 ╭─ Allow tool: eval ───────────────────────────────────────────────────────────╮
+:9 │ Language: javascript · Code: 1+2                                             │
+:10 │ ❯ Approve                                                                    │
+:11 │   Approve eval for this session                                              │
+:12 │   Deny                                                                       │
+:13 ├──────────────────────────────────────────────────────────────────────────────┤
+:14 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:15 ╰──────────────────────────────────────────────────────────────────────────────╯
+:16  ⣠ 13s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:17 ╰─
+50149 BEL 0;π ⠋ room
+50149 ST 7501;state=working:app=omp
+50433 BEL 0;π ⠙ room
+50710 BEL 0;π ⠸ room
+51236 BEL 0;π ⢰ room
+51560 answered 80 24 3 11 visible none normal
+:1  TEST
+:4 ╭─── ✎ Write: ⌘ … ─────────────────────────────────────────────────────────────╮
+:5 ╰──────────────────────────────────────────────────────────────────────────────╯
+:7  Finished
+:9   ⎋ Working…
+:10  ⢰ 14s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:11 ╰─
+51615 BEL 0;π > room
+51615 ST 7501;state=done:app=omp
+54942 end 80 24 3 11 visible none normal
+:1  TEST
+:4 ╭─── ✎ Write: ⌘ … ─────────────────────────────────────────────────────────────╮
+:5 ╰──────────────────────────────────────────────────────────────────────────────╯
+:7  Finished
+:8  ⏱ 18.6s · 45 tok this turn
+:10  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:11 ╰─ Finished
+@ sequence
+14080 BEL 11;?
+15568 ST 7501;?
+15568 BEL 0;π >
+15568 BEL 0;π ⠙
+15568 ST 7501;state=working:app=omp
+15568 ST 7501;?
+15569 BEL 0;π ⠙ room
+16025 BEL 0;π ⠸ room
+16506 BEL 0;π ⢰ room
+18768 BEL 0;π ⣠ room
+19774 BEL 0;π ⣄ room
+20475 BEL 0;π ! room
+20475 ST 7501;state=blocked:kind=question:app=omp:msg=Q29sb3IgMT8=
+22400 one 80 24 0 12 hidden question normal
+:1  TEST
+:3 ╭─ Ask ────────────────────────────────────────────────────────────────────────╮
+:4 │ ❯ Color 1?                                                                   │
+:5 │   │ ‹ Red ›  1/2                                                             │
+:6 │                                                                              │
+:7 │   Submit                                                                     │
+:8 ╰──────────────────────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11  ❓ 3s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:12 ╰─
+23025 BEL 0;π ⣄ room
+23025 ST 7501;state=working:app=omp
+23025 BEL 0;π ⡆ room
+23130 BEL 0;π ! room
+23131 ST 7501;state=blocked:kind=question:app=omp:msg=Q29sb3IgMj8=
+24655 two 80 24 0 17 hidden question normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Color 1?                                                                    │
+:6 │  ✓ Red                                                                       │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:8 ╭─ Ask ────────────────────────────────────────────────────────────────────────╮
+:9 │ ❯ Color 2?                                                                   │
+:10 │   │ ‹ Red ›  1/2                                                             │
+:11 │                                                                              │
+:12 │   Submit                                                                     │
+:13 ╰──────────────────────────────────────────────────────────────────────────────╯
+:15   ⎋ Working…
+:16  ❓ 6s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:17 ╰─
+25004 BEL 0;π ⡆ room
+25004 ST 7501;state=working:app=omp
+25668 BEL 0;π ! room
+25668 ST 7501;state=blocked:kind=question:app=omp:msg=Q29sb3IgMz8=
+27396 three 80 24 0 17 hidden question normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Color 1?                                                                    │
+:6 │  ✓ Red                                                                       │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:8 ╭─ Ask ────────────────────────────────────────────────────────────────────────╮
+:9 │ ❯ Color 3?                                                                   │
+:10 │   │ ‹ Red ›  1/2                                                             │
+:11 │                                                                              │
+:12 │   Submit                                                                     │
+:13 ╰──────────────────────────────────────────────────────────────────────────────╯
+:15   ⎋ Working…
+:16  ❓ 8s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:17 ╰─
+29725 BEL 0;π ⡆ room
+29725 ST 7501;state=working:app=omp
+29725 BEL 0;π ⠇ room
+30320 BEL 0;π ⠋ room
+30500 BEL 0;π ⠙ room
+31638 BEL 0;π > room
+31638 ST 7501;state=done:app=omp
+31773 end 80 24 3 18 visible none normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Color 1?                                                                    │
+:6 │  ✓ Red                                                                       │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:9 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:10 │  Color 3?                                                                    │
+:11 │  ✓ Red                                                                       │
+:12 ╰──────────────────────────────────────────────────────────────────────────────╯
+:14  Finished
+:16   ⎋ Working…
+:17  ⠇ 12s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:18 ╰─
+@ free
+8385 BEL 11;?
+9925 ST 7501;?
+9925 BEL 0;π >
+9925 BEL 0;π ⠙
+9925 ST 7501;state=working:app=omp
+9925 ST 7501;?
+9925 BEL 0;π ⠙ room
+10412 BEL 0;π ⠸ room
+13414 BEL 0;π ⢰ room
+14045 BEL 0;π ⣠ room
+14530 BEL 0;π ! room
+14530 ST 7501;state=blocked:kind=question:app=omp:msg=TmFtZT8=
+15770 free 80 24 6 5 visible question normal
+:1  TEST
+:3 ╭─ Ask ────────────────────────────────────────────────────────────────────────╮
+:4 │ ❯ Name?                                                                      │
+:5 │   │                                                                          │
+:6 │                                                                              │
+:7 │   Submit                                                                     │
+:8 ╰──────────────────────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11  ❓ 3s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:12 ╰─
+16588 draft 80 24 11 5 visible question normal
+:1  TEST
+:3 ╭─ Ask ────────────────────────────────────────────────────────────────────────╮
+:4 │ ❯ Name?                                                                      │
+:5 │   │ River                                                                    │
+:6 │                                                                              │
+:7 │   Submit                                                                     │
+:8 ╰──────────────────────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11  ❓ 4s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:12 ╰─
+16753 BEL 0;π ⣠ room
+16753 ST 7501;state=working:app=omp
+17057 BEL 0;π ⣄ room
+17075 answered 80 24 3 11 visible none normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Name?                                                                       │
+:6 │  ✓ River                                                                     │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10  ⠸ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:11 ╰─
+17335 BEL 0;π ⡆ room
+17585 BEL 0;π ⠇ room
+17841 BEL 0;π ⠋ room
+18366 BEL 0;π > room
+18366 ST 7501;state=done:app=omp
+18876 end 80 24 3 13 visible none normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Name?                                                                       │
+:6 │  ✓ River                                                                     │
+:7 ╰──────────────────────────────────────────────────────────────────────────────╯
+:9  Finished
+:10  ⏱ 7.9s · 30 tok this turn
+:12  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:13 ╰─
+@ form
+6560 BEL 11;?
+7584 ST 7501;?
+7584 BEL 0;π >
+7584 BEL 0;π ⠙
+7584 ST 7501;state=working:app=omp
+7585 ST 7501;?
+7585 BEL 0;π ⠙ room
+8026 BEL 0;π ⠸ room
+8385 BEL 0;π ⢰ room
+10397 BEL 0;π ⣠ room
+13092 BEL 0;π ⣄ room
+15000 BEL 0;π ! room
+15000 ST 7501;state=blocked:kind=question:app=omp:msg=Q29sb3IgMT8=
+17978 first 80 24 0 18 hidden question normal
+:1  TEST
+:3 ╭─ Ask · 3 of 3 answered ──────────────────────────────────────────────────────╮
+:4 │ ❯ Color 1?                                                                   │
+:5 │   │ ‹ Red ›  1/2                                                             │
+:6 │                                                                              │
+:7 │ ✓ Color 2?                                                                   │
+:8 │    ✓ Red   Blue                                                              │
+:9 │                                                                              │
+:10 │ ✓ Color 3?                                                                   │
+:11 │    ✓ Red   Blue                                                              │
+:12 │                                                                              │
+:13 │   Submit                                                                     │
+:14 ╰──────────────────────────────────────────────────────────────────────────────╯
+:16   ⎋ Working…
+:17  ❓ 9s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:18 ╰─
+19655 second 80 24 0 18 hidden question normal
+:1  TEST
+:3 ╭─ Ask · 3 of 3 answered ──────────────────────────────────────────────────────╮
+:4 │ ✓ Color 1?                                                                   │
+:5 │    ✓ Red   Blue                                                              │
+:6 │                                                                              │
+:7 │ ❯ Color 2?                                                                   │
+:8 │   │ ‹ Red ›  1/2                                                             │
+:9 │                                                                              │
+:10 │ ✓ Color 3?                                                                   │
+:11 │    ✓ Red   Blue                                                              │
+:12 │                                                                              │
+:13 │   Submit                                                                     │
+:14 ╰──────────────────────────────────────────────────────────────────────────────╯
+:16   ⎋ Working…
+:17  ❓ 10s > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────╎────┃──────128K─
+:18 ╰─
+21535 third 80 24 0 18 hidden question normal
+:1  TEST
+:3 ╭─ Ask · 3 of 3 answered ──────────────────────────────────────────────────────╮
+:4 │ ✓ Color 1?                                                                   │
+:5 │    ✓ Red   Blue                                                              │
+:6 │                                                                              │
+:7 │ ✓ Color 2?                                                                   │
+:8 │    ✓ Red   Blue                                                              │
+:9 │                                                                              │
+:10 │ ❯ Color 3?                                                                   │
+:11 │   │ ‹ Red ›  1/2                                                             │
+:12 │                                                                              │
+:13 │   Submit                                                                     │
+:14 ╰──────────────────────────────────────────────────────────────────────────────╯
+:16   ⎋ Working…
+:17  ❓ 12s > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────╎────┃──────128K─
+:18 ╰─
+23598 last 80 24 0 18 hidden question normal
+:1  TEST
+:3 ╭─ Ask · 3 of 3 answered ──────────────────────────────────────────────────────╮
+:4 │ ✓ Color 1?                                                                   │
+:5 │    ✓ Red   Blue                                                              │
+:6 │                                                                              │
+:7 │ ✓ Color 2?                                                                   │
+:8 │    ✓ Red   Blue                                                              │
+:9 │                                                                              │
+:10 │ ✓ Color 3?                                                                   │
+:11 │    ✓ Red   Blue                                                              │
+:12 │                                                                              │
+:13 │ ❯ Submit                                                                     │
+:14 ╰──────────────────────────────────────────────────────────────────────────────╯
+:16   ⎋ Working…
+:17  ❓ 14s > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────╎────┃──────128K─
+:18 ╰─
+25698 BEL 0;π ⣄ room
+25698 ST 7501;state=working:app=omp
+25698 BEL 0;π ⡆ room
+25929 BEL 0;π ⠇ room
+27573 BEL 0;π > room
+27573 ST 7501;state=done:app=omp
+28604 end 80 24 3 17 visible none normal
+:1  TEST
+:4 ╭─── ? Ask ────────────────────────────────────────────────────────────────────╮
+:5 │  Color 1?                                                                    │
+:6 │  ✓ Red                                                                       │
+:7 │  Color 2?                                                                    │
+:8 │  ✓ Red                                                                       │
+:9 │  Color 3?                                                                    │
+:10 │  ✓ Red                                                                       │
+:11 ╰──────────────────────────────────────────────────────────────────────────────╯
+:13  Finished
+:14  ⏱ 18.4s · 30 tok this turn
+:16  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:17 ╰─
+@ narrow
+15446 BEL 11;?
+16380 ST 7501;?
+16381 BEL 0;π >
+16381 BEL 0;π ⠙
+16381 ST 7501;state=working:app=omp
+16381 ST 7501;?
+16381 BEL 0;π ⠙ room
+16716 BEL 0;π ⠸ room
+18820 BEL 0;π ! room
+18839 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhpIOKApg==
+20973 short 60 12 3 11 visible permission normal
+:1   ⎋ Working…
+:2 ╭─ Allow tool: bash ───────────────────────────────────────╮
+:3 │ Command: echo hi …                                       │
+:4 │ ❯ Approve                                                │
+:5 │   Approve bash for this session                          │
+:6 │   Deny                                                   │
+:7 ├──────────────────────────────────────────────────────────┤
+:8 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny … │
+:9 ╰──────────────────────────────────────────────────────────╯
+:10  ⣄ 4s > ◒ Model A > 🗑 room ▶─0.0%───────────────╎──┃───128K─
+:11 ╰─
+22564 wide 100 30 3 29 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hi")                                                                                    │
+:6 │   print("twice")                                                                                 │
+:7 │   print("again")                                                                                 │
+:8 ╰─── elapsed 3.0s ─────────────────────────────────────────────────────────────────────────────────╯
+:19   ⎋ Working…
+:20 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────────────────────────╮
+:21 │ Command: echo hi …                                                                               │
+:22 │ ❯ Approve                                                                                        │
+:23 │   Approve bash for this session                                                                  │
+:24 │   Deny                                                                                           │
+:25 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+:26 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · type to deny and steer │
+:27 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+:28  ⡆ 5s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────────────────────╎──────┃─────────128K─
+:29 ╰─
+24070 shrunk 60 12 3 11 visible permission normal
+:1   ⎋ Working…
+:2 ╭─ Allow tool: bash ───────────────────────────────────────╮
+:3 │ Command: echo hi …                                       │
+:4 │ ❯ Approve                                                │
+:5 │   Approve bash for this session                          │
+:6 │   Deny                                                   │
+:7 ├──────────────────────────────────────────────────────────┤
+:8 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny … │
+:9 ╰──────────────────────────────────────────────────────────╯
+:10  ⢰ 7s > ◒ Model A > 🗑 room ▶─0.0%───────────────╎──┃───128K─
+:11 ╰─
+24339 BEL 0;π ⠸ room
+24339 ST 7501;state=working:app=omp
+24573 BEL 0;π ⢰ room
+24618 escape 60 12 3 11 visible none normal
+:1 ╭──────────────────────────────────────────────────────────╮
+:2 │   print("hi")                                            │
+:3 │   print("twice")                                         │
+:4 │   print("again")                                         │
+:5 ├─── Output ───────────────────────────────────────────────┤
+:6 │ Tool call denied by user: bash                           │
+:7 ╰──────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10  ⠸ 7s > ◒ Model A > 🗑 room ▶─0.0%───────────────╎──┃───128K─
+:11 ╰─
+24848 BEL 0;π ⣠ room
+25138 BEL 0;π ⣄ room
+25416 BEL 0;π ⡆ room
+25980 BEL 0;π > room
+25982 ST 7501;state=done:app=omp
+26738 end 60 12 3 11 visible none normal
+:0 │   print("hi")                                            │
+:1 │   print("twice")                                         │
+:2 │   print("again")                                         │
+:3 ├─── Output ───────────────────────────────────────────────┤
+:4 │ Tool call denied by user: bash                           │
+:5 ╰──────────────────────────────────────────────────────────╯
+:7  Finished
+:8  ⏱ 9.0s · 30 tok this turn
+:10  π > ◒ Model A > 🗑 room ▶─0.0%─────────────────╎───┃───128K─
+:11 ╰─
+@ short
+21659 BEL 11;?
+24296 ST 7501;?
+24296 BEL 0;π >
+24296 BEL 0;π ⠙
+24296 ST 7501;state=working:app=omp
+24296 ST 7501;?
+24297 BEL 0;π ⠙ room
+24695 BEL 0;π ⠸ room
+25013 BEL 0;π ⢰ room
+26983 BEL 0;π ⣠ room
+27014 BEL 0;π ⣄ room
+29766 BEL 0;π ⡆ room
+31107 BEL 0;π ! room
+31107 ST 7501;state=blocked:kind=question:app=omp:msg=Q29sb3IgMT8=
+32839 short 60 12 0 11 hidden question normal
+:0  TEST
+:2 ╭─ Ask ────────────────────────────────────────────────────╮
+:3 │ ❯ Color 1?                                               │
+:4 │   │ ‹ Red ›  1/2                                         │
+:5 │                                                          │
+:6 │   Submit                                                 │
+:7 ╰──────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10  ❓ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────╎──┃───128K─
+:11 ╰─
+33561 controlC 60 12 3 11 visible question normal
+:0  TEST
+:2 ╭─ Ask ────────────────────────────────────────────────────╮
+:3 │   Color 1?                                               │
+:4 │   │ ‹ Red ›  1/2                                         │
+:5 │                                                          │
+:6 │   Submit                                                 │
+:7 ╰──────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10  ❓ 6s > ◒ Model A > 🗑 room ▶─0.0%──────────────╎──┃───128K─
+:11 ╰─   ↑ answer the questions above, or type here to skip them
+@ long
+12934 BEL 11;?
+13601 ST 7501;?
+13601 BEL 0;π >
+13601 BEL 0;π ⠙
+13601 ST 7501;state=working:app=omp
+13601 ST 7501;?
+13609 BEL 0;π ⠙ room
+14506 BEL 0;π ⠸ room
+16533 BEL 0;π ⢰ room
+17724 BEL 0;π ⣠ room
+18875 BEL 0;π ! room
+18875 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZmFiY2RlZg==
+20535 long 80 24 3 20 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefa │
+:6 │   bcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabc │
+:7 │   defabcdefabcdefabcdef")                                                    │
+:8 ╰─── elapsed 1.0s ─────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:12 │ Command: echo abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefa… │
+:13 │ ❯ Approve                                                                    │
+:14 │   Approve bash for this session                                              │
+:15 │   Deny                                                                       │
+:16 ├──────────────────────────────────────────────────────────────────────────────┤
+:17 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:18 ╰──────────────────────────────────────────────────────────────────────────────╯
+:19  ⡆ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:20 ╰─
+21407 down 80 24 3 20 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefa │
+:6 │   bcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabc │
+:7 │   defabcdefabcdefabcdef")                                                    │
+:8 ╰─── elapsed 2.0s ─────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:12 │ Command: echo abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefa… │
+:13 │   Approve                                                                    │
+:14 │ ❯ Approve bash for this session                                              │
+:15 │   Deny                                                                       │
+:16 ├──────────────────────────────────────────────────────────────────────────────┤
+:17 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:18 ╰──────────────────────────────────────────────────────────────────────────────╯
+:19  ⣄ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:20 ╰─
+21563 BEL 0;π ⣠ room
+21563 ST 7501;state=working:app=omp
+21998 BEL 0;π ⣄ room
+22048 answered 80 24 3 12 visible none normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefa │
+:6 │   bcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabc │
+:7 │   defabcdefabcdefabcdef")                                                    │
+:8 ╰─── elapsed 3.0s ─────────────────────────────────────────────────────────────╯
+:10   ⎋ Working…
+:11  ⣠ 6s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:12 ╰─
+22298 BEL 0;π ⡆ room
+22508 BEL 0;π ⠇ room
+22965 BEL 0;π ⠋ room
+23310 BEL 0;π ⠙ room
+23591 BEL 0;π ⠸ room
+23906 BEL 0;π ⢰ room
+@ deny
+8791 BEL 11;?
+9617 ST 7501;?
+9617 BEL 0;π >
+9617 BEL 0;π ⠙
+9617 ST 7501;state=working:app=omp
+9617 ST 7501;?
+9617 BEL 0;π ⠙ room
+9779 BEL 0;π ⠸ room
+10520 BEL 0;π ⢰ room
+11796 BEL 0;π ⣠ room
+11807 BEL 0;π ⣄ room
+13134 BEL 0;π ⡆ room
+13515 BEL 0;π ! room
+13570 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogZWRpdCBGaWxlOiB0ZXN0LnR4dA==
+16025 deny 80 24 3 19 visible permission normal
+:1  TEST
+:4 ╭─── Edit: 🗒 test.txt ─────────────────────────────────────────────────────────╮
+:5 │  -1│before                                                                   │
+:6 │   +│after                                                                    │
+:7 ╰─── preview ──────────────────────────────────────────────────────────────────╯
+:9   ⎋ Working…
+:10 ╭─ Allow tool: edit ───────────────────────────────────────────────────────────╮
+:11 │ File: test.txt                                                               │
+:12 │   Approve                                                                    │
+:13 │   Approve edit for this session                                              │
+:14 │ ❯ Deny                                                                       │
+:15 ├──────────────────────────────────────────────────────────────────────────────┤
+:16 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:17 ╰──────────────────────────────────────────────────────────────────────────────╯
+:18  ⠸ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:19 ╰─
+16232 BEL 0;π ⡆ room
+16232 ST 7501;state=working:app=omp
+16588 BEL 0;π ⠇ room
+16618 answered 80 24 3 10 visible none normal
+:1  TEST
+:4 ╭─── ✘ Edit: 🗒 … ──────────────────────────────────────────────────────────────╮
+:5 │Tool call denied by user: edit                                                │
+:6 ╰──────────────────────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9  ⠙ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:10 ╰─
+16903 BEL 0;π ⠋ room
+17172 BEL 0;π ⠙ room
+18298 BEL 0;π > room
+18298 ST 7501;state=done:app=omp
+18631 end 80 24 3 12 visible none normal
+:1  TEST
+:4 ╭─── ✘ Edit: 🗒 … ──────────────────────────────────────────────────────────────╮
+:5 │Tool call denied by user: edit                                                │
+:6 ╰──────────────────────────────────────────────────────────────────────────────╯
+:8  Finished
+:9  ⏱ 7.3s · 30 tok this turn
+:11  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:12 ╰─
+@ cancel
+12249 BEL 11;?
+13880 ST 7501;?
+13880 BEL 0;π >
+13880 BEL 0;π ⠙
+13880 ST 7501;state=working:app=omp
+13880 ST 7501;?
+13880 BEL 0;π ⠙ room
+15994 BEL 0;π ⠸ room
+17720 BEL 0;π ⢰ room
+19544 BEL 0;π ⣠ room
+20003 BEL 0;π ⣄ room
+21154 BEL 0;π ! room
+21154 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhlbGxv
+22880 shell 80 24 3 18 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 1.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:10 │ Command: echo hello                                                          │
+:11 │ ❯ Approve                                                                    │
+:12 │   Approve bash for this session                                              │
+:13 │   Deny                                                                       │
+:14 ├──────────────────────────────────────────────────────────────────────────────┤
+:15 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:16 ╰──────────────────────────────────────────────────────────────────────────────╯
+:17  ⠋ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:18 ╰─
+23685 controlC 80 24 3 18 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 1.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:10 │ Command: echo hello                                                          │
+:11 │ ❯ Approve                                                                    │
+:12 │   Approve bash for this session                                              │
+:13 │   Deny                                                                       │
+:14 ├──────────────────────────────────────────────────────────────────────────────┤
+:15 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:16 ╰──────────────────────────────────────────────────────────────────────────────╯
+:17  ⠙ 5s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:18 ╰─
+24175 BEL 0;π ⣄ room
+24175 ST 7501;state=working:app=omp
+24175 BEL 0;π ⡆ room
+24188 BEL 0;π ⠇ room
+24527 BEL 0;π ⠋ room
+24782 BEL 0;π ⠙ room
+25527 BEL 0;π > room
+25527 ST 7501;state=done:app=omp
+25902 end 80 24 3 14 visible none normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:7 │ Tool call denied by user: bash                                               │
+:8 ╰──────────────────────────────────────────────────────────────────────────────╯
+:10  Finished
+:11  ⏱ 9.5s · 30 tok this turn
+:13  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:14 ╰─
+@ older
+29926 BEL 11;?
+31205 ST 7501;?
+31205 BEL 0;π >
+31205 BEL 0;π ⠙
+31205 ST 7501;state=working:app=omp
+31205 ST 7501;?
+31205 BEL 0;π ⠙ room
+32423 BEL 0;π ⠸ room
+37190 BEL 0;π ⢰ room
+37202 BEL 0;π ⣠ room
+38990 BEL 0;π ⣄ room
+41688 BEL 0;π > room
+41688 ST 7501;state=done:app=omp
+41924 BEL 133;A
+41924 BEL 133;B
+41924 BEL 133;C
+41924 BEL 133;D;0
+42380 BEL 0;π > Title
+44869 old 80 24 3 23 visible none normal
+:0  line 21
+:1  line 22
+:2  line 23
+:3  line 24
+:4  line 25
+:5  line 26
+:6  line 27
+:7  line 28
+:8  line 29
+:9  line 30
+:10  line 31
+:11  line 32
+:12  line 33
+:13  line 34
+:14  line 35
+:15  line 36
+:16  line 37
+:17  line 38
+:18  line 39
+:19  ⏱ 8.8s · 15 tok this turn
+:21                                                                            Title
+:22  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:23 ╰─
+46469 BEL 0;π ⣄ Title
+46469 ST 7501;state=working:app=omp
+46469 BEL 0;π ⡆ Title
+46721 BEL 0;π ⠇ Title
+47106 BEL 0;π ! Title
+47106 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhlbGxv
+93870 waiting 80 24 3 23 visible permission normal
+:0  line 37
+:1  line 38
+:2  line 39
+:3  ⏱ 8.8s · 15 tok this turn
+:6  AGAIN
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ╰─── elapsed 46.0s ────────────────────────────────────────────────────────────╯
+:13   ⎋ Working…                                                               Title
+:14 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:15 │ Command: echo hello                                                          │
+:16 │ ❯ Approve                                                                    │
+:17 │   Approve bash for this session                                              │
+:18 │   Deny                                                                       │
+:19 ├──────────────────────────────────────────────────────────────────────────────┤
+:20 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:21 ╰──────────────────────────────────────────────────────────────────────────────╯
+:22  ⣠ 47s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:23 ╰─
+94177 BEL 0;π ⠇ Title
+94177 ST 7501;state=working:app=omp
+95100 BEL 0;π ⠋ Title
+95175 answered 80 24 3 23 visible none normal
+:0  line 37
+:1  line 38
+:2  line 39
+:3  ⏱ 8.8s · 15 tok this turn
+:6  AGAIN
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ╰─── elapsed 48.0s ────────────────────────────────────────────────────────────╯
+:21   ⎋ Working…                                                               Title
+:22  ⡆ 49s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:23 ╰─
+95407 BEL 0;π ⠙ Title
+95968 BEL 0;π ⠸ Title
+96670 BEL 0;π ⢰ Title
+96858 BEL 0;π ⣠ Title
+97466 BEL 0;π ⣄ Title
+97810 BEL 0;π ⡆ Title
+98078 BEL 0;π ⠇ Title
+98358 BEL 0;π ⠋ Title
+98577 BEL 0;π ⠙ Title
+98828 BEL 0;π ⠸ Title
+99179 BEL 0;π ⢰ Title
+99466 BEL 0;π ⣠ Title
+99713 BEL 0;π ⣄ Title
+100356 BEL 0;π ⡆ Title
+100578 BEL 0;π ⠇ Title
+100856 BEL 0;π ⠋ Title
+101164 BEL 0;π ⠙ Title
+101463 BEL 0;π ⠸ Title
+101721 BEL 0;π ⢰ Title
+101987 BEL 0;π ⣠ Title
+102165 end 80 24 3 23 visible none normal
+:0  line 37
+:1  line 38
+:2  line 39
+:3  ⏱ 8.8s · 15 tok this turn
+:6  AGAIN
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:12 ╰─── ⏱ 55.0s ──────────────────────────────────────────────────────────────────╯
+:21   ⎋ Working…                                                               Title
+:22  ⡆ 56s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:23 ╰─
+@ resume
+24688 BEL 11;?
+27033 ST 7501;?
+27033 BEL 0;π >
+27033 BEL 0;π ⠙
+27033 ST 7501;state=working:app=omp
+27033 ST 7501;?
+27033 BEL 0;π ⠙ Title
+29431 BEL 0;π ⠸ Title
+31289 BEL 0;π ⢰ Title
+35130 BEL 0;π ⣠ Title
+37524 BEL 0;π ⣄ Title
+38885 BEL 0;π ⡆ Title
+40578 BEL 0;π ⠇ Title
+41890 BEL 0;π ! Title
+41890 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhlbGxv
+44583 waiting 80 24 3 23 visible permission normal
+:1  Warning: Previous session ended while 1 tool call remained pending: bash
+:2  call_quiet command `echo hello`. The prior OMP process exited before recording
+:3  tool result(s).
+:6  TEST
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ╰─── elapsed 2.0s ─────────────────────────────────────────────────────────────╯
+:13   ⎋ Working…                                                               Title
+:14 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:15 │ Command: echo hello                                                          │
+:16 │ ❯ Approve                                                                    │
+:17 │   Approve bash for this session                                              │
+:18 │   Deny                                                                       │
+:19 ├──────────────────────────────────────────────────────────────────────────────┤
+:20 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:21 ╰──────────────────────────────────────────────────────────────────────────────╯
+:22  ⣄ 11s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:23 ╰─
+44994 BEL 0;π ⠇ Title
+44994 ST 7501;state=working:app=omp
+46010 BEL 0;π ⠋ Title
+46232 answered 80 24 3 23 visible none normal
+:1  Warning: Previous session ended while 1 tool call remained pending: bash
+:2  call_quiet command `echo hello`. The prior OMP process exited before recording
+:3  tool result(s).
+:6  TEST
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:12 │ Tool call denied by user: bash                                               │
+:13 ╰──────────────────────────────────────────────────────────────────────────────╯
+:21   ⎋ Working…                                                               Title
+:22  ⣠ 12s > ◒ Model A > 🗑 room ▶─0.0%─────────────────────────────╎────┃──────128K─
+:23 ╰─
+46714 BEL 0;π ⠙ Title
+46934 BEL 0;π ⠸ Title
+47568 BEL 0;π > Title
+47568 ST 7501;state=done:app=omp
+51216 end 80 24 3 20 visible none normal
+:1  Warning: Previous session ended while 1 tool call remained pending: bash
+:2  call_quiet command `echo hello`. The prior OMP process exited before recording
+:3  tool result(s).
+:6  TEST
+:9 ╭──────────────────────────────────────────────────────────────────────────────╮
+:10 │   print("hello")                                                             │
+:11 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:12 │ Tool call denied by user: bash                                               │
+:13 ╰──────────────────────────────────────────────────────────────────────────────╯
+:15  Finished
+:16  ⏱ 17.2s · 30 tok this turn
+:18                                                                            Title
+:19  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:20 ╰─
+@ mimic
+12176 BEL 11;?
+14424 ST 7501;?
+14424 BEL 0;π >
+14424 BEL 0;π ⠙
+14424 ST 7501;state=working:app=omp
+14424 ST 7501;?
+14425 BEL 0;π ⠙ room
+19630 BEL 0;π ⠸ room
+19700 BEL 0;π ⢰ room
+21800 BEL 0;π ⣠ room
+23779 BEL 0;π ⣄ room
+24035 BEL 0;π > room
+24035 ST 7501;state=done:app=omp
+24500 BEL 0;π > Title
+27292 output 80 24 3 23 visible none normal
+:0  TEST
+:3  ╭─ Allow tool: bash
+:4  ───────────────────────────────────────────────────────────╮
+:5  │ Command: echo hello
+:6  │
+:7  │ ❯ Approve
+:8  │
+:9  │   Approve bash for this session
+:10  │
+:11  │   Deny
+:12  │
+:13  ├─────────────────────────────────────────────────────────────────────────────
+:14  ─┤
+:15  │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t…
+:16  │
+:17  ╰─────────────────────────────────────────────────────────────────────────────
+:18  ─╯
+:19  ⏱ 7.9s · 15 tok this turn
+:21                                                                            Title
+:22  π > ◒ Model A > 🗑 room ▶─0.0%────────────────────────────────╎─────┃──────128K─
+:23 ╰─ Finished
+@ print
+10236 BEL 11;?
+10575 ST 7501;?
+10576 BEL 0;π >
+10576 BEL 0;π ⠙
+10576 ST 7501;state=working:app=omp
+10576 ST 7501;?
+10576 BEL 0;π ⠙ room
+10895 BEL 0;π ⠸ room
+13445 BEL 0;π ⢰ room
+13445 BEL 0;π ⣠ room
+15252 BEL 0;π ⣄ room
+15740 BEL 0;π ⡆ room
+16127 BEL 0;π ⠇ room
+16454 BEL 0;π ⠋ room
+16917 BEL 0;π ⠙ room
+17129 BEL 0;π ⠸ room
+17360 BEL 0;π ⢰ room
+17617 BEL 0;π ⣠ room
+17863 BEL 0;π ⣄ room
+18120 BEL 0;π ⡆ room
+18396 BEL 0;π ⠇ room
+19221 BEL 0;π ⠋ room
+19687 BEL 0;π ⠙ room
+19994 BEL 0;π ⠸ room
+20732 rest 80 24 3 23 visible none normal
+:0 │   │\n├────────────────────────────────────────────────────────────────────── │
+:1 │   ────────┤\n│ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny ·      │
+:2 │   Ctrl+O details · t…                                                        │
+:3 │   │\n╰────────────────────────────────────────────────────────────────────── │
+:4 │   ────────╯")                                                                │
+:5 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:6 │ … (6 earlier lines, showing 10 of 16) ⟦Ctrl+O: Expand⟧                       │
+:7 │ │   Approve bash for this session                                            │
+:8 │ │                                                                            │
+:9 │ │   Deny                                                                     │
+:10 │ │                                                                            │
+:11 │ ├─────────────────────────────────────────────────────────────────────────── │
+:12 │ ───┤                                                                         │
+:13 │ │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details ·  │
+:14 │ t… │                                                                         │
+:15 │ ╰─────────────────────────────────────────────────────────────────────────── │
+:16 │ ───╯                                                                         │
+:17 ╰─── ⏱ 3.5s/5m ────────────────────────────────────────────────────────────────╯
+:19  Finished
+:21   ⎋ Working…
+:22  ⠙ 6s > ◒ Model A > 🗑 room ▶─0.1%──────────────────────────────╎────┃──────128K─
+:23 ╰─
+@ probe
+18598 BEL 11;?
+19688 ST 7501;?
+19688 BEL 0;π >
+19688 ST 7501;state=idle:app=omp
+19688 ST 7501;?
+19688 BEL 0;π > room
+25792 later 80 24 0 23 hidden none alternate
+:1                                   ████████████
+:2                                      ██  ██
+:3                                      ██  ██
+:4                                      ▒▒  ██
+:5                                          ██
+:6                                       omp
+:7                                Setup step 1 of 6
+:9     Sign in to your providers
+:10     Sign in to one or more providers. Press Esc when you're done.
+:12     ╭─ Select provider to login ───────────────────────────────────────────╮
+:13     │ ❯ Stencil                                                          █ │
+:14     │   Google (Google AI Ultra plan or Gemini API key)                  │ │
+:15     │   OpenAI (ChatGPT Plus/Pro subscription)                           │ │
+:16     │   Anthropic (Claude Pro/Max)                                       │ │
+:17     │   Z.AI / Zhipu (GLM Coding Plan)                                   │ │
+:18     │   Kimi (Kimi Code or Moonshot API)                                 │ │
+:19     │   OpenRouter                                                       │ │
+:20     │ Type to search                                                       │
+:21     ╰──────────────────────────────────────────────────────────────────────╯
+:23          Up/Down select · Enter confirm · Esc skip · Ctrl+C exit setup
+@ picker
+27883 BEL 11;?
+29490 ST 7501;?
+29490 BEL 0;π >
+29490 BEL 0;π ⠙
+29490 ST 7501;state=working:app=omp
+29491 ST 7501;?
+29491 BEL 0;π ⠙ room
+29700 BEL 0;π ⠸ room
+31527 BEL 0;π ⢰ room
+38676 BEL 0;π ⣠ room
+41298 BEL 0;π ⣄ room
+43921 BEL 0;π > room
+43921 ST 7501;state=done:app=omp
+55370 BEL 0;π > Title
+61941 picker 80 24 0 23 hidden none alternate
+:0 ╭─ Models ───────────────────┬─────────────────────────────────────────────────╮
+:1 │   ✦ Roles             1/16 │  All available models                           │
+:2 │ ❯ ⬢ All models          42 │  Kind: ◀ all ▶  chat ┆ tiny ┆ image ┆ tts ┆ st… │
+:3 │ ────────────────────────── │  🔍 >                                           │
+:4 │   ● fixture              1 │                                                 │
+:5 │   ● Local models        16 │   fixture/model-a                 128k ◫  free█ │
+:6 │   ● Web search engines  25 │   ──────────────────────────────────────────  █ │
+:7 │ ────────────────────────── │   Local models/lfm2.5-350m                free█ │
+:8 │   ○ Abliteration           │   Local models/lfm2.5-230m                free│ │
+:9 │   ○ ai&                    │   Local models/falcon-h1-90m              free│ │
+:10 │   ○ AIML API               │   Local models/phonon-31m                 free│ │
+:11 │   ○ Alibaba Coding Plan    │   Local models/gemma-3-1b                 free│ │
+:12 │   ○ QwenCloud Token Plan   │   Local models/qwen3-1.7b                 free│ │
+:13 │   ○ Amazon Bedrock         │   Local models/qwen2.5-1.5b               free│ │
+:14 │   ○ Anthropic              │   Local models/lfm2-1.2b                  free│ │
+:15 │   ○ Antigravity CLI        │   Local models/nemotron-streamin…         free│ │
+:16 │   ○ Azure OpenAI           │   Local models/parakeet-tdt-0.6b…         free│ │
+:17 │   ○ Baseten                │   Local models/fluid-speech-pro           free│ │
+:18 │   ○ Amazon Bedrock Mantle  │                                                 │
+:19 │   ○ Cerebras               │   Model A · 128k ctx · 4k out · free per M · r… │
+:20 │   ○ Chutes                 │   ● default ◒ · ○ smol · ○ slow · ○ tiny · ○ m… │
+:21 ├────────────────────────────┴─────────────────────────────────────────────────┤
+:22 │ ⏎/→ models · ↑/↓ providers · type to search · Alt+←/Alt+→ kind · ⎋ close     │
+:23 ╰──────────────────────────────────────────────────────────────────────────────╯
+62181 BEL 133;A
+62181 BEL 133;B
+62181 BEL 133;C
+62181 BEL 133;D;0
+@ cached
+27953 BEL 11;?
+28641 ST 7501;?
+28641 BEL 0;π >
+28641 BEL 0;π ⠙
+28641 ST 7501;state=working:app=omp
+28641 ST 7501;?
+28641 BEL 0;π ⠙ room
+29339 BEL 0;π ⠸ room
+31586 BEL 0;π ⢰ room
+32085 BEL 0;π ⣠ room
+32303 BEL 0;π ⣄ room
+32827 BEL 0;π ! room
+32827 ST 7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgdG9vbDogYmFzaCBDb21tYW5kOiBlY2hvIGhlbGxv
+34720 box 80 24 3 18 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 1.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:10 │ Command: echo hello                                                          │
+:11 │ ❯ Approve                                                                    │
+:12 │   Approve bash for this session                                              │
+:13 │   Deny                                                                       │
+:14 ├──────────────────────────────────────────────────────────────────────────────┤
+:15 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:16 ╰──────────────────────────────────────────────────────────────────────────────╯
+:17  ⠇ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:18 ╰─
+35406 selected 80 24 3 18 visible permission normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 2.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9 ╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+:10 │ Command: echo hello                                                          │
+:11 │   Approve                                                                    │
+:12 │ ❯ Approve bash for this session                                              │
+:13 │   Deny                                                                       │
+:14 ├──────────────────────────────────────────────────────────────────────────────┤
+:15 │ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+:16 ╰──────────────────────────────────────────────────────────────────────────────╯
+:17  ⡆ 4s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:18 ╰─
+35842 BEL 0;π ⣄ room
+35842 ST 7501;state=working:app=omp
+36055 BEL 0;π ⡆ room
+36235 BEL 0;π ⠇ room
+36586 answered 80 24 3 10 visible none normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ╰─── elapsed 3.0s ─────────────────────────────────────────────────────────────╯
+:8   ⎋ Working…
+:9  ⣠ 6s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:10 ╰─
+36615 BEL 0;π ⠋ room
+36860 BEL 0;π ⠙ room
+37112 BEL 0;π ⠸ room
+37364 BEL 0;π ⢰ room
+37617 BEL 0;π ⣠ room
+37895 BEL 0;π ⣄ room
+38157 BEL 0;π ⡆ room
+39396 BEL 0;π ⠇ room
+39507 BEL 0;π ⠋ room
+39831 BEL 0;π ⠙ room
+39958 end 80 24 3 14 visible none normal
+:1  TEST
+:4 ╭──────────────────────────────────────────────────────────────────────────────╮
+:5 │   print("hello")                                                             │
+:6 ├─── Output ───────────────────────────────────────────────────────────────────┤
+:7 │ hello                                                                        │
+:8 ╰─── ⏱ 2.8s/5m ────────────────────────────────────────────────────────────────╯
+:10  Finished
+:12   ⎋ Working…
+:13  ⠇ 9s > ◒ Model A > 🗑 room ▶─0.0%──────────────────────────────╎────┃──────128K─
+:14 ╰─

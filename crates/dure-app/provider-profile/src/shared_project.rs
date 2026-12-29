@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dure_private_files::{Entry, FileId, assert_owner_directory, read_owned_file};
+use dure_private_files::{Entry, FileId, assert_only_owner_writes, read_owned_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -98,7 +98,7 @@ impl SharedProject {
     #[must_use]
     pub fn allowed(&self, home: &Path) -> bool {
         let path = record(home, &self.folder);
-        if assert_owner_directory(home).is_err()
+        if assert_only_owner_writes(home).is_err()
             || !Self::observe(home, &self.folder).is_ok_and(|now| now == *self)
         {
             return false;
@@ -112,7 +112,7 @@ impl SharedProject {
 
     /// Only the main window writes, after the backend repeated the refusal.
     pub fn allow(&self, home: &Path) -> Result<(), String> {
-        assert_owner_directory(home).map_err(|error| error.to_string())?;
+        assert_only_owner_writes(home).map_err(|error| error.to_string())?;
         let path = record(home, &self.folder);
         let at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -146,7 +146,7 @@ impl SharedProject {
 }
 
 pub fn forget(home: &Path, folder: &Path) -> Result<(), String> {
-    assert_owner_directory(home).map_err(|error| error.to_string())?;
+    assert_only_owner_writes(home).map_err(|error| error.to_string())?;
     match fs::remove_file(record(home, folder)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
         _ => Ok(()),

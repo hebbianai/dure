@@ -27,7 +27,8 @@
 // `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
 // with the provider's words alone, at a limit, and for a cause that may pass.
 // `failed_limit_moves` is a Codex Chat at its limit that may go on with Claude
-// Code, `failed_limit_moving` the same after the press.
+// Code, `failed_limit_moving` the same after the press, and
+// `failed_limit_other_login` once the first login's folder couldn't take it.
 // `failed_unconfirmed` is a start that nobody confirmed (#4817), and
 // `failed_refused` one its host refused. `failed_deleted` is a turn that
 // failed for a cause that may pass after its sender deleted the message it
@@ -428,6 +429,7 @@ const FAILURES = {
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moves: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moving: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_other_login: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
 	failed_deleted: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
 } as const;
@@ -639,7 +641,7 @@ if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {
 	const now = Date.now();
 	base.page.recovery = { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: now + 60_000, stopped: null, turnState: null, createdAtMs: now };
 }
-const movesOn = scene === "failed_limit_moves" || scene === "failed_limit_moving";
+const movesOn = scene === "failed_limit_moves" || scene === "failed_limit_moving" || scene === "failed_limit_other_login";
 if (movesOn && base.page) base.page.binding.providerId = "codex";
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
@@ -694,7 +696,19 @@ function EndedChat() {
 									switchAccount: { targetName: "work", run: () => {} },
 									limit: { resetsAtMs: Date.now() + 7_200_000 },
 									...(movesOn && {
-										goOnWith: { provider: "claude", moving: scene === "failed_limit_moving", run: () => {} },
+										goOnWith: {
+											provider: "claude",
+											...(scene === "failed_limit_other_login" && { account: "home" }),
+											moving: scene === "failed_limit_moving",
+											run: () => {},
+										},
+										...(scene === "failed_limit_other_login" && {
+											moveFailure: {
+												provider: "claude",
+												failed: true,
+												reason: t("agents.accountSwitch.unchanged", { reason: t("agents.accountSwitch.accountFolderNamed", { account: "work", entries: "plugins" }) }),
+											},
+										}),
 									}),
 								}
 							: goesOn

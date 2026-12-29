@@ -14,12 +14,41 @@ function permissions() {
 	);
 	const node = definition.nodes[1];
 	const onChange = vi.fn();
-	const field = () => (
-		<GraphInputField field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
+	const field = (commandApproval: boolean | null = true, inheritsBypass = false) => (
+		<GraphInputField commandApproval={commandApproval} inheritsBypass={inheritsBypass} field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
 			node={node} definition={definition} catalog={[]} projects={[]} onChange={onChange} onSelect={vi.fn()} />
 	);
 	return { node, field, onChange };
 }
+
+it("shows only the selected computer's active approval hint", () => {
+	const { node, field } = permissions();
+	node.inputs.providerId = { kind: "literal", value: "oh-my-pi" };
+	node.inputs.permissionMode = { kind: "literal", value: "default" };
+	const { rerender } = render(field());
+	expect(screen.getByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeTruthy();
+	rerender(field(false));
+	expect(screen.getByText(t("agents.permission.withoutAsking", { agent: "Oh My Pi" }))).toBeTruthy();
+	rerender(field(null));
+	expect(screen.queryByText(/Oh My Pi/)).toBeNull();
+	node.inputs.permissionMode = { kind: "literal", value: "skip_permissions" };
+	rerender(field());
+	expect(screen.queryByText(t("agents.permission.terminalOnly", { agent: "Oh My Pi" }))).toBeNull();
+});
+
+it("doesn't promise questions for a step that inherits a saved bypass", () => {
+	const { node, field } = permissions();
+	node.inputs.providerId = { kind: "literal", value: "cline" };
+	delete node.inputs.permissionMode;
+	const asks = t("agents.permission.asks", { agent: "Cline" });
+	const { rerender } = render(field(true, true));
+	expect(screen.queryByText(asks)).toBeNull();
+	rerender(field(true, false));
+	expect(screen.getByText(asks)).toBeTruthy();
+	node.inputs.permissionMode = { kind: "literal", value: "default" };
+	rerender(field(true, true));
+	expect(screen.getByText(asks)).toBeTruthy();
+});
 
 it("shows a stored unsupported graph bypass until another mode is chosen", () => {
 	const { node, field, onChange } = permissions();

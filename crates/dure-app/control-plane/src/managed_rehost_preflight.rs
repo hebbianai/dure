@@ -95,6 +95,12 @@ fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<
     // A launch recorded before the channel command rule keeps its version's
     // `dure`; its successor resumes the same conversation with the channel's.
     let refreshed = current_managed_launch(command);
+    let refreshed = dure_provider_adapter::resume_with_recorded_approvals(
+        source.provider_id(),
+        source.permission_mode(),
+        refreshed.as_deref().unwrap_or(command),
+    )
+    .or(refreshed);
     let selected = history.and_then(|history| {
         resume_command_with_session_settings(
             source.provider_id(),
@@ -164,12 +170,21 @@ mod tests {
             "--resume".into(),
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
         ]);
+        recipe(provider, PermissionMode::BypassApprovals, program, command)
+    }
+
+    fn recipe(
+        provider: &str,
+        mode: PermissionMode,
+        program: &Path,
+        command: Vec<String>,
+    ) -> ManagedRehostSourceRecipe {
         let create = ManagedCreateRequest::new(
             "create-1",
             "session-1",
             "workspace-1",
             provider,
-            PermissionMode::BypassApprovals,
+            mode,
             crate::fixture_programs::absolute("/tmp"),
             vec![program.to_str().unwrap().to_string()],
             30,
@@ -189,6 +204,43 @@ mod tests {
         ManagedRehostSourceRecipe::from_create_request(&create)
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn restores_approvals_when_restarting_a_recipe_that_predates_the_switch() {
+        let id = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+        for (provider, program, arguments, mode, expected) in [
+            (
+                "cline",
+                "cline",
+                vec!["--tui", "--id"],
+                PermissionMode::Default,
+                "--auto-approve=false",
+            ),
+            (
+                "oh-my-pi",
+                "omp",
+                vec!["--model", "fixture", "--resume"],
+                PermissionMode::BypassApprovals,
+                "--approval-mode=yolo",
+            ),
+        ] {
+            let mut command = unix_managed_launch_prefix("stable", Some(Path::new("/cli/bin")));
+            command.push(program.into());
+            command.extend(arguments.iter().map(ToString::to_string));
+            command.push(id.into());
+            let source = recipe(provider, mode, Path::new(program), command);
+            let report = source_preflight(&source, None);
+            let replacement: ManagedRehostReplacement =
+                serde_json::from_value(report["replacement"].clone()).unwrap();
+            replacement.validate().unwrap();
+            let current = replacement.rehost().command_template();
+            assert_eq!(current.last().unwrap(), id);
+            assert_eq!(current.iter().filter(|arg| *arg == expected).count(), 1);
+            assert_eq!(managed_launch_program(current), Some(program));
+            let next = recipe(provider, mode, Path::new(program), current.to_vec());
+            assert!(source_preflight(&next, None).get("replacement").is_none());
+        }
     }
 
     #[test]

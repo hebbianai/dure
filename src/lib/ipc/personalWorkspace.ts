@@ -14,7 +14,7 @@ import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open" | "upload" | "file" | "secret";
+type Operation = "status" | "switch" | "query" | "command" | "watch" | "open" | "upload" | "file" | "secret";
 
 /** A backend, by its profile, with who the person is on a server's once
  * known. Each request names one, this computer's as well: the command refuses
@@ -75,10 +75,7 @@ export const workspaceCalls = (backend: WorkspaceBackend) =>
 		},
 	}) satisfies PersonalCalls & FileCalls;
 
-export const personalCalls = {
-	...workspaceCalls(HERE),
-	agents: ({ agents, principals }) => askWorkspace(HERE, "agents", { agents, principals }),
-} satisfies PersonalCalls & FileCalls;
+export const personalCalls = workspaceCalls(HERE);
 
 /** The person's part in a value an agent's command asks for (#2843):
  * this computer's backend alone takes it, and holds it in memory. */

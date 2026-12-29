@@ -3656,6 +3656,43 @@ async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
 }
 
 #[tokio::test]
+async fn a_dialog_within_a_turn_and_the_end_of_it_each_reach_the_parent_once() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for (activity, attention, turns, notices) in [
+        ("working", "none", "0", 0),
+        ("waiting", "input_required", "0", 1),
+        ("working", "none", "0", 1),
+        ("waiting", "none", "1", 2),
+    ] {
+        let dialog = attention == "input_required";
+        lead.report(
+            &state,
+            0,
+            activity,
+            (attention, dialog.then_some("dialog-1")),
+            turns,
+        );
+        if dialog {
+            lead.rewrite_report(&state, 0, |session| {
+                session["agentRuntimeState"]["input_reason"] = json!("terminal_dialog");
+            });
+        }
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+            assert_eq!(lead.provider.steered().len(), notices);
+        }
+    }
+    let messages = lead.provider.steered();
+    assert!(messages[0].starts_with("Your child Run **work-5** has a dialog open"));
+    assert!(messages[1].starts_with("Your child Run **work-5** finished a turn"));
+}
+
+#[tokio::test]
 async fn a_heard_dialog_that_closes_on_the_heard_turn_repeats_nothing_nor_after_a_restart() {
     let (_root, state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;

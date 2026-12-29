@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
-import { runPermissionOverride, runUsageProblem } from "../cli/lib/run-usage.mjs";
+import { runPermissions, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
@@ -466,6 +466,24 @@ describe("agent spawn query contract", () => {
       expect(formatAgentRun({ ...local, source: { transport: "ssh" } })).not.toContain("your checkout");
       expect(formatAgentRun({ ...local, place: { kind: "project", path: path + "-other" } })).not.toContain("your checkout");
       expect(formatAgentRun(local)).toContain(`Works in your checkout, ${path}. For its own: --worktree.`);
+    });
+
+    it("points to terminal approvals for a run without a pane", () => {
+      const value = succeededNativeReceipt();
+      const message = "Oh My Pi shows its questions only in its terminal.";
+      value.plan.request.providerId = "oh-my-pi";
+      for (const state of ["background", "headless"]) {
+        const output = formatAgentRun(applied(value), { presentation: { state } });
+        expect(output).toContain(message);
+        expect(output).toContain("A version before 15.5, or one started by an older Dure, runs commands without asking.");
+      }
+      value.plan.request.permissionMode = "skip_permissions";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain(message);
+      value.plan.request.permissionMode = "default";
+      const presentation = { state: "opened", pane: { spaceId: "s", panelId: "p" } };
+      expect(formatAgentRun(applied(value), { presentation })).not.toContain(message);
+      value.plan.request.providerId = "cline";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain("only in its terminal");
     });
 
     it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
@@ -1203,17 +1221,19 @@ describe("agent spawn query contract", () => {
     }
   });
 
-  it("passes Dure's provider rules for a Goose hand-off after command-line validation", async () => {
-    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", "goose", prompt]);
+  it.each(["goose", "cline"])("passes provider rules to an older backend for a %s hand-off after command-line validation", async (provider) => {
+    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", provider, prompt]);
     expect(runUsageProblem(opts, {
       prompt, positionalPrompt: opts.rest.join(" "), mergePolicies: [], sendDeliveries: [], notifyModes: [],
     })).toBeNull();
-    const intent = { providerId: opts.provider, agentName: "goose-1", permissionOverride: runPermissionOverride(opts) };
+    const { handOff, permissionOverride } = runPermissions(opts);
+    const intent = { providerId: opts.provider, agentName: `${provider}-1`, permissionOverride };
     const calls = [];
     const report = await collectAgentSpawnQuery({
       action: "preview",
       projectId: "dure",
       ...intent,
+      handOff,
       worktree: worktree(),
       idempotencyKey: "spawn-request-1",
       prompt,
@@ -1225,6 +1245,8 @@ describe("agent spawn query contract", () => {
     });
     expect(report.complete).toBe(true);
     expect(calls.map(({ body }) => body.permissionOverride)).toEqual(["require_approvals"]);
+    expect(calls[0].body).not.toHaveProperty("handOff");
+    expect(calls[0].requiredCapabilities).not.toContain("agent_spawn.command_approval.v1");
     expect(report.receipt.plan.request.permissionMode).toBe("default");
   });
 
@@ -4874,7 +4896,7 @@ describe("Run preview deadlines", () => {
     const localExchange = async (_endpoint, input, { deadlineMs }) => {
       const { operation, body, requestId } = JSON.parse(input);
       const answer = answers[calls.length];
-      calls.push({ operation, body, deadlineMs });
+      calls.push({ operation, body, deadlineMs, required: JSON.parse(input).expected.requiredCapabilities });
       if (answer === "timeout" || answer >= deadlineMs) {
         vi.advanceTimersByTime(deadlineMs);
         return { kind: "timeout" };
@@ -4902,6 +4924,18 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it.each(["cline", "oh-my-pi"])("requires the backend approval capability only for an explicit %s choice", async (providerId) => {
+    const permissionOverride = "require_approvals";
+    const refused = await run([], { providerId, permissionOverride });
+    expect(refused.calls).toHaveLength(0);
+    expect(refused.report.error.message).toContain("is older and starts");
+    expect(refused.report.error.message).toContain("leave out --permission-override");
+    expect((await run([], { providerId })).calls.length).toBeGreaterThan(0);
+    const current = await run([], { providerId, permissionOverride, offers: ["agent_spawn.command_approval.v1"] });
+    expect(current.calls[0].body.permissionOverride).toBe(permissionOverride);
+    expect(current.calls[0].required).toContain("agent_spawn.command_approval.v1");
+  });
 
   it("tells a backend that takes it that nobody attends a script's start", async () => {
     const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);

@@ -469,7 +469,7 @@ pub(super) fn is_own_folder(directory: &Path) -> io::Result<bool> {
         Ok(home) => Ok(home.metadata().is_dir()
             && !home.is_link()
             && home.is_this_accounts()
-            && (cfg!(unix) || home.owner_only())),
+            && (cfg!(unix) || home.only_owner_changes())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }

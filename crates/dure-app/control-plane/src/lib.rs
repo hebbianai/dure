@@ -94,7 +94,14 @@ pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
-pub mod claude_timeline_bridge;
+pub mod claude_timeline_bridge {
+    mod turn_settings;
+    include!("claude_timeline_bridge.rs");
+
+    #[cfg(test)]
+    #[path = "outcome_tests.rs"]
+    mod tests;
+}
 #[cfg(windows)]
 pub mod cli_command;
 mod codex_app_server_protocol;
@@ -3165,6 +3172,7 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?,
     };
+    let mut permission_mode = None;
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
@@ -3175,6 +3183,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         // An agent coordinates it, and the prepared launch doesn't keep this.
         launch.unattended = true;
+        permission_mode = Some(launch.permission_mode.clone());
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -3268,7 +3277,11 @@ async fn delegate_once(
     let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": observed }))
+    let mut answer = json!({ "schemaVersion": 1, "receipt": observed });
+    if let Some(mode) = permission_mode {
+        answer["permissionMode"] = json!(mode);
+    }
+    Ok(answer)
 }
 
 async fn ensure_delegate_once_effective_launch(
@@ -5483,13 +5496,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // only to its own session (#2843), and conversation removal only to the
         // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
+        let opened = dure_backend_client::peer::program(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer))
+        io::Result::Ok((stream, peer, opened))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer) = request?;
+    let (stream, peer, opened) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5529,7 +5543,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == dure_app::app_sign_in::relay::REGISTER {
             if alone && validate_request(&request, &state).is_ok() {
-                let _ = apps::register(&state, reader, request).await;
+                let _ = apps::register(&state, reader, opened.as_ref(), request).await;
             }
             return Ok(());
         }
@@ -5628,6 +5642,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 agent_process::check_local_desktop_peer(
                                     &dispatch_state,
                                     reader.get_ref(),
+                                    opened.as_ref(),
                                     peer.as_ref(),
                                 ),
                             )
