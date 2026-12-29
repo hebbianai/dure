@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ChildResultNotifyV1, ProviderIdV1, ProviderLaunchDefaultsV1, ProviderLaunchPermissionOverrideV1,
+    AgentIdV1, ChildResultNotifyV1, ProviderIdV1, ProviderLaunchDefaultsV1,
+    ProviderLaunchPermissionOverrideV1,
 };
 
 pub const AGENT_START_QUEUE_SCHEMA_VERSION_V1: u16 = 1;
@@ -198,6 +199,22 @@ pub struct QueuedIssueV1 {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedHandOffV1 {
+    pub caller_agent_id: AgentIdV1,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reporters: Vec<AgentIdV1>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestingDirectReportV1 {
+    pub agent_id: AgentIdV1,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedStartRequestV1 {
     /// Stored alongside the strict request JSON so older schedulers can still launch it.
     #[serde(skip)]
@@ -220,6 +237,16 @@ pub struct QueuedStartRequestV1 {
     pub no_recovery: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub ephemeral: bool,
+    /// Automatic short-memory waiting (#4858 slice 4): waits only while memory
+    /// is critically short, never on CPU load or working count alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub memory_only: bool,
+    /// Pending `--hand-off` metadata completed automatically once the queued start launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_off: Option<QueuedHandOffV1>,
+    /// Automatic scheduled `RunTemplate` occurrence waiting for memory.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub schedule: bool,
 }
 
 impl QueuedStartRequestV1 {
@@ -252,6 +279,8 @@ impl QueuedStartRequestV1 {
             || self.no_recovery != other.no_recovery
             || self.ephemeral != other.ephemeral
             || self.permission_inherited != other.permission_inherited
+            || self.hand_off != other.hand_off
+            || self.schedule != other.schedule
         {
             return false;
         }
@@ -326,7 +355,7 @@ pub struct UnreadableQueuedStartV1 {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueuedStartEntryV1 {
-    Ready(QueuedStartRecordV1),
+    Ready(Box<QueuedStartRecordV1>),
     Unreadable(UnreadableQueuedStartV1),
 }
 
@@ -442,6 +471,16 @@ impl ComputerRoomV1 {
             memory_critical: self.memory_critical(),
         }
     }
+
+    #[must_use]
+    pub fn memory_busy_reason(&self) -> QueuedStartWaitReasonV1 {
+        QueuedStartWaitReasonV1::ComputerBusy {
+            working_agents: self.working_agents,
+            max_working: self.max_working,
+            load_critical: false,
+            memory_critical: self.memory_critical(),
+        }
+    }
 }
 
 pub fn queue_id_for_key(
@@ -473,9 +512,23 @@ pub fn combine_queue_wait_reason(
     existing: Option<&QueuedStartWaitReasonV1>,
     now_ms: i64,
 ) -> Option<QueuedStartWaitReasonV1> {
+    combine_queue_wait_reason_for_item(eligibility, current_room, existing, now_ms, false)
+}
+
+#[must_use]
+pub fn combine_queue_wait_reason_for_item(
+    eligibility: Result<(), QueuedStartWaitReasonV1>,
+    current_room: &ComputerRoomV1,
+    existing: Option<&QueuedStartWaitReasonV1>,
+    now_ms: i64,
+    memory_only: bool,
+) -> Option<QueuedStartWaitReasonV1> {
     match eligibility {
         Err(reason) => Some(reason),
         Ok(()) if existing.is_some_and(|r| r.is_held_launch_failure(now_ms)) => existing.cloned(),
+        Ok(()) if memory_only => current_room
+            .memory_critical()
+            .then(|| current_room.memory_busy_reason()),
         Ok(()) if !current_room.has_room() => Some(current_room.busy_reason()),
         Ok(()) => None,
     }
@@ -645,10 +698,12 @@ pub fn project_queued_start_detail(
     let mut value = project_queued_start_summary(record, ordinal, wait_reason);
     if let Some(obj) = value.as_object_mut() {
         obj.insert("note".into(), record.request.start_body["note"].clone());
-        obj.insert(
-            "restore".into(),
-            project_queued_start_restore(record, current_defaults),
-        );
+        if !record.request.schedule {
+            obj.insert(
+                "restore".into(),
+                project_queued_start_restore(record, current_defaults),
+            );
+        }
     }
     value
 }
@@ -843,6 +898,9 @@ mod tests {
             notify: None,
             no_recovery: false,
             ephemeral: false,
+            memory_only: false,
+            hand_off: None,
+            schedule: false,
         };
         let mut retry = base.clone();
         retry.project_name = Some("Renamed Project".into());
@@ -896,6 +954,9 @@ mod tests {
             notify: Some("attention".into()),
             no_recovery: true,
             ephemeral: false,
+            memory_only: false,
+            hand_off: None,
+            schedule: false,
         };
         let record = QueuedStartRecordV1 {
             queue_id: QueueItemIdV1::new("queue-restore1").unwrap(),
@@ -941,6 +1002,60 @@ mod tests {
         assert_eq!(
             detail["restore"]["start"]["permissionOverride"],
             "auto_edit"
+        );
+
+        // Schedule items omit restore so desktop/phone do not offer manual form recovery.
+        let mut sched_req = explicit_record.request.clone();
+        sched_req.schedule = true;
+        let sched_record = QueuedStartRecordV1 {
+            request: sched_req,
+            ..explicit_record
+        };
+        let sched_detail =
+            project_queued_start_detail(&sched_record, 1, None, Some(&strict_defaults));
+        assert!(sched_detail.get("restore").is_none());
+    }
+
+    #[test]
+    fn memory_only_wait_reason_ignores_load_and_working_count() {
+        let load_only = ComputerRoomV1 {
+            working_agents: 8,
+            max_working: 4,
+            configured_max_working: None,
+            auto_max_working: 4,
+            load_level: "critical",
+            memory_level: "normal",
+            computer_busy: true,
+        };
+        assert_eq!(
+            combine_queue_wait_reason_for_item(Ok(()), &load_only, None, 1_000, true),
+            None
+        );
+        assert!(
+            combine_queue_wait_reason_for_item(Ok(()), &load_only, None, 1_000, false).is_some()
+        );
+
+        let unknown_mem = ComputerRoomV1 {
+            memory_level: "unknown",
+            ..load_only.clone()
+        };
+        assert_eq!(
+            combine_queue_wait_reason_for_item(Ok(()), &unknown_mem, None, 1_000, true),
+            None
+        );
+
+        let memory_short = ComputerRoomV1 {
+            memory_level: "critical",
+            ..load_only
+        };
+        assert_eq!(
+            combine_queue_wait_reason_for_item(Ok(()), &memory_short, None, 1_000, true),
+            Some(QueuedStartWaitReasonV1::ComputerBusy {
+                working_agents: 8,
+                max_working: 4,
+                load_critical: false,
+                memory_critical: true,
+            })
         );
     }
 }
