@@ -389,7 +389,7 @@ pub(crate) async fn selected_provider(state: &ServiceState) -> String {
 }
 
 /// What the person asked, in the Claude conversation.
-async fn the_person_asked(state: &ServiceState, text: &str) {
+pub(crate) async fn the_person_asked(state: &ServiceState, text: &str) {
     let asked = AgentTimelineItemBodyV1::Message {
         role: AgentTimelineMessageRoleV1::User,
         markdown: text.into(),

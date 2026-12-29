@@ -13,7 +13,7 @@ use crate::BackendFailureDispositionV1;
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
-    agent, company, fixture, go_on_with_codex, personal, selected_provider, sql,
+    agent, company, fixture, go_on_with_codex, personal, selected_provider, sql, the_person_asked,
 };
 
 /// The backend can't tell the person's own command from an agent's: the
@@ -208,6 +208,7 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
 async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
+    the_person_asked(state, "Export as CSV.").await;
     for cut in [
         "CREATE TRIGGER cut BEFORE UPDATE ON agent_runtime_transitions \
          WHEN NEW.state = 'committed' BEGIN SELECT RAISE(ABORT, 'cut'); END",
