@@ -1679,8 +1679,7 @@ async function cmdAgentSpawn(sub, opts) {
     agentName: opts.name,
     agentNameSupplied: true,
     worktree: dedicatedWorktree,
-    executionProfile,
-    explicitAccount: opts.account !== undefined,
+    executionProfile, explicitAccount: opts.account !== undefined,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
@@ -1890,8 +1889,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (opts.whenRoom) return (await import("./lib/run-queue.mjs")).runQueuedAgent(opts, { projectPath, providerId, worktree, executionProfile, runInterface, runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs });
   const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile,
-    explicitAccount: opts.account !== undefined, issue: opts.issue,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, explicitAccount: opts.account !== undefined, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
