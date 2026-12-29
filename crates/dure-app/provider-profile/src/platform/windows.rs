@@ -20,6 +20,9 @@ pub fn prepare_provider_profile_launch(
     Err(multiple_accounts())
 }
 
+const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it; take their access \
+     away under Properties, Security";
+
 /// Let nobody else open `path`, a folder or file of this account's own. One
 /// that others may only read is closed, and one a program running as
 /// administrator made changes hands. What another account may have changed is
@@ -31,10 +34,7 @@ pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
-        entry.way_out().unwrap_or(
-            "other accounts on this computer may change it; take their access away under \
-             Properties, Security",
-        ),
+        entry.way_out().unwrap_or(CHANGED_BY_OTHERS),
     ))
 }
 
@@ -73,7 +73,7 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
 /// Dure's own folder, made when it is missing. Others may read the names in it,
 /// and what lies in it is closed by itself.
 pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
-    changed_by_nobody_else(path, "Dure root", create_private_directory)
+    changed_by_nobody_else(path, "Dure's own folder", create_private_directory)
 }
 
 /// The person's own folder of the provider, made when it is missing. Who may
@@ -81,14 +81,18 @@ pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
 /// of its own that reads there. Nobody else may change it, since accounts take
 /// their settings from it.
 pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
-    changed_by_nobody_else(path, "canonical provider state", reserve_shared_directory)
+    changed_by_nobody_else(path, "your user folder's", reserve_shared_directory)
 }
 
+/// The backend shows a refusal only without a path, so it says whose folder
+/// this is and its name.
 fn changed_by_nobody_else(
     path: &Path,
-    label: &str,
+    whose: &str,
     make: fn(&Path) -> io::Result<()>,
 ) -> Result<PathBuf, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let label = &format!("{whose} {name}");
     match make(path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(typed_error(
@@ -103,7 +107,7 @@ fn changed_by_nobody_else(
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         _ => Err(typed_error(
             "credential_directory_untrusted",
-            format!("{label} may be changed by other accounts on this computer"),
+            format!("{label}: {CHANGED_BY_OTHERS}"),
         )),
     }
 }

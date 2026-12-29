@@ -65,10 +65,11 @@ impl Entry {
         Ok(entry)
     }
 
-    /// [`Self::kept_at`] for what holds no secret and can be written anew by a
-    /// program that can't give it a list of its own, as Dure's command line on
-    /// Windows. Where its folder lets others read, so does the new file. When
-    /// nobody else can have changed it, it is closed here, and becomes this
+    /// [`Self::kept_at`] for what another program can write anew without a list
+    /// of its own, as Dure's command line on Windows does and a provider with
+    /// its sign-in. Where its folder lets others read, so does the new file,
+    /// until it is closed here: what is secret belongs in a closed folder.
+    /// It is closed when nobody else can have changed it, and becomes this
     /// account's where the Administrators group had it; one that others can
     /// change stays as it is, for the caller to refuse.
     ///

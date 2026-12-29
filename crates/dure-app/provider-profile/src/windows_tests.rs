@@ -652,6 +652,22 @@ fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
     );
 }
 
+/// The backend shows a refusal only as one short line without a path.
+fn says_which_folder_and_what_to_do(refused: &str, folder: &str) {
+    let message = refused
+        .strip_prefix("credential_directory_untrusted: ")
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(message.starts_with(folder), "{refused}");
+    assert!(
+        message.ends_with("take their access away under Properties, Security"),
+        "{refused}"
+    );
+    assert!(
+        message.len() <= 240 && !message.contains(['/', '\\', '~', '\n']),
+        "{refused}"
+    );
+}
+
 /// Codex's sandbox runs commands as accounts of its own, which it lets read
 /// the person's folder. Dure takes nothing of that away.
 #[test]
@@ -670,10 +686,7 @@ fn who_may_read_the_person_s_own_folder_stays_as_it_is() {
         others(&own, None);
         others(&own, Some(rights));
         let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
-        assert!(
-            refused.contains("may be changed by other accounts"),
-            "{rights}: {refused}"
-        );
+        says_which_folder_and_what_to_do(&refused, "your user folder's .codex");
     }
 }
 
@@ -688,10 +701,7 @@ fn dure_s_own_folder_stays_readable_and_may_be_changed_by_nobody_else() {
     assert!(Entry::at(&dure).unwrap().others_may_open());
     others(&dure, Some("M"));
     let refused = platform::own_dure_root(&dure).unwrap_err();
-    assert!(
-        refused.contains("may be changed by other accounts"),
-        "{refused}"
-    );
+    says_which_folder_and_what_to_do(&refused, "Dure's own folder .dure");
     std::fs::remove_dir_all(&dure).unwrap();
     platform::own_dure_root(&dure).unwrap();
     assert!(owner_only(&dure));
