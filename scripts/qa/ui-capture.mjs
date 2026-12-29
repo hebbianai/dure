@@ -200,7 +200,7 @@ async function captureCheckout({ browser, root, fixture, stage, outputRoot, cach
     const shots = [];
     for (const { scene, theme } of uiCaptureViews(fixture)) {
       const context = await browser.newContext({
-        viewport: fixture.viewport,
+        viewport: fixture.viewportForScene?.(scene) ?? fixture.viewport,
         deviceScaleFactor: 2,
         colorScheme: theme,
         locale: "en-US",

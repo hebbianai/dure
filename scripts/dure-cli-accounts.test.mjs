@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vitest";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { hmuxSession, hostGeneration } from "./lib/dure-session-test-fixture.mjs";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
 import { FORGET_CAPABILITY } from "../cli/lib/accounts-forget.mjs";
+import { createPrivateFolder } from "../cli/lib/app-control-location.mjs";
+import { backendProfileQueryContext } from "../cli/lib/backend-query-context.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
@@ -20,7 +23,8 @@ const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-05T09:00:00Z");
 
 function fixture(requestBackend, backendId = "vm",
-  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY, FORGET_CAPABILITY]) {
+  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY, FORGET_CAPABILITY],
+  transport = "ssh_stdio") {
   const output = [];
   const errors = [];
   const routes = [];
@@ -28,7 +32,7 @@ function fixture(requestBackend, backendId = "vm",
   return { output, errors, routes, requests, options: {
     resolveBackend: async (selection) => {
       routes.push(selection);
-      return { profile: { id: backendId, transport: { kind: "ssh_stdio" },
+      return { profile: { id: backendId, transport: { kind: transport },
         expected: { capabilities } },
       transportOptions: { deadlineMs: 5000 } };
     },
@@ -43,6 +47,67 @@ function fixture(requestBackend, backendId = "vm",
 }
 
 const succeeds = ({ body }) => ({ result: registered(body.providerId, body.referenceId) });
+
+const windowsSignIn = "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now.";
+const unsupported = "credential_multiple_accounts_unsupported";
+const register = ["register", "codex", "--dir", "codex-work"];
+
+test("local Windows registration refuses before any request, in text and JSON", async () => {
+  const f = fixture(succeeds, "local", undefined, "local");
+  const options = { ...f.options, platform: "win32" };
+  assert.equal(await runAccountsCommand(register, options), false);
+  assert.equal(await runAccountsCommand([...register, "--json"], options), false);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.errors, [windowsSignIn]);
+  const report = JSON.parse(f.output[0]);
+  assert.equal(report.complete, false);
+  assert.equal(report.error.code, unsupported);
+  assert.equal(report.error.message, windowsSignIn);
+});
+
+test("Windows registration reads the default destination without bootstrapping a local backend", async ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "dure-register-"));
+  const home = join(root, "dure");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  vi.stubEnv("HOME", join(root, "home"));
+  vi.stubEnv("DURE_HOME", home);
+  vi.stubEnv("HMUX_DISCOVERY_ROOT", join(root, "discovery"));
+  vi.stubEnv("DURE_CONTROL_PLANE_BIN", join(root, "missing-control-plane"));
+  vi.stubEnv("DURE_BACKEND_PROFILE", undefined);
+  const f = fixture(succeeds);
+  const options = { ...f.options, platform: "win32", resolveBackend: backendProfileQueryContext };
+  assert.equal(await runAccountsCommand(register, options), false);
+  assert.equal(existsSync(home), false);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.errors, [windowsSignIn]);
+
+  createPrivateFolder(home);
+  writeFileSync(join(home, "backend-profiles.json"), JSON.stringify({
+    schemaVersion: 1, kind: "dure.backend_profiles",
+    profiles: [sshBackendProfile({ id: "vm", defaultProfile: true })],
+  }), { mode: 0o600 });
+  assert.equal(await runAccountsCommand(register, options), true);
+  assert.equal(f.requests[0].profile.id, "vm");
+});
+
+test("Windows can register on a remote host, and a remote Windows refusal explains the same limit", async () => {
+  const args = [...register, "--backend", "vm"];
+  const remote = fixture(succeeds);
+  assert.equal(await runAccountsCommand(args, { ...remote.options, platform: "win32" }), true);
+  assert.equal(remote.requests[0].request.operation, "provider_credential_profile.register");
+
+  const f = fixture(() => { throw remoteError(unsupported); });
+  const options = { ...f.options, platform: "darwin" };
+  assert.equal(await runAccountsCommand(args, options), false);
+  assert.equal(await runAccountsCommand([...args, "--json"], options), false);
+  assert.deepEqual(f.errors, [windowsSignIn]);
+  const { error } = JSON.parse(f.output[0]);
+  assert.equal(error.remoteCode, unsupported);
+  assert.equal(error.guidance, windowsSignIn);
+});
 
 test("register sends only names to the chosen backend, with the directory as the account ID", async () => {
   const f = fixture(succeeds);
@@ -379,6 +444,17 @@ const forgets = (registered) => ({ body }) => {
   return { result: { schemaVersion: 1, forgotten: { providerId: body.providerId,
     referenceId: body.referenceId, registered: known } } };
 };
+
+test("Windows can list and forget an existing local account", async () => {
+  const list = fixture(servesListings({ codex: listed("codex", [["codex-work", "credential-v2-work"]]) }),
+    "local", undefined, "local");
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], { ...list.options, platform: "win32" }), true);
+  assert.equal(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].referenceId, "codex-work");
+  const forget = fixture(forgets(new Set(["codex/codex-work"])), "local", undefined, "local");
+  assert.equal(await runAccountsCommand(["forget", "codex", "--account", "codex-work", "--json"],
+    { ...forget.options, platform: "win32" }), true);
+  assert.equal(JSON.parse(forget.output[0]).registered, true);
+});
 
 test("forget asks the backend to forget one account ID, and forgetting it again forgets nothing", async () => {
   const f = fixture(forgets(new Set(["claude/acc-work"])));

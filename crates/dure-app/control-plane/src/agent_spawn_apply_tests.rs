@@ -4086,6 +4086,26 @@ fn each_provider_names_its_own_folder_trust_question() {
     }
 }
 
+#[test]
+fn spawn_preparation_preserves_the_windows_account_refusal() {
+    use crate::provider_credential_profile::{
+        ProviderCredentialLaunchFailureV1, ProviderCredentialProfileErrorV1,
+    };
+
+    let check = crate::runtime_login_failures::WINDOWS_ACCOUNT_REFUSAL;
+    let failure = ProviderCredentialLaunchFailureV1 {
+        error: ProviderCredentialProfileErrorV1::Unavailable,
+        detail: Some(format!(
+            "codex account work could not be prepared for launch: {check}"
+        )),
+    };
+    assert_eq!(failure.spawn_preparation_error(), check);
+    let refused = crate::BackendDispatchError::from(failure);
+    assert_eq!(refused.code, "provider_credential_profile_unavailable");
+    assert_eq!(refused.message, check);
+    assert_eq!(refused.details, None);
+}
+
 /// A spawn refused because an account's login is readable by others says so,
 /// instead of a bare "unavailable"; other failures keep their code.
 #[test]

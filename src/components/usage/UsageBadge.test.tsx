@@ -15,6 +15,7 @@ import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	type CodexCheck,
 	codexLogin,
@@ -194,6 +195,19 @@ afterEach(() => {
 });
 
 describe("UsageBadge", () => {
+	it.each(["windows", "macos"] as const)(
+		"keeps Manage accounts and only offers supported local additions on %s",
+		async (platform) => {
+			setDesktopPlatform(platform);
+			mockUsage({});
+			render(<UsageBadge />);
+			fireEvent.click(await screen.findByRole("button", { name: CODEX_METER }));
+			expect(screen.getByRole("button", { name: t("usage.action.manageAccounts") })).toBeTruthy();
+			const add = screen.queryByRole("button", { name: t("settings.accounts.add") });
+			expect(!!add).toBe(platform === "macos");
+		},
+	);
+
 	it.each([
 		["claude", CLAUDE_METER],
 		["codex", CODEX_METER],

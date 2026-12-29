@@ -8,7 +8,8 @@ pub(crate) mod progress;
 
 use super::*;
 use crate::codex_app_server_protocol::{
-    config_read_params, configured_developer_instructions, join_developer_instructions,
+    ATTACHED_FILES, config_read_params, configured_developer_instructions,
+    join_developer_instructions,
 };
 use hmux_client::{
     AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, ReportWait,
@@ -195,8 +196,7 @@ fn conversation_thread_params<'a>(
     payload.get_mut("params").and_then(Value::as_object_mut)
 }
 
-/// Merge primary-checkout guidance into a native `thread/start` or
-/// `thread/resume` request.
+/// Merge Dure's guidance into a native `thread/start` or `thread/resume` request.
 pub(crate) fn inject_thread_developer_guidance(payload: &mut Value, guidance: &str) -> bool {
     let Some(params) = conversation_thread_params(payload, &["thread/start", "thread/resume"])
     else {
@@ -263,6 +263,8 @@ pub async fn run_from_arguments(
         crate::primary_checkout::PRIMARY_CHECKOUT_QUERY_TIMEOUT,
     )
     .await;
+    let guidance = join_developer_instructions(guidance.as_deref(), ATTACHED_FILES);
+    let guidance = (!guidance.is_empty()).then_some(guidance);
     // Every connection waits behind a report, and with them what the person
     // types, an interrupt included. So a report gets one try, and what a Host
     // did not take in time is for the recovery to tell it.
