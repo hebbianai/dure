@@ -25,6 +25,7 @@ import {
   shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import { type HeavyTurnWait, sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
+import type { Provider } from "@/types";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -78,6 +79,9 @@ export interface AgentRecoveryFacts {
   readonly chatLimits?: Record<string, RecoveryLimitReached>;
   /** agentId → the terminal limit episode whose reset its wait is for. */
   readonly waitedLimits?: Record<string, RecoveryLimitReached>;
+  /** agentId → the other provider it goes on with when that wait is over
+   *  (#2857); absent where it goes on with its own. */
+  readonly resumesOn?: Record<string, Provider>;
   /** agentId → the passing fault it waits after (#4529), beside its wait. */
   readonly faults?: Record<string, RecoveryFault>;
   /** agentId → the error its backend goes on after no more, null while it
@@ -141,6 +145,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
   recoveryWaits: AgentRecoveryFacts["waits"];
+  recoveryResumesOn: Record<string, Provider>;
   /** agentId → the passing fault that wait follows, when one does. */
   recoveryFaults: Readonly<Record<string, RecoveryFault>>;
   recoveryFaultsOver: Readonly<Record<string, RecoveryFaultOver | null>>;
@@ -305,6 +310,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
+  recoveryResumesOn: {},
   recoveryFaults: {},
   recoveryFaultsOver: {},
   signedOutSwitches: {},
@@ -330,6 +336,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     limitsReached = {},
     chatLimits = {},
     waitedLimits = {},
+    resumesOn = {},
     faults = {},
     faultsOver = {},
     limitMoves = [],
@@ -344,6 +351,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
           limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
       if (!sameRecord(contentKeys(s.limitRecovery), contentKeys(limitRecovery))) next.limitRecovery = limitRecovery;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameRecord(s.recoveryResumesOn, resumesOn)) next.recoveryResumesOn = resumesOn;
       if (!sameRecord(contentKeys(s.recoveryFaults), contentKeys(faults))) next.recoveryFaults = faults;
       if (!sameRecord(contentKeys(s.recoveryFaultsOver), contentKeys(faultsOver)))
         next.recoveryFaultsOver = faultsOver;
@@ -506,6 +514,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         limitRecovery: filterKeys(s.limitRecovery, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        recoveryResumesOn: filterKeys(s.recoveryResumesOn, aliveAgentIds),
         recoveryFaults: filterKeys(s.recoveryFaults, aliveAgentIds),
         recoveryFaultsOver: filterKeys(s.recoveryFaultsOver, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),

@@ -338,6 +338,9 @@ export interface RecoveryWaits {
 	 * recovery waits for that limit's reset (#4621). Absent from a backend
 	 * that predates the list, and while it lists none. */
 	waitedLimits?: RecoveryLimitReached[];
+	/** The other provider each waiting Agent goes on with, where that
+	 * provider's limit resets before its own (#2857). */
+	resumeOn?: RecoveryResumeOn[];
 	faults?: RecoveryFault[];
 	faultsOver?: RecoveryFaultOver[];
 	/** The providers whose agents it continues after a passing fault. */
@@ -772,6 +775,24 @@ export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | u
 
 function optionalNonEmptyString(value: unknown): boolean {
 	return value === undefined || nonEmptyString(value);
+}
+
+/** The other provider an Agent goes on with when its wait is over. */
+export interface RecoveryResumeOn {
+	readonly agentId: string;
+	readonly attemptId: string;
+	readonly providerId: string;
+}
+
+/** A backend's `resumeOn`. It only adds to what a wait says, so an entry
+ * this client can't read costs only itself. */
+export function parseRecoveryResumeOn(value: unknown): RecoveryResumeOn[] {
+	if (!Array.isArray(value)) return [];
+	return value.flatMap((entry): RecoveryResumeOn[] => {
+		const on = asRecord(entry);
+		if (!on || !isDureDomainIdV1(on.agentId) || !nonEmptyString(on.attemptId) || !nonEmptyString(on.providerId)) return [];
+		return [{ agentId: on.agentId, attemptId: on.attemptId, providerId: on.providerId }];
+	});
 }
 
 /** A backend's `agent_recovery.waits` list, or `undefined` when any entry

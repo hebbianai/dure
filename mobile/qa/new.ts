@@ -121,7 +121,45 @@ const fresh = freshOffers[scene];
 const permissionProvider = scene === "permissions-goose" ? "goose"
 	: scene === "permissions-oh-my-pi" ? "oh-my-pi"
 	: scene === "permissions-claude" ? "claude" : undefined;
-const sceneOffer: NewOffer = permissionProvider ? {
+const longProject = "enterprise-billing-and-customer-portal-v2";
+const isProjectAccountsScene = scene.startsWith("project-accounts-");
+const projectAccountsOffer: NewOffer = {
+	...newOffer,
+	projects: [{ projectId: "demo-project", name: longProject, pathHint: `/work/${longProject}` }],
+	accounts: [
+		{ label: "Provider default", executionProfile: { kind: "provider_default" } },
+		{
+			label: "work",
+			executionProfile: { kind: "credential_reference", reference_id: "demo-work" },
+			availability: "unknown",
+			usage: "34%",
+		},
+		{
+			label: "backup",
+			executionProfile: { kind: "credential_reference", reference_id: "demo-backup" },
+			availability: "unknown",
+			usage: "12%",
+		},
+		{
+			label: "personal",
+			executionProfile: { kind: "credential_reference", reference_id: "demo-personal" },
+			availability: "unknown",
+			usage: "8%",
+		},
+	],
+	projectAccounts: {
+		"demo-project":
+			scene === "project-accounts-empty"
+				? { allowed: [] }
+				: scene === "project-accounts-unreadable"
+					? { unreadable: true }
+					: { allowed: ["demo-work", "demo-backup"] },
+	},
+	defaults: { providerId: "claude", permissionOverride: "require_approvals" },
+};
+const sceneOffer: NewOffer = isProjectAccountsScene
+	? projectAccountsOffer
+	: permissionProvider ? {
 	...newOffer,
 	providers: [...newOffer.providers, { providerId: "goose", label: "Goose" }, { providerId: "oh-my-pi", label: "Oh My Pi" }],
 	defaults: { providerId: permissionProvider, permissionOverride: "require_approvals" },
@@ -137,6 +175,16 @@ if (inCloud) keepNew(localStorage, {
 		note,
 		place: { kind: "project", projectId: "demo-project" },
 		...(scene === "cloud-picked" ? { model: "opus" } : {}),
+	},
+});
+else if (isProjectAccountsScene) keepNew(localStorage, {
+	version: 1,
+	draft: {
+		hubId: "demo-computer",
+		placeLabel: longProject,
+		note,
+		place: { kind: "project", projectId: "demo-project" },
+		providerId: "claude",
 	},
 });
 else if (!fresh) keepNew(localStorage, {
@@ -287,12 +335,12 @@ view.open();
 // The fixture takes the same visible actions as a person. Screenshots exercise
 // the production view; no duplicated screen markup is used here.
 setTimeout(() => {
-	if (permissionProvider || scene === "run" || scene === "accounts-expiring")
+	if (permissionProvider || scene === "run" || scene === "accounts-expiring" || scene === "project-accounts-list")
 		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
 	if (permissionProvider)
 		[...host.querySelectorAll<HTMLButtonElement>(".new-agent__choice")]
 			.find((row) => row.firstElementChild?.textContent === t("new.permissions"))?.click();
-	if (scene === "accounts-expiring")
+	if (scene === "accounts-expiring" || scene === "project-accounts-list")
 		setTimeout(() => {
 			const rows = [
 				...host.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),

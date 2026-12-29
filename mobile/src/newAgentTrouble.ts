@@ -26,7 +26,24 @@ export function newAgentRefusal(
 	computer: string,
 	providerId?: string,
 	accounts?: NewOffer["accounts"],
+	context?: { readonly project?: string; readonly account?: string },
 ): NewTrouble {
+	if (error.code === "project_accounts_not_allowed") {
+		return {
+			next: t("new.projectAccounts.notAllowed", {
+				account: context?.account || t("new.providerDefault"),
+				project: context?.project || t("new.project"),
+			}),
+		};
+	}
+	if (error.code === "project_accounts_unreadable") {
+		return {
+			next: t("new.projectAccounts.unreadable", {
+				computer,
+				project: context?.project || t("new.project"),
+			}),
+		};
+	}
 	if (error.code === "cloud_task_limit") {
 		const alternative = asRecord(error.details)?.alternative;
 		const other = accounts?.find(({ executionProfile: login }) =>

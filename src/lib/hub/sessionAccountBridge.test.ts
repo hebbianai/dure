@@ -842,4 +842,89 @@ describe("createHubSessionAccountAnswerer", () => {
 			});
 		}
 	});
+
+	it("marks choices outside the project's allowed accounts and uses dedicated refusal codes (#4643)", async () => {
+		const { answer, replies } = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => ({
+				schemaVersion: 1,
+				projectId: "project-1",
+				restricted: true,
+				accounts: [{ providerId: "claude", accountId: "acct-work" }],
+				outsideAgents: [],
+			}),
+			switchAccount: async () => {
+				const err = new Error("project_accounts_not_allowed");
+				(err as Error & { code?: string }).code =
+					"project_accounts_not_allowed";
+				throw err;
+			},
+		});
+		await answer(read);
+		expect(
+			replies[0].accounts.map((choice) => [
+				choice.accountId,
+				choice.outsideProject ?? null,
+			]),
+		).toEqual([
+			[null, "Client Portal"],
+			["acct-work", null],
+			["acct-spare", "Client Portal"],
+		]);
+
+		await answer(press("acct-spare", "press-outside"));
+		expect(replies[1]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_not_allowed",
+			detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+				project: "Client Portal",
+			}),
+		});
+
+		const unreadable = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => {
+				const err = new Error("project_accounts_unreadable");
+				(err as Error & { code?: string }).code =
+					"project_accounts_unreadable";
+				throw err;
+			},
+			switchAccount: async () => {
+				const err = new Error("project_accounts_unreadable");
+				(err as Error & { code?: string }).code =
+					"project_accounts_unreadable";
+				throw err;
+			},
+		});
+		// An unreadable record marks no account as outside the set on read;
+		// pressing one is refused with project_accounts_unreadable.
+		await unreadable.answer(read);
+		expect(
+			unreadable.replies[0].accounts.every(
+				(choice) => choice.outsideProject === undefined,
+			),
+		).toBe(true);
+		await unreadable.answer(press("acct-spare", "press-unreadable"));
+		expect(unreadable.replies[1]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_unreadable",
+			detail: t("sessions.hubAccountSwitch.projectAccountsUnreadable", {
+				project: "Client Portal",
+			}),
+		});
+	});
 });

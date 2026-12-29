@@ -72,6 +72,15 @@ export function momentLabelIn(language: string, ms: number, nowMs: number): stri
 	return dayAndClockIn(language, ms, nowMs);
 }
 
+/** `momentLabelIn`, which no line end splits. */
+export function unbrokenMomentIn(language: string, ms: number, nowMs: number): string {
+	return momentLabelIn(language, ms, nowMs)
+		.replace(/ /g, "\u00a0")
+		// Chinese, Japanese and Korean break between any two characters.
+		.replace(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/g, "\u2060$&\u2060")
+		.replace(/^\u2060|\u2060$/g, "");
+}
+
 /** A moment to plan by: its time alone today, else its date and time. */
 export function dayAndClockIn(language: string, ms: number, nowMs: number): string {
 	return daysBefore(ms, nowMs) === 0

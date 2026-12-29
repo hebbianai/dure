@@ -172,6 +172,17 @@ export function choiceId(choice: SessionAccountChoice): string | null {
   return choice.account_id ?? null;
 }
 
+/** The project name when the computer marked this account outside the
+ * session's project's allowed accounts. Absent or unknown values return
+ * undefined so an unfamiliar value never dims or hides an account. */
+export function outsideProjectName(
+  choice: Pick<SessionAccountChoice, "outside_project">,
+): string | undefined {
+  if (typeof choice.outside_project !== "string") return undefined;
+  const trimmed = choice.outside_project.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** A notice the sheet shows above the list, and how it is drawn. */
 export interface AccountNotice {
   readonly tone: "done" | "waiting" | "error";
@@ -191,6 +202,12 @@ export function stayedAccount(
   return choice.pending ? accounts.find((account) => account.current) : undefined;
 }
 
+/** Context for localized refusal messages that name the computer and project. */
+export interface AccountOutcomeContext {
+  readonly computer?: string;
+  readonly project?: string;
+}
+
 /**
  * A press on `choice` that is sent: the account the computer is asked for,
  * what the sheet says of its answer, and `key`, which tells one press from
@@ -201,13 +218,16 @@ export function stayedAccount(
 export function accountPress(
   accounts: readonly SessionAccountChoice[],
   choice: SessionAccountChoice,
+  context?: AccountOutcomeContext,
 ): { accountId: string | null; key: string; notice: (answer: SessionAccountOutcome) => AccountNotice | undefined } {
   const stays = stayedAccount(accounts, choice);
   const accountId = choiceId(stays ?? choice);
+  const project = outsideProjectName(choice) ?? context?.project;
+  const outcomeContext = context || project ? { ...context, ...(project ? { project } : {}) } : undefined;
   return {
     accountId,
     key: `${stays ? "stay" : "switch"}:${accountId ?? ""}`,
-    notice: (answer) => outcomeNotice(answer, accountName(choice), stays && accountName(stays)),
+    notice: (answer) => outcomeNotice(answer, accountName(choice), stays && accountName(stays), outcomeContext),
   };
 }
 
@@ -219,7 +239,12 @@ export function accountPress(
  * `target` is the account that was pressed. `stays` is the account the
  * session keeps when that press took a waiting switch back.
  */
-export function outcomeNotice(answer: SessionAccountOutcome, target: string, stays?: string): AccountNotice | undefined {
+export function outcomeNotice(
+  answer: SessionAccountOutcome,
+  target: string,
+  stays?: string,
+  context?: AccountOutcomeContext,
+): AccountNotice | undefined {
   if (stays !== undefined) {
     if (answer.outcome === "switched") {
       return { tone: "done", text: t("account.notice.stayed", { current: stays, account: target }) };
@@ -233,7 +258,7 @@ export function outcomeNotice(answer: SessionAccountOutcome, target: string, sta
       return { tone: "error", text: t("account.refused.cancelFailed") };
     }
     // Anything else is about the account the computer was asked for.
-    return outcomeNotice(answer, stays);
+    return outcomeNotice(answer, stays, undefined, context);
   }
   switch (answer.outcome) {
     case "listed":
@@ -245,7 +270,7 @@ export function outcomeNotice(answer: SessionAccountOutcome, target: string, sta
     case "in_progress":
       return { tone: "waiting", text: t("account.notice.inProgress") };
     case "refused":
-      return { tone: "error", text: refusalText(answer.code, answer.detail) };
+      return { tone: "error", text: refusalText(answer.code, answer.detail, context) };
   }
 }
 
@@ -259,7 +284,17 @@ const REFUSALS: Readonly<Record<string, string>> = {
   screen_silent: "account.refused.screenSilent",
 };
 
-export function refusalText(code: string | null, detail: string | null): string {
+export function refusalText(
+  code: string | null,
+  detail: string | null,
+  context?: AccountOutcomeContext,
+): string {
+  if (code === "project_accounts_not_allowed" && context?.project && context?.computer) {
+    return t("account.outsideProject", { project: context.project, computer: context.computer });
+  }
+  if (code === "project_accounts_unreadable" && context?.project && context?.computer) {
+    return t("new.projectAccounts.unreadable", { project: context.project, computer: context.computer });
+  }
   const key = code ? REFUSALS[code] : undefined;
   if (key) return t(key);
   return detail?.trim() || t("account.refused.unknown");
