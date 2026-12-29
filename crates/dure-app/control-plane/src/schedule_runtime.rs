@@ -16,7 +16,7 @@ use tokio::time::{Duration, MissedTickBehavior};
 use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn_in, now_ms, projects_catalog,
+    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog,
 };
 
 const MAX_SCHEDULE_ITEMS: usize = 128;
@@ -751,10 +751,9 @@ async fn spawn_occurrence(
     prompt: String,
     cause: AgentStartCauseV1,
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
-    let preview =
-        crate::agent_spawn_preview::preview_agent_spawn_at(state, &authority, &preview_body, None)
-            .await
-            .map_err(|error| (None, schedule_refusal(&error).unwrap_or(error.message)))?;
+    let preview = preview_agent_spawn(state, &authority, &preview_body)
+        .await
+        .map_err(|error| (None, schedule_refusal(&error).unwrap_or(error.code)))?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(
         preview
             .get("receipt")

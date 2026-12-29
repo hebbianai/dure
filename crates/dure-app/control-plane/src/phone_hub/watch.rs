@@ -378,6 +378,10 @@ impl HostReader for AlertWatch {
 /// The watch's task.
 struct Watch {
     backend: std::sync::Weak<ServiceState>,
+    home: std::path::PathBuf,
+    credential_profiles: Arc<
+        crate::provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>,
+    >,
     limits: limit_notices::LimitNotices,
     answers: answer_alerts::AnswerAlerts,
     store: Arc<SqliteDomainStore>,
@@ -410,6 +414,8 @@ impl Watch {
     fn new(state: &ServiceState, now_ms: Clock, behind: Arc<AtomicBool>) -> Self {
         Self {
             backend: Default::default(),
+            home: state.home.clone(),
+            credential_profiles: Arc::clone(&state.credential_profiles),
             limits: Default::default(),
             answers: Default::default(),
             store: Arc::clone(&state.store),
@@ -832,16 +838,20 @@ impl Watch {
             }
             None => std::collections::HashMap::new(),
         };
-        let switch = self
-            .store
-            .agent_signed_out_switches_with(now_i64, &identities)
-            .await
-            .ok()
-            .and_then(|switches| {
-                switches
-                    .into_iter()
-                    .find(|switch| switch.agent_id == shown.agent_id)
-            });
+        let switch = crate::project_accounts::signed_out_switches_on(
+            &self.home,
+            &self.store,
+            &self.credential_profiles,
+            now_i64,
+            &identities,
+        )
+        .await
+        .ok()
+        .and_then(|switches| {
+            switches
+                .into_iter()
+                .find(|switch| switch.agent_id == shown.agent_id)
+        });
         let Some(switch) = switch else {
             return false;
         };

@@ -150,6 +150,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("work.conversations.openBeside"),
 			t("agents.notifications.mute"),
 			t("sessions.actions.copyConversationId"),
+			t("work.conversation.copyAgentId"),
 			t("common.hideFromList"),
 			t("common.deleteAgent"),
 			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
@@ -221,6 +222,32 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByText(t("work.row.restore")));
 		expect(named("elsewhere")).toBeTruthy();
 		expect(mocks.remove).not.toHaveBeenCalled();
+	});
+
+	it("copies the remote agent's full ID from a direct conversation without a local agent", () => {
+		const remote = row("elsewhere", false);
+		if (!remote.direct) throw new Error("Missing conversation");
+		const agentId = "agent-0123456789abcdef0123456789abcdef";
+		mocks.rows = [{ ...remote, direct: {
+			...remote.direct,
+			source: { profile: "remote" },
+			with: [{ principal: "agent", kind: "agent", agentId, name: "elsewhere" }],
+		} }];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("elsewhere"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.copyAgentId") }));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(agentId);
+		expect(useWorkConversationStore.getState().selected).toBeNull();
+	});
+
+	it("never copies a conversation key when there is no agent ID", () => {
+		const missing = row("elsewhere", false);
+		if (!missing.direct) throw new Error("Missing conversation");
+		mocks.rows = [{ ...missing, direct: { ...missing.direct, with: [] } }];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("elsewhere"));
+		expect(entries()).toContain(t("sessions.actions.copyConversationId"));
+		expect(entries()).not.toContain(t("work.conversation.copyAgentId"));
 	});
 
 	it("opens the bound agent with its pane owner without navigating to its Space", () => {
@@ -370,6 +397,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("work.conversations.openBeside"),
 			t("agents.notifications.mute"),
 			t("sessions.actions.copyConversationId"),
+			t("work.conversation.copyAgentId"),
 			t("common.hideFromList"),
 			t("common.deleteAgent"),
 			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
@@ -400,6 +428,7 @@ describe("the Work conversation title", () => {
 			t("common.agentRename.menu"),
 			t("workspace.pane.pin"),
 			t("work.conversation.copySessionId"),
+			t("work.conversation.copyAgentId"),
 			t("agents.notifications.mute"),
 			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
 			t("common.deleteAgent"),
@@ -419,12 +448,15 @@ describe("the Work conversation title", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
-	it("copies the selected session ID directly, keeping the conversation ID separate", () => {
+	it.each([
+		["work.conversation.copySessionId", "session-mine"],
+		["work.conversation.copyAgentId", "mine"],
+	] as const)("copies %s from the title separately from the provider conversation", (label, expected) => {
 		const app = agentFixture({ id: "mine", sessionId: "session-mine", conversationId: "provider-id" });
 		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
 		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
-		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.copySessionId") }));
-		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("session-mine");
+		fireEvent.click(screen.getByRole("menuitem", { name: t(label) }));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(expected);
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 

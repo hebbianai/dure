@@ -1525,19 +1525,15 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
-  const {
-    collectProjectCommand,
-    formatProjectCommand,
-    projectCommandExitCode,
-    projectErrorReport,
-    validProjectArguments,
-  } = await import("./lib/project-client.mjs");
+  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport, validProjectArguments } =
+    await import("./lib/project-client.mjs");
   if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   const backend = await backendProfileQueryContext(opts);
+  if (action === "accounts") return (await import("./lib/project-accounts-client.mjs")).runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
@@ -1549,8 +1545,7 @@ async function cmdProjects(_sub, opts) {
       : undefined,
     displayName: registering ? opts.name || projectId : undefined,
     backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
     verbose: opts.verbose === true,
   });
   process.stdout.write(
