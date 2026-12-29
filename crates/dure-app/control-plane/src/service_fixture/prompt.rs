@@ -1,13 +1,13 @@
 use super::*;
 
 #[derive(Clone)]
-pub(crate) enum DeliveryOutcome {
+pub enum DeliveryOutcome {
     Succeed,
     Fail(&'static str, bool),
 }
 
 #[derive(Clone)]
-pub(crate) struct FakePromptDeliverer {
+pub struct FakePromptDeliverer {
     pub(crate) outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
     limit_menu_dismiss_outcomes: Arc<StdMutex<VecDeque<WorkflowLimitMenuDismissOutcomeV1>>>,
@@ -24,10 +24,11 @@ impl FakePromptDeliverer {
         }
     }
 
-    pub(crate) fn requests(&self) -> Vec<WorkflowPromptDeliveryRequestV1> {
+    pub fn requests(&self) -> Vec<WorkflowPromptDeliveryRequestV1> {
         self.requests.lock().unwrap().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn push_limit_menu_dismiss(&self, outcome: WorkflowLimitMenuDismissOutcomeV1) {
         self.limit_menu_dismiss_outcomes
             .lock()
@@ -35,6 +36,7 @@ impl FakePromptDeliverer {
             .push_back(outcome);
     }
 
+    #[cfg(test)]
     pub(crate) fn limit_menu_dismiss_requests(&self) -> Vec<WorkflowSessionGenerationV1> {
         self.limit_menu_dismiss_requests.lock().unwrap().clone()
     }
@@ -79,7 +81,7 @@ impl WorkflowPromptDeliverer for FakePromptDeliverer {
 }
 
 #[derive(Clone)]
-pub(crate) enum ActivityOutcome {
+pub enum ActivityOutcome {
     Observed(&'static str),
     Stalled(&'static str),
     Fail(&'static str, &'static str),
@@ -99,6 +101,7 @@ impl FakePromptActivityObserver {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn requests(&self) -> Vec<WorkflowPromptActivityObservationRequestV1> {
         self.requests.lock().unwrap().clone()
     }

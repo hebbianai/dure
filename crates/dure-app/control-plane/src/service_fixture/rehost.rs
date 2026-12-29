@@ -4,9 +4,11 @@
 use super::*;
 use dure_app::{AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1};
 
+#[cfg(test)]
 pub(crate) mod recorded;
 
 // Keep the dispatcher future out of long scenarios' retained async state.
+#[cfg(test)]
 pub(crate) fn dispatch_on_heap<'a>(
     state: &'a ServiceState,
     request: &'a BackendRequest,
@@ -15,6 +17,7 @@ pub(crate) fn dispatch_on_heap<'a>(
 }
 
 // The same for a change: six of them in one scenario held 700 KB of its 2 MiB stack.
+#[cfg(test)]
 pub(crate) fn apply_on_heap<'a>(
     state: &'a ServiceState,
     attempt_id: &'a str,
@@ -30,7 +33,7 @@ pub(crate) fn apply_on_heap<'a>(
     ))
 }
 
-pub(crate) fn runtime_transition_target_authority(
+pub fn runtime_transition_target_authority(
     agent_id: &AgentIdV1,
     session: &WorkflowSessionGenerationV1,
     binding_generation: i64,
@@ -58,7 +61,7 @@ pub(crate) fn runtime_transition_target_authority(
     }
 }
 
-pub(crate) fn write_hmux_rehost_evidence(
+pub fn write_hmux_rehost_evidence(
     root: &TempDir,
     source: &WorkflowSessionGenerationV1,
     target: &WorkflowSessionGenerationV1,
@@ -181,13 +184,13 @@ pub(crate) fn write_ready_hmux_session(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct NativeTransitionFixture<'a> {
-    pub(crate) operation: &'a str,
-    pub(crate) target_workspace_id: &'a str,
-    pub(crate) target_credential_reference_id: &'a str,
-    pub(crate) binding_generation: i64,
-    pub(crate) requested_at_ms: i64,
-    pub(crate) resumed_conversation: Option<&'a str>,
+pub struct NativeTransitionFixture<'a> {
+    pub operation: &'a str,
+    pub target_workspace_id: &'a str,
+    pub target_credential_reference_id: &'a str,
+    pub binding_generation: i64,
+    pub requested_at_ms: i64,
+    pub resumed_conversation: Option<&'a str>,
 }
 
 pub(crate) async fn start_native_runtime_transition(
@@ -376,7 +379,7 @@ pub(crate) fn native_resume_request(state: &ServiceState, body: Value) -> Backen
     }
 }
 
-pub(crate) fn generation_json(
+pub fn generation_json(
     session_id: &str,
     runner_principal: &str,
     runner_instance: &str,

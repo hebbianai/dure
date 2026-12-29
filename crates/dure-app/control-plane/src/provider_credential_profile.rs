@@ -842,7 +842,7 @@ impl ResolvedProviderCredentialProfileV1 {
         &self.directory
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(
         provider_id: &str,
         reference_id: &str,

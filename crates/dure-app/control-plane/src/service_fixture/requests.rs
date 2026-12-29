@@ -2,6 +2,7 @@ use super::*;
 
 /// A start as a person's request makes it, launching also in a folder its
 /// provider doesn't trust.
+#[cfg(test)]
 pub(crate) async fn apply_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -20,7 +21,7 @@ pub(crate) async fn apply_agent_spawn(
     .await
 }
 
-pub(crate) fn request() -> DelegateOnceRequestV1 {
+pub fn request() -> DelegateOnceRequestV1 {
     DelegateOnceRequestV1 {
         schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
         contribution_id: ContributionIdV2::new("dure.core.delegate-once").unwrap(),
@@ -41,6 +42,7 @@ pub(crate) fn request() -> DelegateOnceRequestV1 {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn request_over_test_connection(
     state: Arc<ServiceState>,
     operation: &str,
@@ -52,6 +54,7 @@ pub(crate) async fn request_over_test_connection(
 }
 
 /// The request line for `operation` that requires `capabilities`.
+#[cfg(test)]
 pub(crate) fn test_request(
     state: &ServiceState,
     operation: &str,
@@ -79,6 +82,7 @@ pub(crate) fn test_request(
 
 /// What the backend answers `request` with on a connection of its own:
 /// nothing for a line it can't read.
+#[cfg(test)]
 pub(crate) async fn exchange_over_test_connection(
     state: Arc<ServiceState>,
     request: &Value,
@@ -98,7 +102,7 @@ pub(crate) async fn exchange_over_test_connection(
     response
 }
 
-pub(crate) fn receipt(value: &Value) -> DelegateOnceReceiptV1 {
+pub fn receipt(value: &Value) -> DelegateOnceReceiptV1 {
     serde_json::from_value(value["receipt"].clone()).unwrap()
 }
 
@@ -187,7 +191,7 @@ pub(crate) async fn bind_fixture_worker_context(
     .await
 }
 
-pub(crate) fn existing_session_run_body() -> Value {
+pub fn existing_session_run_body() -> Value {
     json!({
         "schemaVersion": 1,
         "workflowKindRef": "workflow.existing-session-reporting",

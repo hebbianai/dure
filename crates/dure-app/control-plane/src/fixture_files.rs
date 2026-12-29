@@ -4,6 +4,7 @@
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(test)]
 use std::path::Path;
 
 pub fn private_root() -> tempfile::TempDir {
@@ -14,6 +15,7 @@ pub fn private_root() -> tempfile::TempDir {
     private_folder("dure-", guarded)
 }
 
+#[cfg(test)]
 pub fn private_tempdir(prefix: &str) -> tempfile::TempDir {
     private_folder(prefix, false)
 }
@@ -53,11 +55,13 @@ fn private_folder(prefix: &str, guarded: bool) -> tempfile::TempDir {
     }
 }
 
+#[cfg(test)]
 pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) {
     dure_backend_client::test_support::write_owner_file(path, contents.as_ref(), false);
 }
 
 /// Makes `link` a symbolic link to the file `original`.
+#[cfg(test)]
 pub fn link_file(original: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(original, link);
@@ -65,6 +69,7 @@ pub fn link_file(original: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io:
     std::os::windows::fs::symlink_file(original, link)
 }
 
+#[cfg(test)]
 pub fn share_directory(path: &Path) {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -72,6 +77,7 @@ pub fn share_directory(path: &Path) {
     dure_backend_client::test_support::for_everyone(path);
 }
 
+#[cfg(test)]
 pub fn assert_private_directory(path: &Path) {
     #[cfg(unix)]
     assert_eq!(
@@ -86,12 +92,14 @@ pub fn assert_private_directory(path: &Path) {
 
 /// SQLite creates this file itself. On Windows it inherits the private
 /// folder's access list. On Unix the fixture must set its mode after close.
+#[cfg(test)]
 pub fn private_database(path: &Path) {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     assert_private_file(path);
 }
 
+#[cfg(test)]
 pub fn assert_private_file(path: &Path) {
     #[cfg(unix)]
     assert_eq!(

@@ -15,6 +15,10 @@
 //! word.
 
 fn main() {
+    if cfg!(feature = "test-support") && std::env::var("PROFILE").as_deref() == Ok("release") {
+        panic!("The control plane cannot be released with test-support");
+    }
+
     const PLIST: &str = "resources/Info.plist";
     println!("cargo:rerun-if-changed={PLIST}");
     let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}"));

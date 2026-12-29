@@ -7,6 +7,9 @@ license = "Apache-2.0"
 publish = false
 description = "Standalone local Dure control plane"
 
+[features]
+test-support = []
+
 [dependencies]
 agent-orchestration = { path = "../../../orchestration" }
 base64 = "0.23"
@@ -74,6 +77,9 @@ ureq = { version = "3.5", default-features = false, features = ["platform-verifi
 security-framework = "3"
 
 [dev-dependencies]
+# Integration programs link this library as an ordinary dependency. Enable
+# their disposable service only in the test graph.
+dure-control-plane = { path = ".", features = ["test-support"] }
 # The in-memory host the rules are held to, which only tests may build.
 dure-team = { path = "../team", features = ["memory"] }
 # The phone hub's relay registration is tested against a real relay.

@@ -52,6 +52,7 @@ pub fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>
 /// Copies the file at `source` to `path` as an owner-only executable,
 /// replacing any existing file. On Windows it is an ordinary file with its
 /// folder's access. Takes the same arguments as `fs::copy`.
+#[cfg(test)]
 pub fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
     #[cfg(windows)]
     fs::copy(source, path).unwrap();
@@ -63,6 +64,7 @@ pub fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>)
 /// with the same contents, as an owner-only executable. The code under test
 /// writes in the test process, so a parallel test's fork can hold its file
 /// open; the new file is one no fork ever held.
+#[cfg(test)]
 pub fn rewrite_fixture_executable(path: impl AsRef<Path>) {
     let path = path.as_ref();
     let contents = fs::read(path).unwrap();

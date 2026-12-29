@@ -474,6 +474,11 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
 }
 
 fn main() {
+    // The installer can stage an already built executable. Keep this marker
+    // in test binaries even when the linker discards unused fixture code.
+    #[cfg(feature = "test-support")]
+    std::hint::black_box(b"DURE_CONTROL_PLANE_TEST_SUPPORT_ONLY");
+
     let command = parse_args();
     if let Command::McpStdioRelay(arguments) = &command
         && let Some(result) = dure_control_plane::mcp_stdio_relay::maybe_run_launch_env(arguments)

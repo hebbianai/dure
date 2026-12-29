@@ -1,54 +1,66 @@
 //! Disposable backend and runtime fixtures shared by the service tests.
 
+#[cfg(test)]
 pub(crate) mod goal_provider_smoke;
 mod launch;
 mod prompt;
 pub(crate) mod rehost;
 mod requests;
+#[cfg(test)]
 mod structured;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
-    AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseIntentV1, AgentRuntimeReplacementAuthorityUpdateV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentTimelineEpochV1,
-    ContributionIdV2, DelegateOnceTaskSpecV1, OperationIdV1,
-    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProjectRecordV1, SessionBindingRecordV1,
-    WorkflowCoordinatorBindingV1, WorkflowLimitMenuDismissFutureV1,
+    ContributionIdV2, DelegateOnceTaskSpecV1, OperationIdV1, ProjectRecordV1,
+    SessionBindingRecordV1, WorkflowCoordinatorBindingV1, WorkflowLimitMenuDismissFutureV1,
     WorkflowLimitMenuDismissOutcomeV1, WorkflowPromptActivityFailureV1,
     WorkflowPromptActivityFutureV1, WorkflowPromptDeliveryEvidenceV1,
     WorkflowPromptDeliveryFailureV1, WorkflowPromptDeliveryFutureV1,
     WorkflowSessionLaunchFailureV1, WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1,
     WorkspaceRecordV1,
 };
+#[cfg(test)]
+use dure_app::{
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentRuntimeReplacementAuthorityUpdateV1,
+    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTargetFailureKindV1,
+    AgentRuntimeTargetFailureV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+};
 use dure_app::{AgentRuntimeCloseStore, AgentRuntimeTransitionStore, AgentTimelineStore};
 use hmux_client::recovery_journal::managed_create_ledger::{
     ManagedCreateLedgerState, managed_rehost_recipe, reserve, reserve_with_rehost_recipe,
 };
 use hmux_client::{
-    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_BROKER_SUBCOMMAND,
-    MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, ManagedCreateRequest,
-    ManagedRehostRecipe, ManagedRehostSourceRecipe, ManagedStopOutcome, ProcessDescriptor,
-    ProviderStateEnvironment,
+    ManagedRehostRecipe, ManagedRehostSourceRecipe, ProcessDescriptor, ProviderStateEnvironment,
+};
+#[cfg(test)]
+use hmux_client::{
+    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedStopOutcome,
 };
 use tempfile::TempDir;
 
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
 
-pub(crate) use {launch::*, prompt::*, requests::*, structured::*};
+#[cfg(test)]
+pub(crate) use structured::*;
+pub(crate) use {launch::*, prompt::*, requests::*};
 
 /// The process's own home, which only a QA runner's own may be written to: a
 /// test run by hand would write to the person's.
+#[cfg(test)]
 pub(crate) fn disposable_home() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
@@ -63,6 +75,7 @@ pub(crate) fn disposable_home() -> PathBuf {
 }
 
 /// Records that the Agent hibernated and nothing has woken it.
+#[cfg(test)]
 pub(crate) async fn put_to_rest(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -140,12 +153,14 @@ pub(crate) async fn fixture(
 
 // Real-provider goal QA reuses the same canonical backend fixture and replaces
 // its conversation service with the managed provider runtime.
+#[cfg(test)]
 pub(crate) async fn goal_runtime_fixture() -> (TempDir, ServiceState) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     (root, state)
 }
 
+#[cfg(test)]
 pub(crate) async fn reopen_goal_runtime_fixture(
     state: &ServiceState,
     database: &std::path::Path,
@@ -196,6 +211,7 @@ pub(crate) const PROBE_RECEIPT: &str = "probe-batch-receipt.json";
 
 /// The `stop_patience` of a backend whose fake Host never says how a stop
 /// ended: asking it again for the product's ten seconds only passes time.
+#[cfg(test)]
 pub(crate) const UNKNOWN_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub(crate) async fn fixture_with_source_authority(
@@ -222,16 +238,16 @@ pub(crate) async fn fixture_with_source_authority(
     .await
 }
 
-pub(crate) struct SourceLaunchAuthorityFixture {
-    pub(crate) include_rehost_recipe: bool,
-    pub(crate) source_provider_id: &'static str,
-    pub(crate) agent_id: AgentIdV1,
-    pub(crate) launch_reference: Option<String>,
-    pub(crate) launch_profile_directory_name: Option<String>,
-    pub(crate) conversation_id: Option<String>,
-    pub(crate) credential_reference_id: Option<String>,
-    pub(crate) provider_state_environment: ProviderStateEnvironment,
-    pub(crate) agent_provider_id: ProviderIdV1,
+pub struct SourceLaunchAuthorityFixture {
+    pub include_rehost_recipe: bool,
+    pub source_provider_id: &'static str,
+    pub agent_id: AgentIdV1,
+    pub launch_reference: Option<String>,
+    pub launch_profile_directory_name: Option<String>,
+    pub conversation_id: Option<String>,
+    pub credential_reference_id: Option<String>,
+    pub provider_state_environment: ProviderStateEnvironment,
+    pub agent_provider_id: ProviderIdV1,
 }
 
 impl Default for SourceLaunchAuthorityFixture {
@@ -577,6 +593,7 @@ pub(crate) async fn fixture_with_source_launch_authority(
     )
 }
 
+#[cfg(test)]
 pub(crate) async fn reopen_fixture_service_state(
     state: &ServiceState,
     database_path: &std::path::Path,
@@ -586,6 +603,7 @@ pub(crate) async fn reopen_fixture_service_state(
     (reopened, launcher)
 }
 
+#[cfg(test)]
 pub(crate) async fn reopen_fixture_service_state_with_prompt_observation(
     state: &ServiceState,
     database_path: &std::path::Path,
@@ -767,6 +785,7 @@ fn open_service(
 }
 
 /// The address of the generation `descriptor` names, below `root`.
+#[cfg(test)]
 pub(crate) fn served_at(root: &Path, descriptor: &ServiceDescriptor) -> PathBuf {
     crate::backend_runtime_root::from_durable(root)
         .unwrap()
@@ -774,6 +793,7 @@ pub(crate) fn served_at(root: &Path, descriptor: &ServiceDescriptor) -> PathBuf 
         .unwrap()
 }
 
+#[cfg(test)]
 pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {
     let descriptor_root = state.canonical_descriptor_path.parent().unwrap();
     #[cfg(unix)]

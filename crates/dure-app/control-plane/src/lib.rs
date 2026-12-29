@@ -107,10 +107,10 @@ mod dispatch_deadlines;
 mod exact_path;
 mod file_access;
 mod first_prompt;
-#[cfg(test)]
-pub mod fixture_executable;
-#[cfg(test)]
-pub mod fixture_files;
+#[cfg(any(test, feature = "test-support"))]
+mod fixture_executable;
+#[cfg(any(test, feature = "test-support"))]
+mod fixture_files;
 #[cfg(test)]
 mod fixture_programs;
 #[cfg(test)]
@@ -5301,7 +5301,7 @@ fn provider_credential_profile_error(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
@@ -5801,7 +5801,9 @@ pub async fn preflight(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod service_fixture;
+#[cfg(feature = "test-support")]
+pub use service_fixture::test_support;
 #[cfg(test)]
 mod workflow_tests;

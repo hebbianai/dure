@@ -21,7 +21,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ failAt = 0 } = {}) {
+function fixture({ failAt = 0, testSupport = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cli-sign-"));
   roots.push(root);
   const repository = createDureCliInstallerFixture(root);
@@ -32,6 +32,7 @@ function fixture({ failAt = 0 } = {}) {
     capabilities: CONTROL_PLANE_CAPABILITIES };
   fs.writeFileSync(controlPlane, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(contract)}'\n`, { mode: 0o755 });
   fs.writeFileSync(relay, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  if (testSupport) fs.appendFileSync(controlPlane, "# DURE_CONTROL_PLANE_TEST_SUPPORT_ONLY\n");
   const original = [controlPlane, relay].map((file) => ({ file, digest: digest(file) }));
   const log = path.join(root, "signing.jsonl");
   fs.writeFileSync(log, "");
@@ -63,6 +64,14 @@ fs.appendFileSync(file, "\\n# fixture secure signing seal " + count + " " + Date
   const calls = fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   return { root, original, bundle, result, calls };
 }
+
+test("refuses a prebuilt test backend before signing or publishing it", () => {
+  const { bundle, result, calls } = fixture({ testSupport: true });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Cannot stage a control plane built with test-support");
+  expect(calls).toEqual([]);
+  expect(fs.existsSync(path.join(bundle, "current"))).toBe(false);
+});
 
 test.skipIf(process.platform !== "darwin")("seals each staged native CLI resource once before computing its immutable identity", async () => {
   const { original, bundle, result, calls } = fixture();

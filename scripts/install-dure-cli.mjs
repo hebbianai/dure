@@ -298,8 +298,14 @@ function stageSnapshotPayload(snapshotDirectory, preparedClaudeDriver) {
   chmodSync(join(binaryDirectory, canonicalScript), 0o755);
   if (WINDOWS) copyFileSync(commandSource, join(binaryDirectory, programName(canonicalCommand)));
   else symlinkSync(canonicalScript, join(binaryDirectory, canonicalCommand));
-  copyFileSync(controlPlaneSource, join(binaryDirectory, controlPlaneCommand));
-  chmodSync(join(binaryDirectory, controlPlaneCommand), 0o755);
+  const stagedBackend = join(binaryDirectory, controlPlaneCommand);
+  copyFileSync(controlPlaneSource, stagedBackend);
+  // A prebuilt backend bypasses the release build's feature check.
+  if (process.env.DURE_CONTROL_PLANE_BIN &&
+      readFileSync(stagedBackend).includes("DURE_CONTROL_PLANE_TEST_SUPPORT_ONLY")) {
+    throw new Error("Cannot stage a control plane built with test-support");
+  }
+  chmodSync(stagedBackend, 0o755);
   copyFileSync(claudeRelaySource, join(binaryDirectory, claudeRelayCommand));
   chmodSync(join(binaryDirectory, claudeRelayCommand), 0o755);
   const stagedClaudeDriver = join(

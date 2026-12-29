@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone)]
-pub(crate) enum LaunchOutcome {
+pub enum LaunchOutcome {
     Succeed,
     AdvancedAfterProviderPathExists {
         session_id: &'static str,
@@ -17,7 +17,7 @@ pub(crate) enum LaunchOutcome {
 }
 
 #[derive(Clone)]
-pub(crate) struct FakeLauncher {
+pub struct FakeLauncher {
     pub(crate) outcomes: Arc<StdMutex<VecDeque<LaunchOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     provider_state_environments: Arc<StdMutex<Vec<hmux_client::ProviderStateEnvironment>>>,
@@ -35,14 +35,16 @@ impl FakeLauncher {
         }
     }
 
-    pub(crate) fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
+    pub fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
         self.requests.lock().unwrap().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn provider_state_environments(&self) -> Vec<hmux_client::ProviderStateEnvironment> {
         self.provider_state_environments.lock().unwrap().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn presentation_predecessors(
         &self,
     ) -> Vec<Option<hmux_client::PresentationCheckpointPredecessor>> {
@@ -113,10 +115,12 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
+#[cfg(test)]
 pub(crate) type AccountTrustCarry = (Option<PathBuf>, PathBuf);
 
 /// The native preparer, counting each preparation and keeping the account and
 /// folder of each carry of the person's trust.
+#[cfg(test)]
 pub(crate) struct CountingProfilePreparer {
     pub(crate) attempts: Arc<AtomicUsize>,
     pub(crate) carried: Arc<StdMutex<Vec<AccountTrustCarry>>>,
@@ -124,6 +128,7 @@ pub(crate) struct CountingProfilePreparer {
     pub(crate) delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
+#[cfg(test)]
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     for CountingProfilePreparer
 {
@@ -158,6 +163,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
 /// `directory`, or the provider's default place without one. The login signs
 /// in to `organization` on `plan`, so recovery reads both as it would from
 /// the provider; Codex keeps the plan as a claim of its stored ID token.
+#[cfg(test)]
 pub(crate) fn write_provider_login(
     home: &Path,
     provider: &str,
@@ -214,6 +220,7 @@ pub(crate) fn trust_in_codex(home: &Path, folder: &Path) {
 }
 
 /// The same for Claude, whose record under `home` this writes anew.
+#[cfg(test)]
 pub(crate) fn trust_in_claude(home: &Path, folder: &Path) {
     let folder = dunce::canonicalize(folder).unwrap();
     let record = json!({"projects": {
@@ -248,6 +255,7 @@ pub(crate) fn complete_fixture_managed_create(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn complete_fixture_managed_rehost_create(
     state: &ServiceState,
     source: &WorkflowSessionGenerationV1,
@@ -354,6 +362,7 @@ fn finish_create(
         .unwrap();
 }
 
+#[cfg(test)]
 pub(crate) async fn set_fixture_effective_launch(
     state: &ServiceState,
     dispatch_id: &DispatchIdV1,
@@ -376,6 +385,7 @@ pub(crate) async fn set_fixture_effective_launch(
     pool.close().await;
 }
 
+#[cfg(test)]
 pub(crate) async fn fixture_effective_launch(
     state: &ServiceState,
     dispatch_id: &str,
@@ -396,6 +406,7 @@ pub(crate) async fn fixture_effective_launch(
     value
 }
 
+#[cfg(test)]
 pub(crate) fn framed(value: &impl serde::Serialize) -> Vec<u8> {
     let payload = serde_json::to_vec(value).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -403,6 +414,7 @@ pub(crate) fn framed(value: &impl serde::Serialize) -> Vec<u8> {
     frame
 }
 
+#[cfg(test)]
 pub(crate) fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
     let mut remaining = bytes;
     let mut decoded = Vec::new();
@@ -419,6 +431,7 @@ pub(crate) fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec
 /// `x` to `stop_calls` per stop. Each broker reads its whole request before it
 /// answers: one that exits first breaks the client's request write, which reads
 /// as an unknown stop outcome, so the stop runs again.
+#[cfg(test)]
 pub(crate) fn fake_stop_runtime_script(
     reconcile: &Path,
     stop_calls: &Path,
@@ -430,6 +443,7 @@ pub(crate) fn fake_stop_runtime_script(
 
 /// Records the request frames beside the call count. A rejected first
 /// stop can be followed by a new request with a different fence.
+#[cfg(test)]
 pub(crate) fn fake_stop_runtime_replies(
     reconcile: &Path,
     stop_calls: &Path,
