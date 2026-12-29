@@ -4532,7 +4532,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
-            123 => {
+            124 => {
                 let mut statements = Vec::new();
                 if !table_column_exists(pool, "work_claims", "other_issues_json").await? {
                     statements.push(crate::work_claims::ADD_OTHER_ISSUES);
@@ -4541,10 +4541,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    123,
                     124,
+                    125,
                     &statements,
-                    "migrate_v123_to_v124",
+                    "migrate_v124_to_v125",
                 )
                 .await?;
             }

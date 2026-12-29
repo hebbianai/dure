@@ -361,10 +361,10 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
-async fn claim_issues_migrate_a_single_proven_claim_from_v123() {
+async fn claim_issues_migrate_a_single_proven_claim_from_v124() {
     let directory = tempfile::tempdir().unwrap();
     let steps = steps::record().await;
-    let end = steps.iter().position(|step| step.from == 123).unwrap();
+    let end = steps.iter().position(|step| step.from == 124).unwrap();
     let builder = newest(directory.path(), &Rows::read(), &steps[..end])
         .await
         .unwrap();
