@@ -160,6 +160,14 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["terminal.attention_pending", "agents.nativeChat.error.attentionPending"],
 	["terminal.changed", "agents.nativeChat.error.changed"],
 	["terminal.ended", "work.conversation.terminalEnded"],
+	["terminal.conversation_unknown", "agents.update.state.conversationUnknown"],
+	["terminal.folder", "agents.chat.restoreFolder"],
+	["terminal.host", "common.hostNotFound"],
+	["terminal.unreachable", "workspace.healthReason.serverUnreached"],
+	["terminal.end_unconfirmed", "terminal.recovery.sessionEndUnconfirmed"],
+	["terminal.resume_failed", "work.side.about.resumeFailed"],
+	["terminal.busy", "terminal.recovery.resumeBusy"],
+	["terminal.held", "terminal.recovery.heldElsewhere"],
 	["terminal.menu", "work.conversation.terminalMenu"],
 	["terminal.refused", "agents.nativeChat.error.refused"],
 	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],
@@ -203,6 +211,7 @@ export function noticeKey(reason: string, profile?: string): string {
 
 /** Inline notices and timeline toasts give the same directions. */
 export function noticeText(notice: TeamNotice, personalPage: "workspaces" | "appearance" | undefined): string {
+	if (notice.reason === "terminal.resume_failed" && notice.startDetail) return notice.startDetail;
 	const key = noticeKey(notice.reason, notice.profile);
 	switch (key) {
 		case "team.notice.personalOff":
