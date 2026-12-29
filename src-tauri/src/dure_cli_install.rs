@@ -937,8 +937,8 @@ mod tests {
             "buildId": version,
             "packageVersion": "0.3.96",
             "sourceDigest": "a".repeat(64),
-            "command": command.to_string_lossy(),
-            "controlPlaneCommand": install_root.join("bin/dure-control-plane").to_string_lossy(),
+            "command": "dure",
+            "controlPlaneCommand": "dure-control-plane",
             "compatibilityCommands": [],
             "bundle": {
                 "schemaVersion": 2,

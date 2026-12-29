@@ -29,14 +29,15 @@ import { releaseCompatibilityNotes } from "./lib/release-notes.mjs";
 // Readers since v0.2.94 (#1289, slice 1, published 2026-12-07) accept 1024
 // capabilities and a 1 MiB profile catalog. Since slice 2, a week after
 // v0.2.94 was released, builds advertised up to 256 and wrote up to 1 MiB.
-// Two byte-bounded readers in released versions through v0.3.96 kept 16 KiB
-// limits: the desktop app's `install.json` reader (`dure_cli_install.rs`,
-// which fills at ~365 realistic names) and the CLI's `projects.resolve` /
-// `projects.register` reader (`client-project-backend.mjs`). Builds therefore
-// advertise up to 352 until at least 7 days after the first release whose
-// readers allow 64 KiB (`install.json`) and the normal 256 KiB transport
-// response limit; then the step to 512 names v0.3.96 and older as the oldest
-// releases whose byte-bounded readers break. Readers of v0.2.93 and older
+// Two byte-bounded readers in released versions before the 64 KiB / 256 KiB
+// raise (through at least v0.3.98) kept 16 KiB limits: the desktop app's
+// `install.json` reader (`dure_cli_install.rs`, which fills at ~365 realistic
+// names) and the CLI's `projects.resolve` / `projects.register` reader
+// (`client-project-backend.mjs`). Builds therefore advertise up to 352 until
+// at least 7 days after the first release whose readers allow 64 KiB
+// (`install.json`) and the normal 256 KiB transport response limit; then the
+// step to 512 names the last release before that fix (at least v0.3.98) as
+// the oldest release whose byte-bounded readers break. Readers of v0.2.93 and older
 // accept 128 names and 64 KiB catalogs, so they already refuse a backend that
 // lists more than 128, a catalog that stores such a profile, and any catalog
 // over 64 KiB (about 12 profiles at 126 capabilities each). The release notes

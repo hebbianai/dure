@@ -343,6 +343,8 @@ describe("client project backend guidance", () => {
 
       let registeredId = null;
       const operations = [];
+      const responseLengths = [];
+      const canonicalRoot = "/work/operations-canonical";
       const localExchange = async (_endpoint, input, { maxResponseBytes }) => {
         const request = JSON.parse(input.toString("utf8"));
         operations.push(request.operation);
@@ -352,7 +354,7 @@ describe("client project backend guidance", () => {
           result = { schemaVersion: 1, project: { id: registeredId } };
         } else {
           result = registeredId
-            ? { schemaVersion: 1, project: { id: registeredId }, root: registration.project.path }
+            ? { schemaVersion: 1, project: { id: registeredId }, root: canonicalRoot }
             : { schemaVersion: 1, project: null, root: null };
         }
         const stdout = Buffer.from(`${JSON.stringify({
@@ -369,9 +371,9 @@ describe("client project backend guidance", () => {
           },
           result,
         })}\n`, "utf8");
-        expect(stdout.length).toBeGreaterThan(16 * 1024);
+        responseLengths.push(stdout.length);
         if (stdout.length > maxResponseBytes) return { kind: "output_limit", stdout: Buffer.alloc(0) };
-        return { kind: "ok", stdout };
+        return { kind: "success", stdout };
       };
 
       const result = await guidance(registration, {
@@ -381,11 +383,13 @@ describe("client project backend guidance", () => {
         registerBackend: true,
       });
       expect(operations).toEqual(["projects.resolve", "projects.register", "projects.resolve"]);
+      expect(responseLengths).toHaveLength(3);
+      for (const length of responseLengths) expect(length).toBeGreaterThan(16 * 1024);
       expect(result).toMatchObject({
         state: "registered",
         backendProfileId: "local",
         projectId: registeredId,
-        root: registration.project.path,
+        root: canonicalRoot,
         registration: "created",
       });
     });
