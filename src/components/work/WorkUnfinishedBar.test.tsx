@@ -301,11 +301,19 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 			</TooltipProvider>,
 		);
 
+		const stateLine = screen.getByText(
+			(_content, node) =>
+				node?.tagName === "SPAN" &&
+				node.textContent ===
+					"Stopped without a result · 2 commits not pushed on agent/auth",
+		);
+		// Unfinished row state wraps whole (never clamped or truncated) and keeps
+		// branch segments unbroken between slashes.
+		expect(stateLine.className).not.toContain("line-clamp-2");
+		expect(stateLine.className).not.toContain("truncate");
 		expect(
-			screen.getByText(
-				"Stopped without a result · 2 commits not pushed on agent/auth",
-			),
-		).toBeTruthy();
+			[...stateLine.querySelectorAll("span")].map((span) => span.textContent),
+		).toEqual(["agent/", "auth"]);
 
 		// When the agent resumes working, the active Working state takes precedence.
 		const liveRow = rowFixture("agent-1", "live");
@@ -325,7 +333,10 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 		);
 		expect(
 			screen.queryByText(
-				"Stopped without a result · 2 commits not pushed on agent/auth",
+				(_content, node) =>
+					node?.tagName === "SPAN" &&
+					node.textContent ===
+						"Stopped without a result · 2 commits not pushed on agent/auth",
 			),
 		).toBeNull();
 	});

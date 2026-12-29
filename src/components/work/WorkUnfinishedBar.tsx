@@ -9,6 +9,7 @@ import { useConversationContinuation } from "@/components/sessions/useConversati
 import { useProfiledAgent } from "@/components/team/useAgentNow";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
+import { UncutText } from "@/components/work/UncutText";
 import {
 	resumeFailureText,
 	resumeFromWork,
@@ -24,8 +25,32 @@ import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspec
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
-import { unfinishedBarParts } from "@/lib/work/unfinishedNotice";
+import {
+	branchWrapParts,
+	unfinishedBarParts,
+} from "@/lib/work/unfinishedNotice";
 import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
+
+/** Renders unfinished notice text containing an optional branch name so the
+ * branch breaks only after `/` and each segment between slashes stays whole. */
+export function UnfinishedText({
+	text,
+	branch,
+}: {
+	readonly text: string;
+	readonly branch?: string;
+}) {
+	if (!branch) return <>{text}</>;
+	const at = text.lastIndexOf(branch);
+	if (at < 0) return <>{text}</>;
+	return (
+		<>
+			{text.slice(0, at)}
+			<UncutText text={branch} whole={branchWrapParts(branch)} />
+			{text.slice(at + branch.length)}
+		</>
+	);
+}
 
 export function WorkUnfinishedBar({
 	profile,
@@ -128,13 +153,16 @@ export function WorkUnfinishedBar({
 				<div className="flex min-w-0 flex-col gap-0.5">
 					<p
 						role="status"
-						className="font-medium text-foreground [overflow-wrap:anywhere]"
+						className="font-medium text-foreground break-words"
 					>
 						{headline}
 						{detail && (
 							<span className="font-normal text-muted-foreground">
 								{" · "}
-								{detail}
+								<UnfinishedText
+									text={detail}
+									branch={entry.worktree?.branch}
+								/>
 							</span>
 						)}
 					</p>

@@ -138,6 +138,15 @@ export interface UnfinishedBarParts {
 	readonly lastSentence?: string;
 }
 
+/** Splits a branch name into slash-delimited segments so a line break falls
+ * only after `/` and each segment between slashes stays whole (#4859). */
+export function branchWrapParts(
+	branch: string | undefined,
+): readonly string[] {
+	if (!branch) return [];
+	return branch.match(/[^/]+\/?|\//g) ?? [];
+}
+
 /** Structured copy parts rendered inside the quiet conversation bar. */
 export function unfinishedBarParts(
 	entry: AgentUnfinishedV1,

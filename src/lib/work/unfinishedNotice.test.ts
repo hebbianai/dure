@@ -4,6 +4,7 @@ import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { workRowUnfinishedKey } from "@/lib/work/unfinishedKey";
 import {
 	agentNowAllowsUnfinished,
+	branchWrapParts,
 	displayStateAllowsUnfinished,
 	rowNowAllowsUnfinished,
 	unfinishedBarParts,
@@ -197,5 +198,20 @@ describe("unfinishedNotice", () => {
 				{ departed: false, needsSignIn: false, restingAfterFailure: false },
 			),
 		).toBe(true);
+	});
+
+	it("splits branch names only after slashes for whole-segment wrapping", () => {
+		expect(branchWrapParts(undefined)).toEqual([]);
+		expect(branchWrapParts("")).toEqual([]);
+		expect(branchWrapParts("auth-refresh")).toEqual(["auth-refresh"]);
+		expect(branchWrapParts("agent/auth-refresh")).toEqual([
+			"agent/",
+			"auth-refresh",
+		]);
+		expect(branchWrapParts("feat/team/auth-refresh")).toEqual([
+			"feat/",
+			"team/",
+			"auth-refresh",
+		]);
 	});
 });

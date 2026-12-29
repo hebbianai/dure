@@ -23,6 +23,7 @@ import { useWorkResume, workFirstStart } from "@/components/work/useWorkResume";
 import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { UnfinishedText } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
@@ -474,16 +475,30 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								<span className="flex min-w-0 items-start gap-2">
 									<span
 										className={cn(
-											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
+											"min-w-0 flex-1 text-meta",
+											unfinishedWords ? "break-words" : "[overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
+											// An unfinished-work line is a state, so it wraps whole
+											// (even onto a third line) and is never cut (#4859).
 											// Why it stopped or didn't start, that delivery was not
-											// confirmed, and a heavy-command turn wait (so its duration
-											// and program stay legible) are read on up to two lines.
-											waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait || unfinishedWords ? "line-clamp-2" : "truncate",
+											// confirmed, and a heavy-command turn wait are read on up
+											// to two lines.
+											unfinishedWords
+												? undefined
+												: waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait
+													? "line-clamp-2"
+													: "truncate",
 											said.heavyTurnWait && "tabular-nums",
 										)}
 									>
-										{words}
+										{unfinishedWords ? (
+											<UnfinishedText
+												text={unfinishedWords}
+												branch={unfinished?.worktree?.branch}
+											/>
+										) : (
+											words
+										)}
 									</span>
 									{unread > 0 && <UnreadMark count={unread} />}
 								</span>
