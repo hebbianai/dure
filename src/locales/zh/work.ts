@@ -277,7 +277,6 @@ export const work: Record<string, string> = {
 	"work.new.terminalSetting": "要在终端中启动，请更改“{setting}”设置。",
 	"work.new.terminalReportsTo": "在终端中启动的智能体无法向其他智能体汇报。",
 	"work.new.limit": "此账户已达到使用上限",
-	"work.new.notOnThisComputer": "不能在此电脑上运行",
 	"work.new.reviewOptions": "查看选项",
 	"work.new.reconnect": "重新连接",
 	"work.new.useServer": "使用服务器",

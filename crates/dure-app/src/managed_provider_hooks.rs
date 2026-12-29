@@ -8,8 +8,9 @@
 //! The scripts import their siblings by these file names, so a directory
 //! holds one set.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -30,10 +31,12 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "kilocode",
 ];
 
-/// Windows publishes only the providers with a native launch step.
+/// Windows publishes only the providers with a native launch step, and Codex,
+/// whose integration has a publisher of its own elsewhere.
 pub fn published_hook_providers_v1() -> impl Iterator<Item = &'static str> {
     MANAGED_HOOK_PROVIDERS_V1
         .into_iter()
+        .chain(cfg!(windows).then_some("codex"))
         .filter(|provider| !cfg!(windows) || managed_hook_step_v1(provider).is_some())
 }
 
@@ -78,6 +81,8 @@ const ORCHESTRATION_LAUNCH: (&str, &str) = (
 );
 
 const PI_EXTENSION_FILE: &str = "managed-pi-extension.mjs";
+/// Names the `hmux-runtime` that Codex's driver reports to on Windows.
+const CODEX_DRIVER_FILE: &str = "managed-codex-driver.json";
 const OPENCLAUDE_HOOK_FILE: &str = "managed-openclaude-hook.mjs";
 const OPENCLAUDE_SETTINGS_FILE: &str = "managed-openclaude-settings.json";
 const OPENCODE_PLUGIN_FILE: &str = "managed-opencode-plugin.mjs";
@@ -262,6 +267,16 @@ pub enum ManagedHookActivationV1 {
         variable: &'static str,
         reporter: &'static str,
     },
+    /// The agent runs under Dure's own driver for it, which reads the file as
+    /// a [`CodexDriverV1`].
+    Driver,
+}
+
+/// What Codex's driver needs from the channel on Windows.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodexDriverV1 {
+    pub hmux_runtime: PathBuf,
 }
 
 impl ManagedHookStepV1 {
@@ -281,14 +296,15 @@ impl ManagedHookStepV1 {
     /// A missing sibling must not leave Pi trying to import a broken
     /// extension, or a hook enabled without its reporter.
     pub fn files(&self) -> impl Iterator<Item = &'static str> {
-        let installer = match self.activation {
-            ManagedHookActivationV1::Argument(_) => None,
+        let (reporter, installer) = match self.activation {
+            ManagedHookActivationV1::Driver => (None, None),
+            ManagedHookActivationV1::Argument(_) => (Some(REPORT.0), None),
             ManagedHookActivationV1::Installer { reporter, .. } => {
-                Some([HOOK_EXTENSION.0, reporter])
+                (Some(REPORT.0), Some([HOOK_EXTENSION.0, reporter]))
             }
         };
-        [self.entry, REPORT.0]
-            .into_iter()
+        std::iter::once(self.entry)
+            .chain(reporter)
             .chain(installer.into_iter().flatten())
     }
 }
@@ -307,6 +323,10 @@ pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
                 variable: QWEN.variable,
                 reporter: QWEN.hook.0,
             },
+        }),
+        "codex" => Some(ManagedHookStepV1 {
+            entry: CODEX_DRIVER_FILE,
+            activation: ManagedHookActivationV1::Driver,
         }),
         _ => None,
     }
@@ -354,7 +374,7 @@ pub fn managed_launch_selections_v1() -> impl Iterator<Item = &'static str> {
     })
 }
 
-/// The managed integration of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`,
+/// The managed integration of `provider`, one of `published_hook_providers_v1`,
 /// as files for `directory`, an owner-only directory whose absolute path the
 /// launchers and settings name. Its hooks report through `hmux_runtime`.
 /// `None` for any other provider.
@@ -366,12 +386,36 @@ pub fn managed_hook_integration_v1(
     render(provider, directory, hmux_runtime, cfg!(windows))
 }
 
+fn codex_driver(
+    directory: &Path,
+    hmux_runtime: &Path,
+) -> Result<ManagedHookIntegrationV1, ProviderRuntimeIntegrationContractErrorV1> {
+    let entry = directory.join(CODEX_DRIVER_FILE);
+    let driver = CodexDriverV1 {
+        hmux_runtime: absolute_executable(hmux_runtime)?.into(),
+    };
+    Ok(ManagedHookIntegrationV1 {
+        files: vec![ManagedHookFileV1 {
+            name: CODEX_DRIVER_FILE,
+            contents: serde_json::to_vec(&driver)
+                .map_err(|_| ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)?,
+            mode: 0o600,
+        }],
+        integration: ProviderRuntimeIntegrationV1::SettingsFile {
+            path: absolute_executable(&entry)?.to_owned(),
+        },
+    })
+}
+
 fn render(
     provider: &str,
     directory: &Path,
     hmux_runtime: &Path,
     windows: bool,
 ) -> Result<Option<ManagedHookIntegrationV1>, ProviderRuntimeIntegrationContractErrorV1> {
+    if windows && provider == "codex" {
+        return codex_driver(directory, hmux_runtime).map(Some);
+    }
     let step = managed_hook_step_v1(provider);
     if !MANAGED_HOOK_PROVIDERS_V1.contains(&provider) || (windows && step.is_none()) {
         return Ok(None);

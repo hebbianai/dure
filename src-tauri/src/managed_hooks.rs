@@ -52,7 +52,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(any(unix, test))]
 use dure_app::CODEX_NOTIFY_SCRIPT_FILE_V1 as CODEX_NOTIFY_SCRIPT_FILE;
+#[cfg(any(unix, test))]
 const CODEX_USER_NOTIFY_WRAPPER_PREFIX: &str = "managed-codex-user-notify-";
 
 /// Publication state for the owner-only Codex lifecycle channel handoff. A
@@ -70,6 +72,7 @@ fn published_codex_notify() -> &'static Mutex<Option<PublishedCodexNotify>> {
     PUBLISHED.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(any(unix, test))]
 fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CODEX_NOTIFY_SCRIPT_FILE)
 }
@@ -117,6 +120,7 @@ pub(crate) fn write_owner_only_file(
     result
 }
 
+#[cfg(unix)]
 pub(crate) fn render_managed_provider_hook_script(
     runtime_executable: &Path,
 ) -> std::io::Result<Vec<u8>> {
@@ -135,6 +139,7 @@ pub(crate) fn render_managed_provider_hook_script(
 /// Hmux runtime selected by this app generation. The script reports directly
 /// to the exact Host, so backend or app-server restarts are outside the state
 /// path while existing provider processes pick up refreshed script bytes.
+#[cfg(unix)]
 pub(crate) fn publish_codex_notify(
     control_dir: &Path,
     runtime_executable: &Path,
@@ -218,6 +223,7 @@ pub(crate) fn codex_notify_command() -> Option<String> {
 }
 
 /// The Codex config root a provider-default launch in this process reads.
+#[cfg(unix)]
 fn effective_codex_config_root(
     provider_state_environment: &ProviderStateEnvironment,
 ) -> Result<PathBuf, String> {
@@ -232,11 +238,21 @@ fn effective_codex_config_root(
     )
 }
 
+/// Whether a Codex that starts now reports what it does.
+pub(crate) fn codex_reports() -> bool {
+    #[cfg(unix)]
+    return codex_notify_command().is_some();
+    #[cfg(windows)]
+    crate::app_channel::current()
+        .is_ok_and(|channel| integrations::published_hook_path("codex", &channel).is_ok())
+}
+
 /// User-owned Codex notify argv stays out of the managed launch command and
 /// Host discovery records. The content-addressed owner-only wrapper receives
 /// the original Codex JSON after the managed reporter and executes the exact
 /// user vector. Different credential overlays therefore never race on one
 /// mutable wrapper path.
+#[cfg(any(unix, test))]
 fn publish_codex_user_notify_wrapper(
     control_dir: &Path,
     chain: &[String],
@@ -259,6 +275,25 @@ fn publish_codex_user_notify_wrapper(
     Ok(Some(path))
 }
 
+/// Codex names the terminal after its conversation.
+fn codex_title_arguments() -> [String; 2] {
+    let title = toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
+    ["-c".to_string(), format!("tui.terminal_title={title}")]
+}
+
+/// The Codex `command` with `arguments` before its own.
+fn with_codex_arguments(command: &str, arguments: &[String]) -> Result<String, String> {
+    let own = command
+        .strip_prefix("codex")
+        .filter(|own| own.is_empty() || own.starts_with(' '))
+        .ok_or_else(|| {
+            "managed_hook_command_unsupported: Codex command must use the reviewed executable"
+                .to_string()
+        })?;
+    Ok(format!("codex {}{own}", shell_words::join(arguments)))
+}
+
+#[cfg(any(unix, test))]
 fn inject_provider_settings_from(
     provider_id: &str,
     command: &str,
@@ -268,14 +303,6 @@ fn inject_provider_settings_from(
 ) -> Result<String, String> {
     match provider_id {
         "codex" => {
-            let suffix = if command == "codex" {
-                ""
-            } else {
-                command.strip_prefix("codex ").ok_or_else(|| {
-                    "managed_hook_command_unsupported: Codex command must use the reviewed executable"
-                        .to_string()
-                })?
-            };
             let mut notify = Vec::new();
             if native_launcher.is_none() {
                 notify.push(
@@ -290,19 +317,12 @@ fn inject_provider_settings_from(
             let override_value = toml::Value::Array(
                 notify.into_iter().map(toml::Value::String).collect(),
             );
-            let terminal_title =
-                toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
-            let config_arguments = shell_words::join([
-                "-c".to_string(),
-                format!("tui.terminal_title={terminal_title}"),
-                "-c".to_string(),
-                format!("notify={override_value}"),
-            ]);
-            let separator = if suffix.is_empty() { "" } else { " " };
+            let mut arguments = codex_title_arguments().to_vec();
+            arguments.extend(["-c".to_string(), format!("notify={override_value}")]);
             let prefix = native_launcher
                 .map(|path| format!("{} ", shell_words::quote(path)))
                 .unwrap_or_default();
-            Ok(format!("{prefix}codex {config_arguments}{separator}{suffix}"))
+            Ok(format!("{prefix}{}", with_codex_arguments(command, &arguments)?))
         }
         _ => Ok(command.to_string()),
     }
@@ -311,8 +331,8 @@ fn inject_provider_settings_from(
 /// The executable a terminal launch starts, for providers whose channel
 /// integration is a launcher around it.
 fn managed_hook_executable(provider_id: &str) -> Option<String> {
-    dure_app::MANAGED_HOOK_PROVIDERS_V1
-        .contains(&provider_id)
+    dure_app::published_hook_providers_v1()
+        .any(|published| published == provider_id)
         .then(|| crate::managed_provider_launch::executable(provider_id))
         .flatten()
 }
@@ -438,33 +458,37 @@ pub(crate) fn inject_provider_settings(
         validate_published_claude_settings(&path, &published)?;
         return claude_command(&path, context, dirs::home_dir().as_deref(), command);
     }
-    let expected = codex_notify_script_path(&channel.control_dir);
-    let published = codex_notify_command().ok_or_else(|| {
-        "managed_codex_notify_unavailable: notify files were not published by this app process"
-            .to_string()
-    })?;
-    if Path::new(&published) != expected {
-        return Err(
-            "managed_codex_notify_unavailable: notify script belongs to another app channel"
-                .to_string(),
-        );
-    }
-    let codex_user_notify = dure_app::codex_notify_chain_v1(&effective_codex_config_root(
-        context.provider_state_environment,
-    )?)?;
+    // Codex runs a person's own `notify` itself there, and Dure's driver gets
+    // what it needs from the published file (`managed_launch`).
+    #[cfg(windows)]
+    return with_codex_arguments(command, &codex_title_arguments());
     #[cfg(unix)]
-    let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
-        "managed_codex_launcher_unavailable: native launcher was not published".to_string()
-    })?);
-    #[cfg(not(unix))]
-    let native_launcher: Option<String> = None;
-    inject_provider_settings_from(
-        provider_id,
-        command,
-        &channel.control_dir,
-        &codex_user_notify,
-        native_launcher.as_deref(),
-    )
+    {
+        let expected = codex_notify_script_path(&channel.control_dir);
+        let published = codex_notify_command().ok_or_else(|| {
+            "managed_codex_notify_unavailable: notify files were not published by this app process"
+                .to_string()
+        })?;
+        if Path::new(&published) != expected {
+            return Err(
+                "managed_codex_notify_unavailable: notify script belongs to another app channel"
+                    .to_string(),
+            );
+        }
+        let codex_user_notify = dure_app::codex_notify_chain_v1(&effective_codex_config_root(
+            context.provider_state_environment,
+        )?)?;
+        let native_launcher = codex_native::launcher_path()?.ok_or_else(|| {
+            "managed_codex_launcher_unavailable: native launcher was not published".to_string()
+        })?;
+        inject_provider_settings_from(
+            provider_id,
+            command,
+            &channel.control_dir,
+            &codex_user_notify,
+            Some(&native_launcher),
+        )
+    }
 }
 
 #[cfg(unix)]

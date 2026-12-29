@@ -46,7 +46,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
 import {
-	offeredProviderInstallCommand,
+	providerInstallCommand,
 	providerInstallGuidanceForRun,
 } from "@/lib/agents/providerInstallCommand";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
@@ -69,7 +69,6 @@ import {
 } from "@/lib/work/startNewAgent";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { startFailureDetails } from "@/lib/agents/startStepFailure";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
@@ -77,7 +76,6 @@ import { useWorkNew } from "./useWorkNew";
 import { useWorkProviderInstall } from "./useWorkProviderInstall";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
-import { cn } from "@/lib/utils";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { WorkNewBackendLine } from "./WorkNewBackendLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -190,9 +188,7 @@ function NewComposer({
 	const installedJustFinished =
 		installed?.provider === state.choices.provider &&
 		installed.hostId === state.choices.hostId;
-	const notHere = cannotRunHere(state.choices.provider, state.choices);
 	const showMissingLocalProviderBanner =
-		!notHere &&
 		Boolean(state.installedDetected) &&
 		!state.choices.hostId &&
 		!cloud &&
@@ -202,18 +198,16 @@ function NewComposer({
 		!installedJustFinished &&
 		!installedProviders.includes(state.choices.provider);
 	const missingInstallCommand = showMissingLocalProviderBanner
-		? offeredProviderInstallCommand(state.choices.provider)
+		? providerInstallCommand(state.choices.provider)
 		: undefined;
 	const installedAlternatives = showMissingLocalProviderBanner
 		? installedProviders.filter(
 				(provider) =>
 					provider !== state.choices.provider &&
-					!cannotRunHere(provider, state.choices) &&
 					(!state.providers || state.providers.includes(provider)),
 			)
 		: [];
 	const problem =
-		notHere ??
 		cloudProblem(
 			state.choices.provider,
 			state.choices.cloud,
@@ -461,12 +455,7 @@ function NewComposer({
 				notices={
 					<>
 						{(cloud || problem) && (
-							<p
-								className={cn(
-									"mb-2 px-1 text-meta",
-									notHere ? "text-status-warn" : "text-muted-foreground",
-								)}
-							>
+							<p className="mb-2 px-1 text-meta text-muted-foreground">
 								{problem ?? (cloud && cloud.review())}
 							</p>
 						)}

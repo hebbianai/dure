@@ -250,13 +250,16 @@ impl BundledAgentProvider {
             })
             .cloned()
             .collect();
-        integrate_session_launch(
-            self.integrations.as_ref(),
-            request.provider_id,
-            &integration,
-            &mut plan,
-        )?;
-        bind_session_channel(self.integrations.as_ref(), None, &mut plan)?;
+        let hook = step_hook(request.provider_id, &integration, cfg!(windows));
+        if hook.is_none() {
+            integrate_session_launch(
+                self.integrations.as_ref(),
+                request.provider_id,
+                &integration,
+                &mut plan,
+            )?;
+        }
+        bind_session_channel(self.integrations.as_ref(), hook, &mut plan)?;
         Ok(plan)
     }
 }
@@ -290,17 +293,21 @@ impl AgentProviderImplementation for BundledAgentProvider {
         )?
         .ok_or_else(missing_launch_plan)?;
         native.executable = preflight.executable;
-        integrate_launch(
+        let integration = launch_integration(
             self.integrations.as_ref(),
             provider_id,
-            &launch_integration(
+            native_provider_launch_settings(provider_id, effort),
+        )?;
+        let hook = step_hook(provider_id, &integration, cfg!(windows));
+        if hook.is_none() {
+            integrate_launch(
                 self.integrations.as_ref(),
                 provider_id,
-                native_provider_launch_settings(provider_id, effort),
-            )?,
-            &mut native,
-        )?;
-        bind_launch_channel(self.integrations.as_ref(), None, &mut native)?;
+                &integration,
+                &mut native,
+            )?;
+        }
+        bind_launch_channel(self.integrations.as_ref(), hook, &mut native)?;
         Ok(native)
     }
 
@@ -347,6 +354,18 @@ impl AgentProviderImplementation for BundledAgentProvider {
     }
 }
 
+/// What the channel launcher does for this provider on Windows. Codex starts
+/// under Dure's driver that way, and Claude, which has no step, keeps its
+/// settings file.
+fn step_hook<'a>(
+    provider: &ProviderIdV1,
+    integration: &'a ProviderRuntimeIntegrationV1,
+    windows: bool,
+) -> Option<&'a str> {
+    let step = dure_app::managed_hook_step_v1(provider.as_str()).filter(|_| windows)?;
+    step.published_path(integration)
+}
+
 /// A Windows hook is input for the channel launcher, which wraps both
 /// launch and resume. It must never replace the selected executable.
 fn separate_hook<'a>(
@@ -358,9 +377,10 @@ fn separate_hook<'a>(
         return (integration, None);
     }
     // Another version may have published something this one has no step for.
-    let hook = dure_app::managed_hook_step_v1(provider.as_str())
-        .and_then(|step| step.published_path(integration?));
-    (None, hook)
+    (
+        None,
+        integration.and_then(|integration| step_hook(provider, integration, windows)),
+    )
 }
 
 impl NativeAgentProviders {

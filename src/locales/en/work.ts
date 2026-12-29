@@ -276,7 +276,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.terminalSetting": "Choose a different {setting} setting to start in a terminal.",
 	"work.new.terminalReportsTo": "An agent started in a terminal can’t report to another agent.",
 	"work.new.limit": "This account is at its limit",
-	"work.new.notOnThisComputer": "Not on this computer",
 	"work.new.reviewOptions": "Review options",
 	"work.new.reconnect": "Reconnect",
 	"work.new.useServer": "Use a server",

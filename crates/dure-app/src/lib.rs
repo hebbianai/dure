@@ -239,7 +239,7 @@ pub use issue_tracker_v2::{
     IssueTrackerTaskSummaryV2,
 };
 pub use managed_provider_hooks::{
-    MANAGED_HOOK_PROVIDERS_V1, ManagedHookActivationV1, ManagedHookFileV1,
+    CodexDriverV1, MANAGED_HOOK_PROVIDERS_V1, ManagedHookActivationV1, ManagedHookFileV1,
     ManagedHookIntegrationV1, ManagedHookStepV1, managed_hook_integration_required_v1,
     managed_hook_integration_v1, managed_hook_launcher_required_v1, managed_hook_step_v1,
     managed_launch_selections_v1, published_hook_providers_v1,

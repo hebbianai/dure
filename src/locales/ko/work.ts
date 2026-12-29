@@ -277,7 +277,6 @@ export const work: Record<string, string> = {
 	"work.new.terminalSetting": "터미널에서 시작하려면 {setting} 설정을 변경하세요.",
 	"work.new.terminalReportsTo": "터미널에서 시작하는 에이전트는 다른 에이전트에게 보고할 수 없습니다.",
 	"work.new.limit": "이 계정이 사용 한도에 도달했습니다",
-	"work.new.notOnThisComputer": "이 컴퓨터에서는 안 됨",
 	"work.new.reviewOptions": "옵션 검토",
 	"work.new.reconnect": "다시 연결",
 	"work.new.useServer": "서버 사용",
