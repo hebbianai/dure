@@ -2483,7 +2483,10 @@ mod tests {
             tracker.cached_alternative_room(&alt_other_project, 24_999),
             None
         );
-        assert_eq!(tracker.cached_alternative_room(&alt_no_parent, 24_999), None);
+        assert_eq!(
+            tracker.cached_alternative_room(&alt_no_parent, 24_999),
+            None
+        );
         tracker.clear_probe_caches();
         assert_eq!(tracker.cached_alternative_room(&alt_key, 24_999), None);
     }
