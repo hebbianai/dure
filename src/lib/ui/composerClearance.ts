@@ -15,7 +15,40 @@ interface Box {
 	bottom: number;
 }
 
+/** The last row must reach the top of the raised card, even when there
+ * is a gap between the card and the bottom of the viewport. */
+export function cornerClearance(viewport: Box, corner: Box): number {
+	if (
+		Math.min(viewport.right, corner.right) <= Math.max(viewport.left, corner.left) ||
+		Math.min(viewport.bottom, corner.bottom) <= Math.max(viewport.top, corner.top)
+	) return 0;
+	return viewport.bottom - Math.max(viewport.top, corner.top);
+}
+
+interface Viewport {
+	element: HTMLElement;
+	update(corner: Box | null): void;
+}
+
 const places = createValueStore<readonly HTMLElement[]>([]);
+const viewports = createValueStore<readonly Viewport[]>([]);
+
+/** Only a mounted corner follows these viewports. Scrolling their contents
+ * doesn't move them, and only a change in clearance reaches React. */
+export function followCorner(element: HTMLElement, changed: (pixels: number) => void) {
+	let previous = 0;
+	const viewport: Viewport = {
+		element,
+		update(corner) {
+			const next = corner ? cornerClearance(element.getBoundingClientRect(), corner) : 0;
+			if (next === previous) return;
+			previous = next;
+			changed(next);
+		},
+	};
+	viewports.set([...viewports.get(), viewport]);
+	return () => viewports.set(viewports.get().filter((other) => other !== viewport));
+}
 
 /** Keeps notices off `place` until released: a composer with all it shows, or
  * what stands in its place. */
@@ -79,8 +112,8 @@ function followPlace(place: HTMLElement, notice: HTMLElement, moved: () => void)
 	return () => stop();
 }
 
-function shownComposers() {
-	return places.get().flatMap((element) => {
+function shownComposers(composers: readonly HTMLElement[]) {
+	return composers.flatMap((element) => {
 		// Not displayed, or a drawing of a composer that takes no input.
 		if (!takesRoom(element) || element.closest("[inert]")) return [];
 		const place = element.getBoundingClientRect();
@@ -89,28 +122,43 @@ function shownComposers() {
 	});
 }
 
-/** A ref for an element fixed or absolute at a bottom edge: keeps it above
- * the composers while it is mounted, as they grow, move, come and go. */
+/** A brief report clears the composers without moving the messages. */
 export function clearOfComposers(notice: HTMLElement | null) {
+	return positionNotice(notice, false);
+}
+
+/** The corner also tells each scroll area where it landed. */
+export function placeCornerNotice(notice: HTMLElement | null) {
+	return positionNotice(notice, true);
+}
+
+function positionNotice(notice: HTMLElement | null, corner: boolean) {
 	if (!notice) return;
 	let lift = 0;
+	let composers: HTMLElement[] = [];
+	let readers: Viewport[] = [];
 	const place = () => {
-		const { top, bottom } = notice.getBoundingClientRect();
+		const rect = notice.getBoundingClientRect();
 		// A column is as wide as its pane; what it shows is not.
-		const shown = Array.from(notice.children, (child) => child.getBoundingClientRect());
+		const shown = corner ? [rect] : Array.from(notice.children, (child) => child.getBoundingClientRect());
+		const base = {
+			left: Math.min(...shown.map((box) => box.left)),
+			right: Math.max(...shown.map((box) => box.right)),
+			top: rect.top + lift,
+			bottom: rect.bottom + lift,
+		};
 		const next = noticeLift(
-			{
-				left: Math.min(...shown.map((box) => box.left)),
-				right: Math.max(...shown.map((box) => box.right)),
-				top: top + lift,
-				bottom: bottom + lift,
-			},
+			base,
 			notice.offsetParent?.getBoundingClientRect().top ?? 0,
-			shownComposers(),
+			shownComposers(composers),
 		);
-		if (next === lift) return;
-		lift = next;
-		notice.style.marginBottom = `${lift}px`;
+		if (lift !== next) {
+			lift = next;
+			notice.style.marginBottom = `${lift}px`;
+		}
+		// The card or the viewport can change size without changing the lift.
+		const box = { ...base, top: base.top - lift, bottom: base.bottom - lift };
+		for (const reader of readers) reader.update(box);
 	};
 	let following: (() => void)[] = [];
 	const unfollow = () => {
@@ -118,13 +166,22 @@ export function clearOfComposers(notice: HTMLElement | null) {
 	};
 	const follow = () => {
 		unfollow();
-		following = places.get().map((composer) => followPlace(composer, notice, place));
-		place();
+		const here = (element: HTMLElement) => element.ownerDocument === notice.ownerDocument;
+		composers = places.get().filter(here);
+		readers = corner ? viewports.get().filter(({ element }) => here(element)) : [];
+		following = [...composers, ...readers.map(({ element }) => element)]
+			.map((element) => followPlace(element, notice, place));
+		// autoUpdate calls place immediately for each element it follows.
+		if (!following.length) place();
 	};
 	const unsubscribe = places.subscribe(follow);
+	const stopReading = corner ? viewports.subscribe(follow) : undefined;
 	follow();
 	return () => {
 		unsubscribe();
+		stopReading?.();
 		unfollow();
+		for (const reader of readers) reader.update(null);
+		if (lift) notice.style.marginBottom = "";
 	};
 }

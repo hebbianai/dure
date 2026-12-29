@@ -200,7 +200,7 @@ fn an_upgrade_replaces_a_source_that_does_not_answer_only_once_its_lock_is_free(
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     copy_fixture_executable(&hmux, root.join("hmux-runtime"));
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     fs::set_permissions(
         root.join("hmux-discovery"),
         fs::Permissions::from_mode(0o700),
@@ -286,7 +286,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
         generation,

@@ -312,6 +312,31 @@ describe("a message whose delivery could not be confirmed", () => {
 		expect(offer(holding([...cut, canceled]))?.message).toBe("and run clippy");
 	});
 
+	it("never offers a message its sender deleted, also where the page still holds its words (#5097)", () => {
+		const deleted = (id: string, was: Record<string, true> = {}) =>
+			row(
+				{
+					type: "provider_evidence",
+					namespace: "dure.delivery",
+					kind: "deleted",
+					value: { clientMessageId: id, ...was },
+				},
+				id,
+			);
+		// A phone keeps the rows it read before the delete. The row that says
+		// so can also stand before the message, on an earlier page.
+		for (const rows of [[...joined(), deleted("second")], [deleted("second"), ...joined()]]) {
+			const { available, sent } = unconfirmedToSendAgain(holding(rows));
+			expect(available.size).toBe(0);
+			expect(sent.size).toBe(0);
+		}
+		// A copy that was deleted after a turn took it had been sent.
+		const copy = offer(holding(joined()))!.clientMessageId;
+		const again = unconfirmedToSendAgain(holding([...joined(), deleted(copy, { message: true })]));
+		expect(again.available.size).toBe(0);
+		expect([...again.sent]).toEqual(["second"]);
+	});
+
 	it("never offers the original after another device sent it following a provider refusal", () => {
 		const copy = offer(holding(joined(), { refusedResends: new Map([["second", 1]]) }))!;
 		expect(offer(holding([...joined(), said(copy.message, copy.clientMessageId)]))).toBeUndefined();

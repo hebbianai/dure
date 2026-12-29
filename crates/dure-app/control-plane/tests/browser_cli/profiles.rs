@@ -1,8 +1,8 @@
 use super::{backend, cli, envelope, fixture_with_installation, serve_fixture};
+use dure_backend_client::local_stream::LocalStream;
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
-    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -60,7 +60,7 @@ async fn profile_catalog_cli_survives_response_loss_and_backend_replacement_with
             let invalid = backend(&endpoint, "browser.resource", body).await;
             require(invalid["error"]["code"] == "browser_profile_invalid", &invalid)?;
         }
-        let mut lost = UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+        let mut lost = LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
         let body = json!({"kind":"profile_create","operation_id":"profile-lost-client","label":"lost client"});
         lost.write_all(format!("{}\n", envelope(&endpoint, "browser.resource", body.clone())).as_bytes()).await.map_err(|e|e.to_string())?;
         drop(lost);

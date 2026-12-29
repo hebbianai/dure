@@ -41,11 +41,8 @@ pub(super) fn record_other_device_numbers(root: &Path) {
 #[test]
 fn a_stopped_backend_restarts_its_generation_when_only_device_numbers_changed() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-remounted-installation-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-remounted-installation-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -108,11 +105,8 @@ fn a_stopped_backend_restarts_its_generation_when_only_device_numbers_changed() 
 #[test]
 fn a_running_backend_keeps_its_exact_recorded_identity() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-running-device-identity-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-running-device-identity-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");

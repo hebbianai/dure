@@ -55,6 +55,7 @@ pub mod login_usage;
 pub mod regenerated_copy;
 mod repository_grants;
 pub mod resume_settings;
+pub mod shared_project;
 pub mod sign_in;
 mod trust_file;
 mod trust_grants;

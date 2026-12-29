@@ -1,6 +1,7 @@
 // Reading the arguments of a `dure client` command: its options, flags and
 // targets, each bounded, and refused with the argument that is wrong.
 
+import { missingOptionValue } from "./option-value.mjs";
 export const MAX_ID_CHARACTERS = 512;
 const MAX_PATH_CHARACTERS = 4096;
 
@@ -64,6 +65,7 @@ export function readCommandTail(args, { values, flags, optionLabel, maxTargets =
       seen.add(optionKey);
       if (valueKey) {
         const value = args[index + 1];
+        if (value === undefined && !args.includes("--json")) throw invalidRequest(missingOptionValue(argument));
         if (value === undefined || value.startsWith("-")) {
           throw invalidRequest(`${argument} requires a value.`);
         }

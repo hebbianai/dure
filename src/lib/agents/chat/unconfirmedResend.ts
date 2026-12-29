@@ -2,6 +2,7 @@ import { cutNoticeMessages, openWorkMessage } from "@/lib/agents/attachmentPromp
 import { fnv1a64Hex } from "@/lib/platform/hash";
 import { parseSlashCommandDraft } from "../../../../cli/lib/contracts/slash-command.mjs";
 import type { AgentTimelineRowV1 } from "./agentConversationTypes";
+import { deletedMessageId } from "./deletedMessage";
 import { isDeliveryMessageRow, isDeliveryUnconfirmedRow } from "./unconfirmedDelivery";
 import { editedInputIdScope } from "./workMessageDraft";
 
@@ -77,6 +78,11 @@ export function unconfirmedResends(
 		if (match) attempts.set(match[1]!, Math.max(attempts.get(match[1]!) ?? 0, Number(match[2])));
 	}
 	for (const id of waiting) observe(id);
+	// A message its sender deleted is never offered, also where the page
+	// still holds its words (#5097). A copy that was deleted had been sent:
+	// its ID is not used a second time.
+	const deleted = new Set(rows.flatMap((row) => deletedMessageId(row) ?? []));
+	for (const id of deleted) observe(id);
 	for (let at = rows.length - 1; at >= 0; at--) {
 		const row = rows[at]!;
 		const { clientMessageId: id, body } = row.item;
@@ -92,7 +98,7 @@ export function unconfirmedResends(
 		}
 		if (!isDeliveryMessageRow(row) || (body.type !== "message" && body.type !== "notice")) continue;
 		observe(id);
-		if (!named.delete(id)) continue;
+		if (!named.delete(id) || deleted.has(id)) continue;
 		const refusal = refusals?.get(id) ?? 0;
 		const ids = resendIds(id, refusal);
 		if (copies.has(`${id}-queued`) || (attempts.get(resendKey(id)) ?? -1) >= refusal) {

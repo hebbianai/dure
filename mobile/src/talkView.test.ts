@@ -2167,6 +2167,16 @@ describe("talkView", () => {
 			]);
 		});
 
+		it("draws the sentence of a deleted message quieter than words somebody wrote", async () => {
+			query.mockResolvedValue(page([message(1, "Live message."), message(2, "Deleted.", { deletedAtMs: AT })]));
+			openWithDraft();
+			await settle();
+			const quiet = [...host.querySelectorAll(".chat__row--deleted")];
+			expect(quiet).toHaveLength(1);
+			expect(quiet[0].textContent).toContain(t("talk.deleted"));
+			expect(host.textContent).toContain("Live message.");
+		});
+
 		it("does not offer Reply on deleted, removed, or password-request messages", async () => {
 			query.mockResolvedValue(
 				page([

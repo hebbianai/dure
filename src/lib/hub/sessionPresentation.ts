@@ -166,6 +166,10 @@ export interface SessionPresentation
 	 * move it. Known only where `agentSettings` lists `recovery_pinned`;
 	 * absent means recovery may move it. */
 	readonly recoveryPinned?: true;
+	/** Dure follows this agent's pull request for failed checks and review
+	 * feedback (#3272). Known only where `agentSettings` lists
+	 * `follow_pull_request`; absent means not following. */
+	readonly followPullRequest?: true;
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention
 	 * watcher resolved it. The phone's rows say so with the shared row rule.
@@ -248,12 +252,14 @@ type PresentationRow = SpacesFacetSource & {
 	readonly removable?: boolean;
 };
 
-/** Whether the phone may change each kind on the row's Agent: only where
- * this desktop knows its value, since the phone's item shows that value. */
+/** Whether the phone may change each kind on the row's Agent through this
+ * desktop screen. `follow_pull_request` is offered by the agent's backend phone
+ * hub directly (`agent_follow_pr.rs`). */
 const OFFERED_SETTINGS: {
 	readonly [Kind in HubAgentSettingKind]: (row: PresentationRow) => boolean;
 } = {
 	recovery_pinned: (row) => row.recoveryPinned !== undefined,
+	follow_pull_request: () => false,
 	notifications_muted: () => true,
 };
 
