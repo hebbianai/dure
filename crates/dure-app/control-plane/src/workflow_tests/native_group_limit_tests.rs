@@ -1152,6 +1152,7 @@ async fn antigravity_recovery_dismisses_limit_menu_only_after_reset_and_respects
         turn_completed_count: Some(1),
         limit_resets_at_ms: Some(passed_reset_ms),
         source_credential_generation: None,
+        go_on_window: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
         .state()
@@ -1215,6 +1216,7 @@ async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
         turn_completed_count: Some(1),
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        go_on_window: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
         .state()
