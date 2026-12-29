@@ -1845,7 +1845,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentRunExitCode,
     collectAgentRun,
     runDestination,
-    formatAgentRun,
+    formatAgentRun, worksInCallerCheckout,
     interactionFallbackNotice,
     resolveAgentRunInterface,
     resolveAgentRunAccount,
@@ -1922,7 +1922,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
+  if (report.place?.path && (opts.json || !worksInCallerCheckout(report))) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there

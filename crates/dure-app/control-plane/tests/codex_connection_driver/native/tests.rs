@@ -1,10 +1,31 @@
-use super::*;
+use crate::driver::native::lifecycle::Lifecycle;
+use crate::driver::native::*;
+#[cfg(unix)]
+use crate::driver::*;
 #[cfg(unix)]
 use crate::fixture_stream::accepted;
+use hmux_client::{ManagedAgentStateReporter, ManagedAttachRequest, ReportWait, SessionFence};
+use serde_json::{Value, json};
+use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 #[cfg(windows)]
 use std::os::windows::process::ExitStatusExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+#[cfg(unix)]
+use {
+    dure_backend_client::local_stream::LocalStream,
+    futures_util::{SinkExt, StreamExt},
+    std::{fs, os::unix::fs::PermissionsExt, process::Stdio},
+    tokio::{
+        process::{Child, Command},
+        task::JoinSet,
+    },
+    tokio_tungstenite::{accept_async_with_config, tungstenite::Message},
+};
 
 #[cfg(unix)]
 fn readiness_child() -> (Child, tokio::process::ChildStdin) {

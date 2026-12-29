@@ -247,8 +247,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, and a Chat whose notice of the cut Dure withdrew, also in a narrow pane",
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow", "deleted", "deleted-ko", "deletedNotice"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, a Chat whose notice of the cut Dure withdrew, also in a narrow pane, and a message its sender deleted while a turn held it: in a turn that ran, also in Korean, and in a cut turn whose notice went on without it",
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },

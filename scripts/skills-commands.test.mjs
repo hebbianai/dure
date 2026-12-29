@@ -392,6 +392,17 @@ describe("the dure guide", () => {
 		expect(readSkill("dure").length).toBeLessThanOrEqual(2_500);
 	});
 
+	it.each(["send", "run"])("keeps dure %s --help within 7,000 characters", (command) => {
+		expect(runCli([command, "--help"], isolated()).length).toBeLessThanOrEqual(7_000);
+	});
+
+	it.each(["send", "run", "schedule", "notify"])("links only to available topics in dure %s --help", (command) => {
+		const help = runCli([command, "--help"], isolated());
+		const topics = [...help.matchAll(/dure skills get dure ([\w-]+)/g)].map((match) => match[1]);
+		expect(topics.length).toBeGreaterThan(0);
+		for (const topic of topics) expect(topicNames("dure")).toContain(topic);
+	});
+
 	// A topic page is read whole by the agent that needs it, so it stays a page
 	// too. What doesn't fit there is said by the command: in its --help, or
 	// where it refuses.

@@ -1131,7 +1131,7 @@ pub(super) async fn deleted(
             continue;
         };
         let ids = mention_ids(&opened.organization, &delivery.id);
-        let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+        let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids, true).await;
     }
     for mut retraction in retractions {
         while matches!(
