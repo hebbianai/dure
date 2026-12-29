@@ -746,8 +746,18 @@ fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> 
         let name = path.and_then(Path::file_name).unwrap_or_default();
         name.to_string_lossy().into_owned()
     };
-    let (own, folder) = (name(Some(path)), name(path.parent()));
-    typed_error(CHANGEABLE_BY_OTHERS, format!("{own} in {folder}: {error}"))
+    changeable_by_others(&format!("{} in {}", name(Some(path)), name(path.parent())))
+}
+
+/// What a person reads about `what`, which isn't a path.
+fn changeable_by_others(what: &str) -> String {
+    typed_error(
+        CHANGEABLE_BY_OTHERS,
+        format!(
+            "Other accounts on this computer may change {what}. Take their access away under its \
+             Properties, Security, then try again."
+        ),
+    )
 }
 
 fn typed_error(code: &str, message: impl AsRef<str>) -> String {

@@ -627,9 +627,9 @@ fn what_others_may_have_changed_is_refused_and_stays() {
         let sign_in = account.join("auth.json");
         std::fs::write(&sign_in, "sign-in").unwrap();
         let (open, named) = if open_folder {
-            (&account, "codex-work in accounts: ")
+            (&account, "codex-work in accounts")
         } else {
-            (&sign_in, "auth.json in codex-work: ")
+            (&sign_in, "auth.json in codex-work")
         };
         others(open, Some("M"));
         let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
@@ -655,14 +655,10 @@ fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
 
 /// The backend shows a refusal only as one short line without a path.
 fn says_which_folder_and_what_to_do(refused: &str, folder: &str) {
+    assert_eq!(refused, crate::changeable_by_others(folder));
     let message = refused
         .strip_prefix("credential_changeable_by_others: ")
-        .unwrap_or_else(|| panic!("{refused}"));
-    assert!(message.starts_with(folder), "{refused}");
-    assert!(
-        message.ends_with("take their access away under Properties, Security"),
-        "{refused}"
-    );
+        .unwrap();
     assert!(
         message.len() <= 240 && !message.contains(['/', '\\', '~', '\n']),
         "{refused}"

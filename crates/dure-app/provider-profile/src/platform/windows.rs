@@ -14,8 +14,7 @@ pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
     ))
 }
 
-const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it; take their access \
-     away under Properties, Security";
+const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it";
 
 /// Reading an account's sign-in to send it to a server.
 pub(super) fn may_send_sign_in() -> Result<(), String> {
@@ -118,10 +117,12 @@ fn changed_by_nobody_else(
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         entry => {
             let way_out = entry.ok().and_then(|entry| entry.way_out());
-            let (code, reason) = way_out.map_or((CHANGEABLE_BY_OTHERS, CHANGED_BY_OTHERS), |why| {
-                ("credential_directory_untrusted", why)
-            });
-            Err(typed_error(code, format!("{label}: {reason}")))
+            Err(match way_out {
+                Some(why) => {
+                    typed_error("credential_directory_untrusted", format!("{label}: {why}"))
+                }
+                None => changeable_by_others(label),
+            })
         }
     }
 }

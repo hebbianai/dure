@@ -67,8 +67,8 @@ fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
 #[test]
 fn a_folder_that_others_may_change_is_named_to_the_person() {
     let refusal = format!(
-        "{}: codex-work in accounts: other accounts on this computer may change it; take their \
-         access away under Properties, Security",
+        "{}: Other accounts on this computer may change codex-work in accounts. Take their access \
+         away under its Properties, Security, then try again.",
         dure_provider_profile::CHANGEABLE_BY_OTHERS
     );
     let detail = format!("codex account work could not be prepared for launch: {refusal}");
