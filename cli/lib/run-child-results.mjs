@@ -1,3 +1,4 @@
+import { parseBatch } from "./inbox-wake-policy.mjs";
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -41,6 +42,11 @@ export function runNotifyPolicy(notify, parent) {
   if (notify === "none") return undefined;
   throw Object.assign(new Error(`--notify ${notify} needs a parent, and this Run records none (--no-parent, or no ` +
     "calling agent the backend can record). Name one with --parent, or drop --notify."), { code: "run_notify_parent_missing" });
+}
+
+export function runNotifications({ notify, notifyBatch }, parent) {
+  return { notify: runNotifyPolicy(notify, parent),
+    notifyBatchMs: notifyBatch === undefined ? undefined : parseBatch(notifyBatch, "--notify-batch") };
 }
 
 /** The Run's notify policy; with `notify`, records it first. */

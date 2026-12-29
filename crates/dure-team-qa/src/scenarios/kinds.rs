@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 54;
+pub const EXISTING_KINDS: usize = 60;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -285,6 +285,12 @@ pub fn existing_kinds() -> Vec<HubRequest> {
         HubRequest::AgentSpawnOfferV1,
         HubRequest::AgentSpawnStartV1,
         HubRequest::AgentSpawnStatusV1,
+        HubRequest::AgentSpawnQueueListV1,
+        HubRequest::AgentSpawnQueueGetV1,
+        HubRequest::AgentSpawnQueueStartNowV1,
+        HubRequest::AgentSpawnQueueReorderV1,
+        HubRequest::AgentSpawnQueueRemoveV1,
+        HubRequest::AgentSpawnQueueUndoV1,
     ]
 }
 
@@ -354,6 +360,12 @@ mod tests {
             HubRequest::AgentContextV1 { .. } => 51,
             HubRequest::AgentChatAlertAnswerV1 { .. } => 52,
             HubRequest::AgentChatContextV1 { .. } => 53,
+            HubRequest::AgentSpawnQueueListV1 => 54,
+            HubRequest::AgentSpawnQueueGetV1 => 55,
+            HubRequest::AgentSpawnQueueStartNowV1 => 56,
+            HubRequest::AgentSpawnQueueReorderV1 => 57,
+            HubRequest::AgentSpawnQueueRemoveV1 => 58,
+            HubRequest::AgentSpawnQueueUndoV1 => 59,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

@@ -1,6 +1,6 @@
 import { askingFirstPrompt, firstPromptAnswer, firstPromptLines } from "./run-first-prompt.mjs";
 import { gateGuidance, launchEvidence, stoppedAtStartupGate } from "./run-startup-gate.mjs";
-import { deferredWake } from "./deferred-wake.mjs";
+import { deferredWake, intentionalWake } from "./deferred-wake.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
 import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
 import { parseArgs } from "node:util";
@@ -623,7 +623,7 @@ export async function collectWait(options, {
         const pending = observation.deliveries?.filter((entry) => entry.observedAtMs == null);
         diagnostic = deferredWake(
           pending?.map((entry) => entry.delivery ?? entry),
-          { limitResetsAtMs: observation.limitResetsAtMs },
+          { limitResetsAtMs: observation.limitResetsAtMs, batchMs: observation.batchMs, name: tracking.name, waiting: true },
         ) ?? undefined;
         if (options.until === "turn_started" && observation.runtimeObservation === "generation_changed") return result("unknown", 2, "wait_generation_changed", "Provider evidence belongs to a replaced generation; inbox facts remain queryable.");
       } else if (subject === "run") {
@@ -735,6 +735,13 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
     // The CLI's refusal from resolveContext ends the command.
     if (error instanceof CommandExit) throw error;
     report = { apiVersion: "dure.wait/v1", state: "unknown", error: { code: "wait_arguments_invalid", message: error.message }, exitCode: 2 };
+  }
+  // The selected condition is still unmet. Keep the wait exit code and
+  // JSON contract, but tell the person why the inbox is waiting.
+  if (!options?.json && report.error?.code === "wait_timeout" && !report.error.cause &&
+      intentionalWake(report.diagnostic?.wakeReasonCode)) {
+    output(`${report.diagnostic.message}\n`);
+    return report.exitCode;
   }
   const children = report.subject === "children" && Array.isArray(report.observation?.children) ? report.observation.children : [];
   const shown = shortIds(children.map((child) => child.agentId));

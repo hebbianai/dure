@@ -271,4 +271,50 @@ describe("finishedAgents", () => {
 		expect(result).toEqual({ removed: ["first", "last"], failed: [] });
 		expect(remove.mock.calls).toEqual([["first"], ["last"]]);
 	});
+
+	it("keeps unfinished agents and their leads out of Finished until dismissed", () => {
+		const choices = noChoices;
+		const lead = makeRow("lead", { session: "ended" });
+		const child = makeRow("child", { session: "ended", lead: "lead" });
+		const rows = [lead, child];
+		const displayStates = { lead: "exited" as const, child: "exited" as const };
+		const withUnfinished = {
+			nowMs: Date.now(),
+			turns: new Map<string, boolean>(),
+			unfinished: { "local:child": true },
+		};
+		const activeLeads = collectActiveLeadKeys(
+			rows,
+			choices,
+			displayStates,
+			withUnfinished,
+		);
+		expect(activeLeads.has(lead.key)).toBe(true);
+		expect(
+			isFinishedWorkRow(child, choices, displayStates, activeLeads, withUnfinished),
+		).toBe(false);
+		expect(
+			isFinishedWorkRow(lead, choices, displayStates, activeLeads, withUnfinished),
+		).toBe(false);
+
+		// Once dismissed (removed from unfinished), both cleanly fold into Finished.
+		const afterDismiss = {
+			nowMs: Date.now(),
+			turns: new Map<string, boolean>(),
+			unfinished: {},
+		};
+		const leadsAfter = collectActiveLeadKeys(
+			rows,
+			choices,
+			displayStates,
+			afterDismiss,
+		);
+		expect(leadsAfter.size).toBe(0);
+		expect(
+			isFinishedWorkRow(child, choices, displayStates, leadsAfter, afterDismiss),
+		).toBe(true);
+		expect(
+			isFinishedWorkRow(lead, choices, displayStates, leadsAfter, afterDismiss),
+		).toBe(true);
+	});
 });

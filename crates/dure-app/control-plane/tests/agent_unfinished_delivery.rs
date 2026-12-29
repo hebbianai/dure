@@ -5,6 +5,8 @@
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -125,7 +127,7 @@ impl Drop for DeliveryEnv {
 
 impl DeliveryEnv {
     async fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = fixture_files::private_tempdir("dure-unfinished-");
         let root = temp.path().to_path_buf();
         let backend_root = root.join("backend");
         let discovery_root = root.join("hmux-discovery");

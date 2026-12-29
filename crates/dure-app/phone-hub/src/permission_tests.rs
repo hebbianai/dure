@@ -103,6 +103,12 @@ kinds! {
     AgentSpawnOfferV1 => Read,
     AgentSpawnStatusV1 => Read,
     AgentSpawnStartV1 => Write,
+    AgentSpawnQueueListV1 => Read,
+    AgentSpawnQueueGetV1 => Read,
+    AgentSpawnQueueStartNowV1 => Write,
+    AgentSpawnQueueReorderV1 => Write,
+    AgentSpawnQueueRemoveV1 => Write,
+    AgentSpawnQueueUndoV1 => Write,
     BrowseFolder => Read,
     CreateFolder => Write,
     StartAgent => Write,
@@ -312,6 +318,9 @@ impl AgentChatSink for Sides {
 
 impl crate::agent_spawn::AgentSpawnBackend for Sides {
     fn offered(&self) -> bool {
+        true
+    }
+    fn queue_offered(&self) -> bool {
         true
     }
     fn request(
@@ -580,6 +589,18 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
         with(HubRequest::AgentSpawnStartV1, &dure_hub_protocol::agent_spawn::encode_request(
             &serde_json::json!({"schemaVersion":1,"idempotencyKey":"phone-start","note":"hello","place":{"kind":"no_project"}}),
             dure_hub_protocol::agent_spawn::Ask::Start).unwrap()),
+        with(HubRequest::AgentSpawnQueueStartNowV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueStartNow).unwrap()),
+        with(HubRequest::AgentSpawnQueueReorderV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1","move":"up"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueReorder).unwrap()),
+        with(HubRequest::AgentSpawnQueueRemoveV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueRemove).unwrap()),
+        with(HubRequest::AgentSpawnQueueUndoV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"idempotencyKey":"undo-1","undoToken":"undo-tok"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueUndo).unwrap()),
         with(
             HubRequest::StartAgent {
                 target_id: id("target"),

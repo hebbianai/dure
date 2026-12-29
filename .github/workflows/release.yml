@@ -673,6 +673,9 @@ jobs:
       - name: Compile frontend and desktop app
         env:
           DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
+          # Without the signing identity this step would build an app that
+          # opens a checkout's dictation helper, which the release refuses.
+          DURE_DICTATION_HELPER: released
         run: |
           test "$(uname -m)" = arm64
           test -n "$DURE_TELEMETRY_KEY" || { echo 'DURE_TELEMETRY_KEY is required'; exit 1; }

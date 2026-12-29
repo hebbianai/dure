@@ -87,7 +87,7 @@ impl DureTools {
         }]);
         // agy's own extension; another agent ignores it.
         opening["_meta"] = json!({"antigravity": {"systemPrompt": {
-            "append": crate::agent_goal::tool_instructions(agent_id),
+            "append": crate::structured_provider_runtime::goal::tool_instructions(agent_id),
         }}});
     }
 }

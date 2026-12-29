@@ -265,6 +265,7 @@ mod tests {
             ask: None,
             answers: None,
             replaces: None,
+            choices: Vec::new(),
             replaced_by: None,
             device: None,
             sent_at_ms: None,

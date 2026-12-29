@@ -38,9 +38,8 @@ resolver = "2"
 # executable_size_headroom test fails once less than 16 MiB is left. Linux
 # otherwise links the full DWARF of every crate into each executable, which put
 # the debug control plane at about 570 MB there. Keep debug info beside the
-# objects, as macOS already does by default, so both platforms stay inside that
-# bound. This workspace's control plane is Unix-only; Windows MSVC builds the
-# shared crates through src-tauri, whose own profile applies.
+# objects, as macOS already does by default and Windows does in a .pdb file, so
+# every platform stays inside that bound.
 #
 # Line tables, address ranges and symbol names stay in a Linux executable even
 # so. This workspace's members keep line tables only: backtraces and
@@ -85,6 +84,22 @@ opt-level = "s"
 # Executable identity hashes must finish within normal backend startup budgets.
 # Keep SHA-256 optimized in dev/test while retaining the usual debug checks.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Optimize release builds for size rather than `-O3`: LLVM skips aggressive
+# inlining/unrolling that barely affects async/SQLite/IPC code while cutting
+# `dure-control-plane` release compile time by ~25% (warm deps) / ~22% (cold)
+# and shrinking the Linux binary by ~8 MiB (~5.6%) (#2866, #4117). Keep Cargo's
+# default `codegen-units = 16` and thin local LTO: raising codegen units or
+# setting `lto = "off"` increased binary size and/or duplicated generic IR.
+[profile.release]
+opt-level = "s"
+
+# Keep startup executable hashing and binary terminal frame codecs at `-O3`.
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.terminal-state-protocol]
 opt-level = 3
 
 [dependencies]

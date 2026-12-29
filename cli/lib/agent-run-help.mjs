@@ -14,9 +14,9 @@ Usage:
   dure run --worktree fix-12 --prompt-file brief.md
   dure run --provider codex --model MODEL --effort EFFORT "Review"
 
-Without --worktree a local agent shares your checkout at the project root.
-Use --worktree for edits. From an agent, omit --space for a child without a
-pane. Closing a pane leaves the agent running.
+Without --worktree, a local agent shares your checkout at the project root;
+use --worktree for edits. From an agent, omit --space for no pane. Closing
+a pane leaves the agent running.
 
 Task and folder
 ${RUN_PROMPT_HELP}
@@ -51,10 +51,11 @@ Children and leads
   With --parent, the new agent belongs to that parent and sends its answers there, outside your conversation.
   --parent-workspace ID  Pair with --parent SESSION_ID from dure ls.
   --no-parent      Record no parent.
-  --notify all|attention|none  Tell the parent all results (default), skip
-    finished turns and stops at rest, or tell it nothing.
-  --ephemeral      Remove the idle agent after all observed PRs merge and
-    a grace period (default 30m). Keep worktrees and history.
+  --notify-batch DUR  Hold other agents' messages for one digest (30s to 2h).
+  --notify all|attention|none  Tell parent all results (default), skip finished
+    turns and resting stops, or none.
+  --ephemeral      Remove idle agent after observed PRs merge and a grace period
+    (default 30m). Keep worktrees and history.
   --issue N  Check local Git claims if supported. Other owners don't block
     a start. Fresh terminals with automatic retry keys also claim it.
   --hand-off  Give a child one task here. With --issue a sole idle direct
@@ -68,28 +69,25 @@ Children and leads
     review the lead waits for GitHub approval or a person's lead:approved label.
 
 Cloud
-  --cloud  Run a text task in Codex Cloud or with --provider claude.
-    Claude may upload all branches and puts even file prompts on the command
-    line. Keep secrets out.
-  --cloud-if-possible  Use the provider's cloud if ready, else run here.
-    The project setting can do this by default. The retry key keeps the choice.
-  --here   Keep work that needs local tools or logins here.
+  --cloud  Run a text task in Codex Cloud or with --provider claude (Claude may
+    upload all branches and puts file prompts on the command line; keep secrets out).
+  --cloud-if-possible  Use cloud if ready, else run here (project default may set
+    this; retry key keeps the choice).
+  --here   Keep work needing local tools or logins here.
   --list-environments  With --cloud, list Codex choices without starting.
-  --env NAME|ID|default  Pick a Codex environment or reset to Default.
-    Otherwise reuse the last choice for this project and login.
-  --push, --no-push  Ask to publish or keep changes private. Dure normally
-    requests a push for private repositories. A public push can't be undone.
-    Only request one if asked.
+  --env NAME|ID|default  Pick a Codex environment or reset to Default (else reuse
+    last choice for this project and login).
+  --push, --no-push  Publish or keep private (default: push for private repos;
+    public pushes can't be undone — request only if asked).
   Setup and publication    dure skills get dure cloud
 
 Receipt and retries
-  --idempotency-key KEY  Use one per start. If omitted, save the Retry key
-    from stderr. A new key can start a second agent.
-  --deadline-ms N  Limit lookup, preview and launch each to 1 to 60000 ms.
-    By default preview waits 15 seconds and retries once on timeout with the
-    same key. N skips that retry.
-    The profile's deadlineMs (10 seconds by default) still caps the launch.
-    Dure never retries the launch automatically.
+  --idempotency-key KEY  One per start; if omitted, save Retry key from stderr.
+    A new key can start a second agent.
+  --deadline-ms N  Limit lookup, preview and launch to 1-60000 ms each. Preview
+    waits 15 seconds and retries once on timeout by default; N skips that retry.
+    The profile's deadlineMs (10 seconds by default) still caps the launch;
+    Dure never retries launch automatically.
   --json     Print summary first, then the receipt and pane result.
   --verbose  Add full backend capabilities.
   -h, --help Show help without starting.

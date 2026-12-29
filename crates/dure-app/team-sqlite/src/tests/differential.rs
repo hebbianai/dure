@@ -820,6 +820,7 @@ fn odd_records() -> Vec<Change> {
         ask: None,
         answers: None,
         replaces: None,
+        choices: Vec::new(),
         replaced_by: None,
         signed: Some(SignedAs {
             log: LogHead {

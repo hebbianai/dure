@@ -8,13 +8,15 @@ use reqwest::Url;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use zeroize::{Zeroize, Zeroizing};
 
+pub(super) mod custom;
 mod issues;
 mod reads;
+mod session;
 pub(super) use issues::{connect_issues, read_issues, refresh_issues, revoke_issues, ISSUES_HOST};
 pub(super) use reads::{get_thread, search_threads};
 
@@ -25,6 +27,9 @@ const MAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.messages.readonl
 pub(super) enum Error {
     Cancelled,
     InvalidClient,
+    InvalidAddress,
+    NoSelfRegistration,
+    NoReadOnlyTools,
     Timeout,
     SignIn,
     WrongAccount,
@@ -193,13 +198,20 @@ impl Browser {
         &self,
         app: &tauri::AppHandle,
         url: Url,
-        issuer: Option<&str>,
+        issuer: Option<(&str, bool)>,
     ) -> Result<Zeroizing<String>, Error> {
         app.opener()
             .open_url(url.as_str(), None::<&str>)
             .map_err(|_| Error::Unavailable)?;
         receive_code(&self.server, &self.state, issuer)
     }
+}
+
+fn now() -> Result<u64, Error> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| Error::Unavailable)
 }
 
 fn random_string() -> Result<String, Error> {
@@ -211,7 +223,7 @@ fn random_string() -> Result<String, Error> {
 fn receive_code(
     server: &tiny_http::Server,
     state: &str,
-    issuer: Option<&str>,
+    issuer: Option<(&str, bool)>,
 ) -> Result<Zeroizing<String>, Error> {
     let end = Instant::now() + Duration::from_secs(300);
     let host = server.server_addr().to_string();
@@ -249,19 +261,21 @@ fn receive_code(
 fn callback(
     path: &str,
     state: &str,
-    issuer: Option<&str>,
+    issuer: Option<(&str, bool)>,
 ) -> Option<Result<Zeroizing<String>, Error>> {
     if !path.starts_with("/?") || path.len() > 8192 {
         return None;
     }
     let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let mut matched = false;
-    let mut issuer_matched = issuer.is_none();
+    let mut issuer_matched = false;
     let mut code = None;
     let mut denied = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
-            "iss" if !issuer_matched && Some(value.as_ref()) == issuer => issuer_matched = true,
+            "iss" if !issuer_matched && issuer.is_some_and(|(expected, _)| value == expected) => {
+                issuer_matched = true
+            }
             "iss" if issuer.is_some() => return None,
             "state" if !matched && value == state => matched = true,
             "code" if code.is_none() && !value.is_empty() => {
@@ -272,7 +286,7 @@ fn callback(
             _ => {}
         }
     }
-    (matched && issuer_matched).then(|| {
+    (matched && (issuer_matched || !matches!(issuer, Some((_, true))))).then(|| {
         if denied {
             Err(Error::Cancelled)
         } else {
@@ -292,13 +306,82 @@ fn bounded(body: impl Read, limit: u64) -> Result<Zeroizing<Vec<u8>>, Error> {
     Ok(bytes)
 }
 
-fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Error> {
-    json_response(request.send().map_err(|_| Error::Unavailable)?, limit)
+pub(super) fn bounded_until(
+    mut body: impl Read,
+    limit: u64,
+    deadline: Instant,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new([0u8; 8192]);
+    loop {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let room = ((limit + 1).saturating_sub(bytes.len() as u64) as usize).min(chunk.len());
+        let read = match body.read(&mut chunk[..room]) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut || Instant::now() >= deadline =>
+            {
+                return Err(Error::Timeout);
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() as u64 > limit {
+            return Err(Error::TooLong);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+    }
+    Ok(bytes)
 }
 
-fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, Error> {
+pub(super) fn bounded_with_deadline(
+    body: impl Read,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    match deadline {
+        Some(end) => bounded_until(body, limit, end),
+        None => bounded(body, limit),
+    }
+}
+
+fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Error> {
+    response_until(request, limit, None)
+}
+
+fn response_until<T: DeserializeOwned>(
+    request: RequestBuilder,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<T, Error> {
+    let reply = request.send().map_err(|_| {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            Error::Timeout
+        } else {
+            Error::Unavailable
+        }
+    })?;
+    json_response_until(reply, limit, deadline)
+}
+
+fn json_response_until<T: DeserializeOwned>(
+    reply: Response,
+    limit: u64,
+    deadline: Option<Instant>,
+) -> Result<T, Error> {
     let status = reply.status();
-    let bytes = bounded(reply, limit).map_err(|_| Error::Unavailable)?;
+    let bytes = bounded_with_deadline(reply, limit, deadline).map_err(|error| match error {
+        Error::Timeout => Error::Timeout,
+        _ => Error::Unavailable,
+    })?;
     if !status.is_success() {
         if status == 401
             || (status == 400
@@ -312,15 +395,37 @@ fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, 
     serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
 }
 
+pub(super) fn remaining(deadline: Instant) -> Result<Duration, Error> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Error::Timeout);
+    }
+    Ok(left)
+}
+
 fn private_client() -> Result<Client, Error> {
+    private_builder().build().map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn private_client_until(deadline: Instant) -> Result<Client, Error> {
+    private_builder_until(deadline)?
+        .build()
+        .map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn private_builder_until(
+    deadline: Instant,
+) -> Result<reqwest::blocking::ClientBuilder, Error> {
+    Ok(private_builder().timeout(remaining(deadline)?))
+}
+
+fn private_builder() -> reqwest::blocking::ClientBuilder {
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| Error::Unavailable)
 }
 
 // Use URL's form encoder, then POST the encoded fields in the body only.
@@ -329,7 +434,9 @@ fn post_form(
     endpoint: &str,
     fields: &[(&str, &str)],
 ) -> Result<RequestBuilder, Error> {
-    let form = Url::parse_with_params(endpoint, fields).map_err(|_| Error::Unavailable)?;
+    let mut form = Url::parse(endpoint).map_err(|_| Error::Unavailable)?;
+    form.set_query(None);
+    form.query_pairs_mut().extend_pairs(fields);
     Ok(http
         .post(endpoint)
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -338,6 +445,7 @@ fn post_form(
 
 struct Service<'a> {
     http: Client,
+    deadline: Option<Instant>,
     token: &'a str,
     user: &'a str,
     mail: &'a str,
@@ -348,11 +456,30 @@ impl Service<'_> {
     fn open() -> Result<Self, Error> {
         Ok(Self {
             http: private_client()?,
+            deadline: None,
             token: "https://oauth2.googleapis.com/token",
             revocation: "https://oauth2.googleapis.com/revoke",
             user: "https://openidconnect.googleapis.com/v1/userinfo",
             mail: "https://gmailmcp.googleapis.com/mcp/v1",
         })
+    }
+
+    fn open_until(deadline: Instant) -> Result<Self, Error> {
+        Ok(Self {
+            http: private_client_until(deadline)?,
+            deadline: Some(deadline),
+            token: "https://oauth2.googleapis.com/token",
+            revocation: "https://oauth2.googleapis.com/revoke",
+            user: "https://openidconnect.googleapis.com/v1/userinfo",
+            mail: "https://gmailmcp.googleapis.com/mcp/v1",
+        })
+    }
+
+    fn bounded_request(&self, request: RequestBuilder) -> Result<RequestBuilder, Error> {
+        match self.deadline {
+            Some(deadline) => Ok(request.timeout(remaining(deadline)?)),
+            None => Ok(request),
+        }
     }
 
     fn revoke(&self, bytes: &[u8]) -> Result<(), Error> {
@@ -423,7 +550,11 @@ impl Service<'_> {
             ("client_secret", client.client_secret.0.as_str()),
         ];
         fields.extend_from_slice(grant);
-        let tokens: Tokens = response(post_form(&self.http, self.token, &fields)?, 32768)?;
+        let tokens: Tokens = response_until(
+            self.bounded_request(post_form(&self.http, self.token, &fields)?)?,
+            32768,
+            self.deadline,
+        )?;
         let mut mail = false;
         for scope in tokens.scope.split_ascii_whitespace() {
             match scope {
@@ -435,9 +566,10 @@ impl Service<'_> {
         if !mail || tokens.access_token.0.is_empty() {
             return Err(Error::SignIn);
         }
-        let user: Identity = response(
-            self.http.get(self.user).bearer_auth(&tokens.access_token.0),
+        let user: Identity = response_until(
+            self.bounded_request(self.http.get(self.user).bearer_auth(&tokens.access_token.0))?,
             16384,
+            self.deadline,
         )?;
         if !user.email_verified
             || user.sub.is_empty()

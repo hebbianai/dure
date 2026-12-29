@@ -23,7 +23,6 @@ const minimalEmptyState: PersistedAppState = {
 	terminalPrefs: DEFAULT_TERMINAL_PREFS,
 	uiPrefs: DEFAULT_UI_PREFS,
 	notifyPrefs: DEFAULT_NOTIFY_PREFS,
-	stats: { agentsStarted: 0, prsCreated: 0, activeMs: 0, since: Date.now() },
 	projects: [],
 	pinnedProjects: [],
 	agents: [],

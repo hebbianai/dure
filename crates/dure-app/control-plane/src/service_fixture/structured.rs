@@ -1,4 +1,5 @@
 use super::*;
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,
@@ -171,13 +172,12 @@ impl StructuredProviderRuntime for HostingChatRuntime {
     fn live_generation<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, Option<workflow_launch::started_hosts::Generation>>
-    {
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Generation>> {
         Box::pin(async move {
             Ok(self
                 .binding
                 .same_runtime_authority(binding)
-                .then(|| workflow_launch::started_hosts::Generation::of(&self.session)))
+                .then(|| Generation::of(&self.session)))
         })
     }
 

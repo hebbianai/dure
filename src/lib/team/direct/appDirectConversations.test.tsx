@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {}
 
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import { keptPostsOf, rememberedServers, rememberServer, useDirectMemory } from "@/lib/team/direct/directMemory";
+import { personalSpace } from "@/lib/team/personalSpace";
 import { useStore } from "@/store";
 
 const ssh = (id: string, host: string) => ({
@@ -189,6 +190,51 @@ describe("this window's list of conversations with agents", () => {
 			expect(mocks.invoke).not.toHaveBeenCalled();
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it("notifies personalSpace only when this computer's workspace opens, not a server's", async () => {
+		rememberServer("build");
+		const opened = vi.spyOn(personalSpace, "opened").mockImplementation(() => {});
+		const answered = mocks.invoke.getMockImplementation();
+		mocks.invoke.mockImplementation(async (command: string, args?: { operation?: string; backend?: { profile: string } }) => {
+			if (command === "hub_personal" && args?.operation === "status") {
+				const profile = args.backend?.profile;
+				if (profile === "build") {
+					return {
+						schemaVersion: 1,
+						personal: {
+							on: false,
+							organizationId: "org-build",
+							person: "prn-build",
+							features: ["kept_notices.v1", "conversations.recent.v1"],
+						},
+					};
+				}
+				if (profile === "local") {
+					return {
+						schemaVersion: 1,
+						personal: {
+							on: false,
+							organizationId: "org-local",
+							person: "prn-local",
+							features: ["kept_notices.v1", "conversations.recent.v1"],
+						},
+					};
+				}
+			}
+			if (command === "hub_personal") return new Promise(() => {});
+			return answered?.(command, args);
+		});
+		try {
+			const hook = shown();
+			await vi.waitFor(() =>
+				expect(opened).toHaveBeenCalledWith(expect.objectContaining({ organization: "org-local", person: "prn-local" })),
+			);
+			expect(opened).not.toHaveBeenCalledWith(expect.objectContaining({ organization: "org-build" }));
+			hook.unmount();
+		} finally {
+			opened.mockRestore();
 		}
 	});
 });

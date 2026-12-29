@@ -121,6 +121,7 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
             ask: None,
             answers: None,
             replaces: None,
+            choices: Vec::new(),
             replaced_by: None,
             device: None,
             sent_at_ms: None,

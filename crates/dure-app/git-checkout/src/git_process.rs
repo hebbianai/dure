@@ -6,9 +6,67 @@ use std::path::Path;
 #[cfg(test)]
 use std::process::Command;
 use std::process::Output;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// One budget shared by repository discovery and all workers of a read-only scan.
+#[derive(Clone, Copy)]
+pub struct GitCheckoutScan<'a> {
+    ends: Option<Instant>,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    git_timeout: Duration,
+}
+
+impl<'a> GitCheckoutScan<'a> {
+    pub(crate) const UNLIMITED: Self = Self::new(None, &|| false);
+
+    pub const fn new(ends: Option<Instant>, cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            ends,
+            cancelled,
+            git_timeout: GIT_TIMEOUT,
+        }
+    }
+
+    fn remaining(self) -> Duration {
+        if (self.cancelled)() {
+            return Duration::ZERO;
+        }
+        self.ends.map_or(self.git_timeout, |end| {
+            end.saturating_duration_since(Instant::now())
+                .min(self.git_timeout)
+        })
+    }
+
+    pub fn stopped(self) -> bool {
+        self.remaining().is_zero()
+    }
+
+    pub(crate) fn check(self) -> Result<(), GitCheckoutInstanceError> {
+        self.timeout().map(|_| ())
+    }
+
+    pub(crate) fn timeout(self) -> Result<Duration, GitCheckoutInstanceError> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Err(GitCheckoutInstanceError::new(
+                "worktree_scan_stopped",
+                "checkout scan stopped",
+            ));
+        }
+        Ok(remaining)
+    }
+
+    pub(crate) fn capture(
+        self,
+        repository: &Path,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Output, GitCheckoutInstanceError> {
+        capture_git_output(repository, args, input, self.timeout()?)
+    }
+}
 
 fn git_arguments(repository: &Path) -> [&OsStr; 5] {
     [
@@ -160,7 +218,7 @@ pub(super) fn checkout_cleanliness(
     path: &Path,
     instance_token: &str,
 ) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
-    checkout_cleanliness_with_timeout(path, instance_token, GIT_TIMEOUT)
+    checkout_cleanliness_in_scan(path, instance_token, GitCheckoutScan::UNLIMITED)
 }
 
 fn run_status(
@@ -176,10 +234,10 @@ fn run_status(
     run(&command, timeout, output_limit)
 }
 
-pub(super) fn checkout_cleanliness_with_timeout(
+pub(super) fn checkout_cleanliness_in_scan(
     path: &Path,
     instance_token: &str,
-    timeout: Duration,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
     let args = [
         "status",
@@ -188,10 +246,10 @@ pub(super) fn checkout_cleanliness_with_timeout(
         "--ignored=matching",
         "-z",
     ];
-    match run_status(path, &args, timeout, MAX_GIT_OUTPUT_BYTES) {
+    match run_status(path, &args, scan.timeout()?, MAX_GIT_OUTPUT_BYTES) {
         Err(CommandFailure::OutputLimit) => {
             let dirty_args = ["status", "--porcelain=v1", "--untracked-files=all", "-z"];
-            match run_status(path, &dirty_args, timeout, 0) {
+            match run_status(path, &dirty_args, scan.timeout()?, 0) {
                 Err(CommandFailure::OutputLimit) => Ok(CheckoutCleanliness::Dirty),
                 Err(cause) => Err(command_failure(&dirty_args, cause)),
                 Ok(output) if output.status.success() => {
@@ -205,9 +263,9 @@ pub(super) fn checkout_cleanliness_with_timeout(
         }
         Err(cause) => Err(command_failure(&args, cause)),
         Ok(output) if output.status.success() => {
-            let status = classify_status_output(path, instance_token, &output.stdout);
+            let status = classify_status_output(path, instance_token, &output.stdout, scan)?;
             if status != CheckoutCleanliness::Dirty
-                && (has_autostash(path, timeout)? || has_hidden_index_edits(path, timeout)?)
+                && (has_autostash(path, scan)? || has_hidden_index_edits(path, scan)?)
             {
                 return Ok(CheckoutCleanliness::Dirty);
             }
@@ -222,7 +280,7 @@ pub(super) fn checkout_cleanliness_with_timeout(
 
 // Status can be clean while the only record of local edits is in this
 // worktree's private Git directory or one of its root refs.
-fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInstanceError> {
+fn has_autostash(path: &Path, scan: GitCheckoutScan<'_>) -> Result<bool, GitCheckoutInstanceError> {
     // rev-parse treats a missing ref and everything after it as paths.
     // Try the switch ref by default if the merge ref is missing, and
     // explicitly if the merge name resolved to an ordinary branch or tag.
@@ -236,7 +294,7 @@ fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInst
         "MERGE_AUTOSTASH",
         "CHECKOUT_AUTOSTASH_HEAD",
     ];
-    let output = capture_git_output(path, &args, None, timeout)?;
+    let output = scan.capture(path, &args, None)?;
     let unavailable = || {
         GitCheckoutInstanceError::new(
             "worktree_git_failed",
@@ -251,7 +309,7 @@ fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInst
     if !output.stderr.is_empty() {
         for name in ["CHECKOUT_AUTOSTASH_HEAD", "MERGE_AUTOSTASH"] {
             let args = ["rev-parse", "--verify", "--quiet", name];
-            let named = capture_git_output(path, &args, None, timeout)?;
+            let named = scan.capture(path, &args, None)?;
             match named.status.code() {
                 Some(0) => return Ok(true),
                 Some(1) => {}
@@ -286,14 +344,14 @@ fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInst
 /// unreadable path also fails closed as dirty.
 fn has_hidden_index_edits(
     path: &Path,
-    timeout: Duration,
+    scan: GitCheckoutScan<'_>,
 ) -> Result<bool, GitCheckoutInstanceError> {
     let args = ["ls-files", "-v", "-z"];
-    match run_status(path, &args, timeout, MAX_GIT_OUTPUT_BYTES) {
+    match run_status(path, &args, scan.timeout()?, MAX_GIT_OUTPUT_BYTES) {
         Err(CommandFailure::OutputLimit) => Ok(true),
         Err(cause) => Err(command_failure(&args, cause)),
         Ok(output) if output.status.success() => {
-            Ok(ls_files_has_hidden_entries(path, &output.stdout))
+            ls_files_has_hidden_entries(path, &output.stdout, scan)
         }
         Ok(_) => Err(GitCheckoutInstanceError::new(
             "worktree_git_failed",
@@ -302,19 +360,24 @@ fn has_hidden_index_edits(
     }
 }
 
-fn ls_files_has_hidden_entries(checkout: &Path, stdout: &[u8]) -> bool {
+fn ls_files_has_hidden_entries(
+    checkout: &Path,
+    stdout: &[u8],
+    scan: GitCheckoutScan<'_>,
+) -> Result<bool, GitCheckoutInstanceError> {
     for record in stdout.split(|byte| *byte == 0) {
         if record.is_empty() {
             continue;
         }
         if record.len() < 3 || record[1] != b' ' {
-            return true;
+            return Ok(true);
         }
         let tag = record[0];
         if tag.is_ascii_lowercase() {
-            return true;
+            return Ok(true);
         }
         if tag == b'S' {
+            scan.check()?;
             let raw_path = &record[2..];
             #[cfg(unix)]
             let rel_path = {
@@ -324,41 +387,45 @@ fn ls_files_has_hidden_entries(checkout: &Path, stdout: &[u8]) -> bool {
             #[cfg(not(unix))]
             let rel_path = std::str::from_utf8(raw_path).ok().map(Path::new);
             let Some(rel_path) = rel_path else {
-                return true;
+                return Ok(true);
             };
             match std::fs::symlink_metadata(checkout.join(rel_path)) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return true,
+                Err(_) => return Ok(true),
             }
         }
     }
-    false
+    Ok(false)
 }
 
 fn classify_status_output(
     checkout: &Path,
     instance_token: &str,
     stdout: &[u8],
-) -> CheckoutCleanliness {
+    scan: GitCheckoutScan<'_>,
+) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
     let mut kept = Vec::new();
     for record in stdout.split(|byte| *byte == 0) {
         if record.is_empty() {
             continue;
         }
         let Some(raw_path) = record.strip_prefix(b"!! ") else {
-            return CheckoutCleanliness::Dirty;
+            return Ok(CheckoutCleanliness::Dirty);
         };
+        scan.check()?;
         let regenerable = std::str::from_utf8(raw_path)
             .is_ok_and(|path| is_regenerable_ignored_entry(checkout, path));
         if !regenerable {
             kept.push(raw_path.to_vec());
         }
     }
-    match GitCheckoutIgnoredFiles::from_raw_entries(instance_token, kept) {
-        Some(ignored) => CheckoutCleanliness::IgnoredFiles(ignored),
-        None => CheckoutCleanliness::Clean,
-    }
+    Ok(
+        match GitCheckoutIgnoredFiles::from_raw_entries(instance_token, kept) {
+            Some(ignored) => CheckoutCleanliness::IgnoredFiles(ignored),
+            None => CheckoutCleanliness::Clean,
+        },
+    )
 }
 
 pub(super) fn checkout_is_clean_for_plain_remove(
@@ -372,7 +439,14 @@ pub(super) fn checkout_is_clean_with_timeout(
     timeout: Duration,
 ) -> Result<bool, GitCheckoutInstanceError> {
     Ok(matches!(
-        checkout_cleanliness_with_timeout(path, "", timeout)?,
+        checkout_cleanliness_in_scan(
+            path,
+            "",
+            GitCheckoutScan {
+                git_timeout: timeout,
+                ..GitCheckoutScan::UNLIMITED
+            }
+        )?,
         CheckoutCleanliness::Clean
     ))
 }

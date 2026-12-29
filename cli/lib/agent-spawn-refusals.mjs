@@ -44,7 +44,7 @@ export function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode, detail.message));
+  Object.assign(detail, projectRootRefusal(detail.remoteCode, detail.otherAccount), accountRefusal(detail.remoteCode, detail.message));
   if (detail.remoteCode === "agent_spawn_setup_git_for_windows_missing") {
     detail.message = `${GIT_FOR_WINDOWS_MISSING} Nothing was started.`;
   }

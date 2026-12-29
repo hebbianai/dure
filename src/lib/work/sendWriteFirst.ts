@@ -29,7 +29,7 @@ const terminalWrites = new Map<DraftPlace, Promise<TerminalWrite>>();
 function requireStarted({ resumed, outcome, cause }: TerminalWrite) {
 	if (resumed || outcome?.taken) return;
 	if (cause !== undefined) throw cause;
-	throw new Error(noticeText(outcome?.notice ?? { reason: "terminal.changed" }, undefined));
+	throw new Error(noticeText(outcome?.notice ?? { reason: "terminal.changed" }));
 }
 
 /** Send takes the draft once. An explicit Resume can also run without a

@@ -3,7 +3,6 @@
 // operation on to this computer's backend as it is. For a server's it says
 // what may go there and checks what comes back.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { PRESENTED_MEDIA_SCHEME } from "@/lib/files/presentedMedia";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
@@ -12,9 +11,8 @@ import type { SecretCalls } from "@/lib/team/client/secretActions";
 import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
-import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "open" | "upload" | "file" | "secret";
+type Operation = "status" | "query" | "command" | "watch" | "open" | "upload" | "file" | "secret";
 
 /** A backend, by its profile, with who the person is on a server's once
  * known. Each request names one, this computer's as well: the command refuses
@@ -36,17 +34,20 @@ export async function askWorkspace(backend: WorkspaceBackend, operation: Operati
 	}
 }
 
-/** What the backend says of the person's personal workspace. */
-export interface PersonalSpaceStatus {
-	/** This computer's backend has one: Settings shows its switch. */
-	offered: boolean;
-	/** Its switch: the person turned it on. Off until they do. */
-	on: boolean;
-	/** While it is on and open: which it is, and who its person is. */
-	workspace?: PersonalWorkspaceFacts;
-	/** On, and it could not be opened. */
-	unavailable?: boolean;
-}
+/** What this computer's backend says of the personal workspace:
+ * - `open`: founded and open (`organizationId` and `person`), whatever `on` says;
+ * - `empty`: keeps agent messages (`kept_notices.v1`), not founded yet;
+ * - `unavailable`: kept here, and could not be opened;
+ * - `none`: an older backend with no kept personal workspace to mount. */
+export type PersonalSpaceStatus =
+	| { status: "open"; workspace: PersonalWorkspaceFacts }
+	| { status: "empty" }
+	| { status: "unavailable" }
+	| { status: "none" };
+
+/** What a backend lists in `team.status` once it founds the personal workspace
+ * on first agent message or conversation open, even while the old switch is off. */
+const KEPT_NOTICES = "kept_notices.v1";
 
 /** How long the backend's word is waited for: it opens the workspace, and
  * founds it the first time, before it answers. */
@@ -95,20 +96,29 @@ export const secretCalls = {
 		askWorkspace(HERE, "secret", { schemaVersion: 1, held: seq === undefined ? { conversation } : { conversation, seq, ...(until ? { until } : {}) } }),
 } satisfies SecretCalls;
 
-/** The status in a `team.status` answer, when it reads as one. */
+/** The status in a `team.status` answer, when it reads as one. Ignores the
+ * retired `on` switch so a founded workspace always opens, whatever `on` says. */
 export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefined {
 	const personal = record(record(value)?.personal);
-	if (!personal || typeof personal.on !== "boolean") return undefined;
-	if (!personal.on) return { offered: true, on: false };
-	const { organizationId, person } = personal;
+	if (!personal) return undefined;
+	const { organizationId, person, unavailable, features } = personal;
 	if (typeof organizationId === "string" && typeof person === "string")
-		return { offered: true, on: true, workspace: { organization: organizationId, person } };
-	return { offered: true, on: true, unavailable: true };
+		return { status: "open", workspace: { organization: organizationId, person } };
+	if (unavailable !== undefined && unavailable !== false && unavailable !== null)
+		return { status: "unavailable" };
+	if (Array.isArray(features) && features.includes(KEPT_NOTICES))
+		return { status: "empty" };
+	// An older backend without kept notices whose switch is on still failed to
+	// open when it omits workspace identifiers; one whose switch is off has no
+	// workspace to mount (no error, no retry loop).
+	if (personal.on === true) return { status: "unavailable" };
+	if (personal.on === false) return { status: "none" };
+	return undefined;
 }
 
 /** What a backend from before the personal workspace says, by its want of
- * the operation: there is none to turn on. */
-const NONE: PersonalSpaceStatus = { offered: false, on: false };
+ * the operation: there is none to mount. */
+const NONE: PersonalSpaceStatus = { status: "none" };
 
 /** The backend's word on the workspace; `undefined` when it could not say,
  * or did not within `ANSWER_MS`, such as a backend still coming up. */
@@ -120,18 +130,3 @@ export async function personalSpace(): Promise<PersonalSpaceStatus | undefined> 
 		return readTeamError(error).refused.reason === "hosting.update" ? NONE : undefined;
 	}
 }
-
-/** Turns the workspace on or off. Taken, the backend keeps it, and every
- * window hears of it. */
-export async function turnPersonal(on: boolean): Promise<TeamOutcome> {
-	try {
-		await askWorkspace(HERE, "switch", { on });
-		return { taken: true };
-	} catch (error) {
-		return { taken: false, notice: readTeamError(error).refused };
-	}
-}
-
-/** Each time a window turned the workspace on or off. */
-export const onPersonalTurned = (changed: (news: { off: boolean }) => void): Promise<() => void> =>
-	listen<unknown>("hub://personal-switch", ({ payload }) => changed({ off: record(payload)?.on === false }));
