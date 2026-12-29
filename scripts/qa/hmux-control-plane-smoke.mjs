@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
 import { builtPrograms, listedTests } from "../lib/cargo-tests.mjs";
-import { LIBRARIES, PROVIDER_TESTS, selectOnDemandTests, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
+import { PROVIDER_TESTS, selectOnDemandTests, smokeLibraries, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
@@ -58,7 +58,7 @@ if (!suppliedCli) {
 const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
 // All in one command, so that they share one build.
 const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
-  ...(all ? LIBRARIES : ["dure-control-plane"]).flatMap((library) => ["--package", library])];
+  ...smokeLibraries(test).flatMap((library) => ["--package", library])];
 const testCommand = suppliedTest
   ? [suppliedTest]
   : [...buildSlot, "cargo", "test", ...backend, "--lib", ...(all ? TEST_FILES.flatMap((file) => ["--test", file]) : [])];

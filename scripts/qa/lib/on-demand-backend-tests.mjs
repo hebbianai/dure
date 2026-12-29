@@ -7,6 +7,27 @@
 // named here, by the test's full name, with the reason.
 export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-provider-runtime", "dure-session-runtime", "dure-backend-client"]);
 export const TEST_FILES = Object.freeze(["claude_*", "ssh_route"]);
+
+// The dedicated smoke and an individual name filter must find the same tests.
+export const RETIREMENT_TESTS = Object.freeze([
+  "claude_structured_runtime::recovery_tests::query_retirement_is_durable_before_an_exact_hmux_stop_refusal",
+  "claude_structured_runtime::recovery_tests::dead_attached_query_retires_by_absence_proof",
+  "claude_structured_runtime::recovery_tests::failed_published_target_parks_until_the_next_explicit_open",
+  "claude_structured_runtime::recovery_tests::failed_published_target_parks_until_the_next_resume",
+  "claude_structured_runtime::recovery_tests::predecessor_retirement::a_stop_after_two_failed_launches_releases_the_first_retirement",
+  "claude_structured_runtime::recovery_tests::predecessor_retirement::a_stop_after_a_failed_resume_leaves_no_retirement_in_the_host",
+  "claude_structured_runtime::recovery_tests::predecessor_retirement::a_resume_releases_the_retirement_its_runtime_can_t_hand_on",
+  "claude_structured_runtime::provider_move_tests::a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start",
+]);
+
+export function smokeLibraries(filter) {
+  if (filter === "--all") return LIBRARIES;
+  if (RETIREMENT_TESTS.some((name) => name === filter || name.endsWith(`::${filter}`))) return ["dure-provider-runtime"];
+  // A partial name such as "recovery_tests" can match both libraries.
+  if (RETIREMENT_TESTS.some((name) => name.includes(filter))) return ["dure-control-plane", "dure-provider-runtime"];
+  return ["dure-control-plane"];
+}
+
 // The tests of the control plane's library with these words in their names run
 // against a provider's own program and a stand-in model, which the script beside
 // them brings.
