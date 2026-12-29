@@ -466,12 +466,15 @@ async fn a_resting_handover_outlives_the_message_it_went_with() {
         .await
         .unwrap();
     store
-        .cancel_queued_agent_turn(&AgentCancelQueuedTurnV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: session(),
-            client_message_id: id("client-message-1-queued"),
-            notice_revision: None,
-        })
+        .cancel_queued_agent_turn(
+            &AgentCancelQueuedTurnV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: session(),
+                client_message_id: id("client-message-1-queued"),
+                notice_revision: None,
+            },
+            170,
+        )
         .await
         .unwrap();
     assert!(waiting(&store).await.is_empty());

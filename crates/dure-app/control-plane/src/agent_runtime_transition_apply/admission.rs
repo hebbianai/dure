@@ -1758,8 +1758,9 @@ async fn chat_stopped_turn(
 /// Chat alone (#2857): a terminal would start knowing nothing of the work.
 async fn refuse_unread_handover(
     state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
+    binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<(), crate::BackendDispatchError> {
+    use dure_app::AgentTimelineStore as _;
     let session = &binding.interaction_session_id;
     let unread = state.store.unread_handovers(session, "").await;
     if unread.map_err(store_error)?.is_empty() {

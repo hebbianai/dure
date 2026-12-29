@@ -167,6 +167,10 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 			interactionProfile: { ...chat.interactionProfile, backendProfileId: "build-box" } as never,
 		});
 		useStore.setState({ agents: [remote] });
+		calls.registry.mockReturnValue({
+			profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-work", credentialGeneration: "one" }],
+			policy: null,
+		});
 		calls.moves.mockResolvedValue(false);
 		titleMenu(remote);
 		fireEvent.click(await screen.findByRole("menuitem", { name: GO_ON }));
