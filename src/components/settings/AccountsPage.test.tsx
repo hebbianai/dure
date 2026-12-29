@@ -729,12 +729,16 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
-	it("keeps to this computer's own login on Windows and says so once (#1954)", async () => {
+	it("offers a further account of Codex alone on Windows and says so once (#1954)", async () => {
 		setDesktopPlatform("windows");
 		const { container } = render(<AccountsPage />);
 		await vi.waitFor(() => expect(container.querySelector('[data-provider="claude"]')).toBeTruthy());
 		expect(container.textContent?.split(t("settings.accounts.oneSignInOnWindows"))).toHaveLength(2);
-		expect(screen.queryByRole("button", { name: t("settings.accounts.add") })).toBeNull();
+		const add = { name: t("settings.accounts.add") };
+		const section = (provider: string) =>
+			within(container.querySelector<HTMLElement>(`[data-provider="${provider}"]`)!);
+		expect(section("codex").getByRole("button", add)).toBeTruthy();
+		expect(section("claude").queryByRole("button", add)).toBeNull();
 	});
 
 	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {

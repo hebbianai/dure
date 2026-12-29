@@ -48,21 +48,29 @@ function fixture(requestBackend, backendId = "vm",
 
 const succeeds = ({ body }) => ({ result: registered(body.providerId, body.referenceId) });
 
-const windowsSignIn = "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now.";
+const windowsSignIn = "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in.";
 const unsupported = "credential_multiple_accounts_unsupported";
+const registerClaude = ["register", "claude", "--dir", "claude-work"];
 const register = ["register", "codex", "--dir", "codex-work"];
 
 test("local Windows registration refuses before any request, in text and JSON", async () => {
   const f = fixture(succeeds, "local", undefined, "local");
   const options = { ...f.options, platform: "win32" };
-  assert.equal(await runAccountsCommand(register, options), false);
-  assert.equal(await runAccountsCommand([...register, "--json"], options), false);
+  assert.equal(await runAccountsCommand(registerClaude, options), false);
+  assert.equal(await runAccountsCommand([...registerClaude, "--json"], options), false);
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.errors, [windowsSignIn]);
   const report = JSON.parse(f.output[0]);
   assert.equal(report.complete, false);
   assert.equal(report.error.code, unsupported);
   assert.equal(report.error.message, windowsSignIn);
+});
+
+test("local Windows registration of a Codex account goes to the backend", async () => {
+  const f = fixture(succeeds, "local", undefined, "local");
+  assert.equal(await runAccountsCommand(register, { ...f.options, platform: "win32" }), true);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.errors, []);
 });
 
 test("Windows registration reads the default destination without bootstrapping a local backend", async ({ onTestFinished }) => {
@@ -79,7 +87,7 @@ test("Windows registration reads the default destination without bootstrapping a
   vi.stubEnv("DURE_BACKEND_PROFILE", undefined);
   const f = fixture(succeeds);
   const options = { ...f.options, platform: "win32", resolveBackend: backendProfileQueryContext };
-  assert.equal(await runAccountsCommand(register, options), false);
+  assert.equal(await runAccountsCommand(registerClaude, options), false);
   assert.equal(existsSync(home), false);
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.errors, [windowsSignIn]);

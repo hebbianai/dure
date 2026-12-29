@@ -19,7 +19,7 @@ const reviewedAccountRefusal = Symbol("reviewed account refusal");
 export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
 export const MULTIPLE_ACCOUNTS_UNSUPPORTED = "credential_multiple_accounts_unsupported";
 export const ONE_SIGN_IN_ON_WINDOWS =
-  "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now.";
+  "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in.";
 
 // The backend refused the request: the login of a provider that keeps it in
 // the account's folder, settings files that can't be written, or a mistake in

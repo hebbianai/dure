@@ -17,6 +17,7 @@ import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { onThisComputer } from "./recovery-accounts.mjs";
@@ -180,7 +181,8 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
   platform = process.platform, resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
   const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
   if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
-  if (account !== undefined && platform === "win32" && backend?.profile && onThisComputer(backend.profile)) {
+  if (account !== undefined && platform === "win32" && !PROVIDERS[providerId]?.accountsOnWindows &&
+    backend?.profile && onThisComputer(backend.profile)) {
     throw new AppControlClientError(MULTIPLE_ACCOUNTS_UNSUPPORTED, accountRefusal(MULTIPLE_ACCOUNTS_UNSUPPORTED).message);
   }
   let appError = new AppControlClientError("client_account_unavailable",

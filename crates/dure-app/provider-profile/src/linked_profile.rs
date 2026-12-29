@@ -2,8 +2,8 @@
 //! while its settings are written.
 
 use super::{
-    FaultInjection, OverlayPolicy, OverlayTransaction, ProfileLock, lock_profile, overlay_topology,
-    platform, require_owned_real_directory, restrict_mode, typed_error,
+    FaultInjection, OverlayPolicy, OverlayTransaction, ProfileLock, lock_profile, not_secured,
+    overlay_topology, platform, require_owned_real_directory, restrict_mode, typed_error,
 };
 use std::path::{Path, PathBuf};
 

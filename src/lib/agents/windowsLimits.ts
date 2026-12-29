@@ -5,11 +5,13 @@ import {
 import { PROVIDERS, type Provider } from "@/types";
 
 /** Whether a provider that has accounts elsewhere keeps to its own login on
- * this computer. On Windows the backend can't check yet that only the person
- * reads a further account's login. */
+ * this computer. On Windows only some can have further accounts yet. */
 export function keepsToSystemLogin(
 	provider: Provider,
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): boolean {
-	return platform === "windows" && PROVIDERS[provider].configEnv !== undefined;
+	const { configEnv, accountsOnWindows } = PROVIDERS[provider];
+	return (
+		platform === "windows" && configEnv !== undefined && !accountsOnWindows
+	);
 }

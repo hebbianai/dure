@@ -112,6 +112,9 @@ export interface ProviderSpec {
    *  never builds one, and accounts are POSIX-only (the launcher is a shell
    *  script). */
   accountsThroughDure?: true;
+  /** Windows lets it have further accounts too, as macOS and Linux do. The
+   *  backend's rule is `multiple_accounts_of` in crates/dure-app/provider-profile. */
+  accountsOnWindows?: true;
   /** credential root 밖의 canonical 상태를 함께 쓰기 위한 source-owned env assignment. */
   accountSharedStateEnv?: string;
   /** 설정 > 계정 메뉴의 "계정 페이지 열기"가 여는 주소 */

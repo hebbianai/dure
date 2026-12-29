@@ -349,7 +349,8 @@ export async function runAccountsCommand(args, {
     return false;
   };
   try {
-    const windowsRegistration = command.action === "register" && platform === "win32";
+    const windowsRegistration = command.action === "register" && platform === "win32" &&
+      !PROVIDERS[command.providerId]?.accountsOnWindows;
     backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined }, { recordedOnly: windowsRegistration });
     // Without a catalog or a selector, normal resolution would create the local backend.
