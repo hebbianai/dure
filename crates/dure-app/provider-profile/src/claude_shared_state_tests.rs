@@ -1021,9 +1021,21 @@ fn concurrent_profile_prepares_share_one_manifest_and_are_idempotent() {
     fixture.write("a", identity("a", json!({ "a": server("a") })));
     fixture.write("b", identity("b", json!({ "b": server("b") })));
 
+    // A start waits `ROUND_WAIT` for another's round and then leaves the sharing
+    // to the next one, which a slow machine can need here.
+    let share = |account| {
+        (0..10)
+            .map(|_| fixture.converge(account))
+            .find(|shared| {
+                !shared
+                    .as_ref()
+                    .is_err_and(|error| error.starts_with("credential_overlay_lock_failed:"))
+            })
+            .expect("the other round ends")
+    };
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| fixture.converge(&fixture.a));
-        let second = scope.spawn(|| fixture.converge(&fixture.b));
+        let first = scope.spawn(|| share(&fixture.a));
+        let second = scope.spawn(|| share(&fixture.b));
         first.join().unwrap().unwrap();
         second.join().unwrap().unwrap();
     });

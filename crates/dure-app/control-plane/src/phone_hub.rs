@@ -76,6 +76,7 @@ mod lead_wait;
 mod library_troubles;
 mod live_states;
 mod local_box;
+pub(crate) mod unfinished;
 #[cfg(test)]
 pub(crate) use local_box::terminal_prompt;
 mod mutes;
@@ -1763,6 +1764,7 @@ impl PhoneHubService {
         let follows = Arc::clone(&own_chats);
         // And takes a phone's choice for those that go on after a fault.
         let faults = Arc::clone(&own_chats);
+        let unfinished = Arc::clone(&own_chats);
         let contexts = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
         let removals = Arc::clone(&own_chats);
@@ -1810,6 +1812,7 @@ impl PhoneHubService {
         .holding_mutes(mutes)
         .following_pull_requests(follows)
         .settling_faults(faults)
+        .serving_unfinished(unfinished)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())

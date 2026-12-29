@@ -22,6 +22,20 @@
   margin-block: 6px;
 }
 
+.talk__suggestions {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.talk__suggestions .talk-question__option {
+  justify-content: center;
+  white-space: pre-wrap;
+}
+
+.talk__suggestions .talk-question__options + .talk-question__note:not(:empty) {
+  margin-top: 8px;
+}
+
 /* Said together with the one above. */
 .talk__row--grouped {
   margin-top: -6px;
@@ -317,6 +331,26 @@
 .talk-ask--offer > .needs-you__problem {
   margin-top: 4px;
   color: var(--error);
+}
+
+/* Quiet unfinished-agent bar: neutral glass frame, state wraps whole, quoted last line muted. */
+.talk-ask__unfinished-title {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.talk-ask__unfinished-detail {
+  color: var(--muted-foreground);
+}
+
+.talk-ask--offer > .talk-ask__unfinished-quote {
+  margin-top: 4px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* The same line for one that stands still until the person writes to it. */

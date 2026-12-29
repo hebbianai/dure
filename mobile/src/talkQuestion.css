@@ -43,10 +43,13 @@
 }
 
 /* A long choice wraps inside its chip and is never cut. */
-.talk-question__option {
+.agent-chat__option.talk-question__option {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 22px;
   max-width: 100%;
   padding-block: 7px;
   overflow-wrap: anywhere;

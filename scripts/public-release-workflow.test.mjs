@@ -863,7 +863,7 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
   });
   expect(build.permissions).toEqual({ contents: "read", actions: "read" });
   expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toBe(
-    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs",
+    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs && node scripts/host-tools.mjs pack-for-release",
   );
   // Each app proves it holds the receipt's bytes after it is built and
   // before anything ships it.

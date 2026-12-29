@@ -658,6 +658,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         held_prompts: _,
         read: _,
         removable: _,
+        unfinished: _,
     } = presentation.clone();
     SessionPresentation {
         pinned,

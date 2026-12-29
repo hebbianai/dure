@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { isMoveAsking, isSwitchNotFailed } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isMoveAtLimit, isSwitchNotFailed } from "@/lib/agents/accountSwitchFailure";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { providerMoveFailureReason } from "@/lib/agents/providerMove";
@@ -101,7 +101,7 @@ export async function moveAgentToProvider(move: ProviderMoveRequest, agreed: Mov
 			return ask("otherApp", { outsideProject: "replacesOtherApp" });
 		// One that waits for the folder's answer, goes on or may have gone
 		// through didn't fail: its own sentence says so (#2662).
-		if (isMoveAsking(error) || isSwitchNotFailed(error)) showToast(reason, { ms: 10_000 });
+		if (isMoveAsking(error) || isMoveAtLimit(error) || isSwitchNotFailed(error)) showToast(reason, { ms: 10_000 });
 		else showErrorToast(t("agents.chat.recovery.goOnWithFailed", { provider: target, reason }));
 	} finally {
 		dismissToast(moving);

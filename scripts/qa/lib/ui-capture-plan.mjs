@@ -307,8 +307,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_both", "failed_limit_both-ko", "failed_limit_both-narrow", "failed_limit_both-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, at both providers' limits, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
   "chat-moved-to-claude": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -557,6 +557,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
+  },
+  "work-both-limits": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["both", "both-own", "back-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "An agent whose own provider and the other one are both at their limits: the line that names the other provider where that limit resets first, each way, and the plain one where its own does",
   },
   "work-go-on-menu": {
     page: "scripts/qa/work-goes-on.fixture.html",

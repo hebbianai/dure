@@ -231,6 +231,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A backend that names the other provider a wait ends at also lists the
+    // waits; an older one refuses the field (#2857).
+    BodyCapability {
+        operations: &["agent_recovery.waits"],
+        applies: |body| body.get("resumeOn").is_some(),
+        capability: "account_recovery.waits.resume_on.v1",
+    },
     // A backend that suggests an account also has account recovery; an older
     // one refuses the field (#4509).
     BodyCapability {
@@ -1838,6 +1845,26 @@ mod tests {
         ] {
             assert_eq!(
                 operation_body_capability("agent_recovery.read", &body),
+                Some(capability)
+            );
+        }
+    }
+
+    #[test]
+    fn asking_where_a_wait_ends_requires_its_capability_but_a_plain_list_stays_compatible() {
+        use super::operation_body_capability;
+        for (body, capability) in [
+            (
+                serde_json::json!({"schemaVersion": 1}),
+                "account_recovery.waits.v1",
+            ),
+            (
+                serde_json::json!({"schemaVersion": 1, "resumeOn": true}),
+                "account_recovery.waits.resume_on.v1",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_recovery.waits", &body),
                 Some(capability)
             );
         }

@@ -59,6 +59,11 @@ const REFRESH_WITHIN: Duration = Duration::from_secs(30);
 /// beyond an ordinary one's deadline (`request_execution::policy_for`), so
 /// the answer always comes.
 pub(crate) const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
+/// Past it the Agent's next look finds what the round read.
+const READ_AGAIN_DEADLINE: Duration = Duration::from_secs(15);
+/// Within this every account that can be read has been: they are read every 15
+/// minutes, whoever reads them.
+pub(crate) const READ_WITHIN_MS: i64 = 17 * 60_000;
 // Refusal harm (data): a backend that does not check the provider here, or stopped during the round, would answer as if it had checked, and the app would show the last round as a new check.
 const NOT_CHECKED_HERE: &str = "account_usage_not_checked_here";
 
@@ -395,6 +400,16 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
 struct RefreshBodyV1 {
     schema_version: u32,
     provider: String,
+}
+
+/// Has the provider's accounts read again, for an Agent about to go on there,
+/// and waits a little for it. Where the app beside this backend reads them, its
+/// next round does.
+pub(crate) async fn read_again(state: &ServiceState, provider: &ProviderIdV1) {
+    let _ = state
+        .account_usage
+        .refresh(provider.as_str(), READ_AGAIN_DEADLINE)
+        .await;
 }
 
 /// [`REFRESH_OPERATION`]: checks the provider's accounts now and answers with

@@ -42,7 +42,7 @@ const MESSAGES = Object.freeze({
     "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
   backend_transport_other_rights:
-    "the Dure backend or this command runs as administrator and the other does not; start both the same way",
+    "only one of the Dure backend and this command runs as administrator or in a sandbox; start both the same way",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
   backend_transport_peer_untrusted: "the local backend peer is not trusted",

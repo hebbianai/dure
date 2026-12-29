@@ -5,6 +5,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
+import { goesOnElsewhereText } from "@/components/team/AgentContinuesLine";
 import { Button } from "@/components/ui/button";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
@@ -55,6 +56,9 @@ export interface ChatTurnFailureRecovery {
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
+	/** The other provider it goes on with then, since that one's limit resets
+	 * before its own (#2857). */
+	readonly continuesOn?: { readonly from: Provider; readonly to: Provider };
 	/** The backend repairs the latest failed turn by itself after a passing
 	 * fault (#4529): the wait, once it has set one. */
 	readonly repairs?: { readonly atMs?: number; readonly fault?: RecoveryFault };
@@ -566,9 +570,11 @@ export function ChatTurnFailureActions({
 				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
 		!projectAccountsHold &&
 			recovery?.continuesAtMs !== undefined &&
-			t("agents.chat.recovery.continuesAt", {
-				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
-			}),
+				(recovery.continuesOn
+					? goesOnElsewhereText(recovery.continuesOn, recovery.continuesAtMs)
+					: t("agents.chat.recovery.continuesAt", {
+							time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
+						})),
 		!recovery?.answered && withModel?.waits,
 		// Why a move failed stands before the buttons, which are what to do now.
 		!recovery?.answered && moveFailure,

@@ -3,6 +3,7 @@ import { startStepFailure } from "@/lib/agents/startStepFailure";
 import { startStepSentence } from "@/lib/agents/startStepWords";
 import { currentLang, t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 /** The most specific machine code a spawn failure carries: the refused
  *  provider check, the backend stage's own error code
@@ -57,6 +58,8 @@ export function backendIsGoneHere(cause: unknown): boolean {
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const step = startStepFailure(cause);
 	const message = cause instanceof Error ? cause.message : String(cause);
+	const tools = hostToolsSentence(message);
+	if (tools) return tools;
 	// A provider's reason belongs to the report, never to the transport.
 	const code = step?.errorCode ?? quickDispatchFailureCode(cause);
 	const { statusCode, applyCode } = startCodes(cause);

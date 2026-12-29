@@ -29,6 +29,8 @@
 // `failed_limit_moves` is a Codex Chat at its limit that may go on with Claude
 // Code, `failed_limit_moving` the same after the press, and
 // `failed_limit_other_login` once the first login's folder couldn't take it.
+// `failed_limit_both` is a Claude Code Chat whose other provider is at its
+// limit too, and resets first.
 // `moved_to_claude` is the same Chat once its person moved it, with the offer to
 // do so by itself from then on.
 // `failed_unconfirmed` is a start that nobody confirmed (#4817), and
@@ -431,6 +433,7 @@ const FAILURES = {
 	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moves: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_both: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moving: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_other_login: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
@@ -729,6 +732,13 @@ function EndedChat() {
 				recovery={
 					cloud?.code === "cloud_sign_in"
 						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
+						: scene === "failed_limit_both"
+							? {
+									limit: { resetsAtMs: Date.now() + 14_400_000 },
+									continuesAtMs: Date.now() + 7_200_000,
+									continuesOn: { from: "claude", to: "codex" },
+									goOnWith: { provider: "codex", moving: false, run: () => {} },
+								}
 						: scene === "failed_limit" || movesOn
 							? {
 									switchAccount: { targetName: "work", run: () => {} },

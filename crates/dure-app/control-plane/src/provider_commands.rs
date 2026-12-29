@@ -75,6 +75,7 @@ pub(super) async fn dispatch(
                     BackendDispatchError::from("provider_credential_profile_request_invalid")
                 })?;
             let forgotten = state.credential_profiles.forget(body).await?;
+            crate::agent_recovery::other_reset::settings_changed(state);
             Ok(json!({ "schemaVersion": 1, "forgotten": forgotten }))
         }
         // Served with the sign-in, which a backend advertises as
@@ -89,6 +90,7 @@ pub(super) async fn dispatch(
                 .remove(body)
                 .await
                 .map_err(provider_credential_launch_error)?;
+            crate::agent_recovery::other_reset::settings_changed(state);
             Ok(json!({ "schemaVersion": 1, "removed": removed }))
         }
         provider_sign_in::START_OPERATION

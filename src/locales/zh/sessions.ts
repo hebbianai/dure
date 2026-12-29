@@ -71,6 +71,8 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.busy": "会话正忙，无法安排切换。请在本轮结束后重试。",
 	"sessions.hubAccountSwitch.stillSwitching": "这台电脑上的账户切换仍在进行中。重试前请先检查会话。",
 	"sessions.hubAccountSwitch.needsComputer": "这次切换会先改变账户对话的列出方式，需要在电脑上确认。请先在电脑上切换一次，之后在这里也可以切换。",
+	"sessions.hubAccountSwitch.projectAccountsNotAllowed": "不是 {project} 的账户。请在电脑上的 Dure 中切换。",
+	"sessions.hubAccountSwitch.projectAccountsUnreadable": "电脑上的 Dure 无法读取 {project} 的账户。请在该电脑的 设置 → 代理 中重新选择。",
 	"sessions.hubAccountSwitch.failed": "无法切换账户：{error}",
 	"sessions.identity.ambiguous": "无法确定唯一对话 — 此会话中有多个已打开的对话",
 	"sessions.identity.conversationNotStarted": "此会话尚未开始对话 — 请先发送第一条消息，再切换账户",

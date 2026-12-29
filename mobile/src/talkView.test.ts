@@ -151,6 +151,392 @@ describe("talkView", () => {
 		host = document.body.appendChild(document.createElement("div"));
 	});
 
+	describe("suggested replies", () => {
+		beforeEach(() => vi.useFakeTimers());
+
+		const choices = ["Keep both", "Use *only* the new one"];
+		const offer = message(2, "Which way?\n1. Keep both\n2. Use *only* the new one", { choices });
+		const group = () => host.querySelector<HTMLElement>(".talk__suggestions [role=group]");
+		const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__suggestions button")];
+		const reason = () => host.querySelector(".talk__suggestions .talk-question__note")?.textContent;
+		const send = () => host.querySelector<HTMLButtonElement>(".chat__send")!;
+		const posts = () => command.mock.calls.map(([each]) => each).filter((each) => each.do === "post");
+		const show = async (options: Partial<TalkViewOptions> = {}) => {
+			query.mockResolvedValue(page([message(1, "Earlier"), offer]));
+			open(options);
+			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		};
+
+		it("holds new choices for half a second, including an edit of the same message", async () => {
+			await show();
+			query.mockResolvedValue(page([{ ...offer, choices: ["Yes", "No"] }]));
+			view?.told();
+			await settle();
+			const [first, second] = buttons();
+			first.click();
+			expect(posts()).toEqual([]);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS - 1);
+			expect([first.disabled, second.disabled]).toEqual([true, true]);
+			view?.asked();
+			vi.advanceTimersByTime(1);
+			expect([first.disabled, second.disabled]).toEqual([false, false]);
+			first.click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+			expect(posts()[0]).toMatchObject({ body: "Yes", answers: { seq: 2 } });
+		});
+
+		it.each([
+			["an edit", { ...offer, choices: ["Yes", "No"] }],
+			["a new message with the same choices", message(3, "Again?", { choices })],
+		])("ignores a press that started before %s", async (_, next) => {
+			await show();
+			buttons()[0].dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			query.mockResolvedValue(page([next]));
+			view?.told();
+			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			const first = buttons()[0];
+			expect(first.disabled).toBe(false);
+			first.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+			expect(posts()).toEqual([]);
+		});
+
+		it("holds the same choices again after they leave and return", async () => {
+			let allowed = true;
+			await show({ unanswered: () => allowed ? undefined : {} });
+			allowed = false;
+			view?.asked();
+			expect(group()).toBeNull();
+			allowed = true;
+			view?.asked();
+			buttons()[0].click();
+			expect(posts()).toEqual([]);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttons()[0].click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+		});
+
+		it("offers the last agent message in order, keeping the list in the message", async () => {
+			await show();
+			expect(group()?.getAttribute("aria-label")).toBe("Suggested replies");
+			expect(group()?.closest<HTMLElement>("[data-seq]")?.dataset.seq).toBe("2");
+			expect(buttons().map((button) => button.textContent)).toEqual(choices);
+			expect(host.querySelector(".talk-question")).toBeNull();
+			expect(words()[1]).toContain("Keep both");
+			expect(words()[1]).toContain("Use only the new one");
+			query.mockResolvedValue(page([offer, message(3, "Done")]));
+			view?.told();
+			await settle();
+			expect(group()).toBeNull();
+		});
+
+		it.each([
+			["the person's message", mine(2, "Mine", { choices })],
+			["a page behind the list", message(1, "Earlier", { choices })],
+			["a deleted message", { ...offer, deletedAtMs: AT }],
+			["a thread", { ...offer, threadRoot: 1 }],
+		])("omits suggestions on %s", async (_, last) => {
+			query.mockResolvedValue(page([last]));
+			open();
+			await settle();
+			expect(group()).toBeNull();
+		});
+
+		it("does not revive an older message when its edit arrives last", async () => {
+			const latest = message(3, "Never mind");
+			query.mockResolvedValue(page([latest]));
+			open();
+			await settle();
+			query.mockResolvedValue(page([latest, { ...offer, editedAtMs: AT + 10_000 }]));
+			view?.told();
+			await settle();
+			expect(words()[0]).toContain("Which way?");
+			expect(group()).toBeNull();
+		});
+
+		it("waits for the newest page after a search hit, even when the hit is last", async () => {
+			await show({ match: 2 });
+			expect(group()).toBeNull();
+			host.querySelector<HTMLButtonElement>(".talk__latest")!.click();
+			await settle();
+			expect(buttons()).toHaveLength(2);
+		});
+
+		it("never offers the search page if the read to return to the end fails", async () => {
+			query.mockResolvedValueOnce(page([offer], true)).mockRejectedValueOnce(new Error("offline"));
+			open({ match: 2 });
+			await settle();
+			host.querySelector<HTMLButtonElement>(".talk__latest")!.click();
+			await settle();
+			expect(group()).toBeNull();
+		});
+
+		it("keeps an unconfirmed name when permission is being checked as the reply returns", async () => {
+			let checking = false;
+			await show({ unanswered: () => checking ? {} : undefined });
+			command.mockResolvedValueOnce({ failed: "unavailable" });
+			buttons()[0].click();
+			checking = true;
+			view?.asked();
+			await settle();
+			expect(group()).toBeNull();
+			checking = false;
+			view?.asked();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttons()[0].click();
+			await settle();
+			expect(posts().map(({ clientId }) => clientId)).toEqual(["answer-1", "answer-1"]);
+		});
+
+		it("keeps a newer offer independent of a slow reply to the previous one", async () => {
+			await show();
+			let finish!: (value: PersonalOutcome) => void;
+			command.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+			buttons()[0].click();
+			query.mockResolvedValue(page([offer, message(3, "Another?", { choices: ["Yes", "No"] })]));
+			view?.told();
+			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+			finish({ failed: "unknown" });
+			await settle();
+			expect(buttons().map((button) => button.textContent)).toEqual(["Yes", "No"]);
+			expect(reason()).toBe("");
+			buttons()[0].click();
+			await settle();
+			expect(posts()[1]).toMatchObject({ clientId: "answer-2", body: "Yes", answers: { seq: 3 } });
+		});
+
+		it("distinguishes older history from a delivery read that ends before the newest message", async () => {
+			const waiting = mine(1, "Earlier", { notDelivered: [{ agent: AGENT, limit: "agent.step" }] });
+			query.mockResolvedValue(page([waiting, offer], true));
+			open();
+			await settle();
+			expect(buttons()).toHaveLength(2);
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
+			expect(group()).toBeNull();
+		});
+
+		it("rechecks permission silently including at tap time", async () => {
+			let unanswered: { why?: string } | undefined = {};
+			await show({ unanswered: () => unanswered });
+			expect(group()).toBeNull();
+			unanswered = undefined;
+			view?.asked();
+			expect(buttons()).toHaveLength(2);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			unanswered = { why: "talk.question.server" };
+			buttons()[0].click();
+			view?.asked();
+			expect(posts()).toEqual([]);
+			expect(host.querySelector(".talk__suggestions")).toBeNull();
+		});
+
+		it("replaces denied suggestions with the reason until a newer message arrives, even across openings", async () => {
+			const suggestions = {};
+			await show({ suggestions });
+			command.mockResolvedValueOnce({ failed: "phone_not_allowed" });
+			buttons()[0].click();
+			await settle();
+			expect(group()).toBeNull();
+			expect(reason()).toBe(t("answer.phoneNotAllowed"));
+			expect(host.querySelector(".talk__suggestions")?.closest<HTMLElement>("[data-seq]")?.dataset.seq).toBe("2");
+			expect(note().hidden).toBe(true);
+			view!.dispose();
+			host.replaceChildren();
+			await show({ suggestions, unanswered: () => ({}) });
+			expect(group()).toBeNull();
+			expect(reason()).toBe(t("answer.phoneNotAllowed"));
+			query.mockResolvedValue(page([offer, message(3, "Done")]));
+			view?.told();
+			await settle();
+			expect(host.querySelector(".talk__suggestions")).toBeNull();
+		});
+
+		it("leaves the reason for a denied typed reply to the field", async () => {
+			left = { text: "My reply", replyTo: 1 };
+			await show();
+			command.mockResolvedValueOnce({ failed: "phone_not_allowed" });
+			await write("My reply");
+			expect(note().textContent).toBe(t("talk.refused.replyNotAllowed", { computer: "Laptop" }));
+			expect(host.querySelector(".talk__suggestions")).toBeNull();
+		});
+
+		it("shows no suggestions for an agent that no longer takes messages", async () => {
+			await show({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
+			expect(group()).toBeNull();
+		});
+
+		it("does not offer a page with an unreadable newer message", async () => {
+			query.mockResolvedValue({ result: { answer: { answer: "messages", with: { messages: [offer], missing: 3 } } } });
+			open();
+			await settle();
+			expect(group()).toBeNull();
+		});
+
+		it("posts the exact choice once, blocking Send and leaving the field, quote, file and keyboard alone", async () => {
+			const item = { id: "item-1", name: "plan.pdf", file: new Blob(["plan"]) };
+			left = { text: "Half a thought", items: [item], replyTo: 1 };
+			await show();
+			const draft = left;
+			const field = input();
+			field.focus();
+			field.setSelectionRange(2, 5);
+			let finish!: (value: PersonalOutcome) => void;
+			command.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+			const [one, two] = buttons();
+			expect(two.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }))).toBe(false);
+			two.click();
+			expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+			expect(send().disabled).toBe(true);
+			one.click();
+			send().click();
+			expect(posts()).toEqual([{
+				do: "post", conversation: "cnv-1", clientId: "answer-1", body: choices[1], answers: { seq: 2 }, readThrough: 2,
+			}]);
+			const pending = view!.sent();
+			expect(pending).toBeDefined();
+			view?.setVisible(false);
+			view?.setVisible(true);
+			await settle();
+			expect(buttons()[1].disabled).toBe(true);
+			query.mockReturnValue(new Promise(() => {}));
+			finish(DONE);
+			await pending;
+			expect(group()).toBeNull();
+			expect(send().disabled).toBe(false);
+			expect(left).toEqual(draft);
+			expect(field.value).toBe("Half a thought");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("plan.pdf");
+			expect(host.querySelector(".talk__reply-bar-quote")?.textContent).toContain("Earlier");
+			expect(document.activeElement).toBe(field);
+			expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
+			expect(host.querySelector(".chat__outgoing .chat__quote")?.textContent).toContain("Which way?");
+		});
+
+		it("hides the offer during a typed send and while its fate is unknown", async () => {
+			await show();
+			const old = buttons()[0];
+			let finish!: (value: PersonalOutcome) => void;
+			command.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+			await write("Something else");
+			expect(group()).toBeNull();
+			old.click();
+			expect(posts()).toHaveLength(1);
+			finish({ failed: "unavailable" });
+			await settle();
+			expect(group()).toBeNull();
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+		});
+
+		it("restores the offer on a typed refusal but never after success on a lagging page", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "invalid_request" });
+			await write("Other words");
+			expect(buttons()).toHaveLength(2);
+			await write("Other words");
+			expect(group()).toBeNull();
+			query.mockResolvedValue(page([offer, message(4, "Next?", { choices })]));
+			view?.told();
+			await settle();
+			expect(group()?.closest<HTMLElement>("[data-seq]")?.dataset.seq).toBe("4");
+		});
+
+		it("keeps keyboard focus and gives the question's reason without holding the buttons again", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "invalid_request" });
+			const first = buttons()[0];
+			first.focus();
+			first.click();
+			expect((document.activeElement as HTMLElement).dataset.seq).toBe("2");
+			await settle();
+			expect(buttons()[0]).toBe(first);
+			expect(first.disabled).toBe(false);
+			expect(document.activeElement).toBe(first);
+			expect(reason()).toBe(t("talk.question.update", { computer: "Laptop" }));
+			expect(note().hidden).toBe(true);
+			buttons()[1].focus();
+			buttons()[1].click();
+			await settle();
+			expect(group()).toBeNull();
+			expect((document.activeElement as HTMLElement).closest("[data-seq]")?.getAttribute("data-seq")).toBe("2");
+		});
+
+		it("leaves focus alone after a touch, including when the answer is refused", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "agent_unknown" });
+			const button = buttons()[0];
+			button.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+			button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+			expect(document.activeElement).toBe(document.body);
+			await settle();
+			expect(reason()).toBe(t("talk.question.other", { computer: "Laptop" }));
+			expect(document.activeElement).toBe(document.body);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			expect(document.activeElement).toBe(document.body);
+		});
+
+		it("reuses an unconfirmed choice's name across openings and remembers success", async () => {
+			const suggestions = {};
+			const reopen = async () => {
+				view!.dispose();
+				host.replaceChildren();
+				await show({ suggestions });
+			};
+			await show({ suggestions });
+			command.mockResolvedValueOnce({ failed: "unknown" });
+			buttons()[0].click();
+			await settle();
+			expect(reason()).toBe(t("talk.question.unconfirmed", { computer: "Laptop" }));
+			await reopen();
+			buttons()[0].click();
+			await settle();
+			expect(posts().map(({ clientId }) => clientId)).toEqual(["answer-1", "answer-1"]);
+			await reopen();
+			expect(group()).toBeNull();
+		});
+
+		it("checks another choice against the latest page and stops when the first arrived", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "unavailable" });
+			buttons()[0].click();
+			await settle();
+			query.mockRejectedValueOnce(new Error("offline"));
+			buttons()[1].click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+			expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+			expect(reason()).toBe(t("talk.question.unreachable", { computer: "Laptop" }));
+			query.mockResolvedValue(page([offer, mine(3, choices[0], { clientId: "answer-1" })]));
+			buttons()[1].click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+			expect(group()).toBeNull();
+		});
+
+		it("sends another choice under a new name only after checking the first did not arrive", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "unknown" });
+			buttons()[0].click();
+			await settle();
+			let finish!: (value: PersonalOutcome) => void;
+			query.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+			buttons()[1].click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+			finish(page([offer]));
+			await settle();
+			expect(posts().map(({ body, clientId }) => [body, clientId])).toEqual([
+				[choices[0], "answer-1"], [choices[1], "answer-2"],
+			]);
+			expect(group()).toBeNull();
+		});
+	});
+
 	describe("newer versions of what the agent sent", () => {
 		const first = message(2, "A first draft.", { replacedBy: 3 });
 		const second = message(3, "Wider columns.", { replaces: { first: 2 } });

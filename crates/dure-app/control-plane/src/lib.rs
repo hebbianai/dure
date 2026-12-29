@@ -95,6 +95,7 @@ pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
+pub mod macos_starter_cleanup;
 pub mod claude_timeline_bridge {
     mod turn_settings;
     include!("claude_timeline_bridge.rs");
@@ -913,6 +914,8 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// The other provider's earlier reset that Agents at both limits wait for.
+    other_resets: agent_recovery::other_reset::OtherResets,
     /// What the sources of the latest changes had running in the background
     /// right before their stop, for the sessions that follow them.
     left_work: agent_runtime_transition_apply::left_work::LeftWorkNotes,

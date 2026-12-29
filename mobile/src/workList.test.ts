@@ -1221,4 +1221,61 @@ describe("Finished on the phone", () => {
 		const census = model([hub("alpha", "Mac", [idle])], [stale]);
 		expect(finished(projectWork(census, { now }).list)).toEqual([]);
 	});
+
+	it("keeps unfinished agents (including DM-less ended ones and their leads) out of Finished until dismissed (#4859)", () => {
+		const unfinished = {
+			episode: "rest:term:ep1:1",
+			trigger: "stopped" as const,
+			worktree: { uncommittedFiles: 3, unpushedCommits: 1, branch: "agent/auth-refresh" },
+			lastSentence: "Stopped before committing.",
+			observedAtMs: now - 1_000,
+			dismissable: true,
+		};
+		const endedLead = agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } });
+		const dmLessUnfinished = agent("worker", "exited", {
+			manager: "lead",
+			patch: {
+				ready: false,
+				lifecycle: "exited",
+				last_conversation: true,
+				presentation: { unfinished },
+			},
+		});
+		const cleanEnded = agent("clean", "exited", { patch: { ready: false, lifecycle: "exited" } });
+		// An unrelated DM-less ended lead of a quiet settled child must not be
+		// resurrected just because another agent is unfinished.
+		const unrelatedDmLessLead = agent("other-lead", "exited", { patch: { ready: false, lifecycle: "exited" } });
+		const settledChild = agent("quiet-child", "waiting", {
+			manager: "other-lead",
+			patch: { presentation: { settledAtMs: now - 25 * 60 * 60 * 1000, activityAt: now - 25 * 60 * 60 * 1000 } },
+		});
+
+		const census = model(
+			[hub("alpha", "Mac", [endedLead, dmLessUnfinished, cleanEnded, unrelatedDmLessLead, settledChild])],
+			[said("alpha", "Mac", [talk("lead", 5, "Done"), talk("clean", 6, "All set"), talk("quiet-child", 1500, "Done long ago")])],
+		);
+		const list = projectWork(census, { now }).list;
+		expect(finished(list)).toEqual(["Agent clean", "Agent quiet-child"]);
+		const visibleIds = [...list.top, ...list.groups.flatMap((g) => g.items)].map((each) => each.view?.agentId);
+		expect(visibleIds).not.toContain("agent-other-lead");
+		expect(list.others.map((each) => each.view?.agentId)).toContain("agent-other-lead");
+		expect(grouped(list)[0]).toEqual(["Atlas", "Agent lead", "Agent worker"]);
+		const workerItem = workItems(list).find((each) => each.view?.agentId === "agent-worker")!;
+		expect(workerItem.unfinished).toEqual(unfinished);
+		expect(workerItem.waits).toBe(false);
+
+		// Once locally dismissed, the DM-less worker leaves active Work and its clean lead folds into Finished.
+		const dismissedList = projectWork(
+			{
+				...census,
+				unfinishedChoices: {
+					isDismissed: (hubId, agentId, ep) =>
+						hubId === "alpha" && agentId === "agent-worker" && ep === "rest:term:ep1:1",
+				},
+			},
+			{ now },
+		).list;
+		expect(finished(dismissedList)).toEqual(["Agent lead", "Agent clean", "Agent quiet-child"]);
+		expect(grouped(dismissedList)).toEqual([[undefined, "Agent lead", "Agent clean", "Agent quiet-child"]]);
+	});
 });
