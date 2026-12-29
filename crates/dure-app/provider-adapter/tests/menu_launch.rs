@@ -806,16 +806,21 @@ fn oh_my_pi_accepts_a_complete_legacy_snowflake_but_not_a_prefix_or_path() {
 }
 
 #[test]
-fn an_older_oh_my_pi_offer_promises_only_provider_rules() {
-    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
-    let old = "omp\n  -r, --resume=<value>    Resume a session";
-    let supported = format!("{old}\n     --approval-mode=<value>   Override for this session");
-    let offer = |help: &str| dure_provider_adapter::terminal_approval_support(&provider, help);
-    assert_eq!(offer(old), Some(false));
-    assert_eq!(offer(&supported), Some(true));
-    assert_eq!(offer("couldn't load --approval-mode"), None);
-    assert_eq!(
-        offer("  --approval-mode-legacy\n  --resume=<value>"),
-        Some(false)
-    );
+fn only_a_complete_oh_my_pi_version_can_confirm_approval_support() {
+    use dure_provider_adapter::oh_my_pi_supports_approvals as supports;
+    assert_eq!(supports("omp/15.4.3\r\n"), Some(false));
+    assert_eq!(supports("omp/14.10.0"), Some(false));
+    for version in ["omp/15.5.0", "omp/15.10.1", "omp/19.8.15"] {
+        assert_eq!(supports(version), Some(true));
+    }
+    for version in [
+        "15.4.3",
+        "omp/15.4",
+        "omp/15.4.x",
+        "omp/15.4.3\nerror",
+        "",
+        "omp/15.4.3.1",
+    ] {
+        assert_eq!(supports(version), None, "{version}");
+    }
 }

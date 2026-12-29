@@ -54,12 +54,12 @@ const APPROVAL_CHECK: &str = r#"option=$1
 program=$2
 shift 2
 case "${1-}" in
-  "$option="*)
-    support=unknown
+  "$option")
+    support=
     # A descendant can keep a pipe open after the probe has been killed.
     # A private file bounds the wait even then, without requiring GNU timeout.
-    if out=$(mktemp "${TMPDIR:-/tmp}/dure-help.XXXXXXXX"); then
-      NO_COLOR=1 "$program" --help </dev/null >"$out" 2>&1 &
+    if out=$(mktemp "${TMPDIR:-/tmp}/dure-version.XXXXXXXX" 2>/dev/null); then
+      NO_COLOR=1 "$program" --version </dev/null >"$out" 2>&1 &
       probe=$!
       (sleep 5; kill -KILL "$probe" 2>/dev/null) </dev/null >/dev/null 2>&1 &
       watchdog=$!
@@ -67,39 +67,34 @@ case "${1-}" in
       wait "$probe" 2>/dev/null || result=$?
       kill "$watchdog" 2>/dev/null || :
       wait "$watchdog" 2>/dev/null || :
-      if [ "$result" = 0 ] && [ "$(wc -c <"$out")" -le 131072 ]; then
-        while read -r first second rest || [ -n "$first" ]; do
-          case "$first" in -?,) first=$second ;; esac
-          case "${first%%=*}" in
-            "$option") support=yes; break ;;
-            --resume) support=legacy ;;
-          esac
-        done <"$out"
+      if [ "$result" = 0 ] && [ "$(wc -c <"$out")" -le 4096 ]; then
+        support=$(LC_ALL=C awk -F '[/.]' '
+          /^omp\/[0-9]+\.[0-9]+\.[0-9]+\r?$/ {
+            answer = ($2 < 15 || ($2 == 15 && $3 < 5)) ? "legacy" : "current"
+          }
+          END { if (NR == 1) print answer }
+        ' "$out" 2>/dev/null)
       fi
       rm -f "$out"
     fi
     case "$support" in
-      yes) ;;
       legacy)
-        echo "This version of Oh My Pi runs commands without asking. Its own approval rules apply." >&2
+        echo "This version of Oh My Pi runs commands without asking. Update it to be asked." >&2
         shift ;;
-      *) echo "Dure could not check Oh My Pi. Its own approval rules apply." >&2; shift ;;
+      current) ;;
+      *) echo "Dure couldn't check this version of Oh My Pi. Versions before 15.5 run commands without asking." >&2 ;;
     esac ;;
 esac
 exec "$program" "$@""#;
 
-pub const APPROVAL_UNCHECKED: &str = "Dure could not check Oh My Pi. Its own approval rules apply.";
 pub const APPROVAL_LEGACY: &str =
-    "This version of Oh My Pi runs commands without asking. Its own approval rules apply.";
-const NOTICE: &str = r#"echo "$1" >&2; shift; exec "$@""#;
+    "This version of Oh My Pi runs commands without asking. Update it to be asked.";
 
-pub fn unix_launch_notice(message: &str) -> Vec<String> {
-    wrapper_layer(NOTICE.into(), message)
-}
+pub const APPROVAL_UNCHECKED: &str = "Dure couldn't check this version of Oh My Pi. Versions before 15.5 run commands without asking.";
 
 /// Prefix for the provider command on a Unix host, including a remote host.
 pub fn unix_approval_prefix(provider: &str) -> Vec<String> {
-    crate::terminal_approval_option(provider)
+    crate::terminal_approval_argument(provider)
         .map(|option| wrapper_layer(APPROVAL_CHECK.into(), option))
         .unwrap_or_default()
 }
@@ -153,9 +148,7 @@ pub fn managed_launch_program(command: &[String]) -> Option<&str> {
     }) {
         command = rest;
     }
-    if let Some((_, rest)) = strip_wrapper_layer(command, |script| {
-        script == APPROVAL_CHECK || script == NOTICE
-    }) {
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == APPROVAL_CHECK) {
         command = rest;
     }
     command.first().map(String::as_str)
@@ -504,14 +497,16 @@ fn approval_check_keeps_the_message_and_resume_target_out_of_the_probe() {
     write_fixture_executable(
         &program,
         br#"#!/bin/sh
-if [ "$1" = --help ]; then
+if [ "$1" = --version ]; then
   [ "$#" = 1 ] || exit 5
-  if [ "$HELP" = stderr ]; then echo ' --approval-mode' >&2; exit 0; fi
-  if [ "$HELP" = slow ]; then exec sleep 12; fi
-  [ "$HELP" != failed ] || exit 6
-  if [ "$HELP" = broken ]; then echo 'could not read --resume options'; exit 0; fi
-  printf 'omp\n  --resume=<id>\n'
-  if [ "$HELP" = current ]; then printf '  --approval-mode=<value>\n'; fi
+  case "$VERSION" in
+    delayed) sleep 0.6; echo omp/15.4.3 ;;
+    timeout) sleep 9; echo omp/15.4.3 ;;
+    bypass) touch "$0.probed"; echo omp/15.4.3 ;;
+    stderr) echo omp/15.4.3 >&2 ;;
+    failed) echo omp/15.4.3; exit 6 ;;
+    *) echo "$VERSION" ;;
+  esac
   exit 0
 fi
 printf '%s\n' "$@"
@@ -522,42 +517,56 @@ printf '%s\n' "$@"
     assert!(unix_approval_prefix("cline").is_empty());
     prefix.push(program.to_str().unwrap().into());
     assert_eq!(managed_launch_program(&prefix), program.to_str());
-    for flag in ["--approval-mode=always-ask", "--approval-mode=yolo"] {
-        for args in [
-            ["--", "--approval-mode=yolo"],
-            ["--resume", "15c6e93bd08a03fc"],
+    let ask = "--approval-mode=always-ask";
+    let skip = "--approval-mode=yolo";
+    let unchecked = format!("{APPROVAL_UNCHECKED}\n");
+    for args in [
+        ["--", "--approval-mode=yolo"],
+        ["--resume", "15c6e93bd08a03fc"],
+    ] {
+        let run = |flag: &str, version: &str, expected: &str, warning: &str| {
+            let result = Command::new(&prefix[0])
+                .args(&prefix[1..])
+                .arg(flag)
+                .args(args)
+                .env("VERSION", version)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap(),
+                expected,
+                "{version}"
+            );
+            assert_eq!(
+                String::from_utf8(result.stderr).unwrap(),
+                warning,
+                "{version}"
+            );
+        };
+        let rest = args.join("\n") + "\n";
+        let requested = format!("{ask}\n{rest}");
+        for version in ["delayed", "omp/15.4.3", "omp/14.10.0", "stderr"] {
+            run(ask, version, &rest, &format!("{APPROVAL_LEGACY}\n"));
+        }
+        for version in ["omp/15.5.0", "omp/15.10.1", "omp/19.8.15"] {
+            run(ask, version, &requested, "");
+        }
+        for version in [
+            "failed",
+            "omp/15.4.x",
+            "unreadable",
+            "",
+            "omp/15.4.3\nwarning",
         ] {
-            let run = |help| {
-                Command::new(&prefix[0])
-                    .args(&prefix[1..])
-                    .arg(flag)
-                    .args(args)
-                    .env("HELP", help)
-                    .output()
-                    .unwrap()
-            };
-            let current = run("current");
-            assert!(current.status.success());
-            let rest = args.join("\n") + "\n";
-            assert_eq!(current.stdout, format!("{flag}\n{rest}").as_bytes());
-            let old = run("old");
-            assert!(old.status.success());
-            assert_eq!(old.stdout, rest.as_bytes());
-            assert!(String::from_utf8_lossy(&old.stderr).contains("own approval rules"));
-            if args[0] == "--" && flag.ends_with("always-ask") {
-                let before = std::time::Instant::now();
-                let slow = run("slow");
-                assert!(before.elapsed() < std::time::Duration::from_secs(8));
-                assert!(slow.status.success());
-                assert_eq!(slow.stdout, rest.as_bytes());
-            }
-            assert_eq!(run("stderr").stdout, current.stdout);
-            for error in ["failed", "broken"] {
-                let failed = run(error);
-                assert!(failed.status.success());
-                assert_eq!(failed.stdout, rest.as_bytes());
-                assert!(String::from_utf8_lossy(&failed.stderr).contains("own approval rules"));
-            }
+            run(ask, version, &requested, &unchecked);
+        }
+        run(skip, "bypass", &format!("{skip}\n{rest}"), "");
+        assert!(!program.with_extension("probed").exists());
+        if args[0] == "--" {
+            let before = std::time::Instant::now();
+            run(ask, "timeout", &requested, &unchecked);
+            assert!((4.8..8.0).contains(&before.elapsed().as_secs_f64()));
         }
     }
 }

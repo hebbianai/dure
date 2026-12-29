@@ -28,7 +28,7 @@ import { misplacedMessageOption, unknownMessageFlag } from "./lib/message-argume
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runPermissionOverride, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runPermissions, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -1898,7 +1898,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: runPermissionOverride(opts),
+    ...runPermissions(opts),
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,

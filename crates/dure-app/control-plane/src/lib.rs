@@ -4742,7 +4742,6 @@ pub(crate) async fn dispatch_authorized(
                 .await
             }
         }
-        agent_spawn_api::COMMAND_APPROVAL => agent_spawn_api::command_approval(&request.body).await,
         "agent_spawn.preview" => {
             match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
                 Ok(value) => Ok(value),

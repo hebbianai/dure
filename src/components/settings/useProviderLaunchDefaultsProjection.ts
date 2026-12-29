@@ -11,13 +11,17 @@ export function useProviderLaunchDefaultsProjection() {
 /** Only show defaults from the computer that will start the agent. */
 export function useLaunchPermissions(profileId = "local", provider?: string) {
 	const remote = useBackendLaunchDefaults(profileId === "local" ? undefined : profileId);
-	const here = useStore((state) => state.providerLaunchDefaultsProfileId === profileId);
-	const localSupport = useStore((state) => state.providerLaunchDefaultsBackend?.commandApproval);
-	const localBypass = useStore((state) => provider && state.skipPermissions[provider as Provider]);
+	const savedProfile = useStore((state) => state.providerLaunchDefaultsProfileId);
+	const local = savedProfile === profileId || (savedProfile === null && profileId === "local");
+	const backend = useStore((state) => state.providerLaunchDefaultsBackend);
+	const failed = useStore((state) => state.providerLaunchDefaultsError);
+	const bypass = useStore((state) => provider && state.skipPermissions[provider as Provider]);
 	const defaults = remote?.projection;
+	const answer = local ? (failed ? undefined : backend)
+		: remote?.reading || remote?.failed ? undefined : defaults?.backend;
 	return {
-		supported: Boolean(here ? localSupport : defaults?.backend.commandApproval),
-		inheritsBypass: Boolean(here ? localBypass :
+		supported: answer ? answer.commandApproval === true : undefined,
+		inheritsBypass: Boolean(local ? bypass :
 			provider && defaults?.document.defaults[provider]?.permissionMode === "bypass_approvals"),
 	};
 }

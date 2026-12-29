@@ -117,50 +117,76 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
             "Dure: starting without activity reporting ({entry}): {error}"
         );
     }
-    command.args(approval_arguments(launch));
+    command.args(approval_arguments(launch, &command));
     Ok(command)
 }
 
 /// Windows launches the program directly, including when replaying a recipe.
 /// Check the executable, since other programs share the same bypass spelling.
-fn approval_arguments<'a>(launch: &WindowsLaunch<'a>) -> &'a [String] {
-    let path = Path::new(launch.program);
-    let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
-        return launch.arguments;
+fn approval_arguments<'a>(launch: &WindowsLaunch<'a>, command: &Command) -> &'a [String] {
+    use dure_provider_adapter as adapter;
+    use hebbian_bounded_process::{CommandSpec, run};
+
+    let args = launch.arguments;
+    let Some(argument) = args.first() else {
+        return args;
     };
-    let Some(provider) = dure_provider_adapter::reviewed_native_provider_ids()
-        .filter(|id| dure_provider_adapter::terminal_approval_option(id).is_some())
+    let Some(name) = Path::new(launch.program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+    else {
+        return args;
+    };
+    if !adapter::reviewed_native_provider_ids()
+        .filter(|id| adapter::terminal_approval_argument(id) == Some(argument.as_str()))
         .filter_map(|id| dure_app::ProviderIdV1::new(id).ok())
-        .find(|id| {
-            dure_provider_adapter::native_provider_preflight_plan(id)
+        .any(|id| {
+            adapter::native_provider_preflight_plan(&id)
                 .is_some_and(|plan| name.eq_ignore_ascii_case(&plan.executable))
         })
-    else {
-        return launch.arguments;
-    };
-    let option = dure_provider_adapter::terminal_approval_option(provider.as_str()).unwrap();
-    let marker = [Some(true), Some(false), None].into_iter().find(|answer| {
-        launch
-            .arguments
-            .first()
-            .is_some_and(|arg| arg == crate::provider_executable::approval_marker(*answer))
-    });
-    let args = &launch.arguments[usize::from(marker.is_some())..];
-    if args
-        .first()
-        .and_then(|arg| arg.split_once('='))
-        .map(|(key, _)| key)
-        != Some(option)
     {
-        return launch.arguments;
+        return args;
     }
-    use dure_provider_adapter::managed_environment as env;
-    match marker.unwrap_or_else(|| crate::provider_executable::approval_at(&provider, path)) {
-        Some(true) => return args,
-        Some(false) => eprintln!("{}", env::APPROVAL_LEGACY),
-        None => eprintln!("{}", env::APPROVAL_UNCHECKED),
+    // Use the same executable, script and environment as the actual launch.
+    let mut probe = CommandSpec::new(command.get_program());
+    probe
+        .args(command.get_args())
+        .arg("--version")
+        .capture_stderr(true)
+        .clear_env();
+    for (key, value) in std::env::vars_os() {
+        if !command
+            .get_envs()
+            .any(|(name, _)| name.eq_ignore_ascii_case(&key))
+        {
+            probe.env(key, value);
+        }
     }
-    &args[1..]
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            probe.env(key, value);
+        }
+    }
+    probe.env("NO_COLOR", "1");
+    let supported = run(&probe, std::time::Duration::from_secs(5), 4096)
+        .ok()
+        .filter(|output| output.status.success() && !output.exceeded_limit)
+        .and_then(|mut output| {
+            output.stdout.push(b'\n');
+            output.stdout.extend(output.stderr);
+            adapter::oh_my_pi_supports_approvals(std::str::from_utf8(&output.stdout).ok()?)
+        });
+    match supported {
+        Some(true) => args,
+        Some(false) => {
+            eprintln!("{}", adapter::managed_environment::APPROVAL_LEGACY);
+            &args[1..]
+        }
+        None => {
+            eprintln!("{}", adapter::managed_environment::APPROVAL_UNCHECKED);
+            args
+        }
+    }
 }
 
 fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
@@ -250,6 +276,62 @@ fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn approval_version_is_checked_again_for_each_windows_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("omp");
+        let args = [
+            "--approval-mode=always-ask".to_owned(),
+            "--resume".into(),
+            "saved".into(),
+        ];
+        let launch = WindowsLaunch {
+            channel: "stable",
+            command_directory: None,
+            hook: None,
+            setup: None,
+            program: program.to_str().unwrap(),
+            arguments: &args,
+        };
+        for (reply, skip) in [
+            ("sleep 0.6; echo omp/15.4.3 >&2", 1),
+            ("echo omp/15.5.0", 0),
+            ("exit 2", 0),
+            ("echo omp/15.4.bad", 0),
+            ("exec sleep 9", 0),
+        ] {
+            crate::fixture_executable::write_fixture_executable(
+                &program,
+                format!("#!/bin/sh\n[ \"$1\" = --version ] && [ $# = 1 ] || exit 1\n{reply}\n"),
+            );
+            let before = std::time::Instant::now();
+            let agent = command(&launch).unwrap();
+            if reply == "exec sleep 9" {
+                assert!((4.8..8.0).contains(&before.elapsed().as_secs_f64()));
+            }
+            assert_eq!(
+                agent.get_args().collect::<Vec<_>>(),
+                args[skip..]
+                    .iter()
+                    .map(std::ffi::OsStr::new)
+                    .collect::<Vec<_>>()
+            );
+        }
+        crate::fixture_executable::write_fixture_executable(
+            &program,
+            "#!/bin/sh\ntouch \"$0.probed\"\necho omp/15.4.3\n",
+        );
+        let bypass = ["--approval-mode=yolo".to_owned()];
+        let agent = command(&WindowsLaunch {
+            arguments: &bypass,
+            ..launch
+        })
+        .unwrap();
+        assert_eq!(agent.get_args().next().unwrap(), "--approval-mode=yolo");
+        assert!(!program.with_extension("probed").exists());
+    }
 
     #[test]
     fn an_existing_windows_extension_finds_a_node_even_without_a_publication() {

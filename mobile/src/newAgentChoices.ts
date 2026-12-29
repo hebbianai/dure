@@ -27,8 +27,8 @@ const policiesByProvider = new Map(Object.entries(policies));
 
 function approval(offer: NewOffer | undefined, provider: string | undefined) {
 	const policy = provider && policiesByProvider.get(provider);
-	if (policy && "approvalCapability" in policy && !offer?.commandApprovalSupported)
-		return "does_not_ask";
+	if (offer && policy && "approvalCapability" in policy)
+		return offer.commandApprovalSupported ? policy.commandApproval : "does_not_ask";
 	return offer?.commandApproval;
 }
 
@@ -40,15 +40,15 @@ export function permissionLabel(value: NewInput["permissionOverride"], offer?: N
 }
 
 function permissionDescription(offer: NewOffer | undefined, id: string | undefined) {
-	if (!id || approval(offer, id) !== "does_not_ask") return undefined;
+	if (!id) return undefined;
 	const known = PROVIDER_IDS.find((provider) => provider === id);
 	const agent = known
 		? PROVIDERS[known].label
 		: offer?.providers.find((provider) => provider.providerId === id)?.label ?? id;
 	const policy = policiesByProvider.get(id);
+	if (approval(offer, id) === "does_not_ask") return t("new.permission.withoutAsking", { agent });
 	if (offer?.commandApprovalSupported && policy && "terminalApprovalOption" in policy)
-		return t("new.permission.versionWithoutAsking", { agent });
-	return t("new.permission.withoutAsking", { agent });
+		return t("new.permission.terminalOnly", { agent });
 }
 
 /** An account with what the person should know of it before the choice. */

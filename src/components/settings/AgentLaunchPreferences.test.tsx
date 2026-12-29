@@ -285,18 +285,19 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
 });
 
-it.each([true, false])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
+it.each([true, false, null])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
 	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
 	afterTest(() => { useStore.setState({ installedAgents, uiPrefs }); });
 	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
 	applyProviderLaunchDefaultsProjection({
 		document: { ...document, defaults: {} },
-		backend: { id: "local", generation: "generation-1", commandApproval },
+		backend: { id: "local", generation: "generation-1", commandApproval: commandApproval ?? false },
 		readerVersion: 1,
 	}, "local");
+	if (commandApproval === null) useStore.setState({ providerLaunchDefaultsError: "provider_launch_defaults_unavailable" });
 	render(<AgentLaunchPreferences />);
-	const cline = t(commandApproval ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
-	const omp = t(commandApproval ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
+	const cline = t(commandApproval !== false ? "agents.permission.asks" : "agents.permission.withoutAsking", { agent: "Cline" });
+	const omp = t(commandApproval !== false ? "agents.permission.terminalOnly" : "agents.permission.withoutAsking", { agent: "Oh My Pi" });
 	expect(screen.getByText(cline)).toBeTruthy();
 	expect(screen.getByText(omp)).toBeTruthy();
 	act(() => { useStore.setState({ skipPermissions: { cline: true, "oh-my-pi": true } }); });

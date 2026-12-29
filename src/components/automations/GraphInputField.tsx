@@ -31,7 +31,7 @@ export function GraphInputField({
 	onChange,
 	onSelect,
 }: {
-	commandApproval: boolean;
+	commandApproval: boolean | undefined;
 	field: string;
 	spec: FieldContract;
 	node: WorkflowNode;

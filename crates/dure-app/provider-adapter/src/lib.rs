@@ -777,37 +777,30 @@ pub fn requires_command_approval_capability(provider: &ProviderIdV1) -> bool {
     adapter(provider).and_then(approval_switches).is_some()
 }
 
-/// Oh My Pi presents approval only in its terminal. Older releases also
-/// consume the value of an unknown option as the first message. Check for
-/// the option advertised by the actual program before giving it the switch.
-pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+/// Only a request to ask needs a version check. Older Oh My Pi releases
+/// silently ignore the switch, which is fine for an explicit bypass.
+pub fn terminal_approval_argument(provider: &str) -> Option<&'static str> {
     if provider != "oh-my-pi" {
         return None;
     }
-    let entry = adapter(&ProviderIdV1::new(provider).ok()?)?;
-    Some(entry.default_arguments.first()?.split_once('=')?.0)
+    approval_switches(adapter(&ProviderIdV1::new(provider).ok()?)?).map(|(ask, _)| ask)
 }
 
-/// Does the help for this installation actually offer the approval switch?
-/// A failed or unrecognizable probe is not evidence of an older program.
-pub fn terminal_approval_support(provider: &ProviderIdV1, help: &str) -> Option<bool> {
-    let option = terminal_approval_option(provider.as_str())?;
-    let advertised = |flag: &str| {
-        help.lines().any(|line| {
-            let mut words = line.split_whitespace();
-            let first = words.next();
-            let field = match first {
-                Some(short) if short.ends_with(',') => words.next(),
-                other => other,
-            };
-            field.and_then(|word| word.split('=').next()) == Some(flag)
-        })
-    };
-    if advertised(option) {
-        Some(true)
-    } else {
-        advertised("--resume").then_some(false)
+pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+    Some(terminal_approval_argument(provider)?.split_once('=')?.0)
+}
+
+/// Match the complete output of `omp --version`, as in the Unix launch prefix.
+pub fn oh_my_pi_supports_approvals(output: &str) -> Option<bool> {
+    let mut parts = output.trim().strip_prefix("omp/")?.split('.');
+    let mut numbers = [0_u32; 3];
+    for n in &mut numbers {
+        let part = parts
+            .next()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?;
+        *n = part.parse().ok()?;
     }
+    parts.next().is_none().then_some(numbers >= [15, 5, 0])
 }
 
 /// The modes each provider's accepted plans support.

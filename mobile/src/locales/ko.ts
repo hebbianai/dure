@@ -135,7 +135,7 @@ export const ko: Record<string, string> = {
   "new.cloud.sentAgain": "그사이 작업이 클라우드에 다시 전달되어 여기서는 아무것도 시작하지 않았습니다. 먼저 그곳에서 확인하세요.",
   "new.cloud.newNote": "새로 쓰기",
   "new.permission.providerRules": "프로바이더 규칙 따르기",
-  "new.permission.versionWithoutAsking": "이 버전의 {agent}는 묻지 않고 명령을 실행합니다.",
+  "new.permission.terminalOnly": "{agent}는 명령을 실행하기 전에 묻고, 질문은 해당 터미널에만 표시합니다. 15.5 이전 버전은 묻지 않고 명령을 실행합니다.",
   "new.permission.withoutAsking": "{agent}에서 따로 바꾸지 않았다면 묻지 않고 명령을 실행합니다.",
   "new.permission.require_approvals": "승인 요청",
   "new.permission.auto_edit": "편집 허용",

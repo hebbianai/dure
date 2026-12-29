@@ -157,16 +157,8 @@ fn offer_permissions(
     result: &mut Value,
     provider: &ProviderIdV1,
     saved: ProviderLaunchPermissionOverrideV1,
-    checked: Option<bool>,
 ) {
-    let mut permissions = dure_provider_adapter::native_provider_launch_overrides(provider);
-    let mut approval = dure_provider_adapter::native_provider_command_approval(provider);
-    if checked.is_none() {
-        approval = "unknown";
-    } else if checked == Some(false) {
-        approval = "does_not_ask";
-        permissions.retain(|mode| *mode == ProviderLaunchPermissionOverrideV1::RequireApprovals);
-    }
+    let permissions = dure_provider_adapter::native_provider_launch_overrides(provider);
     let mode = if permissions.contains(&saved) {
         saved
     } else {
@@ -176,7 +168,9 @@ fn offer_permissions(
         result["defaults"]["permissionOverride"] = json!(mode);
     }
     result["permissions"] = json!(permissions);
-    result["commandApproval"] = json!(approval);
+    result["commandApproval"] = json!(dure_provider_adapter::native_provider_command_approval(
+        provider
+    ));
     result["commandApprovalSupported"] = json!(
         crate::control_plane_capabilities()
             .iter()
@@ -238,8 +232,7 @@ async fn offer(
         let saved = ProviderLaunchPermissionOverrideV1::from_concrete(
             &defaults.resolve_permission_mode(&provider, None),
         );
-        let checked = crate::agent_spawn_api::approval_available(&provider).await;
-        offer_permissions(&mut result, &provider, saved, checked);
+        offer_permissions(&mut result, &provider, saved);
         let registered = state
             .store
             .provider_credential_profiles(&provider)
@@ -584,29 +577,18 @@ mod tests {
     }
 
     #[test]
-    fn approval_offer_preserves_saved_choice_on_inconclusive_check() {
+    fn approval_offer_preserves_saved_choices_without_a_version_check() {
         use ProviderLaunchPermissionOverrideV1::*;
-        for (answer, approval, mode) in [
-            (None, "unknown", BypassApprovals),
-            (Some(false), "does_not_ask", RequireApprovals),
-            (Some(true), "asks", BypassApprovals),
-        ] {
+        for saved in [RequireApprovals, BypassApprovals] {
             let mut offer = json!({});
-            offer_permissions(
-                &mut offer,
-                &ProviderIdV1::new("oh-my-pi").unwrap(),
-                BypassApprovals,
-                answer,
-            );
-            assert_eq!(offer["defaults"]["permissionOverride"], json!(mode));
-            assert_eq!(offer["commandApproval"], approval);
+            offer_permissions(&mut offer, &ProviderIdV1::new("oh-my-pi").unwrap(), saved);
+            assert_eq!(offer["defaults"]["permissionOverride"], json!(saved));
+            assert_eq!(offer["commandApproval"], "asks");
             assert_eq!(
-                offer["permissions"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(BypassApprovals)),
-                answer != Some(false)
+                offer["permissions"],
+                json!([RequireApprovals, BypassApprovals])
             );
+            assert_eq!(offer["commandApprovalSupported"], true);
         }
     }
 

@@ -219,85 +219,6 @@ pub(crate) fn apply_provider_environment(
     command.envs(environment.values());
 }
 
-/// A backend launch has already checked the program. The Windows launcher
-/// runs in a separate process, so carry its answer only for that launch.
-/// Desktop commands and replayable recipes carry no answer.
-#[cfg(windows)]
-pub(crate) fn approval_marker(checked: Option<bool>) -> &'static str {
-    match checked {
-        Some(true) => "--dure-approval-available",
-        Some(false) => "--dure-approval-legacy",
-        None => "--dure-approval-unchecked",
-    }
-}
-
-/// New on the phone and explicit CLI choices must see what a launch sees.
-pub(super) async fn terminal_approval_available(provider: &dure_app::ProviderIdV1) -> Option<bool> {
-    let plan = dure_provider_adapter::native_provider_preflight_plan(provider)?;
-    let path = resolve_provider_executable(&plan.executable).ok()?;
-    let provider = provider.clone();
-    tokio::task::spawn_blocking(move || approval_at(&provider, &path))
-        .await
-        .ok()?
-}
-
-/// Share one bounded check across previews, starts and concurrent readers.
-/// Replacing the program invalidates even a failed check.
-pub(super) fn approval_at(provider: &dure_app::ProviderIdV1, path: &Path) -> Option<bool> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    #[derive(Default)]
-    struct Installation {
-        stamp: Option<(u64, std::time::SystemTime)>,
-        answer: Arc<OnceLock<Option<bool>>>,
-    }
-    static CACHE: Mutex<BTreeMap<PathBuf, Installation>> = Mutex::new(BTreeMap::new());
-    let meta = path.metadata().ok()?;
-    let stamp = Some((meta.len(), meta.modified().ok()?));
-    let answer = {
-        let mut cache = CACHE.lock().ok()?;
-        let entry = cache.entry(path.to_owned()).or_default();
-        if entry.stamp != stamp {
-            *entry = Installation {
-                stamp,
-                ..Installation::default()
-            };
-        }
-        entry.answer.clone()
-    };
-    *answer.get_or_init(|| probe_approval(provider, path))
-}
-
-fn probe_approval(provider: &dure_app::ProviderIdV1, path: &Path) -> Option<bool> {
-    let search = person_launch::search_path();
-    let (program, script) = starting(path, search.as_deref()).ok()?;
-    let mut command = CommandSpec::new(program);
-    command
-        .args(script)
-        .arg("--help")
-        .capture_stderr(true)
-        .clear_env();
-    for (key, value) in provider_environment() {
-        if !dure_provider_adapter::managed_environment::INHERITED_LAUNCH_KEYS
-            .iter()
-            .any(|removed| key.eq_ignore_ascii_case(removed))
-        {
-            command.env(key, value);
-        }
-    }
-    command.env("NO_COLOR", "1");
-    if let Some(search) = search {
-        command.env("PATH", search);
-    }
-    let output = hebbian_bounded_process::run(&command, Duration::from_secs(5), 128 * 1024).ok()?;
-    if !output.status.success() || output.exceeded_limit {
-        return None;
-    }
-    let mut help = output.stdout;
-    help.push(b'\n');
-    help.extend(output.stderr);
-    dure_provider_adapter::terminal_approval_support(provider, std::str::from_utf8(&help).ok()?)
-}
-
 /// How long one version probe answers readers that only describe the host.
 const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
 pub(super) const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
@@ -469,38 +390,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    #[cfg(unix)]
-    #[test]
-    fn approval_probe_reads_both_streams_once_per_installation() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("omp");
-        let id = dure_app::ProviderIdV1::new("oh-my-pi").unwrap();
-        for (help, expected, count) in [
-            ("--approval-mode=mode >&2", Some(true), 1),
-            ("--resume", Some(false), 2),
-            ("other", None, 3),
-        ] {
-            crate::fixture_executable::write_fixture_executable(
-                &path,
-                format!(
-                    r#"#!/bin/sh
-echo probe >> "$0.log"
-echo {help}
-"#
-                ),
-            );
-            for _ in 0..2 {
-                assert_eq!(approval_at(&id, &path), expected);
-            }
-            assert_eq!(
-                fs::read_to_string(path.with_extension("log"))
-                    .unwrap()
-                    .lines()
-                    .count(),
-                count
-            );
-        }
-    }
 
     /// A provider gets this backend's environment without the backend's own
     /// session and Hmux variables, and the usage check's renewal the same.

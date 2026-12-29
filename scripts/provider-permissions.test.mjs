@@ -21,7 +21,7 @@ describe("permission choices projected from the adapter", () => {
   });
 
   it("explains older terminal approvals without hiding the bypass warning", () => {
-    expect(launchPermissionDescription("require_approvals", "oh-my-pi")).toBe("Oh My Pi shows its questions only in its terminal.");
+    expect(launchPermissionDescription("require_approvals", "oh-my-pi")).toBe("Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking.");
     expect(launchPermissionDescription("require_approvals", "cline")).toBe("Cline asks before it runs a command.");
     expect(launchPermissionDescription("bypass_approvals", "oh-my-pi"))
       .toBe(launchPermissionDescription("bypass_approvals", "cline"));

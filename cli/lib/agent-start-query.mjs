@@ -86,8 +86,10 @@ export const acceptsAgentOrigin = (profile) => profile?.expected?.capabilities?.
 
 /** Fence both preview and launch against a different backend answering
  * than the one which advertised the approval switches. */
-export function launchSupport(profile, starts, request, choice, unattended, startedByAgent) {
-  const { providerId, permissionOverride, worktree, executionProfile } = request;
+export function launchSupport(profile, starts, request, choice, unattended, startedByAgent, handOff) {
+  const { providerId, worktree, executionProfile } = request;
+  // Hand-off restores provider rules without the caller typing an override.
+  const permissionOverride = handOff ? undefined : request.permissionOverride;
   const refusal = approvalRefusal(profile, providerId, permissionOverride);
   if (refusal) return { unsupported: { code: refusal.code, details: {
     message: refusal.message, disposition: "terminal", profileId: profile.id,

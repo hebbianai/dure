@@ -54,33 +54,9 @@ export function approvalRefusal(profile, provider, override) {
   };
 }
 
-export const APPROVAL_REFUSALS = Object.freeze({
-  approval_check_failed:
-    "Dure could not check whether Oh My Pi can ask before running commands. Check that Oh My Pi starts, or leave out --permission-override to use its own approval rules.",
-  approval_switch_unavailable:
-    "This version of Oh My Pi runs commands without asking. Update Oh My Pi, or leave out --permission-override to use its own approval rules.",
-});
-
-/** Resume can replace an existing agent without a spawn preview. Ask its
- * computer before stopping it, including when it already has this mode. */
-export async function resumeApprovalRefusal(backend, requestBackend, providerId, override) {
-  const problem = approvalRefusal(backend.profile, providerId, override);
-  if (problem || override !== "require_approvals" || !policyFor(providerId)?.terminalApprovalOption) return problem;
-  const operation = approvalCapability(providerId, override);
-  const { result } = await requestBackend(backend.profile, {
-    operation, requiredCapabilities: [operation], body: { schemaVersion: 1, providerId },
-  }, backend.transportOptions);
-  const available = result?.schemaVersion === 1 ? result.available : undefined;
-  if (available === true) return null;
-  const code = available === false ? "approval_switch_unavailable" : "approval_check_failed";
-  return { code, message: APPROVAL_REFUSALS[code] };
-}
-
 export function terminalApprovalLines(provider, permissionMode) {
-  if (permissionMode === "skip_permissions" || permissionMode === "bypass_approvals") return [];
-  const option = policyFor(provider)?.terminalApprovalOption;
-  return option
-    ? [`${nameFor(provider)} shows approval questions only in its terminal. Versions without ${option} use their own rules.`] : [];
+  if (permissionMode === "skip_permissions" || permissionMode === "bypass_approvals" || !policyFor(provider)?.terminalApprovalOption) return [];
+  return [nameFor(provider) + " asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."];
 }
 
 export function permissionNotice(provider, override) {

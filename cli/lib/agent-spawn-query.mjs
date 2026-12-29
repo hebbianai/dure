@@ -1196,9 +1196,7 @@ function previewRequest(options) {
     agentName: options.agentName,
     ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
     worktree: options.worktree,
-    ...(options.permissionOverride === undefined
-      ? {}
-      : { permissionOverride: options.permissionOverride }),
+    ...(options.permissionOverride !== undefined && { permissionOverride: options.permissionOverride }),
     ...(options.includePresentationProject
       ? { includePresentationProject: true }
       : {}),
@@ -1223,7 +1221,7 @@ export async function collectAgentSpawnQuery({
   agentName,
   agentNameSupplied = false,
   worktree,
-  permissionOverride,
+  permissionOverride, handOff,
   model,
   effort,
   executionProfile,
@@ -1316,7 +1314,7 @@ export async function collectAgentSpawnQuery({
     (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = launchSupport(profile, starts, request, accountChoice, unattended, startedByAgent);
+  const { required, unsupported, accountChoice: choice } = launchSupport(profile, starts, request, accountChoice, unattended, startedByAgent, handOff);
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts

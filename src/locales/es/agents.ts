@@ -240,7 +240,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.inheritHint": "Usa los permisos de inicio guardados para este proveedor.",
 	"agents.permission.withoutAsking": "{agent} ejecuta comandos sin pedir permiso, salvo que hayas cambiado esa opción en {agent}.",
 	"agents.permission.asks": "{agent} pide permiso antes de ejecutar un comando.",
-	"agents.permission.terminalOnly": "{agent} solo muestra sus preguntas en su terminal.",
+	"agents.permission.terminalOnly": "{agent} pide permiso antes de ejecutar un comando y solo muestra sus preguntas en su terminal. Las versiones anteriores a la 15.5 ejecutan comandos sin preguntar.",
 	"agents.permission.standardHint": "Usa el comportamiento normal de permisos del proveedor.",
 	"agents.permission.autoEditHint": "Aprueba ediciones automáticamente; las demás acciones siguen las reglas del proveedor.",
 	"agents.permission.bypassHint": "Los agentes podrán editar archivos y ejecutar comandos sin preguntar, incluso fuera del entorno aislado.",

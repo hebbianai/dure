@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
-import { runPermissionOverride, runUsageProblem } from "../cli/lib/run-usage.mjs";
+import { runPermissions, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
@@ -470,12 +470,12 @@ describe("agent spawn query contract", () => {
 
     it("points to terminal approvals for a run without a pane", () => {
       const value = succeededNativeReceipt();
-      const message = "Oh My Pi shows approval questions only in its terminal.";
+      const message = "Oh My Pi asks before it runs a command and shows its questions only in its terminal.";
       value.plan.request.providerId = "oh-my-pi";
       for (const state of ["background", "headless"]) {
         const output = formatAgentRun(applied(value), { presentation: { state } });
         expect(output).toContain(message);
-        expect(output).toContain("Versions without --approval-mode use their own rules.");
+        expect(output).toContain("Versions before 15.5 run commands without asking.");
       }
       value.plan.request.permissionMode = "skip_permissions";
       expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain(message);
@@ -1221,17 +1221,19 @@ describe("agent spawn query contract", () => {
     }
   });
 
-  it("passes Dure's provider rules for a Goose hand-off after command-line validation", async () => {
-    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", "goose", prompt]);
+  it.each(["goose", "cline"])("passes provider rules to an older backend for a %s hand-off after command-line validation", async (provider) => {
+    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", provider, prompt]);
     expect(runUsageProblem(opts, {
       prompt, positionalPrompt: opts.rest.join(" "), mergePolicies: [], sendDeliveries: [], notifyModes: [],
     })).toBeNull();
-    const intent = { providerId: opts.provider, agentName: "goose-1", permissionOverride: runPermissionOverride(opts) };
+    const { handOff, permissionOverride } = runPermissions(opts);
+    const intent = { providerId: opts.provider, agentName: `${provider}-1`, permissionOverride };
     const calls = [];
     const report = await collectAgentSpawnQuery({
       action: "preview",
       projectId: "dure",
       ...intent,
+      handOff,
       worktree: worktree(),
       idempotencyKey: "spawn-request-1",
       prompt,
@@ -1243,6 +1245,8 @@ describe("agent spawn query contract", () => {
     });
     expect(report.complete).toBe(true);
     expect(calls.map(({ body }) => body.permissionOverride)).toEqual(["require_approvals"]);
+    expect(calls[0].body).not.toHaveProperty("handOff");
+    expect(calls[0].requiredCapabilities).not.toContain("agent_spawn.command_approval.v1");
     expect(report.receipt.plan.request.permissionMode).toBe("default");
   });
 

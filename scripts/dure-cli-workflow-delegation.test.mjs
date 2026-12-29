@@ -317,7 +317,7 @@ describe("dure workflow delegate", () => {
       worker: workerSession,
     });
     expect(formatWorkflowDelegation({ ...report, providerId: "oh-my-pi" }))
-      .toContain("Oh My Pi shows approval questions only in its terminal.");
+      .toContain("Oh My Pi asks before it runs a command and shows its questions only in its terminal.");
     const text = formatWorkflowDelegation(report);
     expect(text).toContain(
       `dure wait --task task.${digest} --dispatch dispatch.${digest} --generation 1`,
