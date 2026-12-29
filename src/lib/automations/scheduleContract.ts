@@ -59,6 +59,7 @@ interface ScheduleFacts {
 	createdAtMs: number;
 	updatedAtMs: number;
 	autoPause?: { reason: string; atMs: number };
+	pausedByRemoval?: boolean;
 	deletedAtMs?: number;
 }
 
@@ -190,21 +191,31 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 	)
 		scheduleContractError();
 	// An unreadable optional observation must not hide the whole schedule list.
-	if (record.autoPause !== undefined) {
-		const pause = asRecord(record.autoPause);
+	let normalized = record;
+	if (normalized.autoPause !== undefined) {
+		const pause = asRecord(normalized.autoPause);
 		if (
-			record.enabled ||
+			normalized.enabled ||
 			!pause ||
 			!validReason(pause.reason) ||
 			!integer(pause.atMs) ||
 			pause.atMs > 8.64e15
 		) {
-			const { autoPause: _invalid, ...schedule } = record;
-			return schedule as unknown as AutomationSchedule;
+			const { autoPause: _invalid, ...rest } = normalized;
+			normalized = rest;
 		}
 	}
+	if (
+		normalized.pausedByRemoval !== undefined &&
+		(normalized.pausedByRemoval !== true ||
+			normalized.enabled ||
+			normalized.autoPause !== undefined)
+	) {
+		const { pausedByRemoval: _invalid, ...rest } = normalized;
+		normalized = rest;
+	}
 	// Preserve optional execution identity and worktree fields on every edit.
-	return record as unknown as AutomationSchedule;
+	return normalized as unknown as AutomationSchedule;
 }
 
 export function parseOccurrence(value: unknown): ScheduleOccurrence {
