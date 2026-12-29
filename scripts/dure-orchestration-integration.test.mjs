@@ -429,9 +429,10 @@ describe("connected apps over the MCP bridge", () => {
     const capability = "apps.custom.v1";
     const { profile, env } = setup([...capabilities, capability]);
     const { connectionId } = account;
-    const custom = { ...account, service: "custom", id: connectionId, name: account.account, address: "https://docs.example/mcp" };
+    const customAccount = { connectionId, account: "docs.example" };
+    const custom = { ...customAccount, service: "custom" };
     const tools = [{ name: "find.doc", description: text, inputSchema: { type: "object" } }];
-    const result = { schemaVersion: 1, ...account, connections: [custom], tools, toolResult: { text, token: "private" } };
+    const result = { schemaVersion: 1, ...customAccount, connections: [custom], tools, toolResult: { text, token: "private" } };
     const respond = vi.fn(() => ({ ...backendReply(profile.expected), result }));
     const args = { connectionId, tool: "find.doc", arguments: { q: "art" } };
     await withLocalBackend(profile, respond, async () => {
@@ -439,18 +440,18 @@ describe("connected apps over the MCP bridge", () => {
       const apps = listed.tools.filter(({ name }) => name === "apps");
       expect(apps).toHaveLength(1);
       expect(apps[0].annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
-      expect(JSON.stringify(listed)).not.toContain(custom.address);
+      expect(JSON.stringify(listed)).not.toContain("docs.example");
       expect(JSON.stringify(listed)).not.toContain(args.tool);
       for (const extra of [{ arguments: null }, { arguments: [] }, { arguments: { q: "é".repeat(3072) } },
-        { tool: "x/y" }, { address: custom.address }, { session }]) {
+        { tool: "x/y" }, { address: "https://docs.example/mcp" }, { session }]) {
         await expect(handleMcpRequest(call("call_tool", { ...args, ...extra }), env)).rejects.toThrow();
       }
       expect(respond).not.toHaveBeenCalled();
       expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual({ connections: [custom] });
       expect((await handleMcpRequest(call("list_tools", { connectionId }), env)).structuredContent)
-        .toEqual({ ...account, untrustedData: { tools } });
+        .toEqual({ ...customAccount, untrustedData: { tools } });
       expect((await handleMcpRequest(call("call_tool", args), env)).structuredContent)
-        .toEqual({ ...account, untrustedData: { text } });
+        .toEqual({ ...customAccount, untrustedData: { text } });
       expect(respond.mock.calls.map(([r]) => [r.operation, r.expected.requiredCapabilities, r.body])).toEqual([
         ["apps.list", [capability, "apps.list.v1"], { schemaVersion: 1, session }],
         ["apps.list_tools", [capability], { schemaVersion: 1, session, connectionId }],

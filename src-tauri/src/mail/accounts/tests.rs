@@ -428,10 +428,12 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
 #[test]
 fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     let mut book = Accounts::open(Fixture::default()).unwrap();
-    let address = "https://docs.example/mcp";
+    let address = "https://docs.example:8443/mcp?token=secret";
     book.connect(Service::Custom, None, Some("Docs".into()), auth(address))
         .unwrap();
     let id = book.rows()[0].id.clone();
+    assert_eq!(book.rows()[0].name, "Docs");
+    assert_eq!(book.rows()[0].label(), "docs.example:8443");
     assert!(book.rows()[0].projects.is_empty());
     assert_eq!(
         book.connect(Service::Custom, None, None, auth(address)),
@@ -446,6 +448,9 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
         .is_err());
     book.renew(&id, auth(address)).unwrap();
     book.edit(&id, |a| a.needs_sign_in = true).unwrap();
+    // Reading the previous token for reconnect never marks the row as removing.
+    assert!(book.optional_token(&id).unwrap().is_some());
+    assert!(!book.find(&id).unwrap().removing);
     book.connect(Service::Custom, Some(&id), None, auth(address))
         .unwrap();
     let mut book = Accounts::open(book.store).unwrap();

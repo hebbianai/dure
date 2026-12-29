@@ -326,8 +326,28 @@ fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, 
     serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
 }
 
+pub(super) fn remaining(deadline: Instant) -> Result<Duration, Error> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Error::Timeout);
+    }
+    Ok(left)
+}
+
 fn private_client() -> Result<Client, Error> {
     private_builder().build().map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn private_client_until(deadline: Instant) -> Result<Client, Error> {
+    private_builder_until(deadline)?
+        .build()
+        .map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn private_builder_until(
+    deadline: Instant,
+) -> Result<reqwest::blocking::ClientBuilder, Error> {
+    Ok(private_builder().timeout(remaining(deadline)?))
 }
 
 fn private_builder() -> reqwest::blocking::ClientBuilder {
@@ -356,6 +376,7 @@ fn post_form(
 
 struct Service<'a> {
     http: Client,
+    deadline: Option<Instant>,
     token: &'a str,
     user: &'a str,
     mail: &'a str,
@@ -366,11 +387,30 @@ impl Service<'_> {
     fn open() -> Result<Self, Error> {
         Ok(Self {
             http: private_client()?,
+            deadline: None,
             token: "https://oauth2.googleapis.com/token",
             revocation: "https://oauth2.googleapis.com/revoke",
             user: "https://openidconnect.googleapis.com/v1/userinfo",
             mail: "https://gmailmcp.googleapis.com/mcp/v1",
         })
+    }
+
+    fn open_until(deadline: Instant) -> Result<Self, Error> {
+        Ok(Self {
+            http: private_client_until(deadline)?,
+            deadline: Some(deadline),
+            token: "https://oauth2.googleapis.com/token",
+            revocation: "https://oauth2.googleapis.com/revoke",
+            user: "https://openidconnect.googleapis.com/v1/userinfo",
+            mail: "https://gmailmcp.googleapis.com/mcp/v1",
+        })
+    }
+
+    fn bounded_request(&self, request: RequestBuilder) -> Result<RequestBuilder, Error> {
+        match self.deadline {
+            Some(deadline) => Ok(request.timeout(remaining(deadline)?)),
+            None => Ok(request),
+        }
     }
 
     fn revoke(&self, bytes: &[u8]) -> Result<(), Error> {
@@ -441,7 +481,10 @@ impl Service<'_> {
             ("client_secret", client.client_secret.0.as_str()),
         ];
         fields.extend_from_slice(grant);
-        let tokens: Tokens = response(post_form(&self.http, self.token, &fields)?, 32768)?;
+        let tokens: Tokens = response(
+            self.bounded_request(post_form(&self.http, self.token, &fields)?)?,
+            32768,
+        )?;
         let mut mail = false;
         for scope in tokens.scope.split_ascii_whitespace() {
             match scope {
@@ -454,7 +497,7 @@ impl Service<'_> {
             return Err(Error::SignIn);
         }
         let user: Identity = response(
-            self.http.get(self.user).bearer_auth(&tokens.access_token.0),
+            self.bounded_request(self.http.get(self.user).bearer_auth(&tokens.access_token.0))?,
             16384,
         )?;
         if !user.email_verified

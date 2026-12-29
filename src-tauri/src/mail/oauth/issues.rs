@@ -1,8 +1,8 @@
 //! The tracker is a public desktop client. Only a fresh browser flow can
 //! change accounts. A refresh is tied to the saved resource and client.
 use super::{
-    bounded, json_response, now, post_form, private_client, response, Authorized, Browser, Error,
-    Secret,
+    bounded, json_response, now, post_form, private_client, private_client_until, response,
+    Authorized, Browser, Error, Instant, Secret,
 };
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ const READ: &str = "read";
 
 struct Tracker {
     http: Client,
+    deadline: Option<Instant>,
     issuer: String,
 }
 
@@ -74,6 +75,15 @@ impl Tracker {
     fn open() -> Result<Self, Error> {
         Ok(Self {
             http: private_client()?,
+            deadline: None,
+            issuer: format!("https://{ISSUES_HOST}"),
+        })
+    }
+
+    fn open_until(deadline: Instant) -> Result<Self, Error> {
+        Ok(Self {
+            http: private_client_until(deadline)?,
+            deadline: Some(deadline),
             issuer: format!("https://{ISSUES_HOST}"),
         })
     }

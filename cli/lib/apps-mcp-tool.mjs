@@ -84,14 +84,10 @@ function appResult(action, args, result, trackers, custom) {
     const services = trackers || custom;
     const connections = [];
     let mailCount = 0, issueCount = 0, customCount = 0;
-    for (const { connectionId, account, service, id, name, address } of rows) {
+    for (const { connectionId, account, service } of rows) {
       if (service === "custom" && custom) {
-        if (++customCount > MAX_CUSTOM_ACCOUNTS || id !== connectionId || name !== account ||
-            !boundedText(address, 512, { rejectC1: true }) || !address.startsWith("https://")) return;
-        connections.push({ connectionId, account, service, id, name, address });
-        continue;
-      }
-      if (service === "issues" && trackers) {
+        if (++customCount > MAX_CUSTOM_ACCOUNTS) return;
+      } else if (service === "issues" && trackers) {
         if (++issueCount > 1) return;
       } else if ((services ? service !== "mail" : service !== undefined) || ++mailCount > 64) return;
       connections.push({ connectionId, account, ...(services && { service }) });

@@ -1,6 +1,6 @@
-use super::super::{session::Session, Error};
+use super::super::{session::Session, Error, Instant};
 use super::{
-    transport::{endpoint, pinned},
+    transport::{endpoint, pinned_until},
     Saved,
 };
 use dure_app::app_sign_in::relay::{
@@ -12,10 +12,14 @@ use std::collections::BTreeSet;
 
 const MAX_INSPECTED_TOOLS: usize = 2048;
 
-pub(super) fn session(saved: &Saved, action: &Action) -> Result<(Answer, Option<String>), Error> {
+pub(super) fn session(
+    saved: &Saved,
+    action: &Action,
+    deadline: Instant,
+) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
     let mut session = Session::open(|| {
-        Ok(pinned(&url)?
+        Ok(pinned_until(&url, deadline)?
             .post(url.clone())
             .bearer_auth(&saved.access_token.0))
     })?;

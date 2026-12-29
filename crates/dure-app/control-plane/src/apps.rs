@@ -56,7 +56,6 @@ pub(super) fn queue() -> (mpsc::Sender<Job>, mpsc::Receiver<Job>) {
 pub(super) struct Connection {
     pub service: Service,
     pub account: String,
-    pub address: Option<String>,
     pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
 }
@@ -278,11 +277,6 @@ pub(super) async fn read(
                 })
                 .map(|(id, c)| {
                     let mut row = json!({"connectionId":id, "account":c.account});
-                    if c.service == Service::Custom {
-                        row["id"] = json!(id);
-                        row["name"] = json!(c.account);
-                        row["address"] = json!(c.address);
-                    }
                     if issues || custom {
                         row["service"] = json!(c.service);
                     }

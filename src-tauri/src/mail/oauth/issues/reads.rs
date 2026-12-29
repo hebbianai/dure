@@ -1,6 +1,6 @@
 //! A request opens its own MCP session. The server receives no local
 //! capabilities. No server instructions or tool catalog reach the agent.
-use super::super::{reads::tool_data, session::Session};
+use super::super::{reads::tool_data, remaining, session::Session, Instant};
 use super::{Error, Saved, Tracker};
 use dure_app::app_sign_in::relay::{
     issues_fit, valid_issue_id, valid_search, ActionV1 as Action, IssueV1 as Issue, MAX_THREADS,
@@ -8,8 +8,12 @@ use dure_app::app_sign_in::relay::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub(in crate::mail) fn read_issues(bytes: &[u8], action: &Action) -> Result<Vec<Issue>, Error> {
-    let api = Tracker::open()?;
+pub(in crate::mail) fn read_issues(
+    bytes: &[u8],
+    action: &Action,
+    deadline: Instant,
+) -> Result<Vec<Issue>, Error> {
+    let api = Tracker::open_until(deadline)?;
     api.read(&api.load(bytes)?, action)
 }
 
@@ -74,7 +78,13 @@ impl Tracker {
         name: &str,
         arguments: Value,
     ) -> Result<T, Error> {
-        let mut session = Session::open(|| Ok(self.http.post(self.resource()).bearer_auth(token)))?;
+        let mut session = Session::open(|| {
+            let mut request = self.http.post(self.resource()).bearer_auth(token);
+            if let Some(deadline) = self.deadline {
+                request = request.timeout(remaining(deadline)?);
+            }
+            Ok(request)
+        })?;
         tool_data(session.request("tools/call", json!({"name":name,"arguments":arguments}))?)
     }
 }

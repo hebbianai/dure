@@ -401,6 +401,33 @@ describe("Apps › Add by address", () => {
 		expect(row.getByText(t("settings.custom.readOnly"))).toBeTruthy();
 	});
 
+	it("asks before opening the browser when a custom service signs in on another host", async () => {
+		show();
+		const section = within(await screen.findByRole("region", { name: t("settings.custom.title") }));
+		const input = section.getByRole("textbox");
+		fireEvent.change(input, { target: { value: custom.address } });
+		action.mockResolvedValueOnce({ connections: [mail], confirmSignInHost: "id.other.example" });
+		fireEvent.click(section.getByRole("button", { name: t("settings.issues.connect") }));
+		const confirm = await section.findByRole("alertdialog");
+		expect(confirm.textContent).toContain(t("settings.custom.signInHost", { host: "docs.example", signInHost: "id.other.example" }));
+		expect(action).toHaveBeenCalledWith("custom_connect", { address: custom.address });
+		action.mockResolvedValueOnce({ connections: [mail, custom] });
+		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.custom.continue") }));
+		await section.findByRole("region", { name: custom.name });
+		expect(action).toHaveBeenLastCalledWith("custom_connect", { address: custom.address, signInHost: "id.other.example" });
+	});
+
+	it("reports when disconnect removed a custom connection without upstream confirmation", async () => {
+		connections = [mail, custom];
+		show();
+		const row = within(await screen.findByRole("region", { name: custom.name }));
+		fireEvent.click(row.getByRole("button", { name: t("settings.mail.disconnect") }));
+		action.mockResolvedValueOnce({ connections: [mail], unconfirmedRevocation: true });
+		fireEvent.click(within(row.getByRole("alertdialog")).getByRole("button", { name: t("settings.mail.disconnect") }));
+		await screen.findByText(t("settings.custom.unconfirmedDisconnect", { host: "docs.example" }));
+		expect(screen.queryByRole("region", { name: custom.name })).toBeNull();
+	});
+
 	it.each([["custom_no_self_registration", "settings.custom.registration"], ["custom_no_read_only_tools", "settings.custom.noTools"]])(
 		"shows one refusal and no pending connection for %s", async (code, key) => {
 			show();

@@ -56,15 +56,6 @@ fn install<'a>(
         if grant.account.trim().is_empty()
             || grant.account.len() > 512
             || grant.account.contains(char::is_control)
-            || match (&grant.address, grant.service) {
-                (Some(url), Service::Custom) => {
-                    !url.starts_with("https://")
-                        || url.len() > 512
-                        || url.contains(char::is_control)
-                }
-                (None, Service::Custom) | (Some(_), _) => true,
-                (None, _) => false,
-            }
             || grant.projects.is_empty()
             || grant
                 .projects
@@ -76,7 +67,6 @@ fn install<'a>(
         let entry = Connection {
             service: grant.service,
             account: grant.account,
-            address: grant.address,
             projects: grant.projects,
             desktop: desktop.clone(),
         };
@@ -193,7 +183,6 @@ mod tests {
             service: Service::Mail,
             connection_id: id(),
             account: "Work".into(),
-            address: None,
             projects: [project].into(),
         }
     }
@@ -257,7 +246,7 @@ mod tests {
                 .map(|i| Grant {
                     service: Service::Custom,
                     connection_id: ConnectionIdV1::parse(&format!("{i:032x}")).unwrap(),
-                    address: Some(format!("https://docs.example/{i}")),
+                    account: format!("docs-{i}.example"),
                     ..grant(project.clone())
                 })
                 .collect()

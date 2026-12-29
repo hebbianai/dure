@@ -89,7 +89,11 @@ impl Account {
     }
 
     pub fn label(&self) -> String {
-        if self.service == Service::Custom || self.name == self.address {
+        if self.service == Service::Custom {
+            oauth::custom::parse_custom_address(&self.address)
+                .map(|(_, host)| host)
+                .unwrap_or_else(|_| self.name.clone())
+        } else if self.name == self.address {
             self.name.clone()
         } else {
             format!("{} <{}>", self.name, self.address)
@@ -256,6 +260,10 @@ impl<S: Vault> Accounts<S> {
             let _ = self.save_renewal(id);
         }
         Ok((self.revision, self.token(id)?))
+    }
+
+    pub fn optional_token(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.loaded(self.find(id)?)
     }
 
     pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {

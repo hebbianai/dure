@@ -1,19 +1,27 @@
 //! A closed set of read operations. No upstream tool definitions, links,
 //! attachments or approval requests are forwarded. Text is untrusted data.
 
-use super::{bounded, json_response, Error, Saved, Service};
+use super::{bounded, json_response, Error, Instant, Saved, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use dure_app::app_sign_in::relay::{messages_fit, MAX_HEADER_BYTES, MAX_THREADS};
 use dure_app::app_sign_in::relay::{MessageV1 as Message, ThreadV1 as Thread};
 
-pub(in crate::mail) fn get_thread(saved: &[u8], thread_id: &str) -> Result<Vec<Message>, Error> {
-    Service::open()?.get_thread(saved, thread_id)
+pub(in crate::mail) fn get_thread(
+    saved: &[u8],
+    thread_id: &str,
+    deadline: Instant,
+) -> Result<Vec<Message>, Error> {
+    Service::open_until(deadline)?.get_thread(saved, thread_id)
 }
 
-pub(in crate::mail) fn search_threads(saved: &[u8], query: &str) -> Result<Vec<Thread>, Error> {
-    Service::open()?.search_threads(saved, query)
+pub(in crate::mail) fn search_threads(
+    saved: &[u8],
+    query: &str,
+    deadline: Instant,
+) -> Result<Vec<Thread>, Error> {
+    Service::open_until(deadline)?.search_threads(saved, query)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -164,11 +172,15 @@ impl Service<'_> {
         params: Value,
     ) -> Result<T, Error> {
         let reply = self
-            .http
-            .post(self.mail)
-            .bearer_auth(access_token)
-            .header("Accept", "application/json, text/event-stream")
-            .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params}))
+            .bounded_request(
+                self.http
+                    .post(self.mail)
+                    .bearer_auth(access_token)
+                    .header("Accept", "application/json, text/event-stream")
+                    .json(
+                        &json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params}),
+                    ),
+            )?
             .send()
             .map_err(|_| Error::Unavailable)?;
         let result = rpc_result(reply, 1).map_err(|error| match error {

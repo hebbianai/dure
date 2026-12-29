@@ -21,8 +21,8 @@ const workCorner = {
 
 const customApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["custom-preview", "custom-granted", "custom-refused"].flatMap((scene) => [scene, `${scene}-ko`]),
-  about: "Settings › Apps with an MCP host preview, a project grant and a registration refusal",
+  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
 };
 
 const accountsSetup = {

@@ -1,16 +1,21 @@
 //! A public OAuth client for one person-supplied MCP resource. Only the
 //! credential item retains the discovered endpoints and tokens.
-use super::{bounded, now, post_form, Authorized, Browser, Error, Secret, Url};
+use super::{bounded, now, post_form, Authorized, Browser, Duration, Error, Instant, Secret, Url};
 use dure_app::app_sign_in::relay::{ActionV1 as Action, AnswerV1 as Answer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use transport::{endpoint, pinned, resolve};
+use transport::{endpoint, host_label, pinned, pinned_until, resolve};
 use zeroize::Zeroizing;
 
 mod discovery;
 mod tools;
 mod transport;
 pub(in crate::mail) use transport::parse_custom_address;
+
+pub(in crate::mail) enum ConnectOutcome {
+    Connected(Authorized, String),
+    ConfirmSignInHost(String),
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +41,7 @@ impl Saved {
         })
     }
 
-    fn revoke(&self) -> Result<bool, Error> {
+    fn revoke_until(&self, deadline: Instant) -> Result<bool, Error> {
         let Some(raw) = &self.revocation_endpoint else {
             return Ok(false);
         };
@@ -50,7 +55,7 @@ impl Saved {
             .chain([(&self.access_token, "access_token")])
         {
             let reply = post_form(
-                &pinned(&url)?,
+                &pinned_until(&url, deadline)?,
                 url.as_str(),
                 &[
                     ("client_id", &self.client_id),
@@ -69,6 +74,10 @@ impl Saved {
             revoked |= revoke_outcome(status, &body, hint)?;
         }
         Ok(revoked)
+    }
+
+    fn revoke(&self) -> Result<bool, Error> {
+        self.revoke_until(Instant::now() + Duration::from_secs(8))
     }
 }
 
@@ -153,12 +162,30 @@ fn parse_tokens(body: &[u8], resource: &str) -> Result<Tokens, Error> {
     Ok(tokens)
 }
 
+fn sign_in_host_confirmation(
+    pasted_host: &str,
+    browser: &Url,
+    confirmed_sign_in_host: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let sign_in_host = host_label(browser)?;
+    if sign_in_host != pasted_host && confirmed_sign_in_host != Some(sign_in_host.as_str()) {
+        return Ok(Some(sign_in_host));
+    }
+    Ok(None)
+}
+
 pub(in crate::mail) fn connect(
     app: &tauri::AppHandle,
     resource: Url,
     host: String,
-) -> Result<(Authorized, String), Error> {
+    confirmed_sign_in_host: Option<&str>,
+) -> Result<ConnectOutcome, Error> {
     let server = discovery::discover(&resource)?;
+    if let Some(sign_in_host) =
+        sign_in_host_confirmation(&host, &server.browser, confirmed_sign_in_host)?
+    {
+        return Ok(ConnectOutcome::ConfirmSignInHost(sign_in_host));
+    }
     let flow = Browser::open()?;
     let client = discovery::register(&server.registration, &flow.redirect)?;
     let url = flow.url(
@@ -192,9 +219,14 @@ pub(in crate::mail) fn connect(
             .expires_in
             .map(|seconds| issued.saturating_add(seconds)),
     };
-    let probe = tools::session(&saved, &Action::ListTools).and_then(|(answer, name)| {
+    let probe = tools::session(
+        &saved,
+        &Action::ListTools,
+        Instant::now() + Duration::from_secs(20),
+    )
+    .and_then(|(answer, name)| {
         let name = probe_name(answer, name, host)?;
-        Ok((saved.authorized()?, name))
+        Ok(ConnectOutcome::Connected(saved.authorized()?, name))
     });
     probe.inspect_err(|_| {
         let _ = saved.revoke();
@@ -237,14 +269,18 @@ pub(in crate::mail) fn refresh(bytes: &[u8], force: bool) -> Result<Option<Autho
     saved.authorized().map(Some)
 }
 
-pub(in crate::mail) fn read(bytes: &[u8], action: &Action) -> Result<Answer, Error> {
+pub(in crate::mail) fn read(
+    bytes: &[u8],
+    action: &Action,
+    deadline: Instant,
+) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
-    tools::session(&saved, action).map(|(answer, _)| answer)
+    tools::session(&saved, action, deadline).map(|(answer, _)| answer)
 }
 
-pub(in crate::mail) fn revoke(bytes: &[u8]) -> Result<bool, Error> {
+pub(in crate::mail) fn revoke_until(bytes: &[u8], deadline: Instant) -> Result<bool, Error> {
     match Saved::load(bytes) {
-        Ok(saved) => saved.revoke(),
+        Ok(saved) => saved.revoke_until(deadline),
         Err(Error::Reconnect) => Ok(false),
         Err(e) => Err(e),
     }

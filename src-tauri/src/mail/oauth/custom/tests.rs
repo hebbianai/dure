@@ -185,7 +185,7 @@ fn only_public_registration_and_bearer_tokens_for_this_resource_are_accepted() {
     let bytes = saved.authorized().unwrap().token;
     assert!(refresh(&bytes, false).unwrap().is_none());
     assert!(matches!(refresh(&bytes, true), Err(Error::Reconnect)));
-    assert!(!revoke(&bytes).unwrap());
+    assert!(!revoke_until(&bytes, Instant::now() + Duration::from_secs(8)).unwrap());
 }
 
 #[test]
@@ -203,6 +203,29 @@ fn revocation_accepts_pruned_clients_and_unsupported_access_token_revocation() {
     assert!(revoke_outcome(400, unsupported, "refresh_token").is_err());
     assert!(revoke_outcome(500, b"", "access_token").is_err());
     assert!(revoke_outcome(400, br#"{"error":"server_error"}"#, "access_token").is_err());
+}
+
+#[test]
+fn sign_in_host_confirmation_asks_only_when_the_browser_host_differs_and_matches_confirmation() {
+    let same = Url::parse("https://docs.example:8443/authorize").unwrap();
+    let other = Url::parse("https://id.other.example/authorize").unwrap();
+    let third = Url::parse("https://auth.third.example/authorize").unwrap();
+    assert_eq!(
+        sign_in_host_confirmation("docs.example:8443", &same, None).unwrap(),
+        None
+    );
+    assert_eq!(
+        sign_in_host_confirmation("docs.example:8443", &other, None).unwrap(),
+        Some("id.other.example".into())
+    );
+    assert_eq!(
+        sign_in_host_confirmation("docs.example:8443", &other, Some("id.other.example")).unwrap(),
+        None
+    );
+    assert_eq!(
+        sign_in_host_confirmation("docs.example:8443", &third, Some("id.other.example")).unwrap(),
+        Some("auth.third.example".into())
+    );
 }
 
 #[test]

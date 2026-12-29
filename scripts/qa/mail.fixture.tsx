@@ -31,6 +31,7 @@ bridge.invoke = async (command, args = {}) => {
 		],
 	};
 	if (command === "custom_connect" && scene === "custom-refused") throw "custom_no_self_registration";
+	if (command === "custom_connect" && scene === "custom-signin-host") return { issuesHost, connections: [work], confirmSignInHost: "id.other.example" };
 	if (command === "mail_disconnect" && scene === "recovery") return { issuesHost, connections: [work], missingSignIn: true };
 	if (command === "mail_projects") return {
 		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
@@ -71,7 +72,7 @@ if (scene.startsWith("custom-")) {
 			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, custom.address);
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			return;
-		} else if (scene === "custom-refused" && !section.querySelector('[role="status"], [role="alert"]')) {
+		} else if ((scene === "custom-refused" && !section.querySelector('[role="status"], [role="alert"]')) || (scene === "custom-signin-host" && !section.querySelector('[role="alertdialog"]'))) {
 			section.querySelector<HTMLButtonElement>("button:enabled")?.click();
 			return;
 		}

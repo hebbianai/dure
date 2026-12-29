@@ -50,8 +50,6 @@ pub struct GrantV1 {
     pub service: ServiceV1,
     pub connection_id: ConnectionIdV1,
     pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
     pub projects: BTreeSet<ProjectV1>,
 }
 

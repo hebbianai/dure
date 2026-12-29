@@ -57,8 +57,8 @@ export function parseCustomAppAddress(raw: string) {
 	}
 }
 
-export function customConnect(address: string) {
-	return mailConnections({ command: "custom_connect", address });
+export function customConnect(address: string, signInHost?: string) {
+	return mailConnections(signInHost ? { command: "custom_connect", address, signInHost } : { command: "custom_connect", address });
 }
 
 function invalid(): never {
@@ -85,22 +85,24 @@ function readConnection(value: unknown): AppConnection {
 
 export type AppAction =
 	| { command: "mail_connections" | "issues_connect" }
-	| { command: "custom_connect"; address: string }
+	| { command: "custom_connect"; address: string; signInHost?: string }
 	| { command: "mail_connect"; name: string | null }
-	| { command: "mail_reconnect" | "mail_disconnect" | "mail_retry"; id: string }
+	| { command: "mail_reconnect"; id: string; signInHost?: string }
+	| { command: "mail_disconnect" | "mail_retry"; id: string }
 	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
 export async function mailConnections({ command, ...args }: AppAction) {
 	const response = await invoke<unknown>(command, args);
 	if (response === null && (command === "mail_connect" || command === "mail_reconnect" || command === "issues_connect" || command === "custom_connect")) return null;
-	const { connections, issuesHost, missingSignIn = false } = asRecord(response) ?? {};
-	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean") invalid();
+	const { connections, issuesHost, missingSignIn = false, unconfirmedRevocation = false, confirmSignInHost } = asRecord(response) ?? {};
+	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean" || typeof unconfirmedRevocation !== "boolean") invalid();
 	if (issuesHost !== undefined && (typeof issuesHost !== "string" || !issuesHost.trim())) invalid();
+	if (confirmSignInHost !== undefined && (typeof confirmSignInHost !== "string" || parseCustomAppAddress(`https://${confirmSignInHost}`)?.host !== confirmSignInHost)) invalid();
 	const rows = connections.map(readConnection);
 	const issues = rows.filter(row => row.service === "issues");
 	if (rows.filter(row => row.service === "custom").length > 16) invalid();
 	if (issues.length > 1 || (issues.length && !issuesHost)) invalid();
-	return { connections: rows, issuesHost, missingSignIn };
+	return { connections: rows, issuesHost, missingSignIn, unconfirmedRevocation, confirmSignInHost };
 }
 
 export async function localMailProjects() {

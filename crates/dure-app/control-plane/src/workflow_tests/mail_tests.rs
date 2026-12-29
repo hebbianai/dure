@@ -134,7 +134,6 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     let connection = Connection {
         service: Service::Mail,
         account: "Work".into(),
-        address: None,
         projects: BTreeSet::new(),
         desktop,
     };
@@ -599,12 +598,12 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
     call["arguments"] = json!({"q":"blue"});
     let invoke = |input| request(&state, "apps.call_tool", CAP, input);
     let mut desktop = replace_desktop(&state);
-    let address = "https://docs.example/mcp";
+    let host = "docs.example";
     {
         let mut apps = state.mail.write().unwrap();
         let connection = Arc::get_mut(apps.values_mut().next().unwrap()).unwrap();
         connection.service = Service::Custom;
-        connection.address = Some(address.into());
+        connection.account = host.into();
     }
     assert_eq!(
         invoke(call.clone()).await.unwrap_err().code,
@@ -627,7 +626,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
         .unwrap();
     assert_eq!(
         new["connections"],
-        json!([{"id":ID,"name":"Work","address":address,"service":"custom","connectionId":ID,"account":"Work"}])
+        json!([{"service":"custom","connectionId":ID,"account":host}])
     );
     assert!(
         request(&state, "apps.call_tool", ISSUES_CAPABILITY, call.clone())
@@ -672,7 +671,6 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
                 *entry = Arc::new(Connection {
                     service: entry.service,
                     account: entry.account.clone(),
-                    address: entry.address.clone(),
                     projects: entry.projects.clone(),
                     desktop: entry.desktop.clone(),
                 });

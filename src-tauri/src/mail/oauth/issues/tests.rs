@@ -63,6 +63,7 @@ fn tracker(replies: Vec<(&'static str, u16, Value)>, run: impl FnOnce(Tracker)) 
     });
     run(Tracker {
         issuer,
+        deadline: None,
         http: Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
