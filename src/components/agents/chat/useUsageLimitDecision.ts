@@ -6,6 +6,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
 	limitedThisModelOnly,
@@ -80,6 +81,9 @@ export interface ProviderMoveOffer {
 	readonly provider: Provider;
 	readonly targetCredentialId: string;
 	readonly targetName: string;
+	/** The login before it couldn't take the agent, so the offer names this
+	 * one. */
+	readonly named?: true;
 	/** The person pressed it and its receipt hasn't come back yet. */
 	readonly moving?: true;
 }
@@ -149,12 +153,16 @@ export function useUsageLimitDecision({
 	const poolRef = useRef(signedIn);
 	poolRef.current = signedIn;
 	const moveProvider = moveTo?.provider;
-	const movePool = signedInAccounts(moveTo?.pool ?? []);
-	const movePoolRef = useRef(movePool);
-	movePoolRef.current = movePool;
 	const credentialFailure =
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
 	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
+	const refused = (episode?.refused ?? []).filter((login) => login.provider === moveProvider);
+	const movePool = signedInAccounts(moveTo?.pool ?? []).filter(
+		({ id }) => !refused.some((login) => login.credentialId === id),
+	);
+	const movePoolRef = useRef(movePool);
+	movePoolRef.current = movePool;
+	const anotherLogin = refused.length > 0;
 	const handled = episode !== undefined && episode.result.kind !== "failed";
 	// A move that ended in an error and got there after all, by itself or by
 	// the person's hand, answers its failure then (#2662). Any surface of the
@@ -176,7 +184,7 @@ export function useUsageLimitDecision({
 	const failedCredentialId = credentialFailure?.login?.credentialId;
 	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
-	const movePoolKey = movePool.map((account) => account.id).join(",");
+	const movePoolKey = movePool.map((account) => `${account.id}${account.blocked ? "!" : ""}`).join(",");
 
 	useEffect(() => {
 		// A new episode (or none) invalidates the previous decision at once,
@@ -266,22 +274,27 @@ export function useUsageLimitDecision({
 				const others = movePoolRef.current;
 				if (next.kind !== "refused" || !moveProvider || !stoppedAtLimit(failureReason))
 					return;
-				const across = decideUsageLimitHandoff({
-					currentCredentialId: undefined,
-					pool: others,
-					observations: accountUsageObservations(
-						moveProvider,
-						report,
-						others,
+				const withRoom = (among: readonly AccountChoice[]) => {
+					const across = decideUsageLimitHandoff({
+						currentCredentialId: undefined,
+						pool: among,
+						observations: accountUsageObservations(moveProvider, report, among, nowSec),
 						nowSec,
-					),
-					nowSec,
-				});
-				if (across.kind === "handoff") {
+					});
+					return across.kind === "handoff"
+						? among.find(({ id }) => id === across.targetCredentialId)
+						: undefined;
+				};
+				// One whose folder was last read to hold its own files comes after
+				// every other with room. It is still offered: its person may have
+				// cleaned the folder, and the backend looks before anything stops.
+				const target = withRoom(others.filter((account) => !account.blocked)) ?? withRoom(others);
+				if (target) {
 					setMove({
 						provider: moveProvider,
-						targetCredentialId: across.targetCredentialId,
-						targetName: across.targetName,
+						targetCredentialId: target.id,
+						targetName: accountChoiceLabel(target),
+						...(anotherLogin && { named: true }),
 					});
 				}
 			})
@@ -309,6 +322,7 @@ export function useUsageLimitDecision({
 		ofThisModel,
 		moveProvider,
 		movePoolKey,
+		anotherLogin,
 	]);
 
 	/** Drops the choice once it was acted on. */

@@ -8,30 +8,17 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use dure_backend_client::local_stream::BACKEND_PIPES;
 use dure_private_files::{assert_owner_directory, create_private_directory};
 use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, private_record};
 
+#[path = "backend_endpoint.rs"]
+mod endpoint;
+pub(crate) use endpoint::endpoint_in;
+use endpoint::pipe_named;
+
 const NAMES_FILE: &str = "local-names";
-const NAME_DIGEST_HEX: usize = 32;
-
-/// The pipe `name` of the runtime `directory` below an address root, which
-/// nobody but this account knows. The pipe's own name doesn't show it.
-pub(crate) fn endpoint_in(address_root: &Path, directory: &str, name: &str) -> PathBuf {
-    let mut digest = Sha256::new_with_prefix(address_root.as_os_str().as_encoded_bytes());
-    for part in [directory, name] {
-        digest.update([0]);
-        digest.update(part.as_bytes());
-    }
-    pipe_named(digest)
-}
-
-fn pipe_named(digest: Sha256) -> PathBuf {
-    let digest = format!("{:x}", digest.finalize());
-    format!("{BACKEND_PIPES}{}", &digest[..NAME_DIGEST_HEX]).into()
-}
 
 /// What the names are made from.
 #[derive(Clone, Eq, PartialEq)]
@@ -151,6 +138,13 @@ pub(crate) fn ensure(home: &Path) -> Result<BackendRuntimeRoot, ControlPlaneErro
         None => Names::make(&durable)?,
     };
     Ok(BackendRuntimeRoot { durable, names })
+}
+
+/// Gives `root` names of its own, for a test whose descriptor is there and not
+/// in the folder [`ensure`] makes.
+#[cfg(test)]
+pub(crate) fn name_for_test(root: &Path) {
+    Names::make(root).unwrap();
 }
 
 #[cfg(test)]

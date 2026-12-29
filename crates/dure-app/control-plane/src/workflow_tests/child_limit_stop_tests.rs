@@ -113,7 +113,9 @@ impl LimitedChild {
         let (context, _) = prepare_exact_session_run(&state).await;
         if provider == "claude" {
             state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-                provider, "/bin/sh", false,
+                provider,
+                crate::fixture_programs::shell().to_str().unwrap(),
+                false,
             ));
         }
         let (child, repository) = spawn_child_linked_to(
@@ -187,6 +189,7 @@ impl LimitedChild {
                     continue_after_reset: true,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 1,
             )
@@ -335,6 +338,7 @@ async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
         turn_completed_count: Some(0),
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        go_on_window: None,
     };
     let attempt = run
         .state

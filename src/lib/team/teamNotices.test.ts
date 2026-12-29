@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	agentDisplayState,
 	noticeKey,
 	noticeSaysDone,
+	noticeText,
 	settle,
 	draftWarnings,
 	notDeliveredKey,
@@ -39,10 +41,12 @@ describe("notice tables", () => {
 			"delivery.person_prompt",
 			"delivery.agent_exited",
 			"delivery.write_failed",
+			"delivery.limit_menu",
 		]) {
 			expect(notDeliveredKey(reason)).not.toBe("team.notDelivered.other");
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();
 		}
+		expect(en["team.notDelivered.limitMenuWithReset"]).toBeTruthy();
 		expect(notDeliveredKey("agent.someday")).toBe("team.notDelivered.other");
 		expect(noticeKey("brand_new")).toBe("team.notice.notDone");
 		// A name the host refused for what does not show, or its length.
@@ -72,6 +76,12 @@ describe("notice tables", () => {
 			expect(noticeKey(reason)).not.toBe("team.notice.notDone");
 			expect(en[noticeKey(reason)], reason).toMatch(/\bserver\b/);
 		}
+	});
+
+	it("reports hosting.personal_off without pointing to a retired switch and drops personal_switch_off", () => {
+		expect(noticeKey("hosting.personal_off")).toBe("team.notice.personalOffNoSwitch");
+		expect(noticeText({ reason: "hosting.personal_off" })).toBe(t("team.notice.personalOffNoSwitch"));
+		expect(noticeKey("hosting.personal_switch_off")).toBe("team.notice.notDone");
 	});
 
 	it("warns before sending a mention an agent will not take", () => {

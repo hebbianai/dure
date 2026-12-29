@@ -530,3 +530,577 @@ fn the_agents_exit_ends_its_dialog_and_a_successor_starts_without_it() {
         "the previous agent's dialog is not the successor's"
     );
 }
+
+// Linux PTY excerpts. Restore the cursor, paste mode and blank margins. The
+// colors and the transcript above the controls do not identify a dialog.
+fn drawn_dialog_frame(
+    provider: AgentProvider,
+    width: u16,
+    cursor: (u16, u16),
+    bottom: u16,
+    screen: &str,
+) -> (TerminalReplay, String) {
+    // Ink parks the cursor at the bottom. Cline leaves it on the spinner.
+    let height = match provider {
+        AgentProvider::Cline if width == 40 => 15,
+        AgentProvider::Cline => 24,
+        _ => cursor.0,
+    };
+    let mut replay =
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
+    replay.observe_provider_start(Some(provider), None);
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(provider)))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let alternate = if provider == AgentProvider::Cline {
+        "\x1b[?1049h"
+    } else {
+        ""
+    };
+    let paste = if provider == AgentProvider::Continue {
+        "l"
+    } else {
+        "h"
+    };
+    let start = height + 1 - bottom - screen.lines().count() as u16;
+    let (row, col) = cursor;
+    let rows = screen.replace('\n', "\r\n");
+    let frame = format!(
+        "{alternate}\x1b[2J\x1b[?2004{paste}\x1b[?25l\x1b[{start};1H{rows}\x1b[{row};{col}H"
+    );
+    (replay, frame)
+}
+
+fn check_drawn_dialog(
+    provider: AgentProvider,
+    width: u16,
+    cursor: (u16, u16),
+    bottom: u16,
+    screen: &str,
+) {
+    let (mut replay, frame) = drawn_dialog_frame(provider, width, cursor, bottom, screen);
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    let now = Instant::now();
+    replay.ingest_output_at(frame.as_bytes(), now).unwrap();
+    replay.expire_agent_runtime_state(now).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+    let due = now + TERMINAL_DIALOG_GRACE;
+    if provider == AgentProvider::Continue {
+        // Ink redraws the whole box on each spinner tick. A read can
+        // end at a line break or partway through a line.
+        for (i, split) in [frame.find("\r\n").unwrap() + 2, frame.find('◉').unwrap()]
+            .into_iter()
+            .enumerate()
+        {
+            let repaint = now + Duration::from_secs(1 + i as u64);
+            let (first, last) = frame.as_bytes().split_at(split);
+            replay.ingest_output_at(first, repaint).unwrap();
+            replay
+                .ingest_output_at(last, repaint + Duration::from_millis(75))
+                .unwrap();
+        }
+    }
+    replay.expire_agent_runtime_state(due).unwrap();
+    let wait = replay.agent_runtime_state().unwrap();
+    assert_eq!(person_wait(wait), DIALOG_WAIT, "{provider:?} {width}");
+    assert!(wait.approval_request.is_none() && wait.question_request.is_none());
+    assert!(replay.terminal_dialog_open());
+    assert!(replay.dialog_holds_keys());
+    replay.ingest_output_at(b"\x1b[H\x1b[2J", due).unwrap();
+    replay.expire_agent_runtime_state(due).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+    assert!(!replay.terminal_dialog_open());
+
+    // Unknown controls in the right place must still fail closed.
+    let altered = frame
+        .replace("[n]", "[?]")
+        .replace("❯ ", "  ")
+        .replace("  > ", "    ");
+    replay.ingest_output_at(altered.as_bytes(), due).unwrap();
+    assert!(!replay.terminal_dialog_open());
+
+    // The same text in the transcript with the cursor at an editor must
+    // never summon the person. Nor may a different inspected program.
+    for (i, overlay) in [
+        "\x1b[?25h",
+        "\x1b[H",
+        "\x1b[999;1Hchanged\x1b[0m",
+        "\x1b[?2026h",
+        "\x1b[?2026l\x1b[H\x1b[J",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if overlay.is_empty() {
+            replay
+                .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                    AgentProvider::Pi,
+                )))
+                .unwrap();
+        }
+        let at = due + TERMINAL_DIALOG_GRACE * (2 * i as u32);
+        replay
+            .ingest_output_at(format!("{frame}{overlay}").as_bytes(), at)
+            .unwrap();
+        replay.expire_agent_runtime_state(at).unwrap();
+        replay
+            .expire_agent_runtime_state(at + TERMINAL_DIALOG_GRACE)
+            .unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::None
+        );
+    }
+}
+
+// Cline 3.0.77. OpenTUI leaves the hidden cursor on the progress line.
+#[test]
+fn cline_drawn_dialog_waits_for_permission_or_a_choice() {
+    let mut screens = include_str!("recorded/cline-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 4), (40, 2), (80, 4), (40, 1)] {
+        check_drawn_dialog(
+            AgentProvider::Cline,
+            width,
+            (row, 3),
+            0,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+// Continue 1.5.47. Ink parks the cursor below the box and status line.
+#[test]
+fn continue_drawn_dialog_waits_even_when_the_top_of_the_box_is_clipped() {
+    let mut screens = include_str!("recorded/continue-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (40, 15), (80, 24), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::Continue,
+            width,
+            (row, 1),
+            1,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+// Command Code 1.100.3. Shell and file approvals, question and review.
+#[test]
+fn command_code_drawn_dialog_waits_at_the_numbered_choices() {
+    let mut screens = include_str!("recorded/command-code-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row, margin) in [
+        (80, 24, 2),
+        (40, 15, 2),
+        (80, 24, 2),
+        (40, 15, 1),
+        (80, 24, 2),
+        (40, 15, 2),
+        (80, 24, 2),
+        (40, 15, 2),
+    ] {
+        check_drawn_dialog(
+            AgentProvider::CommandCode,
+            width,
+            (row, 1),
+            margin,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn a_drawn_dialog_holds_senders_until_answered_even_with_a_launch_brief() {
+    for (provider, cursor, margin, screens) in [
+        (
+            AgentProvider::Cline,
+            (4, 3),
+            0,
+            include_str!("recorded/cline-dialogs.txt"),
+        ),
+        (
+            AgentProvider::Continue,
+            (24, 1),
+            1,
+            include_str!("recorded/continue-dialogs.txt"),
+        ),
+        (
+            AgentProvider::CommandCode,
+            (24, 1),
+            2,
+            include_str!("recorded/command-code-dialogs.txt"),
+        ),
+    ] {
+        let screen = screens.split("\n---\n").next().unwrap();
+        for submitted in [false, true] {
+            let (mut replay, frame) = drawn_dialog_frame(provider, 80, cursor, margin, screen);
+            if submitted {
+                replay
+                    .record_controller_submit(
+                        SubmitWrite::OrdinaryEnter,
+                        ProgramStatusRead::Settled,
+                    )
+                    .unwrap();
+            }
+            let opened = Instant::now();
+            replay.ingest_output_at(frame.as_bytes(), opened).unwrap();
+            let mut attention = None;
+            for seconds in [3, 31, 600] {
+                let at = opened + Duration::from_secs(seconds);
+                replay.expire_agent_runtime_state(at).unwrap();
+                let state = replay.agent_runtime_state().unwrap();
+                assert_eq!(
+                    person_wait(state),
+                    DIALOG_WAIT,
+                    "{provider:?} at {seconds}s, submitted={submitted}"
+                );
+                let id = state.attention_id.as_ref().unwrap();
+                assert_eq!(attention.get_or_insert_with(|| id.clone()), id);
+                assert!(replay.dialog_holds_keys());
+                let launch = process_observed_fresh_agent_prompt_target(provider.as_str());
+                assert_ne!(
+                    replay.agent_prompt_admission_at(&launch, at),
+                    AgentPromptAdmission::Eligible
+                );
+                assert_eq!(
+                    replay.agent_prompt_admission_at(&fresh_agent_prompt_target(), at),
+                    AgentPromptAdmission::Pending
+                );
+                assert_eq!(
+                    replay.agent_prompt_admission_at(&existing_conversation_prompt_target(), at),
+                    AgentPromptAdmission::Refused
+                );
+                if seconds == 31 {
+                    replay
+                        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                            provider,
+                        )))
+                        .unwrap();
+                    assert_eq!(
+                        replay.agent_runtime_state().unwrap().attention_id,
+                        attention
+                    );
+                }
+            }
+            let answered = opened + Duration::from_secs(601);
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+                .unwrap();
+            replay.ingest_output_at(b"\x1b[H\x1b[2J", answered).unwrap();
+            replay
+                .expire_agent_runtime_state(answered + TERMINAL_DIALOG_GRACE)
+                .unwrap();
+            assert_eq!(
+                replay.agent_runtime_state().unwrap().attention,
+                AgentRuntimeAttention::None
+            );
+            assert!(!replay.dialog_holds_keys());
+        }
+    }
+}
+
+#[test]
+fn a_drawn_dialog_does_not_override_provider_or_program_reports() {
+    let screen = include_str!("recorded/continue-dialogs.txt")
+        .split("\n---\n")
+        .next()
+        .unwrap();
+    for source in [
+        AgentRuntimeStateSource::ProviderEvent,
+        AgentRuntimeStateSource::OrchestrationEvent,
+        AgentRuntimeStateSource::ProcessLifecycle,
+    ] {
+        let (mut replay, frame) =
+            drawn_dialog_frame(AgentProvider::Continue, 80, (24, 1), 1, screen);
+        if source == AgentRuntimeStateSource::ProcessLifecycle {
+            replay
+                .ingest_output(b"\x1b]7501;state=working:app=continue\x07")
+                .unwrap();
+            assert_eq!(replay.program_state(), Some(ProgramStatusState::Working));
+        } else {
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(source))
+                .unwrap();
+            assert_eq!(replay.agent_runtime_state().unwrap().source, source);
+        }
+        let now = Instant::now();
+        replay.ingest_output_at(frame.as_bytes(), now).unwrap();
+        replay
+            .expire_agent_runtime_state(now + TERMINAL_DIALOG_GRACE)
+            .unwrap();
+        assert!(!replay.terminal_dialog_open());
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::None
+        );
+    }
+}
+
+#[test]
+fn continue_drawn_dialog_after_a_turn_keeps_the_project_and_context_footer() {
+    let mut screens = include_str!("recorded/continue-later-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::Continue,
+            width,
+            (row, 1),
+            1,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn continue_drawn_dialog_reaches_the_question_above_wrapped_options() {
+    check_drawn_dialog(
+        AgentProvider::Continue,
+        40,
+        (24, 1),
+        1,
+        include_str!("recorded/continue-tall-dialogs.txt").trim_end(),
+    );
+}
+
+#[test]
+fn command_code_drawn_dialog_reaches_the_strip_above_four_described_choices() {
+    check_drawn_dialog(
+        AgentProvider::CommandCode,
+        80,
+        (24, 1),
+        2,
+        include_str!("recorded/command-code-tall-dialogs.txt").trim_end(),
+    );
+}
+
+#[test]
+fn command_code_drawn_dialog_follows_later_questions_and_review() {
+    let mut screens = include_str!("recorded/command-code-sequence-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (80, 24), (80, 24), (40, 15), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::CommandCode,
+            width,
+            (row, 1),
+            2,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn a_drawn_dialog_needs_an_aligned_local_badge_or_one_current_step() {
+    let later = include_str!("recorded/continue-later-dialogs.txt")
+        .trim_end()
+        .split("\n---\n")
+        .last()
+        .unwrap();
+    let sequence = include_str!("recorded/command-code-sequence-dialogs.txt")
+        .split("\n---\n")
+        .next()
+        .unwrap();
+    for (provider, width, row, bottom, screen) in [
+        (
+            AgentProvider::Continue,
+            40,
+            15,
+            1,
+            later.replace(" CLI", "  CLI"),
+        ),
+        (
+            AgentProvider::CommandCode,
+            80,
+            24,
+            2,
+            sequence.replace("✔ ", "● "),
+        ),
+        (
+            AgentProvider::CommandCode,
+            80,
+            24,
+            2,
+            sequence.replace("◯ ", "✔ "),
+        ),
+    ] {
+        let (mut replay, frame) = drawn_dialog_frame(provider, width, (row, 1), bottom, &screen);
+        replay.ingest_output(frame.as_bytes()).unwrap();
+        assert!(!replay.terminal_dialog_open());
+    }
+}
+
+fn omp_replay(first: &super::super::omp_dialog::tests::Frame) -> TerminalReplay {
+    let provider = AgentProvider::OhMyPi;
+    let (height, width) = first.size;
+    let mut replay =
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
+    replay.read_program_status_with(super::unreported_end::PROGRAM);
+    replay.observe_provider_start(Some(provider), None);
+    replay.observe_direct_agent_launch();
+    let identity = if first.case == "tools" {
+        AgentIdentityObservation::managed_launch(provider)
+    } else {
+        AgentIdentityObservation::process_inspection(Some(provider))
+    };
+    replay.observe_agent_identity(identity).unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+}
+
+fn omp_paint(frame: &super::super::omp_dialog::tests::Frame) -> String {
+    let mut paint = frame.osc.clone();
+    if frame.alternate {
+        paint.push_str("\x1b[?1049h");
+    }
+    paint.push_str("\x1b[?2026h\x1b[?2004h\x1b[2J");
+    for (i, line) in frame.rows.iter().enumerate() {
+        if !line.is_empty() {
+            paint.push_str(&format!("\x1b[{};1H{line}", i + 1));
+        }
+    }
+    let (y, x) = frame.cursor;
+    let show = if frame.hidden { 'l' } else { 'h' };
+    paint.push_str(&format!(
+        "\x1b[{};{}H\x1b[?25{show}\x1b[?2026l",
+        y + 1,
+        x + 1
+    ));
+    paint
+}
+
+#[test]
+fn omp_requires_a_live_selector_and_defers_to_the_program() {
+    use super::super::omp_dialog::tests::{LEGACY, frames};
+    let frame = &frames(LEGACY)[0];
+    let paint = omp_paint(frame);
+    for (label, inactive) in [
+        ("visible cursor", paint.replace("\x1b[?25l", "\x1b[?25h")),
+        (
+            "no bracketed paste",
+            paint.replace("\x1b[?2004h", "\x1b[?2004l"),
+        ),
+        ("alternate screen", format!("\x1b[?1049h{paint}")),
+        (
+            "own report",
+            // After the frame's own prompt mark (OSC 133;A), which clears a report.
+            format!("{paint}\x1b]7501;state=working:app=omp\x07"),
+        ),
+    ] {
+        let mut replay = omp_replay(frame);
+        replay.ingest_output(inactive.as_bytes()).unwrap();
+        assert!(!replay.terminal_dialog_open(), "{label}");
+    }
+}
+
+#[test]
+fn omp_holds_messages_across_resize_and_only_reports_the_finished_turn_once() {
+    use super::super::omp_dialog::tests::{LEGACY, REPORTING, frames};
+    let brief = process_observed_fresh_agent_prompt_target("oh-my-pi");
+    let message = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "oh-my-pi".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    };
+    for recording in [LEGACY, REPORTING] {
+        let frames = frames(recording);
+        for trial in frames.chunk_by(|a, b| a.case == b.case) {
+            let mut replay = omp_replay(&trial[0]);
+            let mut at = Instant::now();
+            let mut last = 0;
+            let mut turns = 0;
+            for frame in trial {
+                // Also let the shared grace elapse on short-lived screens.
+                // A longer wait must not finish a turn.
+                at += Duration::from_millis(frame.ms - last);
+                last = frame.ms;
+                let label = format!("{} {} {}ms", frame.case, frame.name, frame.ms);
+                if frame.size != replay.terminal.size() {
+                    replay.resize(frame.size.0, frame.size.1).unwrap();
+                    // A color query before the replacement paint is not an answer.
+                    replay.ingest_output_at(b"\x1b]11;?\x07", at).unwrap();
+                    assert!(
+                        replay.input_reserved_within(DraftGuardScope::OverDraft),
+                        "{label}"
+                    );
+                }
+                let paint = omp_paint(frame);
+                replay.ingest_output_at(paint.as_bytes(), at).unwrap();
+                assert_eq!(
+                    replay.terminal_dialog_open(),
+                    frame.expected.is_some(),
+                    "{label}"
+                );
+                if frame.expected.is_some() {
+                    assert_eq!(
+                        person_wait(replay.agent_runtime_state().unwrap()),
+                        DIALOG_WAIT,
+                        "{label}"
+                    );
+                    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+                    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+                    if recording == LEGACY {
+                        assert_eq!(
+                            replay.agent_prompt_admission_at(&brief, at),
+                            AgentPromptAdmission::Pending,
+                            "{label}"
+                        );
+                    }
+                    assert_eq!(
+                        replay.agent_prompt_admission_at(&message, at),
+                        AgentPromptAdmission::Refused
+                    );
+                } else {
+                    assert_eq!(
+                        replay.agent_runtime_state().unwrap().attention,
+                        AgentRuntimeAttention::None,
+                        "{label}"
+                    );
+                }
+                replay.expire_agent_runtime_state(at).unwrap();
+                at += TERMINAL_DIALOG_GRACE;
+                replay.expire_agent_runtime_state(at).unwrap();
+                let state = replay.agent_runtime_state().unwrap();
+                if frame.osc.contains("7501;state=done:app=omp") {
+                    turns += 1;
+                }
+                assert_eq!(state.turn_completed_count, turns, "{label}");
+                if frame.expected.is_some() {
+                    assert_eq!(person_wait(state), DIALOG_WAIT, "{label}");
+                    assert!(state.approval_request.is_none() && state.question_request.is_none());
+                    assert!(!admits(
+                        &replay,
+                        state.attention_id.as_deref().unwrap(),
+                        "1"
+                    ));
+                } else {
+                    assert_eq!(state.attention, AgentRuntimeAttention::None, "{label}");
+                }
+            }
+        }
+    }
+}

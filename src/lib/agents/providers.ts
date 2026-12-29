@@ -1,3 +1,5 @@
+import { providerShutdownMessage, requireActiveProvider } from "@/lib/agents/startStepFailure";
+import { providerSkipArgument } from "@/lib/agents/providerPermissions";
 import {
 	ProviderCredentialUnsupportedError,
 	providerCredentialCapability,
@@ -9,6 +11,8 @@ import {
 } from "@/lib/agents/agentLaunchCredential";
 import { directoryName } from "@/lib/agents/registeredLoginAccounts";
 import {
+	ACTIVE_PROVIDER_IDS,
+	isActiveProvider,
 	PROVIDER_IDS,
 	PROVIDERS,
 } from "@/lib/agents/providerCatalog";
@@ -18,7 +22,7 @@ import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
 import type { AccountProfile, Agent, Provider, ProviderSpec } from "@/types";
 
-export { PROVIDER_IDS };
+export { ACTIVE_PROVIDER_IDS, PROVIDER_IDS };
 
 export {
 	ProviderCredentialUnsupportedError,
@@ -66,7 +70,7 @@ export function supportsLimitResetContinuation(provider: Provider): boolean {
 
 /** 계정 UI(추가·전환·로그인)에 노출할 프로바이더. */
 export function accountProviders(): Provider[] {
-  return PROVIDER_IDS.filter(supportsAccounts);
+  return ACTIVE_PROVIDER_IDS.filter(supportsAccounts);
 }
 
 /** 활성 계정 프로필 (없으면 기본 계정 = 프로필 미지정) */
@@ -211,22 +215,20 @@ function localAccountPrefix(
 // fail-closed로 거부한다. 명령 조립부는 configEnv 부재 시 계정을 조용히
 // 무시한다(레거시 계약) — env 없는 프로바이더에 디렉터리를 강제하지 않는다.
 
-/** 에이전트 설정에서 '권한 확인 건너뛰기'가 켜져 있으면 위험 플래그를 붙인다.
- *  플래그는 실행 파일 바로 뒤에 넣는다 — codex처럼 서브커맨드를 쓰는 CLI는
- *  맨 뒤에 붙이면 서브커맨드의 인자로 먹힌다. Otherwise the provider's
- *  Default arguments go there: the reviewed adapter's shell words that make a
- *  provider whose own default approves on its own ask first. */
+/** Keep fixed startup arguments before permissions, then any resume or
+ * fork arguments. Commands with a different entry point take the flag
+ * immediately after the executable. */
 function applyPermissionFlag(
 	provider: Provider,
 	base: string,
 	enabled: boolean,
 ): string {
-  const flag = enabled
-    ? spec(provider).skipPermFlag
-    : (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
+  const flag = (enabled ? providerSkipArgument(provider) : undefined)
+    ?? (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
   if (!flag) return base;
-  const [bin, ...rest] = base.split(" ");
-  return [bin, flag, ...rest].join(" ");
+  const start = spec(provider).cmd;
+  const prefix = base === start || base.startsWith(`${start} `) ? start : base.split(" ")[0];
+  return `${prefix} ${flag}${base.slice(prefix.length)}`;
 }
 
 function applyManagedLaunchPolicy(provider: Provider, base: string): string {
@@ -257,11 +259,7 @@ export function providerFreshManagedCmd(
 	provider: Provider,
 	permissionMode: "default" | "bypass_approvals",
 ): string {
-	return applyPermissionFlag(
-		provider,
-		applyManagedLaunchPolicy(provider, spec(provider).cmd),
-		permissionMode === "bypass_approvals",
-	);
+	return providerRunCmd(provider, { skipPermissions: permissionMode === "bypass_approvals" });
 }
 
 /** 원격(SSH) 실행 명령 — 플래그 반영 + account를 주면 원격 계정 디렉터리에서 실행한다.
@@ -278,6 +276,7 @@ export function providerRunCmd(
 		skipPermissions?: boolean;
 	} = {},
 ): string {
+	requireActiveProvider(provider);
   const p = spec(provider);
   if (opts.fork && !p.conversationFork) {
     throw new Error(`${p.label} has no reviewed conversation fork adapter`);
@@ -340,7 +339,7 @@ export function providerRunCmd(
 /** Whether the reviewed provider adapter can resume one exact conversation.
  * Recovery must never substitute a provider's "continue latest" command. */
 export function providerSupportsExplicitResume(provider: Provider): boolean {
-	return typeof spec(provider).resumeId === "function";
+	return isActiveProvider(provider) && typeof spec(provider).resumeId === "function";
 }
 
 /** Whether the reviewed adapter can enumerate exact provider-native
@@ -348,7 +347,7 @@ export function providerSupportsExplicitResume(provider: Provider): boolean {
 export function providerSupportsConversationListing(
 	provider: Provider,
 ): boolean {
-	return spec(provider).conversationList !== undefined;
+	return isActiveProvider(provider) && spec(provider).conversationList !== undefined;
 }
 
 /** Exact resume is not necessarily a safe cross-worktree fork. Only providers
@@ -356,14 +355,14 @@ export function providerSupportsConversationListing(
 export function providerConversationForkStrategy(
 	provider: Provider,
 ): ProviderSpec["conversationFork"] {
-	return spec(provider).conversationFork;
+	return isActiveProvider(provider) ? spec(provider).conversationFork : undefined;
 }
 
 export class ProviderExplicitResumeUnsupportedError extends Error {
 	readonly code = "explicit_resume_unsupported";
 
 	constructor(readonly provider: Provider) {
-		super(`${spec(provider).label} has no reviewed explicit-conversation resume adapter`);
+		super(providerShutdownMessage(provider) ?? `${spec(provider).label} has no reviewed explicit-conversation resume adapter`);
 		this.name = "ProviderExplicitResumeUnsupportedError";
 	}
 }
@@ -419,6 +418,7 @@ export function providerLoginCmd(
 	account?: AccountProfile,
 	first = false,
 ): string {
+	requireActiveProvider(provider);
 	const login = spec(provider).localLoginCmd;
 	if (login) return localDureLogin(provider, login, account, first);
 	if (account && spec(provider).accountsThroughDure) {
@@ -477,6 +477,7 @@ export function providerDefaultRemoteLoginCmd(provider: Provider): string {
 }
 
 function remoteLoginBase(provider: Provider): string {
+	requireActiveProvider(provider);
 	const { localLoginCmd, remoteLoginCmd } = spec(provider);
 	if (localLoginCmd && remoteLoginCmd) {
 		const script = `trap "exit 2" INT TERM HUP; if dure accounts help 2>/dev/null | grep -Fq "${localLoginCmd}"; ` +

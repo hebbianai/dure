@@ -25,8 +25,6 @@ mod forget;
 pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
-#[path = "provider_credential_profile_servers.rs"]
-pub(crate) mod servers;
 
 pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
 
@@ -1064,8 +1062,7 @@ impl From<ProviderCredentialProfileErrorV1> for ProviderCredentialLaunchFailureV
 
 /// Why an account's folder that is there can't be used, in the words the
 /// launch's own folder checks use (`credential_directory_untrusted`).
-pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted: account folder must \
-     be a real directory that only the current user can open";
+pub(crate) use crate::runtime_login_failures::{PRIVATE_FOLDER_REFUSAL, public_check_in};
 
 /// Whether something is at the account's folder, a link included, and at the
 /// folder of accounts: what a refusal of one that isn't private says.
@@ -1084,26 +1081,6 @@ const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 /// the checked item ("profile directory must be owned by the current user").
 /// Keep that message only while it is one short line without a path, so a
 /// future message cannot carry a private locator into a client receipt.
-/// The failed check a launch preparation's `detail` names, from its code on,
-/// when it is one a person can do something about, as
-/// [`ProviderCredentialLaunchFailureV1::public_check`] says.
-pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
-    const CHECKS: &[&str] = &[
-        "credential_overlay_wrong_type: ",
-        "credential_overlay_wrong_target: ",
-        "credential_overlay_source_untrusted: ",
-        "credential_overlay_io: inspect ",
-        "provider_account_login_",
-        "credential_overlay_unwritable: ",
-        "credential_overlay_home_unreadable: ",
-        // An Agent on a forgotten account whose folder isn't known.
-        forget::FORGOTTEN,
-    ];
-    CHECKS
-        .iter()
-        .find_map(|check| detail.find(check).map(|at| &detail[at..]))
-}
-
 fn public_preparation_check(error: &str) -> String {
     let (code, message) = error.split_once(':').unwrap_or((error, ""));
     let code = code.trim();
@@ -1148,6 +1125,57 @@ pub struct ProviderCredentialProfileRegistry<S> {
     listed_sign_ins: ListedSignIns,
     pub(crate) lookup: dure_provider_profile::login_evidence::Memory,
     sign_ins: ProviderSignIns,
+}
+
+impl ProviderCredentialProfileRegistry<dure_app_sqlite::SqliteDomainStore> {
+    /// Suggestions are for the person. Automatic placement also requires
+    /// recovery permission and a proven environment for this project.
+    pub(crate) async fn cloud_task_advice(
+        &self,
+        provider: &ProviderIdV1,
+        source: &AgentExecutionProfileV1,
+    ) -> (Option<String>, String) {
+        let mut message = crate::managed_structured_runtime::cloud::TASK_LIMIT.to_owned();
+        let Ok(now) = crate::now_ms() else {
+            return (None, message);
+        };
+        let registered = self
+            .store
+            .provider_credential_profiles(provider)
+            .await
+            .unwrap_or_default();
+        let mut room = BTreeMap::new();
+        for profile in &registered {
+            if profile.is_login(source) || room.contains_key(&profile.credential_generation) {
+                continue;
+            }
+            let login = profile.execution_profile();
+            let reading = self.observe_login(provider, &registered, &login, now).await;
+            if crate::agent_start::measured(reading.as_ref(), now)
+                && reading.is_some_and(|r| {
+                    r.signed_in != Some(false)
+                        && !r.pay_by_use
+                        && r.has_included_room(crate::agent_start::ROOM_PERCENT)
+                })
+                && !self
+                    .store
+                    .codex_cloud_task_limited(&login, now)
+                    .await
+                    .unwrap_or(true)
+            {
+                room.insert(
+                    profile.credential_generation.clone(),
+                    profile.reference_id.clone(),
+                );
+            }
+        }
+        let mut names: Vec<_> = room.into_values().collect();
+        names.sort();
+        if !names.is_empty() {
+            message.push_str(&format!(" Logins with room include {}.", names.join(", ")));
+        }
+        (names.into_iter().next(), message)
+    }
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>
@@ -2272,8 +2300,21 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> dure_app::ProviderRecoveryAccountIdentitiesV1 {
-        let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
         if policy.groups.is_empty() {
+            return dure_app::ProviderRecoveryAccountIdentitiesV1::default();
+        }
+        self.observe_all_provider_identities(provider_id, registered, observed_at_ms)
+            .await
+    }
+
+    pub(crate) async fn observe_all_provider_identities(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        observed_at_ms: i64,
+    ) -> dure_app::ProviderRecoveryAccountIdentitiesV1 {
+        let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
+        if !dure_app::provider_reports_account_identity(provider_id) {
             return identities;
         }
         if let Some(account) = self
@@ -2331,7 +2372,7 @@ where
         (source_policy, source): (&ProviderRecoveryPolicyV1, &AgentExecutionProfileV1),
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
-        policy: &ProviderRecoveryPolicyV1,
+        (policy, project_set): (&ProviderRecoveryPolicyV1, &dure_app::EffectiveAccountSetV1),
         observed_at_ms: i64,
         terminal: bool,
     ) -> Result<RecoveryPoolObservationV1, &'static str> {
@@ -2352,10 +2393,10 @@ where
                 .map_err(|_| "agent_recovery_store_failed")?
         };
         let mut pool = RecoveryPoolObservationV1::default();
-        // Without the registered accounts, aliases of grouped logins cannot be
-        // recognized; fail the look rather than poisoning the attempt or
-        // risking a cross-group move.
-        if !read_registered && !policy.groups.is_empty() {
+        // Without the registered accounts, aliases of grouped logins or
+        // project-set accounts cannot be recognized; fail the look rather than
+        // poisoning the attempt or risking a cross-boundary move.
+        if !read_registered && (!policy.groups.is_empty() || project_set.is_restricted()) {
             return Err("agent_recovery_store_failed");
         }
         // A source that names its account ID alone may run another login than
@@ -2374,11 +2415,22 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
-        let mut identities = self
-            .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
-            .await;
+        let mut identities = if project_set.is_restricted() && policy.groups.is_empty() {
+            self.observe_all_provider_identities(provider_id, &registered, observed_at_ms)
+                .await
+        } else {
+            self.observe_group_identities(provider_id, &registered, policy, observed_at_ms)
+                .await
+        };
         let mut source_identities = if same_provider {
             dure_app::ProviderRecoveryAccountIdentitiesV1::default()
+        } else if project_set.is_restricted() && source_policy.groups.is_empty() {
+            self.observe_all_provider_identities(
+                source_provider,
+                &source_registered,
+                observed_at_ms,
+            )
+            .await
         } else {
             self.observe_group_identities(
                 source_provider,
@@ -2389,10 +2441,10 @@ where
             .await
         };
         if same_provider {
-            if !policy.groups.is_empty() {
+            if !policy.groups.is_empty() || project_set.is_restricted() {
                 identities.insert_login(source, source_login.group_identity.as_deref());
             }
-        } else if !source_policy.groups.is_empty() {
+        } else if !source_policy.groups.is_empty() || project_set.is_restricted() {
             source_identities.insert_login(source, source_login.group_identity.as_deref());
         }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
@@ -2447,7 +2499,7 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.groups.is_empty()
+            if (!policy.groups.is_empty() || project_set.is_restricted())
                 && let Some(observed_account) =
                     login.as_ref().and_then(|l| l.group_identity.as_ref())
             {
@@ -2465,24 +2517,34 @@ where
                 login: &target,
                 organization: login.as_ref().and_then(|login| login.organization.as_ref()),
             };
-            let may_move = if same_provider {
-                policy.may_move_with(&registered, &identities, from, to)
-            } else {
-                dure_app::cross_provider_move_boundary(
-                    dure_app::CrossProviderMoveSideV1 {
+            let may_move = crate::project_accounts::check_move_boundary(
+                dure_app::AccountMoveBoundaryRequestV1 {
+                    set: project_set,
+                    source_provider,
+                    source: dure_app::CrossProviderMoveSideV1 {
                         policy: Some(source_policy),
-                        registered: &source_registered,
-                        identities: &source_identities,
+                        registered: if same_provider {
+                            &registered
+                        } else {
+                            &source_registered
+                        },
+                        identities: if same_provider {
+                            &identities
+                        } else {
+                            &source_identities
+                        },
                         login: from,
                     },
-                    dure_app::CrossProviderMoveSideV1 {
+                    target_provider: provider_id,
+                    target: dure_app::CrossProviderMoveSideV1 {
                         policy: Some(policy),
                         registered: &registered,
                         identities: &identities,
                         login: to,
                     },
-                ) == dure_app::RecoveryMoveBoundaryV1::Allowed
-            };
+                },
+            )
+            .is_allowed();
             if !may_move {
                 pool.set_aside
                     .other_organization
@@ -3606,7 +3668,7 @@ mod tests {
         std::fs::write(
             selected.join(".claude.json"),
             serde_json::to_vec(&serde_json::json!({
-                "projects": {workspace.to_str().unwrap(): {"hasTrustDialogAccepted": true}}
+                "projects": {workspace.to_str().unwrap().replace('\\', "/"): {"hasTrustDialogAccepted": true}}
             }))
             .unwrap(),
         )
@@ -3665,6 +3727,53 @@ mod tests {
         }
     }
 
+    fn git_in(repository: &Path, arguments: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(arguments)
+            .current_dir(repository)
+            .status();
+        assert!(status.unwrap().success(), "git {arguments:?}");
+    }
+
+    /// A repository in `home` with a worktree inside it and one beside it.
+    fn repository_with_worktrees(home: &Path) -> [PathBuf; 3] {
+        let repository = home.join("project");
+        std::fs::create_dir_all(repository.join("packages/app")).unwrap();
+        git_in(&repository, &["init", "--quiet"]);
+        git_in(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "start"],
+        );
+        for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
+            git_in(
+                &repository,
+                &["worktree", "add", "--quiet", "-b", branch, path],
+            );
+        }
+        let inner = repository.join(".worktrees").join("inner");
+        [repository, inner, home.join("beside")]
+    }
+
+    async fn registry_at_home(home: &Path) -> ProviderCredentialProfileRegistry<SqliteDomainStore> {
+        let store = SqliteDomainStore::open(home.join("application-state.sqlite3"));
+        ProviderCredentialProfileRegistry::with_platform_home(
+            home.join("dure"),
+            Some(home.into()),
+            Arc::new(store.await.unwrap()),
+        )
+    }
+
+    /// agy's record for the person's own account names `folder` alone.
+    fn agy_trusts(home: &Path, folder: &Path) {
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let document = serde_json::json!({ "trustedWorkspaces": [folder] });
+        std::fs::write(settings, document.to_string()).unwrap();
+    }
+
     /// agy's own record decides, by the repository Git names: trust in a
     /// folder of the repository, or in another of its worktrees, is not trust
     /// in the repository.
@@ -3672,36 +3781,10 @@ mod tests {
     async fn a_new_worktree_takes_on_the_trust_agy_has_in_its_repository() {
         let root = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(root.path()).unwrap();
-        let repository = home.join("project");
-        std::fs::create_dir_all(repository.join("packages/app")).unwrap();
-        let git = |arguments: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(["-c", "core.hooksPath=/dev/null"])
-                .args(arguments)
-                .current_dir(&repository)
-                .status();
-            assert!(status.unwrap().success(), "git {arguments:?}");
-        };
-        git(&["init", "--quiet"]);
-        git(&["commit", "--quiet", "--allow-empty", "-m", "start"]);
-        for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
-            git(&["worktree", "add", "--quiet", "-b", branch, path]);
-        }
-        let [inner, beside] = [repository.join(".worktrees/inner"), home.join("beside")];
-        let store = SqliteDomainStore::open(home.join("application-state.sqlite3"));
-        let registry = ProviderCredentialProfileRegistry::with_platform_home(
-            home.join("dure"),
-            Some(home.clone()),
-            Arc::new(store.await.unwrap()),
-        );
+        let [repository, inner, beside] = repository_with_worktrees(&home);
+        let registry = registry_at_home(&home).await;
         let settings = home.join(".gemini/antigravity-cli/settings.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let trust = |folder: &Path| {
-            let document = serde_json::json!({ "trustedWorkspaces": [folder] });
-            std::fs::write(&settings, document.to_string()).unwrap();
-        };
+        let trust = |folder: &Path| agy_trusts(&home, folder);
         let default = AgentExecutionProfileV1::ProviderDefault;
         let antigravity = ProviderIdV1::new("antigravity").unwrap();
         let carry = |worktree| registry.carry_repository_trust(&antigravity, &default, worktree);
@@ -3718,7 +3801,7 @@ mod tests {
             assert_eq!(read(worktree).await, Ok(true));
         }
         // Removed by something other than Dure.
-        git(&["worktree", "remove", "../beside"]);
+        git_in(&repository, &["worktree", "remove", "../beside"]);
         registry.prune_worktree_trust().await;
         let listed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
@@ -3732,9 +3815,23 @@ mod tests {
             let carried = registry.carry_repository_trust(&provider, &default, &inner);
             assert_eq!(carried.await, Ok(false));
         }
+    }
 
-        // Another account of the person's has its own record.
+    /// Another account of the person's has its own record.
+    #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
+    async fn a_new_worktree_takes_on_the_repositorys_trust_in_another_account_too() {
+        let root = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap();
+        let [repository, inner, _] = repository_with_worktrees(&home);
+        let registry = registry_at_home(&home).await;
+        agy_trusts(&home, &repository);
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
         let folder = home.join("dure/accounts/antigravity-work");
+        owner_directory_at(&home.join("dure"));
         owner_directory_at(&home.join("dure/accounts"));
         owner_directory_at(&folder);
         let work = registry
@@ -3798,6 +3895,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn claude_provider_default_launch_converges_shared_state_without_moving_identity() {
         let temporary = tempfile::tempdir().unwrap();
         let platform_home = temporary.path();
@@ -4267,6 +4368,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn legacy_registration_survives_device_number_drift_without_advancing_generation() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
@@ -4749,6 +4854,10 @@ mod tests {
     /// alone; the listing also weighs the stored credential. Both are pinned
     /// for every pair of the two.
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
         const NOW_MS: i64 = 2_000_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -4869,6 +4978,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn each_registered_login_is_observed_once_by_the_rules_recovery_uses() {
         const NOW_S: i64 = 2_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -5047,8 +5160,8 @@ mod tests {
                 r#"if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ "$ANTHROPIC_CONFIG_DIR" != "$CLAUDE_CONFIG_DIR" ]; then"#,
                 r#"  echo '{"loggedIn":true}'; exit 0"#,
                 "fi",
-                r#"case "$CLAUDE_CONFIG_DIR" in */claude-in) echo '{"loggedIn":true}'; exit 0;; esac"#,
-                r#"case "$CLAUDE_CONFIG_DIR" in */claude-broken) exit 2;; esac"#,
+                r#"case "$CLAUDE_CONFIG_DIR" in *claude-in) echo '{"loggedIn":true}'; exit 0;; esac"#,
+                r#"case "$CLAUDE_CONFIG_DIR" in *claude-broken) exit 2;; esac"#,
                 r#"echo '{"loggedIn":false,"authMethod":"none"}'"#,
                 "exit 1",
                 "",

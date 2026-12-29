@@ -1,4 +1,5 @@
 use super::*;
+use dure_provider_profile::transcript;
 
 use crate::codex_app_server_protocol::{
     thread_items_page_params, thread_turns_page_params, thread_turns_paged, turn_items_left_out,
@@ -434,7 +435,10 @@ where
         let thread_id = self.thread_id.clone();
         let turn_id = field_string(turn, "id")?.to_owned();
         let start = tokio::task::spawn_blocking(move || {
-            crate::agent_conversation_history::codex_turn_start_cursor(&home, &thread_id, &turn_id)
+            transcript::codex_turn_start_cursor(&home.join("sessions"), &thread_id, &turn_id)
+                .ok()
+                .flatten()
+                .filter(|cursor| *cursor > 0)
         })
         .await
         .ok()
@@ -461,12 +465,14 @@ where
         };
         let thread_id = self.thread_id.clone();
         let held_end = tokio::task::spawn_blocking(move || {
-            crate::agent_conversation_history::codex_turn_end_cursor(
-                &home,
+            transcript::codex_turn_end_cursor(
+                &home.join("sessions"),
                 &thread_id,
                 &held_turn,
                 u64::try_from(resumed_at).ok()?,
             )
+            .ok()
+            .flatten()
         })
         .await
         .ok()

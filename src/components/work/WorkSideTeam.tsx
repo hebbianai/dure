@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -32,6 +32,21 @@ function pullRequestLabel(
 		return t("work.side.team.prClosed", { number: pr.number });
 	}
 	return t(pr.checksFailed ? "work.side.team.prChecksFailed" : "work.side.team.pr", { number: pr.number });
+}
+
+function ReviewLine({ review }: { review: NonNullable<TeamJobRow["pullRequests"][number]["review"]> }) {
+	const { state, reader, head, reason, answeredBy } = review;
+	const person = answeredBy === "person";
+	const words = state === "not-yet"
+		? t(person ? "work.side.team.personNotYet" : "work.side.team.reviewNotYet", { reader, reason })
+		: t(state === "waiting" ? "work.side.team.reviewWaiting" : person ? "work.side.team.personYes" : "work.side.team.reviewYes", {
+				reader, head: head.slice(0, 7),
+			});
+	return (
+		<p className={cn("min-w-0 basis-full whitespace-pre-wrap [overflow-wrap:anywhere]", state === "not-yet" && "text-status-warn")}>
+			{words}
+		</p>
+	);
 }
 
 const NUMBER_CHIP_CLASS =
@@ -236,9 +251,8 @@ function TeamRow({
 								))}
 							{row.pullRequests.map((pr) => {
 								const label = pullRequestLabel(pr);
-								return pr.url ? (
+								const chip = pr.url ? (
 									<button
-										key={pr.number}
 										type="button"
 										onClick={(event) => {
 											event.stopPropagation();
@@ -253,9 +267,13 @@ function TeamRow({
 										{label}
 									</button>
 								) : (
-									<span key={pr.number} className={NUMBER_CHIP_CLASS}>
-										{label}
-									</span>
+									<span className={NUMBER_CHIP_CLASS}>{label}</span>
+								);
+								return (
+									<Fragment key={pr.number}>
+										{chip}
+										{pr.review && <ReviewLine review={pr.review} />}
+									</Fragment>
 								);
 							})}
 						</div>

@@ -63,12 +63,15 @@
   --glass-chrome: #09090b09;
   --glass-chip: rgb(0 0 0 / 6%);
   --border: rgb(0 0 0 / 10%);
+  --row-line: rgb(0 0 0 / 8%);
+  --destructive: #b91c1c;
   --warn-ink: #854d0e;
 }
 
-:root.qa-light:has(.agent-chat__diff, .chat__notice, .talk) {
+:root.qa-light:has(.agent-chat__diff, .chat__notice, .talk, .row-menu, .work-queue-sheet) {
   --glass-bubble: #f5f5f5;
   --glass-tray-pill: #f5f5f5;
+  --glass-tray-surface: #fff;
   --glass-edge: var(--border);
   --glass-hairline-soft: var(--border);
   --glass-shell: var(--background);

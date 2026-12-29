@@ -44,6 +44,7 @@ fn write_claude_account(
 /// counts as that member — both the provider's own login (`default`) and a
 /// separate registered profile folder with its own generation (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn same_provider_account_counts_as_group_member_for_default_and_separate_folder() {
     let provider = ProviderIdV1::new("claude").unwrap();
 
@@ -105,6 +106,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -178,6 +180,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy2.updated_at_ms,
         )
@@ -295,6 +298,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy3.updated_at_ms,
         )
@@ -307,6 +311,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();
@@ -338,6 +343,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();
@@ -423,6 +429,7 @@ async fn unknown_provider_account_does_not_count_as_inside_recovery_group() {
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -508,6 +515,7 @@ fn write_codex_account(
 /// `work-2` stays on `work-2` with `held: "outside_group"` instead of moving
 /// onto `personal-1` (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_same_account_different_organization_stays_outside_group() {
     let provider = ProviderIdV1::new("claude").unwrap();
     let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
@@ -587,6 +595,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             initial.updated_at_ms,
         )
@@ -624,6 +633,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
                     accounts: vec!["work-1".into(), "work-2".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             setup_policy.updated_at_ms + 1,
         )
@@ -671,6 +681,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
 /// group, while the same workspace + user does match and a missing
 /// `chatgpt_user_id` stays unknown (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
     let provider = ProviderIdV1::new("codex").unwrap();
 
@@ -745,6 +756,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             initial.updated_at_ms,
         )
@@ -781,6 +793,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                     accounts: vec!["seat-1".into(), "seat-2".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             setup_policy.updated_at_ms + 1,
         )
@@ -880,6 +893,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                     accounts: vec!["seat-1".into(), "seat-2".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy2.updated_at_ms,
         )
@@ -958,6 +972,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                     accounts: vec!["seat-1".into(), "seat-2".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy3.updated_at_ms,
         )

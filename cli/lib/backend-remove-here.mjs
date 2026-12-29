@@ -25,7 +25,7 @@ import { holdFileLock } from "./account-overlay-lock.mjs";
 import { SERVICE } from "./backend-boot-service.mjs";
 import { GLOBAL_COMMANDS } from "./backend-install-host.mjs";
 import { APP_DATA_FOLDER, REMOVAL_RECORD } from "./backend-remove-host.mjs";
-import { PHONE_HUB_CAPABILITY, refusalCode, runningAmong, stopsDigest, whatStops } from "./backend-stops.mjs";
+import { pauseSchedules, PHONE_HUB_CAPABILITY, refusalCode, runningAmong, stopsDigest, whatStops } from "./backend-stops.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { settingsCopiesOf } from "./kept-settings-copy.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
@@ -39,7 +39,7 @@ import {
 } from "./installed-releases.mjs";
 import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { spawnSync } from "./program-launch.mjs";
-import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, lastChannel, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 
 const REQUEST_DEADLINE_MS = 10_000;
@@ -128,6 +128,7 @@ function ownFiles({ home, dureHome, installRoot }) {
   const place = { home, installRoots: [installRoot, join(home, ".local", "share", basename(installRoot))] };
   const units = join(home, ".config", "systemd", "user");
   const accounts = join(dureHome, "accounts");
+  const shared = lastChannel(installRoot, dureHome, entries) ? LIFECYCLE_EXTENSION_LOCATIONS : [];
   const there = (kind, paths) => paths.filter((path) => at(path)).map((path) => ({ kind, path }));
   const service = there("file", [join(units, "default.target.wants", SERVICE), join(units, SERVICE)]);
   const files = [
@@ -141,7 +142,7 @@ function ownFiles({ home, dureHome, installRoot }) {
       ...CONTROL_EXTENSION_LOCATIONS.map((location) => join(dureHome, location)),
       join(dureHome, "runtimes", "claude-code"),
       ...[home, ...entries(accounts).map((name) => join(accounts, name))]
-        .flatMap((folder) => LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(folder, location))),
+        .flatMap((folder) => shared.map((location) => join(folder, location))),
       ...entries(join(home, ".cache")).filter((name) => INSTALL_LEFTOVER.test(name)).map((name) => join(home, ".cache", name)),
       join(home, ".cache", "dure", "cli-verification"),
     ]),
@@ -298,13 +299,20 @@ async function assertAsShown(backend, shown) {
   if (stopsDigest({ schedules, phones, teams }) !== shown) {
     refuse("backend_remove_changed", "its schedules or phones have changed since the plan. Look at it again");
   }
+  return schedules;
 }
 
-async function assertNoAgents(backend) {
-  const { sessions } = await whatStops(backend);
+/** Phones have already been released. Compare schedules with the last
+ * checked list, then with the empty list our own pauses should leave. */
+async function beforeShutdown(backend, expected) {
+  const { sessions, schedules, enabled } = await whatStops(backend);
   if (sessions === null || runningAmong(sessions).length > 0) {
     refuse("backend_remove_agents_running", "an agent started meanwhile, or may have, so the backend was not stopped");
   }
+  if (!schedules || schedules.length !== expected.length || schedules.some((id, index) => id !== expected[index])) {
+    refuse("backend_remove_changed", "its schedules have changed or cannot be read. Look at the plan again");
+  }
+  return enabled;
 }
 
 /** Gives up every phone of this computer's hub and waits a moment for them to
@@ -444,11 +452,15 @@ export async function removeBackendHere({
     let told = { phones: [], untold: [] };
     if (backend) {
       await onStep("phones");
-      await assertAsShown(backend, stops);
+      const schedules = await assertAsShown(backend, stops);
       told = await releasePhones(backend, wait);
       await onStep("backend");
-      // Last of all before it is told to stop: telling the phones takes a while.
-      await assertNoAgents(backend);
+      const enabled = await beforeShutdown(backend, schedules);
+      if (enabled.length) {
+        const { stopError } = await pauseSchedules(backend, enabled);
+        if (stopError) refuse("backend_remove_stopped", stopError);
+        await beforeShutdown(backend, []);
+      }
       writeRecord(dureHome, generation, false);
       await stopBackend(here, (deadlineMs) =>
         request(profile, { operation: "backend.shutdown", body: { schemaVersion: 2, mode: "stop" } }, { deadlineMs }));

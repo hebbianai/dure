@@ -1,3 +1,5 @@
+import { isActiveProvider, isShutdownProvider } from "@/lib/agents/providerCatalog";
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
@@ -14,8 +16,8 @@ import { RecoveryRule } from "./AccountRecoverySettings";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { AccountUsageSummary } from "./AccountUse";
 import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
+import { GEMINI_PROVIDER } from "@/lib/agents/geminiExtension";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
@@ -48,7 +50,7 @@ import {
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
-import { cannotRunHere, keepsToSystemLogin } from "@/lib/agents/windowsLimits";
+import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
@@ -112,10 +114,10 @@ export function AccountsPage({
 				return entry ? [{ ...entry, providerId, agentRan: entry.agentRan ?? null }] : [];
 			})
 		: [];
-	const [tools, setTools] = useState<Provider>();
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
-	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
-	const cli = useProviderDetails(providers, !!embedded && local);
+	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])].filter(isActiveProvider);
+	const cli = useProviderDetails(providers, !!embedded && local, rule.backendId);
+	const endedAccounts = [...new Set(accounts.map((a) => a.provider).filter(isShutdownProvider))];
 	const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set());
 	const onIdentity = useMemo(
 		() => (id: string, out: boolean) =>
@@ -200,11 +202,15 @@ export function AccountsPage({
 		cli.status(p).key === "unusable" ||
 		accounts.some((a) => a.provider === p);
 	const installed = embedded ? providers.filter(listed) : providers;
-	const visible = local ? installed : rule.supportedProviders;
+	const listedProviders = local ? [...installed, ...endedAccounts] : rule.supportedProviders;
+	const showGemini = cli.geminiMissing || (opened === GEMINI_PROVIDER && cli.geminiInstalled);
+	const visible: readonly Provider[] = showGemini && !listedProviders.includes(GEMINI_PROVIDER)
+		? [...listedProviders, GEMINI_PROVIDER] : listedProviders;
 	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
 	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
-	const remaining = providers.filter((p) => !listed(p));
-	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
+	const remaining = providers.filter((p) => !listed(p) && !(showGemini && p === GEMINI_PROVIDER));
+	const skippable = available.filter(supportsSkipPermissions);
+	const mixed = skippable.some((p) => skip[p]) && skippable.some((p) => !skip[p]);
 	const initial =
 		target?.provider ??
 		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??
@@ -222,9 +228,9 @@ export function AccountsPage({
 	}
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
+		const ended = isShutdownProvider(provider);
 		const systemLoginOnly = local && keepsToSystemLogin(provider);
-		const notHere = local ? cannotRunHere(provider, { hostId: null }) : undefined;
-		const manageable = supportsAccounts(provider) && (!notHere || accounts.some((a) => a.provider === provider));
+		const manageable = ended || supportsAccounts(provider);
 		const setupFor = (open: boolean | undefined, account?: AccountProfile): AccountLogin["setup"] => {
 			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
 			const status = cli.status(provider).key;
@@ -312,7 +318,7 @@ export function AccountsPage({
 		const attention = accountAttention(logins, systemOut);
 		const shown = !embedded || opened === provider;
 		const selected = rule.supportedProviders.includes(provider) && opened === provider;
-		const notices = local ? cli.attention(provider) : [];
+		const notices = local && !ended ? cli.attention(provider) : [];
 		const crowded = attention.length + notices.length > 1;
 		const summary = accountUsageSummary(logins, systemOut ? undefined : own, local && !active);
 		return (
@@ -339,7 +345,7 @@ export function AccountsPage({
 							</span>
 							{embedded && (
 								<>
-									{local && manageable && (
+									{local && manageable && !ended && (
 										<span className="@container/next min-w-12 flex-1 text-muted-foreground">
 											<Titled title={next}>
 												<span className="flex gap-1">
@@ -369,23 +375,28 @@ export function AccountsPage({
 						</span>
 					}
 				>
+					{provider === GEMINI_PROVIDER && cli.geminiExtension}
 					{local && manageable && (
-						<div data-part="next" role="radiogroup" aria-label={t("settings.agents.next")} className="flex flex-col">
-							<span className="text-xs text-muted-foreground">{t("settings.agents.next")}</span>
-							<AccountRow
-								active={!active}
-								login={{
-									provider,
-									name: system,
-									onIdentity,
-									signedOutDetail: localSignedOut(undefined),
-									usage: <AccountUsageSummary use={own} />,
-									usageNote: own?.note,
-									setup: setupFor(entry?.defaultFirstSetupOpen),
-									onSignIn: () => signIn(provider, system),
-								}}
-								onSelect={() => setActiveAccount(provider, undefined)}
-							/>
+						<div data-part="next" role={ended ? undefined : "radiogroup"} aria-label={ended ? undefined : t("settings.agents.next")} className="flex flex-col">
+							{!ended && (
+								<>
+									<span className="text-xs text-muted-foreground">{t("settings.agents.next")}</span>
+									<AccountRow
+										active={!active}
+										login={{
+											provider,
+											name: system,
+											onIdentity,
+											signedOutDetail: localSignedOut(undefined),
+											usage: <AccountUsageSummary use={own} />,
+											usageNote: own?.note,
+											setup: setupFor(entry?.defaultFirstSetupOpen),
+											onSignIn: () => signIn(provider, system),
+										}}
+										onSelect={() => setActiveAccount(provider, undefined)}
+									/>
+								</>
+							)}
 							{rows.map(({ a, reading, use, issue, remove, old }) => (
 								<Fragment key={a.id}>
 									{confirmingRemoveId === a.id || removing.has(a.id) ? (
@@ -422,6 +433,13 @@ export function AccountsPage({
 											}}
 											onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 										/>
+									) : ended ? (
+										<div className="flex items-center justify-between gap-2 py-2">
+											<span>{a.name}</span>
+											<Button variant="outline" size="xs" onClick={() => setConfirmingRemoveId(a.id)}>
+												{t(PROVIDERS[provider].accountsThroughDure ? "settings.accounts.removeAccount" : "settings.accounts.removeFromApp")}
+											</Button>
+										</div>
 									) : (
 										<AccountRow
 											active={activeId === a.id}
@@ -509,17 +527,17 @@ export function AccountsPage({
 							))}
 						</div>
 					)}
-					{notHere && <span>{notHere}</span>}
-					{local && !manageable && !notHere && (
+					{ended && error?.provider === provider && <Alert>{error.message}</Alert>}
+					{local && !manageable && (
 						<span>
 							<span>{system}</span>
 							{!keepsToSystemLogin(provider) && <> · {t("settings.accounts.separationUnsupported")}</>}
 						</span>
 					)}
-					{embedded && selected && (
+					{embedded && !ended && selected && (
 						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
 					)}
-					{local && manageable && !systemLoginOnly && (
+					{local && manageable && !ended && !systemLoginOnly && (
 						<>
 							<Button
 								data-part="add"
@@ -568,21 +586,9 @@ export function AccountsPage({
 							)}
 						</>
 					)}
-					{embedded && local && (
+					{embedded && local && !ended && (
 						<>
 							{!supportsStructuredChat(provider) && <p className="text-muted-foreground">{t("settings.agents.terminal")}</p>}
-							{pool.length > 0 && (
-								<Disclosure
-									label={t("settings.accounts.toolServers")}
-									open={tools === provider}
-									onOpenChange={(open) => setTools(open ? provider : undefined)}
-								>
-									{tools === provider &&
-										pool.map((a) => (
-											<AccountServersRow key={a.id} account={a} others={pool.filter((other) => other.id !== a.id)} />
-										))}
-								</Disclosure>
-							)}
 							{cli.details(provider)}
 						</>
 					)}

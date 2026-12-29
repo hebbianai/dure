@@ -129,7 +129,7 @@ impl ProgramStatus {
         if read == root {
             return false;
         }
-        let changed = self.records.report(RecordId::root(), read);
+        let changed = self.records.report(RecordId::root(), read, now);
         follow_blocked(&self.records, &mut self.open_dialog, now);
         changed
     }

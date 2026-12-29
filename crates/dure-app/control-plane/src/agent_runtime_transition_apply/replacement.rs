@@ -53,7 +53,7 @@ pub(crate) async fn retry_parked_chat(
     .await?;
     (intent.operation_id, intent.idempotency_key) = chat_retry_identity(&intent.operation_id)?;
     intent.requested_at_ms = clock_at_least(current.updated_at_ms)?;
-    supersede(state, current, intent, None, None).await?;
+    supersede(state, current, intent, None, None, None).await?;
     Ok(true)
 }
 
@@ -113,6 +113,7 @@ pub(super) async fn admit_replacement(
         }
         None => body.target_launch_selection.clone(),
     };
+    let move_id = operation_id.clone();
     let successor_intent = corrected_successor_intent(
         state,
         current,
@@ -124,6 +125,17 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
+    if successor_intent.moves_provider()
+        || successor_intent.target_execution_profile != current.intent.source.execution_profile
+    {
+        crate::project_accounts::check_agent_account_switch(
+            state,
+            &current.intent.source.agent_id,
+            successor_intent.target_provider_id(),
+            &successor_intent.target_execution_profile,
+        )
+        .await?;
+    }
     if let Some(error) = state
         .first_setup_on_resume(&successor_intent, false)
         .await
@@ -137,7 +149,32 @@ pub(super) async fn admit_replacement(
         at_rest.shares_conversations(body),
     )
     .await?;
-    supersede(state, current, successor_intent, None, at_rest.mark()).await
+    if let Some(provider) = body.provider_move_from(&current.intent.source.provider_id) {
+        let source = &current.intent.source;
+        Box::pin(crate::folder_questions::moves::admit(
+            state, source, provider, &move_id, body,
+        ))
+        .await?;
+    }
+    let start_folder = Box::pin(async {
+        match runtime_workspace(state, &successor_intent.source).await {
+            Ok((_, root)) => {
+                crate::conversation_folder::for_successor(state, current, &successor_intent, &root)
+                    .await
+            }
+            Err(_) => None,
+        }
+    })
+    .await;
+    supersede(
+        state,
+        current,
+        successor_intent,
+        None,
+        at_rest.mark(),
+        start_folder.as_deref(),
+    )
+    .await
 }
 
 pub(super) async fn supersede(
@@ -146,6 +183,7 @@ pub(super) async fn supersede(
     successor_intent: AgentRuntimeTransitionIntentV1,
     prepared: Option<Box<PreparedProviderCredentialLaunchV1>>,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    start_folder: Option<&str>,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     // A failed fresh launch leaves a replacement fence with no source
     // conversation. A repair must not try to resume the old conversation
@@ -163,22 +201,10 @@ pub(super) async fn supersede(
     };
     // A person's change that replaces one under way ends the change their
     // Agent keeps for its rest, as any change of theirs does (#3902).
-    let superseded = match ends_at_rest {
-        Some(end) => {
-            dure_app::AgentRuntimeAtRestStore::supersede_agent_runtime_transition_ending_at_rest(
-                &*state.store,
-                &request,
-                end,
-            )
-            .await
-        }
-        None => {
-            state
-                .store
-                .supersede_agent_runtime_transition(&request)
-                .await
-        }
-    };
+    let superseded = state
+        .store
+        .supersede_agent_runtime_transition_with_start_folder(&request, ends_at_rest, start_folder)
+        .await;
     let authorization = superseded.map_err(|error| match current.state {
         AgentRuntimeTransitionStateV1::Admitted => {
             crate::BackendDispatchError::from(store_error(error))

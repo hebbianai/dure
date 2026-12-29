@@ -1,6 +1,6 @@
 // Settings › Appearance & language › Dictation (#4965) over canned native
 // model state. `?scene=` picks `<state>` or `<state>-ko` where state is:
-// `ready` (default), `downloading`, `failed`, or `fresh`.
+// `ready` (default), `downloading`, `failed`, `fresh`, or `cpu` (Small by default, Turbo in use).
 import { createRoot } from "react-dom/client";
 import { InterfaceSettings } from "@/components/settings/GeneralPage";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -213,6 +213,15 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 		],
 	},
+};
+
+stateByScene.cpu = {
+	...stateByScene.ready,
+	onGraphicsChip: false,
+	models: stateByScene.ready.models.map((model) => ({
+		...model,
+		isDefault: model.id === "whisper-small-q5_1",
+	})),
 };
 
 const currentState = stateByScene[scene] ?? stateByScene.ready;

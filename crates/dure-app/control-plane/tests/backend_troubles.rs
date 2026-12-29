@@ -1,11 +1,9 @@
 //! What a served hub says is wrong with it, when `dure backend status` asks.
 
-// Shared with the library's tests; this binary only writes scripts.
-#[allow(dead_code)]
-#[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
-#[path = "support/served_hub.rs"]
-mod served_hub;
+// This test lowers RLIMIT_NOFILE before exec.
+#![cfg(unix)]
+
+include!("support/workflow.rs");
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

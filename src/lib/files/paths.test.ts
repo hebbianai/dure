@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	foldersAbove,
+	isAbsolutePath,
 	normalizeSlashPath,
 	pathBasename,
 	pathKey,
@@ -39,6 +40,8 @@ describe("a Windows path", () => {
 			expect(pathKey(path)).toBe(key);
 		}
 		expect(pathKey("\\\\?\\UNC\\server\\share")).toBe(pathKey("\\\\server\\share"));
+		// Git writes a share with slashes.
+		expect(pathKey("//Server/Share/App")).toBe(pathKey("\\\\server\\share\\app"));
 		expect(pathKey("C:\\Work\\App2")).not.toBe(key);
 		expect(pathKey("/Work/App/")).toBe("/Work/App");
 		expect(pathKey("/work/odd\\")).toBe("/work/odd\\");
@@ -47,7 +50,19 @@ describe("a Windows path", () => {
 
 	it("keeps the root of a drive", () => {
 		expect(withoutTrailingSlash("C:\\")).toBe("C:\\");
+		expect(withoutTrailingSlash("C:/")).toBe("C:/");
+		expect(withoutTrailingSlash("C:\\\\")).toBe("C:\\");
+		expect(withoutTrailingSlash("\\\\?\\C:\\")).toBe("\\\\?\\C:\\");
+		expect(withoutTrailingSlash("\\\\?\\C:/")).toBe("\\\\?\\C:/");
 		expect(withoutTrailingSlash("C:\\work\\")).toBe("C:\\work");
+		expect(withoutTrailingSlash("C:/work/")).toBe("C:/work");
+		expect(withoutTrailingSlash("/work/odd\\")).toBe("/work/odd\\");
+		expect(isAbsolutePath("/repo")).toBe(true);
+		expect(isAbsolutePath("C:\\repo")).toBe(true);
+		expect(isAbsolutePath("C:/repo")).toBe(true);
+		expect(isAbsolutePath("\\\\server\\share\\repo")).toBe(true);
+		expect(isAbsolutePath("C:relative")).toBe(false);
+		expect(isAbsolutePath("relative/path")).toBe(false);
 	});
 
 	it("is told from a name that holds a backslash", () => {

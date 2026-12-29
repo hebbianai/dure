@@ -660,6 +660,7 @@ fn folder_question(operation_id: &str) -> HubFolderQuestion {
         agent_name: "outside".into(),
         asked_by: None,
         schedule: None,
+        moves: false,
         account_gone: false,
         server: None,
     }

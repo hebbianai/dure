@@ -518,6 +518,11 @@ describe("ensureAppRoot on Windows", () => {
       ok: true,
       details: [{ state: "profile" }],
     });
+    // What Dure keeps in it is refused then.
+    const theirsInProfile = openRoot();
+    paths.set(theirsInProfile, "C:\\Users\\person\\theirs");
+    expect(appRootDependency({ DURE_HOME: theirsInProfile }, windows(answering([], security({ owner: another })), paths)))
+      .toMatchObject({ ok: false, details: [{ state: "another-account" }] });
     const mine = openRoot();
     paths.set(mine, outside());
     expect(appRootDependency({ DURE_HOME: mine }, windows(answering([]), paths))).toMatchObject({
@@ -560,6 +565,19 @@ describe("ensureAppRoot on Windows", () => {
     expect(() => ensureAppRoot(open, readsOpen)).toThrow(
       expect.objectContaining({ code: "dure_root_open", message: `dure_root_open: ${row.guidance}` }),
     );
+
+    // In the profile another program may let its accounts read, not write.
+    const readable = openRoot();
+    paths.set(readable, "C:\\Users\\person\\.dure");
+    const granting = (rights) => {
+      const rules = [...privateRules, { sid: another, allow: true, rights }];
+      return windows(answering([], security({ isProtected: false, rules })), paths);
+    };
+    expect(appRootDependency({ DURE_HOME: readable }, granting(0x1200a9)).ok).toBe(true);
+    const changeable = openRoot();
+    paths.set(changeable, "C:\\Users\\person\\.dure");
+    expect(appRootDependency({ DURE_HOME: changeable }, granting(0x1301bf)))
+      .toMatchObject({ ok: false, details: [{ state: "open", openTo: [another] }] });
 
     // Closing a folder leaves what is in it whose it was.
     writeFileSync(join(open, "backend-profiles.json"), "{}");
@@ -626,6 +644,7 @@ describe.skipIf(!unix)("dure doctor's Dure folder row (Unix modes and uids)", ()
 describe("the commands that read a Dure home", () => {
   it("are all but the few that read nothing there, whatever else is written behind them", () => {
     const none = [[], ["--help"], ["-h", "ls"], ["help"], ["version"], ["--version", "--json"], ["doctor", "--json"],
+      ["lead", "brief", "1"], ["lead", "labels"], ["help", "lead"],
       ["skills", "get", "dure"], ["checkpoint", "done"], ["comment", "--hook-json"]];
     for (const words of none) expect(commandReadsHome(words), words.join(" ")).toBe(false);
     const reading = [["ls"], ["ls", "--help"], ["perf", "report", "--help"], ["goal", "put", "A", "--objective", "--help"],

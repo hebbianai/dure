@@ -23,6 +23,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
+use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
@@ -84,12 +85,14 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 pub struct ReadForm {
     version: u16,
     input_wait: bool,
+    pub(crate) selection: bool,
 }
 
 impl ReadForm {
     pub const V7: Self = Self {
         version: 7,
         input_wait: false,
+        selection: false,
     };
     pub const V8: Self = Self {
         version: 8,
@@ -120,6 +123,9 @@ impl ReadForm {
             Self::V7
         };
         Self {
+            selection: required_capabilities
+                .iter()
+                .any(|name| name == dure_phone_hub::agent_chat::SELECTION_CAPABILITY),
             input_wait: required_capabilities
                 .iter()
                 .any(|name| name == INPUT_WAIT_CAPABILITY),
@@ -231,6 +237,9 @@ impl From<AgentConversationErrorV1> for AgentConversationApiErrorV1 {
 struct BoundRuntime {
     binding: AgentInteractionBindingV1,
     commands: Arc<dyn AgentProviderCommands>,
+    /// One observation per attached conversation. Retiring or reattaching
+    /// the provider drops it, even if the binding itself did not change.
+    queue_wait: Arc<crate::session_chat_runtime::QueueWait>,
 }
 
 /// Provider-neutral command lookup. Provider adapters register only a complete,
@@ -261,6 +270,14 @@ pub struct AgentConversationRuntimeRegistry {
 }
 
 impl AgentConversationRuntimeRegistry {
+    /// Bindings of Chat conversations with a registered runtime.
+    pub(crate) fn running_bindings(&self) -> Vec<AgentInteractionBindingV1> {
+        self.runtimes
+            .read()
+            .map(|r| r.values().map(|b| b.binding.clone()).collect())
+            .unwrap_or_default()
+    }
+
     pub fn preflight(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -311,7 +328,11 @@ impl AgentConversationRuntimeRegistry {
         let interaction_session_id = binding.interaction_session_id.clone();
         runtimes.insert(
             interaction_session_id.clone(),
-            BoundRuntime { binding, commands },
+            BoundRuntime {
+                binding,
+                commands,
+                queue_wait: Arc::default(),
+            },
         );
         drop(runtimes);
         self.reattach_failures.registered(&interaction_session_id);
@@ -526,6 +547,18 @@ impl AgentConversationRuntimeRegistry {
         self.for_stop(binding)
     }
 
+    pub(crate) fn queue_wait(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Arc<crate::session_chat_runtime::QueueWait>> {
+        let runtimes = self.runtimes.read().ok()?;
+        let bound = runtimes.get(&binding.interaction_session_id)?;
+        bound
+            .binding
+            .same_runtime_authority(binding)
+            .then(|| Arc::clone(&bound.queue_wait))
+    }
+
     /// A close blocks new input before asking the exact runtime to stop.
     pub(crate) fn for_stop(
         &self,
@@ -714,7 +747,7 @@ where
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let notifications = self.service.subscribe();
-        let initial = self.service.read(&request).await?;
+        let initial = self.service.read_shown(&request).await?;
         Ok(AgentConversationSubscriptionV1 {
             interaction_session_id: request.interaction_session_id,
             initial,
@@ -809,13 +842,14 @@ where
     pub(crate) async fn start_recovery_turn(
         &self,
         record: &dure_app::AgentRecoveryRecordV1,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentRecoveryStore,
     {
         let commands = self.commands(&record.source.interaction_session_id).await?;
         self.service
-            .start_recovery_turn(commands.as_ref(), &record.attempt_id)
+            .start_recovery_turn(commands.as_ref(), &record.attempt_id, policy_override)
             .await
             .map_err(Into::into)
     }
@@ -847,7 +881,7 @@ where
         request
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let read = form.shape(self.service.read(&request).await?);
+        let read = form.shape(self.service.read_shown(&request).await?);
         Ok(json!({ "schemaVersion": 1, "read": read }))
     }
 
@@ -1501,9 +1535,11 @@ async fn stream_subscription(
 // ([`AgentConversationApi::stops`]), and the login the latest failure is
 // about when moving to another account answers it. A client offers Stop
 // without the hint, and takes a failure for the login it first saw it on.
+// A selection lets the phone hub check a reading after a between-turn pick.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
+    selection: bool,
 ) -> Result<(), AgentConversationApiErrorV1> {
     let Some(binding) = result
         .pointer("/read/page/binding")
@@ -1545,6 +1581,32 @@ pub(crate) async fn project_hints(
             }
         }
     }
+    if !selection {
+        return Ok(());
+    }
+    // A turn or a pick can hold the operation lock for minutes. Read the
+    // committed selection directly, including the next launch while at rest.
+    let selection = match agent_runtime_projection::read_from(&state.store, &binding.agent_id).await
+    {
+        Ok(AgentRuntimeObservedV1::Stable {
+            authority,
+            selection,
+        }) => Some((*authority, selection.model)),
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            let model = transition.intent.effective_launch_selection().model;
+            Some((transition.intent.source_authority, model))
+        }
+        _ => None,
+    };
+    // Only repeat the authority of this very page. Never expose a terminal
+    // binding or another conversation's selection.
+    if let Some((authority, model)) = selection
+        && let dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current } =
+            &authority
+        && current.same_history_authority(&binding)
+    {
+        result["selection"] = json!({"authority": authority, "model": model});
+    }
     Ok(())
 }
 
@@ -1566,7 +1628,7 @@ pub(super) async fn handle_subscription(
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
             let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
-            project_hints(&state, &mut result)
+            project_hints(&state, &mut result, false)
                 .await
                 .map_err(agent_conversation_api_error)?;
             Ok((result, subscription))

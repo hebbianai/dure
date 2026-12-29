@@ -33,12 +33,29 @@ toggle the installed entry again: report the named path, leave the session
 running, and use a session started from the installed app for desktop control.
 `dure diagnostics` lists the app, this session and every other live copy.
 
-- **Accessibility** is required by `tree`, `press`, `fill`, the native events in `type` and `key`, and
-  the System Events work in `menu` and `state`'s window query. Name lookup and
-  System Events commands may also need Automation consent. `activate` selects an
-  existing process through AppKit; it does not send a launch event to an app.
-  When macOS refused a permission, the error names it: Accessibility or
-  Automation. A denied `state` exits 1 without state output.
+- **System & App Protection Override** on macOS 27.3+ (**Device Control and
+  Data Access** on macOS 27.0–27.2; **Accessibility** on macOS 26 and earlier)
+  is required by `tree`, `press`, `fill`, the native events in `type` and `key`,
+  and the System Events work in `menu` and `state`'s window query. Name lookup
+  and System Events commands may also need **Automation** consent. `activate`
+  selects an existing process through AppKit; it does not send a launch event
+  to an app.
+  - On macOS 27.3+, the person can allow the whole Mac or choose single apps
+    (**Ask First** or **Always**). If Dure is not in the list yet on that page,
+    it is under **+ › Recently Requested**. When Dure is trusted overall but
+    macOS refuses the target app (or opens a temporary **Ask First** prompt),
+    `tree`, `press`, `fill`, `type`, `key`, `menu`, and `state` fail with
+    `computer_permission_denied` (`-25211`): tell the person to answer macOS's
+    prompt if one is open, or add that app under **System Settings › Privacy &
+    Security › System & App Protection Override**.
+  - When macOS is asking for Automation consent (System Events), commands fail
+    immediately with `computer_permission_prompt_open` instead of timing out:
+    tell the person to answer macOS's prompt, then retry. If another macOS
+    prompt blocks an `osascript` call until its deadline, the command also
+    reports `computer_permission_prompt_open` (and for input commands notes
+    that input status is unknown, so inspect the app before retrying).
+  - When macOS refused a permission, the error names the page to check. A
+    denied `state` exits 1 without state output.
 - **Screen Recording** is required by `window` and `screenshot` (`--app` also looks the name
   up in System Events, as `apps` does), and a denial is not reliably
   an error: macOS can return a capture with the windows omitted while

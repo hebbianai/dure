@@ -782,13 +782,13 @@ describe("architecture fitness baseline", () => {
     expect(evaluateArchitectureFitness(root, plan.baseline)).toEqual([]);
   });
 
-  test("bounds the control plane's workflow tests and the rest of its library separately", () => {
+  test("bounds the control plane library and its workflow tests together", () => {
     const root = temporaryDirectory();
     const source = "crates/dure-app/control-plane/src";
     const mib = 1024 * 1024;
     for (const [file, size] of [
       ["lib.rs", 11 * mib],
-      ["workflow_tests.rs", 6 * mib - 1],
+      ["workflow_tests.rs", 7 * mib - 1],
       ["main.rs", 1],
       ["bin/relay.rs", 1],
       ["workflow_tests/sample.json", 1],
@@ -801,14 +801,23 @@ describe("architecture fitness baseline", () => {
     expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
 
     write(root, `${source}/workflow_tests/nested/case.rs`, "é");
-    expect(evaluateArchitectureFitness(root, committed)).toEqual([
-      expect.stringContaining(`workflow_tests has ${6 * mib + 1} bytes`),
-    ]);
-    write(root, `${source}/workflow_tests/nested/case.rs`, "");
+    const over = `have ${18 * mib + 1} bytes of Rust source, over the ${18 * mib}-byte budget`;
+    const workflow = evaluateArchitectureFitness(root, committed);
+    expect(workflow).toEqual([expect.stringContaining(over)]);
+    expect(workflow[0]).toContain(
+      `lib (${11 * mib}), workflow_tests (${7 * mib + 1})`,
+    );
+    expect(workflow[0]).not.toContain("new-control-plane-test");
+
+    fs.truncateSync(path.join(root, source, "lib.rs"), 12 * mib);
+    fs.truncateSync(path.join(root, source, "workflow_tests.rs"), 6 * mib - 2);
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
     write(root, `${source}/phone_hub/watch_tests.rs`, "b");
-    expect(evaluateArchitectureFitness(root, committed)).toEqual([
-      expect.stringContaining(`library outside workflow_tests has ${11 * mib + 1} bytes`),
-    ]);
+    const library = evaluateArchitectureFitness(root, committed);
+    expect(library).toEqual([expect.stringContaining(over)]);
+    expect(library[0]).toContain(
+      `lib (${12 * mib}), workflow_tests (${6 * mib}), phone_hub (1)`,
+    );
   });
 
   test("rejects versionless serializable extension DTOs", () => {

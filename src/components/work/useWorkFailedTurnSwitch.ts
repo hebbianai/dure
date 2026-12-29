@@ -3,6 +3,7 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useProviderMoveLogins, useProviderMovePress } from "@/components/agents/chat/useProviderMove";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -11,9 +12,10 @@ import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { type LatestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { credentialSwitcherLabel } from "@/lib/agents/credentialSwitcherLabel";
-import { providerMoveFailureReason } from "@/lib/agents/providerMove";
+import { providerMoveFailureReason, providerMoveTarget } from "@/lib/agents/providerMove";
+import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS } from "@/types";
 
 /** Moves `agent` to another account of its computer in one press, from the
  * card of the turn that failed on its own (#4493): the account its pane would
@@ -108,17 +110,23 @@ export function useWorkFailedTurnSwitch(
 		handled: answer !== undefined && answer.kind !== "failed",
 		clear,
 	});
+	// Dure moves it by itself once its terminal holds no unsent text (#2857):
+	// a press would be refused for the same text.
+	const heldForText = useAgentAttention((state) => state.movesHeldForText[agent.id] === true);
+	const takesOver = heldForText ? providerMoveTarget(agent.provider, permissionMode ?? "default", true) : undefined;
 	const goOnWith =
-		press.moving ??
+		takesOver ? undefined : press.moving ??
 		(locked || (answer && answer.kind !== "failed") || recoveryAnswers(observed) ? undefined : press.offer);
-	const note = press.failed ? undefined : failed ? credentialSwitchFailureDescription(failed) : waiting;
+	const note = takesOver
+		? t("agents.chat.recovery.goOnWithAfterInput", { provider: PROVIDERS[takesOver].label })
+		: press.failed ? undefined : failed ? credentialSwitchFailureDescription(failed) : waiting;
 	const target =
 		decision?.kind === "handoff"
 			? accounts.find(({ id }) => id === decision.targetCredentialId)
 			: undefined;
-	// A press that failed for a passing reason can be made again, beside the
-	// account menu. After any other, the menu alone, which also signs an
-	// account in.
+	// A press that failed for a passing reason stays offered beside the
+	// account menu. After any other failure, the menu alone stays, which also
+	// signs an account in.
 	const again = answer?.kind === "failed" && answer.passes === true;
 	const offered = switcher && !switcher.disabled && !pending && (!failed || again) && !confirmation && !recoveryAnswers(observed);
 	return {
@@ -127,20 +135,20 @@ export function useWorkFailedTurnSwitch(
 				switchAccount: {
 					targetName: accountChoiceLabel(target),
 					run: () => switcher.onSwitch(target.id),
-					...(again && { again }),
 				},
 			}),
 			...(transitioning && { answered: true }),
 			...(goOnWith && {
 				goOnWith: {
 					provider: goOnWith.provider,
+					...(goOnWith.named && { account: goOnWith.targetName }),
 					moving: goOnWith.moving === true,
 					run: () => void press.request().catch(() => {}),
 				},
 			}),
 			// Its own button says that it moves.
 			...(press.moving && { answered: false }),
-			...(press.failed && {
+			...(press.failed && !takesOver && {
 				moveFailure: {
 					provider: press.failed.provider,
 					reason: providerMoveFailureReason(press.failed.error),

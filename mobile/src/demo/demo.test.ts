@@ -92,6 +92,16 @@ describe("demo backend", () => {
     expect(after.ahead).toBe((before.ahead ?? 0) + 1);
   });
 
+  it("shows one agent with failed pull request checks above its switch", async () => {
+    const { sessions } = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
+    const failed = sessions.filter((row) => row.presentation?.pullRequest?.checksFailed);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].presentation).toMatchObject({
+      agentSettings: expect.arrayContaining(["follow_pull_request"]),
+      pullRequest: { state: "open", number: 42, url: expect.stringMatching(/^https:\/\//) },
+    });
+  });
+
   /** Each setting the row menu offers is one the demo computer applies. */
   it("keeps an agent on its account and mutes it, as the row menu asks", async () => {
     const set = (setting: Record<string, unknown>) =>
@@ -104,13 +114,22 @@ describe("demo backend", () => {
         (session) => session.session_id === "s-pay-retry",
       )?.presentation;
 
-    expect(await row()).toMatchObject({ agentSettings: expect.arrayContaining(["recovery_pinned"]) });
+    expect(await row()).toMatchObject({ agentSettings: expect.arrayContaining(["recovery_pinned", "follow_pull_request"]) });
     await expect(set({ kind: "recovery_pinned", pinned: true })).resolves.toMatchObject({ applied: true });
+    await expect(set({ kind: "follow_pull_request", following: true })).resolves.toMatchObject({ applied: true });
     await expect(set({ kind: "notifications_muted", muted: true })).resolves.toMatchObject({ applied: true });
-    expect(await row()).toMatchObject({ recoveryPinned: true, notificationsMuted: true });
+    expect(await row()).toMatchObject({ recoveryPinned: true, followPullRequest: true, notificationsMuted: true });
     await expect(set({ kind: "recovery_pinned", pinned: false })).resolves.toMatchObject({ applied: true });
+    await expect(set({ kind: "follow_pull_request", following: false })).resolves.toMatchObject({ applied: true });
     expect(await row()).not.toHaveProperty("recoveryPinned");
+    expect(await row()).not.toHaveProperty("followPullRequest");
     await expect(set({ kind: "a_later_kind" })).resolves.toMatchObject({ applied: false });
+  });
+
+  it("has no context for a demo computer without Chat agents", async () => {
+    await expect(demoInvoke("hub_agent_chat_context", { id: STUDIO_HUB_ID })).resolves.toEqual({
+      code: "agent_not_found",
+    });
   });
 
   it("refuses commands it does not know by name", async () => {
@@ -120,7 +139,17 @@ describe("demo backend", () => {
   it("keeps New unavailable on a demo computer without its capability", async () => {
     const before = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
     expect(before.agent_spawn).toBeUndefined();
-    for (const command of ["hub_agent_spawn_offer", "hub_agent_spawn_start", "hub_agent_spawn_status"]) {
+    for (const command of [
+      "hub_agent_spawn_offer",
+      "hub_agent_spawn_start",
+      "hub_agent_spawn_status",
+      "hub_agent_spawn_queue_list",
+      "hub_agent_spawn_queue_get",
+      "hub_agent_spawn_queue_start_now",
+      "hub_agent_spawn_queue_reorder",
+      "hub_agent_spawn_queue_remove",
+      "hub_agent_spawn_queue_undo",
+    ]) {
       await expect(demoInvoke(command, { id: STUDIO_HUB_ID })).resolves.toMatchObject({
         hub_agent_spawn_version: 1,
         error: { code: "backend_expectation_mismatch", disposition: "terminal" },

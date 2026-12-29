@@ -32,6 +32,7 @@ import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import {
 	assessDesktopVisibilityLeases,
 	isDesktopWorkspaceWindowLabel,
+	syncDesktopVisibilityLeasesFromNative,
 } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { useStore } from "@/store";
@@ -139,12 +140,15 @@ async function fetchObservation() {
 	const workspaceWindows = windows.filter((window) =>
 		isDesktopWorkspaceWindowLabel(window.label),
 	);
-	const nativeVisibility = await Promise.all(
-		workspaceWindows.map(async (window) => ({
-			label: window.label,
-			visible: (await window.isVisible()) && !(await window.isMinimized()),
-		})),
-	);
+	const [nativeVisibility] = await Promise.all([
+		Promise.all(
+			workspaceWindows.map(async (window) => ({
+				label: window.label,
+				visible: (await window.isVisible()) && !(await window.isMinimized()),
+			})),
+		),
+		syncDesktopVisibilityLeasesFromNative(),
+	]);
 	const visibility = assessDesktopVisibilityLeases(
 		windows.map((window) => window.label),
 		Date.now(),

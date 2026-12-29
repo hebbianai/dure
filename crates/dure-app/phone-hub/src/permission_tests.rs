@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::agent_chat::{AgentChatSink, BackendFailure, ChatAction, ChatChanges};
+use crate::agent_follow_pr::PullRequestFollows;
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::agent_remove::{AgentRemoval, AgentRemovals};
@@ -102,6 +103,12 @@ kinds! {
     AgentSpawnOfferV1 => Read,
     AgentSpawnStatusV1 => Read,
     AgentSpawnStartV1 => Write,
+    AgentSpawnQueueListV1 => Read,
+    AgentSpawnQueueGetV1 => Read,
+    AgentSpawnQueueStartNowV1 => Write,
+    AgentSpawnQueueReorderV1 => Write,
+    AgentSpawnQueueRemoveV1 => Write,
+    AgentSpawnQueueUndoV1 => Write,
     BrowseFolder => Read,
     CreateFolder => Write,
     StartAgent => Write,
@@ -117,6 +124,7 @@ kinds! {
     AgentBackgroundWorkV1 => Read,
     ConversationWatchV1 => Read,
     AgentChatTimelineV1 => Read,
+    AgentChatContextV1 => Read,
     AgentChatSendV1 => Write,
     AgentChatInterruptV1 => Write,
     AgentChatAnswerV1 => Answer,
@@ -277,11 +285,16 @@ impl crate::agent_context::AgentContexts for Sides {
 }
 
 impl AgentChatSink for Sides {
+    fn context(&self, _: &str) -> dure_hub_protocol::agent_chat::AgentChatContext {
+        unreachable!("no example reads")
+    }
+
     fn timeline(
         &self,
         _: &str,
         _: Option<u64>,
         _: Option<u32>,
+        _: bool,
         _: bool,
     ) -> HubAgentChatTimelineResult {
         unreachable!("no example reads")
@@ -305,6 +318,9 @@ impl AgentChatSink for Sides {
 
 impl crate::agent_spawn::AgentSpawnBackend for Sides {
     fn offered(&self) -> bool {
+        true
+    }
+    fn queue_offered(&self) -> bool {
         true
     }
     fn request(
@@ -396,6 +412,28 @@ impl AgentMutes for Sides {
             self.write(agent_id, permission);
             HubAgentSettingResult::applied()
         })
+    }
+}
+
+/// This box's backend, which holds pull request following for `own` (`agent_follow_pr.rs`).
+impl PullRequestFollows for Sides {
+    fn statuses(
+        &self,
+        _: &[&str],
+        _: Duration,
+    ) -> HashMap<String, crate::agent_follow_pr::PullRequestStatus> {
+        HashMap::new()
+    }
+
+    fn set(
+        &self,
+        agent_id: &str,
+        _: bool,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentSettingResult {
+        self.write(agent_id, permission);
+        HubAgentSettingResult::applied()
     }
 }
 
@@ -551,6 +589,18 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
         with(HubRequest::AgentSpawnStartV1, &dure_hub_protocol::agent_spawn::encode_request(
             &serde_json::json!({"schemaVersion":1,"idempotencyKey":"phone-start","note":"hello","place":{"kind":"no_project"}}),
             dure_hub_protocol::agent_spawn::Ask::Start).unwrap()),
+        with(HubRequest::AgentSpawnQueueStartNowV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueStartNow).unwrap()),
+        with(HubRequest::AgentSpawnQueueReorderV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1","move":"up"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueReorder).unwrap()),
+        with(HubRequest::AgentSpawnQueueRemoveV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"queueId":"queue-1"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueRemove).unwrap()),
+        with(HubRequest::AgentSpawnQueueUndoV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"idempotencyKey":"undo-1","undoToken":"undo-tok"}),
+            dure_hub_protocol::agent_spawn::Ask::QueueUndo).unwrap()),
         with(
             HubRequest::StartAgent {
                 target_id: id("target"),
@@ -713,6 +763,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::SetAgentSettingV1 {
+                agent_id: id(OWN),
+                setting: AgentSetting::FollowPullRequest { following: true },
+            },
+            &[],
+        ),
+        with(
             HubRequest::AgentContextV1 {
                 box_id: BOX_ID.into(),
                 agent_id: id("agent"),
@@ -792,6 +849,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         agent_name: "outside".into(),
         asked_by: None,
         schedule: None,
+        moves: false,
         account_gone: false,
         server: None,
     }]);
@@ -817,6 +875,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .removing_agents_on_screen(sides.clone())
             .removing_agents(sides.clone())
             .holding_mutes(sides.clone())
+            .following_pull_requests(sides.clone())
             .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_agent_contexts(sides.clone())

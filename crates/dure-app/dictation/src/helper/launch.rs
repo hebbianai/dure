@@ -16,7 +16,7 @@ use crate::{AudioSource, DictationError, FaultSink, Recording, Stop};
 
 /// A helper that has not connected by now will not.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RELEASED_HELPER: &str = released!("io.hebbian.ade.dictation");
+const RELEASED_HELPER: &str = dure_code_signature::released!("io.hebbian.ade.dictation");
 /// The release refuses an app that holds this one
 /// (scripts/lib/macos-dictation-helper.mjs).
 const DEVELOPMENT_HELPER: &str = "identifier \"io.hebbian.ade.dev.dictation\"";

@@ -17,7 +17,9 @@ pub(crate) struct Live {
     language: Option<String>,
     sound: Option<Captured>,
     // Even an entirely quiet prefix counts towards the minimum recording length.
-    released_prefix: bool,
+    released_prefix: Option<PhraseEnd>,
+    // A successful, empty phrase read can be revisited with more speech.
+    rejected_through: usize,
     pending: Option<Pending>,
     // Minimum additional sound before attempting another preview.
     cadence: Option<Duration>,
@@ -29,7 +31,7 @@ struct Pending {
     stop: Arc<Stop>,
     result: mpsc::Receiver<(Option<Transcript>, Duration)>,
     // A careful reading through this many samples replaces the preview.
-    through: Option<usize>,
+    boundary: Option<(usize, PhraseEnd)>,
 }
 
 pub(crate) struct Read {
@@ -97,10 +99,14 @@ impl Live {
             }
         }
         self.last = sound.samples.len();
-        let speech = Speech::from_prefix(sound, through.unwrap_or(self.last));
+        let speech = Speech::from_prefix_with_floor(
+            sound,
+            through.unwrap_or(self.last),
+            self.pause.noise_floor(),
+        );
         if !speech.has_voice() {
-            if let Some(end) = through {
-                self.release(end);
+            if let Some((end, kind)) = boundary {
+                self.release(end, kind);
             }
             return None;
         }
@@ -109,7 +115,7 @@ impl Live {
         self.pending = Some(Pending {
             stop: stop.clone(),
             result,
-            through,
+            boundary,
         });
         Some(Read {
             speech,
@@ -119,23 +125,29 @@ impl Live {
         })
     }
 
-    fn release(&mut self, end: usize) {
+    fn release(&mut self, end: usize, kind: PhraseEnd) {
         let sound = self.sound.as_mut().expect("a phrase has audio");
         sound.samples.drain(..end);
-        self.released_prefix = true;
+        self.released_prefix = Some(kind);
+        self.rejected_through = 0;
         self.last = 0;
-        self.pause = Default::default();
+        self.pause.after_release();
         self.text.provisional.clear();
     }
 
     fn accept(&mut self, read: Option<Transcript>, elapsed: Duration) {
         let pending = self.pending.take().expect("a pending reading");
-        if let Some(end) = pending.through {
-            if let Some(read) = read.filter(|read| !read.text.trim().is_empty()) {
-                self.settle(read);
-                self.release(end);
+        if let Some((end, kind)) = pending.boundary {
+            if let Some(read) = read {
+                if !read.text.trim().is_empty() {
+                    self.settle(read);
+                    self.release(end, kind);
+                } else {
+                    self.rejected_through = end;
+                    self.text.provisional.clear();
+                }
             }
-            // A failed reading leaves the whole phrase for the next pause or Stop.
+            // A failed read, unlike an empty one, always gets another try at Stop.
         } else {
             self.cadence = Some(if elapsed > INTERVAL * 2 || read.is_none() {
                 Duration::MAX
@@ -165,7 +177,7 @@ impl Live {
     /// reading already in flight can still save a second reading of its sound.
     pub fn end(&mut self, tail: Captured, stop: &Stop) -> Speech {
         if let Some(pending) = &self.pending {
-            if pending.through.is_none() {
+            if pending.boundary.is_none() {
                 pending.stop.stop();
             } else {
                 let abort = pending.stop.clone();
@@ -176,12 +188,29 @@ impl Live {
             }
         }
         self.append(tail);
-        let speech = Speech::from_captured(&self.sound.take().expect("appended tail"));
-        if self.released_prefix {
-            speech.after_pause()
-        } else {
-            speech
+        let sound = self.sound.take().expect("appended tail");
+        let floor = self.pause.noise_floor();
+        let after_phrase = self.has_settled() && self.released_prefix == Some(PhraseEnd::Pause);
+        let read = |frames: &[f32]| {
+            let mut speech = Speech::from_frames_with_floor(&sound, frames, floor);
+            if after_phrase {
+                speech.check_residual_noise();
+            }
+            if self.released_prefix.is_some() {
+                speech.after_pause()
+            } else {
+                speech
+            }
+        };
+        if self.rejected_through > 0 {
+            // The reader already found no words. Retry only if it can hear
+            // more speech, including a short word that arrived during the read.
+            let more = read(&sound.samples[self.rejected_through..]);
+            if !more.has_voice() {
+                return more;
+            }
         }
+        read(&sound.samples)
     }
 
     pub fn phrase(&self, end: PhraseEnd) -> Reading {
@@ -316,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_or_empty_readings_keep_the_sound_for_stop() {
+    fn failed_or_empty_readings_keep_the_sound_when_speech_resumes() {
         for result in [None, Some(words(" "))] {
             let mut live = Live::default();
             let read = live.poll(|| Some(audio(1000, 600))).unwrap();
@@ -345,6 +374,100 @@ mod tests {
         assert!(live.poll(|| Some(audio(1200, 0))).is_none());
         let all = live.end(audio(250, 0), &Stop::default());
         assert_eq!(all.samples().len(), 2450 * 16);
+    }
+
+    #[test]
+    fn stop_does_not_decode_rejected_noise_again_after_a_settled_phrase() {
+        for already_polled in [false, true] {
+            let mut live = Live::default();
+            answer(
+                live.poll(|| Some(audio(900, 600))).unwrap(),
+                "여기까지",
+                500,
+            );
+            let mut noise = room_noise(0.008, 320, 0);
+            noise.samples.extend(audio(0, 600).samples);
+            let candidate = live.poll(|| Some(noise)).unwrap();
+            answer(candidate, "", 100);
+            if already_polled {
+                assert!(live.poll(|| None).is_none());
+            }
+            let mut quiet = audio(0, 400);
+            quiet.samples[320..640].fill(0.1);
+            let tail = live.end(quiet, &Stop::default());
+            assert!(!tail.has_voice());
+            assert_eq!(live.finish(None).text, "여기까지");
+        }
+    }
+
+    #[test]
+    fn stop_ignores_steady_noise_after_a_settled_pause_even_before_a_full_window() {
+        for ms in [200, 320, 800, 1200] {
+            for (polled, padding) in [(0, 0), (100, 0), (0, 400), (100, 180)] {
+                let mut live = Live::default();
+                answer(
+                    live.poll(|| Some(audio(900, 600 + padding))).unwrap(),
+                    "여기까지",
+                    1400,
+                );
+                if polled > 0 {
+                    assert!(live.poll(|| Some(room_noise(0.008, polled, 0))).is_none());
+                }
+                let mut rest = room_noise(0.008, ms - polled, polled / 20);
+                rest.samples.extend(audio(0, padding).samples);
+                let tail = live.end(rest, &Stop::default());
+                assert!(!tail.has_voice(), "{ms} ms with {polled} ms already polled");
+                assert_eq!(live.finish(None).text, "여기까지");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_quiet_word_is_not_a_noise_sample_even_after_initial_silence() {
+        for quiet in [0, 600] {
+            let mut live = Live::default();
+            assert!(live.poll(|| Some(audio(0, quiet))).is_none());
+            let mut word = audio(320, 0);
+            word.samples.fill(0.008);
+            assert!(live.end(word, &Stop::default()).has_voice());
+        }
+    }
+
+    #[test]
+    fn a_gap_between_soft_words_is_not_stationary_room_noise() {
+        let mut live = Live::default();
+        answer(live.poll(|| Some(audio(900, 600))).unwrap(), "준비", 100);
+        let mut words = audio(120, 100);
+        words.samples[..120 * 16].fill(0.008);
+        words.samples.extend([0.008; 100 * 16]);
+        assert!(live.end(words, &Stop::default()).has_voice());
+    }
+
+    #[test]
+    fn a_quiet_final_word_can_change_language_and_say_thanks() {
+        let mut live = Live::default();
+        answer(
+            live.poll(|| Some(audio(900, 600))).unwrap(),
+            "여기까지",
+            100,
+        );
+        let mut word = audio(320, 0);
+        for (n, frame) in word.samples.chunks_mut(320).enumerate() {
+            frame.fill(if n % 6 < 2 { 0.003 } else { 0.015 });
+        }
+        assert!(live.end(word, &Stop::default()).has_voice());
+        assert_eq!(
+            live.finish(Some(words("Thank you."))).text,
+            "여기까지 Thank you."
+        );
+    }
+
+    #[test]
+    fn stop_still_retries_a_failed_phrase_without_new_speech() {
+        let mut live = Live::default();
+        let read = live.poll(|| Some(audio(800, 600))).unwrap();
+        read.send.send((None, Duration::ZERO)).unwrap();
+        assert!(live.end(audio(0, 100), &Stop::default()).has_voice());
     }
 
     #[test]
@@ -470,5 +593,276 @@ mod tests {
             }
         );
         assert_eq!(read.speech.samples().len(), 30080 * 16);
+    }
+
+    fn room_noise(base_rms: f32, ms: usize, offset_frames: usize) -> Captured {
+        let frames = ms / 20;
+        let per_frame = 320;
+        let mut samples = Vec::with_capacity(frames * per_frame);
+        for frame in 0..frames {
+            let factor = 1.0 + 0.35 * (((frame + offset_frames) as f32) * 0.7).sin();
+            let amp = base_rms * factor;
+            for i in 0..per_frame {
+                let sign = if (i + frame) % 2 == 0 { 1.0 } else { -1.0 };
+                samples.push(amp * sign);
+            }
+        }
+        Captured {
+            samples,
+            channels: 1,
+            sample_rate: 16_000,
+        }
+    }
+
+    #[test]
+    fn steady_room_noise_adapts_and_stops_triggering_reads_or_settling_text() {
+        for base_rms in [0.003, 0.006, 0.012] {
+            let mut live = Live::default();
+            // During the initial 1-second stationary-window adaptation, at most
+            // an early preview may run (answered empty by Whisper's filter),
+            // and no Phrase read may ever fire.
+            let mut early_previews = 0usize;
+            for tick in 0..10 {
+                let chunk = room_noise(base_rms, 200, tick * 10);
+                if let Some(read) = live.poll(|| Some(chunk)) {
+                    assert_eq!(
+                        read.reading,
+                        Reading::Preview,
+                        "steady {base_rms} RMS noise must never emit a Phrase read"
+                    );
+                    early_previews += 1;
+                    answer(read, "", 100);
+                }
+            }
+            assert!(
+                early_previews <= 1,
+                "at most one early preview before {base_rms} RMS adaptation, got {early_previews}"
+            );
+            // Once adapted, subsequent ticks stay completely silent with zero reads.
+            for tick in 10..50 {
+                let chunk = room_noise(base_rms, 200, tick * 10);
+                assert!(
+                    live.poll(|| Some(chunk)).is_none(),
+                    "post-adaptation tick {tick} at {base_rms} RMS should not trigger a read"
+                );
+            }
+            assert_eq!(live.text(), LiveText::default());
+            assert!(
+                !live
+                    .end(room_noise(base_rms, 200, 500), &Stop::default())
+                    .has_voice(),
+                "trailing {base_rms} RMS noise should not trigger a final read"
+            );
+        }
+    }
+
+    #[test]
+    fn immediate_soft_speech_on_frame_zero_is_detected_and_settled() {
+        for (level, duration_ms) in [(0.008, 400), (0.008, 800), (0.015, 400), (0.015, 800)] {
+            let mut live = Live::default();
+            // Stream soft speech from frame 0 in 200 ms meter ticks, then a 600 ms quiet pause.
+            for _ in 0..(duration_ms / 200) {
+                let chunk = Captured {
+                    samples: vec![level; 200 * 16],
+                    channels: 1,
+                    sample_rate: 16_000,
+                };
+                if let Some(preview) = live.poll(|| Some(chunk)) {
+                    assert_eq!(preview.reading, Reading::Preview);
+                    answer(preview, "soft", 100);
+                }
+            }
+            let phrase = live
+                .poll(|| {
+                    Some(Captured {
+                        samples: vec![0.0; 600 * 16],
+                        channels: 1,
+                        sample_rate: 16_000,
+                    })
+                })
+                .expect("immediate soft speech on frame 0 must trigger a phrase read");
+            assert_eq!(
+                phrase.reading,
+                Reading::Phrase {
+                    previous_language: None,
+                    end: PhraseEnd::Pause,
+                }
+            );
+            assert!(phrase.speech.has_voice());
+            answer(phrase, "soft start", 200);
+            assert!(live.poll(|| None).is_none());
+            assert_eq!(live.text().settled, "soft start");
+        }
+    }
+
+    #[test]
+    fn isolated_single_frame_clicks_in_silence_do_not_trigger_reads() {
+        let mut live = Live::default();
+        for tick in 0..20 {
+            let mut chunk = audio(0, 500);
+            // Insert one 20 ms click (0.12 RMS) per half second.
+            chunk.samples[160 * 16..180 * 16].fill(0.12);
+            assert!(
+                live.poll(|| Some(chunk)).is_none(),
+                "click on tick {tick} should not trigger a read"
+            );
+        }
+        assert_eq!(live.text(), LiveText::default());
+        assert!(!live.end(audio(0, 200), &Stop::default()).has_voice());
+    }
+
+    #[test]
+    fn noise_floor_survives_phrase_release_so_trailing_room_hum_stays_silent() {
+        let mut live = Live::default();
+        // Establish 0.008 RMS room noise over >1 s so the stationary floor adapts.
+        for tick in 0..9 {
+            let chunk = room_noise(0.008, 200, tick * 10);
+            if let Some(read) = live.poll(|| Some(chunk)) {
+                assert_eq!(read.reading, Reading::Preview);
+                answer(read, "", 100);
+            }
+        }
+        // Speak at normal level (0.2 RMS), then return to 0.008 RMS room noise.
+        let mut spoken = audio(800, 0);
+        spoken.samples.fill(0.2);
+        spoken.samples.extend(room_noise(0.008, 600, 90).samples);
+        let phrase = live.poll(|| Some(spoken)).unwrap();
+        assert_eq!(
+            phrase.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Pause,
+            }
+        );
+        answer(phrase, "hello", 300);
+
+        // After settling and releasing the phrase, continued room noise stays silent.
+        for tick in 0..30 {
+            let chunk = room_noise(0.008, 200, 120 + tick * 10);
+            assert!(
+                live.poll(|| Some(chunk)).is_none(),
+                "post-release tick {tick} should not trigger a read"
+            );
+        }
+        assert_eq!(
+            live.text(),
+            LiveText {
+                settled: "hello".into(),
+                provisional: String::new(),
+            }
+        );
+        assert!(
+            !live
+                .end(room_noise(0.008, 200, 500), &Stop::default())
+                .has_voice()
+        );
+    }
+
+    #[test]
+    fn filtered_empty_phrase_clears_provisional_and_does_not_loop_or_poison_next_phrase() {
+        let mut live = Live::default();
+        let preview = live.poll(|| Some(audio(600, 0))).unwrap();
+        assert_eq!(preview.reading, Reading::Preview);
+        answer(preview, "Okay. Let's go.", 200);
+
+        let phrase = live.poll(|| Some(audio(0, 600))).unwrap();
+        assert_eq!(
+            phrase.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Pause,
+            }
+        );
+        // Whisper filtered the audio as non-speech and returned empty text.
+        answer(phrase, "", 200);
+
+        // Subsequent silence (including an isolated 20 ms click) must not retry,
+        // and the stale provisional hallucination must be cleared.
+        let mut silence_with_click = audio(0, 2_000);
+        silence_with_click.samples[800 * 16..820 * 16].fill(0.10);
+        assert!(live.poll(|| Some(silence_with_click)).is_none());
+        assert_eq!(live.text(), LiveText::default());
+
+        // Speaking a real phrase afterwards still succeeds cleanly.
+        let next = live.poll(|| Some(audio(800, 600))).unwrap();
+        assert!(matches!(next.reading, Reading::Phrase { .. }));
+        answer(next, "real words", 200);
+        assert!(live.poll(|| None).is_none());
+        assert_eq!(live.text().settled, "real words");
+    }
+
+    #[test]
+    fn quiet_speech_on_a_quiet_room_floor_still_triggers_and_settles() {
+        let mut live = Live::default();
+        // Start with quiet room silence (0.0005 RMS).
+        assert!(
+            live.poll(|| Some(Captured {
+                samples: vec![0.0005; 400 * 16],
+                channels: 1,
+                sample_rate: 16_000,
+            }))
+            .is_none()
+        );
+        // Follow with a genuinely quiet word (0.003 RMS for 400 ms) and a 600 ms pause.
+        let mut quiet_word = vec![0.003; 400 * 16];
+        quiet_word.extend(std::iter::repeat_n(0.0005, 600 * 16));
+        let phrase = live
+            .poll(|| {
+                Some(Captured {
+                    samples: quiet_word,
+                    channels: 1,
+                    sample_rate: 16_000,
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            phrase.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Pause,
+            }
+        );
+        answer(phrase, "softly", 200);
+        assert!(live.poll(|| None).is_none());
+        assert_eq!(live.text().settled, "softly");
+    }
+
+    #[test]
+    fn sudden_fan_onset_adapts_and_stops_firing_reads() {
+        let mut live = Live::default();
+        // Start in a quiet room (0.0005 RMS).
+        assert!(
+            live.poll(|| Some(Captured {
+                samples: vec![0.0005; 600 * 16],
+                channels: 1,
+                sample_rate: 16_000,
+            }))
+            .is_none()
+        );
+        // A laptop fan turns on abruptly at 0.008 RMS and stays steady.
+        // During the first ~4 s adaptation window at most preview reads may
+        // run (which Whisper's filter answers with empty text); once adapted,
+        // subsequent ticks must produce zero reads and settle nothing.
+        for tick in 0..25 {
+            let chunk = room_noise(0.008, 200, tick * 10);
+            if let Some(read) = live.poll(|| Some(chunk)) {
+                assert_eq!(read.reading, Reading::Preview);
+                answer(read, "", 100);
+            }
+        }
+        // After adaptation (5 seconds of steady fan), 6 more seconds stay completely silent.
+        for tick in 25..55 {
+            let chunk = room_noise(0.008, 200, tick * 10);
+            assert!(
+                live.poll(|| Some(chunk)).is_none(),
+                "post-adaptation tick {tick} should not trigger a read"
+            );
+        }
+        assert_eq!(live.text(), LiveText::default());
+        assert!(
+            !live
+                .end(room_noise(0.008, 200, 600), &Stop::default())
+                .has_voice()
+        );
     }
 }

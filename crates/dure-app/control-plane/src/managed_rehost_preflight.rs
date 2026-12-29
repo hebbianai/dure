@@ -84,6 +84,10 @@ struct History<'a> {
 }
 
 fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<'_>>) -> Value {
+    if let Some(message) = dure_provider_adapter::provider_shutdown_message(source.provider_id()) {
+        return json!({"schemaVersion": 1, "state": "refused",
+            "error": {"code": MANAGED_REHOST_PROVIDER_UNAVAILABLE, "message": message}});
+    }
     let command = source.rehost().command_template();
     if let Some(error) = provider_unavailable(command) {
         return json!({ "schemaVersion": 1, "state": "refused", "error": error });
@@ -91,6 +95,12 @@ fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<
     // A launch recorded before the channel command rule keeps its version's
     // `dure`; its successor resumes the same conversation with the channel's.
     let refreshed = current_managed_launch(command);
+    let refreshed = dure_provider_adapter::resume_with_recorded_approvals(
+        source.provider_id(),
+        source.permission_mode(),
+        refreshed.as_deref().unwrap_or(command),
+    )
+    .or(refreshed);
     let selected = history.and_then(|history| {
         resume_command_with_session_settings(
             source.provider_id(),
@@ -143,11 +153,12 @@ mod tests {
     /// wrapper with `command_directory` on PATH, then the provider program
     /// and its resume arguments.
     fn recorded_source(program: &Path, command_directory: &Path) -> ManagedRehostSourceRecipe {
-        recorded_source_on(program, command_directory, &[])
+        recorded_source_on("claude", program, command_directory, &[])
     }
 
     /// The same, launched with the `selection` options before the resume.
     fn recorded_source_on(
+        provider: &str,
         program: &Path,
         command_directory: &Path,
         selection: &[&str],
@@ -159,13 +170,22 @@ mod tests {
             "--resume".into(),
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
         ]);
+        recipe(provider, PermissionMode::BypassApprovals, program, command)
+    }
+
+    fn recipe(
+        provider: &str,
+        mode: PermissionMode,
+        program: &Path,
+        command: Vec<String>,
+    ) -> ManagedRehostSourceRecipe {
         let create = ManagedCreateRequest::new(
             "create-1",
             "session-1",
             "workspace-1",
-            "claude",
-            PermissionMode::BypassApprovals,
-            "/tmp",
+            provider,
+            mode,
+            crate::fixture_programs::absolute("/tmp"),
             vec![program.to_str().unwrap().to_string()],
             30,
             120,
@@ -184,6 +204,54 @@ mod tests {
         ManagedRehostSourceRecipe::from_create_request(&create)
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn restores_approvals_when_restarting_a_recipe_that_predates_the_switch() {
+        let id = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+        for (provider, program, arguments, mode, expected) in [
+            (
+                "cline",
+                "cline",
+                vec!["--tui", "--id"],
+                PermissionMode::Default,
+                "--auto-approve=false",
+            ),
+            (
+                "oh-my-pi",
+                "omp",
+                vec!["--model", "fixture", "--resume"],
+                PermissionMode::BypassApprovals,
+                "--approval-mode=yolo",
+            ),
+        ] {
+            let mut command = unix_managed_launch_prefix("stable", Some(Path::new("/cli/bin")));
+            command.push(program.into());
+            command.extend(arguments.iter().map(ToString::to_string));
+            command.push(id.into());
+            let source = recipe(provider, mode, Path::new(program), command);
+            let report = source_preflight(&source, None);
+            let replacement: ManagedRehostReplacement =
+                serde_json::from_value(report["replacement"].clone()).unwrap();
+            replacement.validate().unwrap();
+            let current = replacement.rehost().command_template();
+            assert_eq!(current.last().unwrap(), id);
+            assert_eq!(current.iter().filter(|arg| *arg == expected).count(), 1);
+            assert_eq!(managed_launch_program(current), Some(program));
+            let next = recipe(provider, mode, Path::new(program), current.to_vec());
+            assert!(source_preflight(&next, None).get("replacement").is_none());
+        }
+    }
+
+    #[test]
+    fn shutdown_refuses_a_recorded_rehost_even_when_the_command_is_on_path() {
+        let source = recorded_source_on("codebuff", Path::new("codebuff"), Path::new("/bin"), &[]);
+        let report = source_preflight(&source, None);
+        assert_eq!(report["state"], "refused");
+        assert_eq!(
+            report["error"]["message"],
+            "Codebuff shut down on December 1, 2026. Choose another agent."
+        );
     }
 
     fn executable(path: &Path) {
@@ -239,7 +307,10 @@ mod tests {
     fn bare_and_unwrapped_programs_follow_their_own_resolution() {
         let bare = vec!["provider".to_string(), "--resume".into()];
         assert_eq!(provider_unavailable(&bare), None);
-        let missing = vec!["/nonexistent/provider".to_string(), "--resume".into()];
+        let missing = vec![
+            crate::fixture_programs::absolute("/nonexistent/provider"),
+            "--resume".into(),
+        ];
         assert_eq!(
             provider_unavailable(&missing).unwrap()["code"],
             MANAGED_REHOST_PROVIDER_UNAVAILABLE
@@ -250,7 +321,7 @@ mod tests {
     #[test]
     fn a_recipe_recorded_with_a_version_command_directory_resumes_with_the_channel_command() {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap().join("cli");
+        let root = dunce::canonicalize(temporary.path()).unwrap().join("cli");
         let commands = channel_install(&root);
         let program = temporary.path().join("provider");
         executable(&program);
@@ -330,7 +401,7 @@ mod tests {
         let program = home.path().join("provider");
         executable(&program);
         let picked = ["--model", "claude-opus-5-6"];
-        let source = recorded_source_on(&program, Path::new("/cli/bin"), &picked);
+        let source = recorded_source_on("claude", &program, Path::new("/cli/bin"), &picked);
         let project = home.path().join(".claude/projects/project");
         std::fs::create_dir_all(&project).unwrap();
         let turn = |at: &str| {

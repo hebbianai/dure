@@ -47,7 +47,7 @@ async fn tick(state: &ServiceState, at_ms: i64) {
 async fn hibernated_run() -> AsleepRun {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     schedule_runtime_tests::prepare_schedule(&root, &state).await;
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     git(&project_root, &["branch", "main"]);
     let hmux = RealHmux::install(root, &mut state);
     write_fixture_executable(
@@ -166,11 +166,11 @@ async fn hibernated_run() -> AsleepRun {
 fn assert_woke_in_its_checkout(hmux: &RealHmux, checkout: &Path) {
     let started = fs::read_to_string(hmux.root.join(STARTS)).unwrap();
     assert_eq!(started.lines().count(), 2, "{started}");
-    let expected = checkout.canonicalize().unwrap();
+    let expected = dunce::canonicalize(checkout).unwrap();
     assert!(
         started
             .lines()
-            .all(|directory| Path::new(directory).canonicalize().unwrap() == expected),
+            .all(|directory| dunce::canonicalize(Path::new(directory)).unwrap() == expected),
         "both generations run in the same folder: {started}"
     );
 }
@@ -194,12 +194,13 @@ async fn idle_schedule_run_uses_real_hmux() {
         "disabled"
     );
 
+    let start = git(&checkout, &["rev-parse", "HEAD"]);
     lifecycle::remove_finished_checkouts_page(&state, None).await;
     assert!(
         !checkout.exists(),
         "the stopped agent's clean, merged checkout is removed"
     );
-    assert!(!git(&project_root, &["rev-parse", branch.as_str()]).is_empty());
+    assert!(git(&project_root, &["branch", "--list", &branch]).is_empty());
 
     wake(
         &state,
@@ -219,6 +220,7 @@ async fn idle_schedule_run_uses_real_hmux() {
         git(&checkout, &["symbolic-ref", "--short", "HEAD"]),
         branch.as_str()
     );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), start);
     assert_woke_in_its_checkout(&hmux, &checkout);
 }
 

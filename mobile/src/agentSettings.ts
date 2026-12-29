@@ -24,8 +24,10 @@ import {
 } from "@/lib/hub/agentSettingWire";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubSessions, RowRoute } from "./allSessions";
+import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellOff from "./assets/icon-bell-off.svg";
+import iconGitPullRequest from "./assets/icon-git-pull-request.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { t } from "./i18n";
 import type { RowMenuItem } from "./sessionRowMenu";
@@ -76,6 +78,21 @@ const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
     },
     shows: (presentation, { pinned }) => (presentation.recoveryPinned === true) === pinned,
   },
+  // The desktop agent menu's switch (#3272): Dure tells the agent when a check
+  // fails or a review arrives on its open pull request.
+  follow_pull_request: {
+    offer: (presentation) => {
+      const following = presentation.followPullRequest === true;
+      return {
+        label: t("agentSetting.followPr.label"),
+        icon: iconGitPullRequest,
+        checked: following,
+        setting: { kind: "follow_pull_request", following: !following },
+        done: t(following ? "agentSetting.followPr.off" : "agentSetting.followPr.on"),
+      };
+    },
+    shows: (presentation, { following }) => (presentation.followPullRequest === true) === following,
+  },
   notifications_muted: {
     offer: (presentation) =>
       presentation.notificationsMuted === true
@@ -96,28 +113,71 @@ const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
 };
 
 /**
- * The setting items for one session row: from the first reachable computer
- * whose row names the agent and offers a setting this phone knows.
+ * The setting items for one session row: for each kind in menu order, from the
+ * first reachable computer whose row names the agent and offers that kind.
  */
 export function agentSettingActions(
   routes: readonly RowRoute[],
 ): AgentSettingAction[] {
-  for (const { hub, session } of routes) {
-    if (!hub.reachable) continue;
-    const { presentation } = session;
-    const agentId = presentation?.agentId;
-    if (!presentation || !agentId) continue;
-    const offered = presentation.agentSettings ?? [];
-    const known = HUB_AGENT_SETTING_KINDS.filter((kind) => offered.includes(kind));
-    if (!known.length) continue;
-    return known.map((kind) => ({
-      id: `setting-${kind}`,
-      hubId: hub.hubId,
-      agentId,
-      ...KINDS[kind].offer(presentation),
-    }));
+  const actions: AgentSettingAction[] = [];
+  for (const kind of HUB_AGENT_SETTING_KINDS) {
+    for (const { hub, session } of routes) {
+      if (!hub.reachable) continue;
+      const { presentation } = session;
+      const agentId = presentation?.agentId;
+      if (!presentation || !agentId) continue;
+      if (!(presentation.agentSettings ?? []).includes(kind)) continue;
+      actions.push({
+        id: `setting-${kind}`,
+        hubId: hub.hubId,
+        agentId,
+        ...KINDS[kind].offer(presentation),
+      });
+      break;
+    }
   }
-  return [];
+  return actions;
+}
+
+function pullRequestItem(routes: readonly RowRoute[], open: (url: string) => void): RowMenuItem | undefined {
+  for (const { hub, session } of routes) {
+    const pr = session.presentation?.pullRequest;
+    if (!hub.reachable || !session.presentation?.agentId || !pr) continue;
+    const { number, url, state, checksFailed } = pr;
+    if (!Number.isSafeInteger(number) || number < 1 || typeof url !== "string" || !url.startsWith("https://")) continue;
+    try {
+      new URL(url);
+    } catch {
+      continue;
+    }
+    let key = "agentSetting.pr.open";
+    if (state === "merged") key = "agentSetting.pr.merged";
+    if (state === "closed") key = "agentSetting.pr.closed";
+    if (state === "open" && checksFailed === true) key = "agentSetting.pr.failed";
+    return { id: "pull-request", label: t(key, { number }), icon: iconArrowUpRight, run: () => open(url) };
+  }
+}
+
+/** The link occupies the follow switch's place even when that switch is absent. */
+export function agentSettingMenuItems(
+  routes: readonly RowRoute[],
+  menu: {
+    close: () => void;
+    change: (action: AgentSettingAction) => void;
+    open: (url: string) => void;
+  },
+): RowMenuItem[] {
+  const actions = agentSettingActions(routes);
+  const items: RowMenuItem[] = [];
+  for (const kind of HUB_AGENT_SETTING_KINDS) {
+    if (kind === "follow_pull_request") {
+      const link = pullRequestItem(routes, (url) => { menu.close(); menu.open(url); });
+      if (link) items.push(link);
+    }
+    const action = actions.find((item) => item.setting.kind === kind);
+    if (action) items.push(agentSettingMenuItem(action, () => { menu.close(); menu.change(action); }));
+  }
+  return items;
 }
 
 /** The row menu's item for an action: its words, glyph and, for a switch,
@@ -155,6 +215,7 @@ const REFUSALS: { readonly [Code in HubAgentSettingRefusal]: string } = {
   screen_unreachable: "hub.refused.screenUnreachable",
   screen_silent: "agentSetting.refused.screenSilent",
   apply_failed: "agentSetting.refused.applyFailed",
+  no_branch: "agentSetting.refused.noBranch",
   unknown: "agentSetting.refused.unknown",
 };
 

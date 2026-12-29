@@ -1,4 +1,4 @@
-import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAppUpdateReminder } from "@/lib/updates/appUpdateReminder";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
@@ -25,7 +25,6 @@ import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
   normalizedNotifyPrefs,
-  type AppStats,
   type NotifyPrefs,
 } from "@/lib/settings/notifyPrefs";
 import {
@@ -75,7 +74,6 @@ import {
 // interface가 아니라 type 별칭이다 — interface에는 암묵적 인덱스 시그니처가
 // 없어서 zustand persist의 Record<string, unknown> 제약을 만족하지 못한다.
 export type PersistedAppState = {
-  chatSubmissions?: Record<string, AgentChatSubmission>;
   spaces: Space[];
   spaceVisits: Record<string, number>;
   pinnedPanes: Record<string, boolean>;
@@ -88,7 +86,6 @@ export type PersistedAppState = {
   terminalPrefs: TerminalPrefs;
   uiPrefs: UiPrefs;
   notifyPrefs: NotifyPrefs;
-  stats: AppStats;
   projects: Project[];
   pinnedProjects: string[];
   agents: Agent[];
@@ -112,7 +109,6 @@ export function persistedSlice(
   },
 ): PersistedAppState {
   return {
-    ...(state.chatSubmissions ? { chatSubmissions: state.chatSubmissions } : {}),
     spaces: state.spaces,
     spaceVisits: state.spaceVisits,
     pinnedPanes: state.pinnedPanes,
@@ -124,7 +120,6 @@ export function persistedSlice(
     terminalPrefs: state.terminalPrefs,
     uiPrefs: state.uiPrefs,
     notifyPrefs: state.notifyPrefs,
-    stats: state.stats,
     projects: state.projects,
     pinnedProjects: state.pinnedProjects,
     agents: state.agents,
@@ -243,7 +238,7 @@ function providerBooleanRecord(
   return Object.fromEntries(
     Object.entries(recordValue(value)).flatMap(([provider, enabled]) =>
       provider in PROVIDERS && typeof enabled === "boolean"
-        ? [[provider, enabled] as const]
+        ? [[provider, enabled && supportsSkipPermissions(provider)] as const]
         : [],
     ),
   ) as Partial<Record<Provider, boolean>>;
@@ -316,7 +311,6 @@ function normalizeCanonicalPersistedState(
     ? providerBooleanRecord(raw.skipPermissions)
     : undefined;
   return {
-    ...(owns(raw, "chatSubmissions") ? { chatSubmissions: normalizeAgentChatSubmissions(raw.chatSubmissions) } : {}),
     spaces,
     layouts: locateSavedGitPanes(
       normalizePersistedPaneLayouts(recordValue(raw.layouts)),
@@ -341,13 +335,6 @@ function normalizeCanonicalPersistedState(
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
     notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
-    stats: {
-      agentsStarted: 0,
-      prsCreated: 0,
-      activeMs: 0,
-      since: Date.now(),
-      ...recordValue(raw.stats),
-    } as AppStats,
     projects,
     pinnedProjects: Array.isArray(raw.pinnedProjects)
       ? raw.pinnedProjects.filter((id): id is string => typeof id === "string")

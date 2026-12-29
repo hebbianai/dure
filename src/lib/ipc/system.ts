@@ -166,6 +166,11 @@ export const accountUsageProfilesSync = (
 export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
 	invokePageRead<boolean>("account_usage_check_behind", { provider });
 
+/** Asks for a check of Antigravity's accounts after an agent stopped on an
+ * error with no reason. Such checks stay a minute apart. */
+export const antigravityUsageCheckAfterError = () =>
+	invoke<void>("antigravity_usage_check_after_error");
+
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
@@ -424,6 +429,8 @@ export interface MacosPermissions {
 	/** The bundle macOS attributes these permissions to; older apps omit it. */
 	app_bundle_path?: string | null;
 	app_version?: string;
+	/** Running macOS product version (e.g. "27.3.0"); older apps omit it and non-macOS sends null. */
+	macos_version?: string | null;
 }
 
 export const macosPermissions = () =>

@@ -3,17 +3,20 @@
 //!
 //! # Who answers
 //!
-//! The mute of an agent this box's backend runs is that backend's
-//! ([`super::agent_mute`]). Any other setting, and the mute of an agent
-//! another backend runs, is the desktop client's to change: this module
-//! delivers the request to the screen and waits, like
-//! [`super::session_account`].
+//! The mute ([`super::agent_mute`]) of an agent this box's backend runs is
+//! that backend's; mutes of an agent another backend runs fall through to the
+//! desktop client. Pull request following ([`super::agent_follow_pr`]) is
+//! always answered by this box's own backend and never forwarded to the screen
+//! (each Host's own hub offers it for its own agents). Every other setting is
+//! the desktop client's to change: this module delivers the request to the
+//! screen and waits, like [`super::session_account`].
 //!
 //! # What is decided here
 //!
 //! Only that the request names an agent. Whether there is such an agent is
 //! for the side that answers to say.
 
+use super::agent_follow_pr::PullRequestFollows;
 use super::agent_mute::{AgentMutes, SET_BUDGET};
 use super::roundtrip::{Deliver, deliver_or};
 use crate::permission::PhonePermission;
@@ -71,11 +74,13 @@ impl super::screen_link::ScreenKind for HubAgentSettingResult {
     }
 }
 
-/// Change the setting, once the request names an agent. `mutes` holds those of
-/// the agents this box's own backend runs; every other setting, and any other
-/// agent's mute, is the screen's.
+/// Change the setting, once the request names an agent. `mutes` handles this
+/// box's own agents (falling through to the screen for remote ones), `follows`
+/// handles pull request following exclusively on this box's backend, and every
+/// other setting goes to the screen.
 pub fn answer(
     mutes: Option<&dyn AgentMutes>,
+    follows: Option<&dyn PullRequestFollows>,
     sink: Option<&AgentSettingSink>,
     agent_id: String,
     setting: AgentSetting,
@@ -91,6 +96,15 @@ pub fn answer(
         && let Some(result) = mutes.set(&agent_id, *muted, SET_BUDGET, permission)
     {
         return result;
+    }
+    if let AgentSetting::FollowPullRequest { following } = &setting {
+        return match follows {
+            Some(follows) => follows.set(&agent_id, *following, SET_BUDGET, permission),
+            None => HubAgentSettingResult::refused(
+                "This computer cannot change pull request following",
+                AgentSettingRefusal::ApplyFailed,
+            ),
+        };
     }
     deliver_or(
         sink,
@@ -137,6 +151,7 @@ mod tests {
 
         let result = answer(
             None,
+            None,
             Some(&screen),
             "agent-1".to_string(),
             MUTE,
@@ -158,6 +173,7 @@ mod tests {
         let screen = Recorder::default();
 
         let result = answer(
+            None,
             None,
             Some(&screen),
             "  ".to_string(),
@@ -197,6 +213,7 @@ mod tests {
         for agent_id in ["own", "elsewhere"] {
             let set = answer(
                 Some(&backend),
+                None,
                 Some(&screen),
                 agent_id.into(),
                 MUTE,
@@ -211,8 +228,79 @@ mod tests {
     }
 
     #[test]
+    fn pull_request_following_is_answered_by_this_backend_and_never_forwarded_to_the_screen() {
+        struct Follows(Mutex<Vec<(String, bool)>>);
+        impl PullRequestFollows for Follows {
+            fn statuses(
+                &self,
+                _: &[&str],
+                _: Duration,
+            ) -> std::collections::HashMap<String, crate::agent_follow_pr::PullRequestStatus>
+            {
+                Default::default()
+            }
+            fn set(
+                &self,
+                agent_id: &str,
+                following: bool,
+                _: Duration,
+                _: &PhonePermission,
+            ) -> HubAgentSettingResult {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((agent_id.to_owned(), following));
+                if agent_id == "own" {
+                    HubAgentSettingResult::applied()
+                } else {
+                    HubAgentSettingResult::refused(
+                        "This computer has no such agent",
+                        AgentSettingRefusal::AgentUnknown,
+                    )
+                }
+            }
+        }
+        let backend = Follows(Mutex::default());
+        let screen = Recorder::default();
+        let follow = AgentSetting::FollowPullRequest { following: true };
+        assert_eq!(
+            answer(
+                None,
+                Some(&backend),
+                Some(&screen),
+                "own".into(),
+                follow.clone(),
+                &PhonePermission::always(),
+            ),
+            HubAgentSettingResult::applied()
+        );
+        let unknown = answer(
+            None,
+            Some(&backend),
+            Some(&screen),
+            "elsewhere".into(),
+            follow.clone(),
+            &PhonePermission::always(),
+        );
+        assert_eq!(unknown.code, Some(AgentSettingRefusal::AgentUnknown));
+        assert!(screen.0.lock().unwrap().is_empty());
+
+        let unavailable = answer(
+            None,
+            None,
+            Some(&screen),
+            "own".into(),
+            follow,
+            &PhonePermission::always(),
+        );
+        assert_eq!(unavailable.code, Some(AgentSettingRefusal::ApplyFailed));
+        assert!(screen.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_desktop_without_a_screen_says_so() {
         let result = answer(
+            None,
             None,
             None,
             "agent-1".to_string(),

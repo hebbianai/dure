@@ -1,4 +1,5 @@
 /** New uses the same persistent chat frame as every phone conversation. */
+import { isShutdownProvider, providerShutdown } from "@/lib/agents/providerCatalog";
 import "./newAgentView.css";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -11,7 +12,7 @@ import {
 } from "./folderBrowserFlow";
 import { folderName } from "./folderBrowser";
 import { keptNote } from "@/lib/work/startOutcome";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
 import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
@@ -27,6 +28,7 @@ import {
 	keepNew,
 	lastNewProvider,
 	NEW_DRAFT_KEY,
+	activeOffer,
 	preselectProvider,
 	readNew,
 	recoverNew,
@@ -127,7 +129,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		},
 		settled: () => void send(),
 	});
-	const letsGo = () => !!kept.attempt && mayBeThere(kept.attempt.result, failure ?? kept.attempt.refusal);
+	const letsGo = () => !!kept.attempt && (
+		isShutdownProvider(kept.attempt.input.providerId) || mayBeThere(kept.attempt.result, failure ?? kept.attempt.refusal)
+	);
 	const canEditRefusal = () =>
 		!letsGo() && (
 			(kept.attempt?.uncertain === false && !!kept.attempt.refusal) ||
@@ -229,7 +233,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			model: modelLabel,
 			effort: () => defaulted("effort") ?? inherit(),
 			permissionOverride: () =>
-				permissionLabel(defaulted("permissionOverride")),
+				permissionLabel(defaulted("permissionOverride"), offer, defaulted("providerId")),
 		};
 		const parent = reportsTo();
 		const first = cloudFirst();
@@ -319,7 +323,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			!defaulted("providerId");
 		feedback.replaceChildren();
 		const error = failure ?? kept.attempt?.refusal;
-		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId")) : undefined);
+		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(
+			error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId"), offer?.accounts,
+		) : undefined);
 		const text =
 			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
@@ -352,7 +358,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					ports.showQuestion(kept.draft.hubId, question),
 				),
 			);
-		} else if (!busy && (frozen() || !hub?.reachable) && kept.attempt?.result?.cloudRefused === undefined) {
+		} else if (!busy && (frozen() || !hub?.reachable) && !isShutdownProvider(kept.attempt?.input.providerId) &&
+			kept.attempt?.result?.cloudRefused === undefined) {
 			feedback.append(
 				button(
 					t(frozen() ? "new.checkAgain" : "new.reconnect"),
@@ -386,7 +393,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		if (awaitsStart(said)) follow();
 	}
 	/** Goes on with a kept start as the computer's answer says. */
-	async function goOn({ hubId }: NewAttempt, result: NewResult): Promise<void> {
+	async function goOn({ hubId, input }: NewAttempt, result: NewResult): Promise<void> {
 		if (finished(result)) {
 			await ports.opened(hubId, result);
 			ports.storage.removeItem(NEW_DRAFT_KEY);
@@ -394,7 +401,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			failure = undefined;
 			notice = undefined;
 		} else {
-			notice = cloudTrouble(result) ?? startNotice(result.receipt, computer()?.label ?? "");
+			const ended = providerShutdown(input.providerId, currentLanguage());
+			notice = ended ? { next: t("agents.startFailure.providerShutdown", ended) }
+				: cloudTrouble(result) ?? startNotice(result.receipt, computer()?.label ?? "");
 			// The first conversation on a computer has no watch yet.
 			if (result.receipt && !awaitsStart(notice)) void ports.refresh(hubId);
 		}
@@ -451,11 +460,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			kept.offer?.hubId === kept.draft.hubId ? kept.offer : undefined;
 		offer =
 			cached?.selection === selection
-				? cached.value
+				? activeOffer(cached.value)
 				: cached
 					? {
-							...cached.value,
+							...activeOffer(cached.value),
 							accounts: [],
+							permissions: [],
+							commandApproval: undefined,
 							cloudProjects: undefined,
 							models: [],
 							efforts: [],
@@ -480,11 +491,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			if (mine !== generation) return;
 			if ("result" in answer) {
 				failure = undefined;
-				offer = answer.result;
+				offer = activeOffer(answer.result);
 				kept = {
 					...kept,
 					offer: { hubId: kept.draft.hubId, selection, value: offer },
 				};
+				// Keep an explicit limit across provider changes. Falling back to
+				// Inherit could pick up a saved bypass instead.
+				const picked = kept.draft.permissionOverride;
+				if (!frozen() && picked && offer.permissions.includes("require_approvals") && !offer.permissions.includes(picked))
+					kept = { ...kept, draft: { ...kept.draft, permissionOverride: "require_approvals" } };
 				preselected = preselectOnce(offer);
 				save();
 			} else failure = answer.error;
@@ -693,8 +709,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		);
 		panel.setAttribute("role", "dialog");
 		panel.setAttribute("aria-label", t(`new.${active}`));
-		const choose = (label: string, action: () => void) => {
+		const choose = (label: string, action: () => void, description?: string) => {
 			const row = button(label, action);
+			if (description) {
+				row.classList.add("new-agent__choice--two");
+				row.append(element("span", "new-agent__value", description));
+			}
 			row.disabled = frozen() || busy || unreadable;
 			panel.append(row);
 		};
@@ -736,7 +756,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				["provider", providerLabel()],
 				["model", modelLabel()],
 				["effort", defaulted("effort") ?? inherit()],
-				["permissions", permissionLabel(defaulted("permissionOverride"))],
+				["permissions", permissionLabel(defaulted("permissionOverride"), offer, defaulted("providerId"))],
 				["reports", reportsTo() ?? t("new.nobody")],
 			];
 			for (const [key, value] of rows) {
@@ -783,8 +803,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				});
 			}
 		} else {
-			for (const { label, change, reload } of runChoices(active, offer, defaulted("providerId")))
-				choose(label, () => selected(change, reload));
+			for (const { label, change, reload, description } of runChoices(active, offer, defaulted("providerId")))
+				choose(label, () => selected(change, reload), description);
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));
@@ -802,6 +822,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		} catch {
 			unreadable = true;
 			notice = t("new.storageFailed");
+		}
+		if (!frozen() && isShutdownProvider(kept.draft.providerId)) {
+			kept.draft = {
+				...kept.draft, providerId: undefined, executionProfile: undefined, model: undefined,
+				effort: undefined, permissionOverride: undefined,
+			};
 		}
 		preselect = true;
 		frame.input.value = kept.draft.note;

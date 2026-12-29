@@ -110,6 +110,14 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(said()).toBe(effect);
 	});
 
+	it("says for a move that it waits for the answer, not that an agent starts", () => {
+		render(show([question({ provider: "codex", askedBy: null, moves: true })]));
+		const text = card().textContent ?? "";
+		expect(text).toContain(t("agents.folderTrust.title", { provider: "Codex" }));
+		expect(text).toContain(t("agents.folderTrust.forMove", { agent: "review", provider: "Codex" }));
+		expect(text).not.toContain(t("agents.folderTrust.forAgent", { agent: "review" }));
+	});
+
 	it("offers only to end a start whose account is gone", async () => {
 		const asked = question({ account: null, accountGone: true });
 		render(show([asked]));

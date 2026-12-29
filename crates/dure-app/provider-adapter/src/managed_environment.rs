@@ -47,6 +47,58 @@ const WRAPPER_NAME: &str = "dure-managed-environment";
 /// to PATH.
 const COMMAND_PATH_SCRIPT: &str =
     "if [ -n \"$1\" ]; then PATH=\"$1:${PATH:-}\"; export PATH; fi; shift; exec \"$@\"";
+// Keep the check in the recorded command. A restart may run a different
+// installation, including on an SSH host. Only the first option belongs to
+// this check. The prompt and conversation ID must remain opaque.
+const APPROVAL_CHECK: &str = r#"option=$1
+program=$2
+shift 2
+case "${1-}" in
+  "$option")
+    support=
+    # A descendant can keep a pipe open after the probe has been killed.
+    # A private file bounds the wait even then, without requiring GNU timeout.
+    if out=$(mktemp "${TMPDIR:-/tmp}/dure-version.XXXXXXXX" 2>/dev/null); then
+      NO_COLOR=1 "$program" --version </dev/null >"$out" 2>&1 &
+      probe=$!
+      (sleep 5; kill -KILL "$probe" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+      watchdog=$!
+      result=0
+      wait "$probe" 2>/dev/null || result=$?
+      kill "$watchdog" 2>/dev/null || :
+      wait "$watchdog" 2>/dev/null || :
+      if [ "$result" = 0 ] && [ "$(wc -c <"$out")" -le 4096 ]; then
+        support=$(LC_ALL=C awk -F '[/.]' '
+          /^omp\/[0-9]+\.[0-9]+\.[0-9]+\r?$/ {
+            answer = ($2 < 15 || ($2 == 15 && $3 < 5)) ? "legacy" : "current"
+          }
+          END { if (NR == 1) print answer }
+        ' "$out" 2>/dev/null)
+      fi
+      rm -f "$out"
+    fi
+    case "$support" in
+      legacy)
+        echo "This version of Oh My Pi runs commands without asking. Update it to be asked." >&2
+        shift ;;
+      current) ;;
+      *) echo "Dure couldn't check this version of Oh My Pi. Versions before 15.5 run commands without asking." >&2 ;;
+    esac ;;
+esac
+exec "$program" "$@""#;
+
+pub const APPROVAL_LEGACY: &str =
+    "This version of Oh My Pi runs commands without asking. Update it to be asked.";
+
+pub const APPROVAL_UNCHECKED: &str = "Dure couldn't check this version of Oh My Pi. Versions before 15.5 run commands without asking.";
+
+/// Prefix for the provider command on a Unix host, including a remote host.
+pub fn unix_approval_prefix(provider: &str) -> Vec<String> {
+    crate::terminal_approval_argument(provider)
+        .map(|option| wrapper_layer(APPROVAL_CHECK.into(), option))
+        .unwrap_or_default()
+}
+
 /// The fixed end of the environment layer. Its `unset` list grows between
 /// releases, so a recorded launch is recognized by this tail alone.
 const ENVIRONMENT_SCRIPT_TAIL: &str = "; export DURE_APP_CHANNEL=\"$1\"; shift; exec \"$@\"";
@@ -96,6 +148,9 @@ pub fn managed_launch_program(command: &[String]) -> Option<&str> {
     }) {
         command = rest;
     }
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == APPROVAL_CHECK) {
+        command = rest;
+    }
     command.first().map(String::as_str)
 }
 
@@ -113,11 +168,11 @@ pub fn managed_launch_with_command_directory(
         let recorded = launch.command_directory?;
         let directory = current(Path::new(recorded))?;
         let directory = directory.to_str().filter(|current| *current != recorded)?;
-        let mut refreshed =
-            windows_managed_launch_prefix(launcher, launch.channel, Some(directory));
-        refreshed.push(launch.program.to_owned());
-        refreshed.extend_from_slice(launch.arguments);
-        return Some(refreshed);
+        let refreshed = WindowsLaunch {
+            command_directory: Some(directory),
+            ..launch
+        };
+        return Some(refreshed.to_command(launcher));
     }
     let (recorded, rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT)
         .filter(|(directory, _)| !directory.is_empty())?;
@@ -200,19 +255,73 @@ mod tests {
                 Some(WindowsLaunch {
                     channel: "stable",
                     command_directory: directory,
+                    hook: None,
+                    setup: None,
                     program: &provider[0],
                     arguments: &provider[1..],
                 })
             );
+            let after_setup = WindowsLaunch {
+                setup: Some("--\nnpm ci && echo \"done\""),
+                ..WindowsLaunch::parse(&command[2..]).unwrap()
+            };
+            let command = after_setup.to_command(&command[0]);
+            assert_eq!(WindowsLaunch::parse(&command[2..]), Some(after_setup));
+            assert_eq!(managed_launch_program(&command), Some(provider[0].as_str()));
         }
         for broken in [
             &["stable"][..],
             &["stable", "--"],
             &["stable", "claude.exe"],
+            &["stable", "--setup", "", "--", "claude.exe"],
+            &["stable", "--setup", "npm ci"],
             &[],
         ] {
             assert_eq!(WindowsLaunch::parse(&strings(broken)), None, "{broken:?}");
         }
+    }
+
+    #[test]
+    fn windows_hooks_survive_setup_resume_and_a_channel_command_refresh() {
+        let launcher = "dure-control-plane.exe";
+        let hook = r"C:\a & b\managed-pi-extension.mjs";
+        let recorded = strings(&[
+            launcher,
+            "managed-launch",
+            "stable",
+            "--commands",
+            "old",
+            "--hook",
+            hook,
+            "--",
+            "pi.exe",
+            "--resume",
+            "exact",
+        ]);
+        let launch = WindowsLaunch::from_command(launcher, &recorded[1..]).unwrap();
+        assert_eq!(launch.hook, Some(hook));
+        assert_eq!(launch.to_command(launcher), recorded);
+        let setup = WindowsLaunch {
+            setup: Some("echo ready"),
+            ..launch
+        };
+        let updated = managed_launch_with_command_directory(&setup.to_command(launcher), |_| {
+            Some("new".into())
+        })
+        .unwrap();
+        let refreshed = WindowsLaunch::from_command(launcher, &updated[1..]).unwrap();
+        assert_eq!(
+            refreshed,
+            WindowsLaunch {
+                command_directory: Some("new"),
+                ..setup
+            }
+        );
+        assert_eq!(managed_launch_program(&updated), Some("pi.exe"));
+        assert_eq!(refreshed.arguments, ["--resume", "exact"]);
+        assert!(
+            WindowsLaunch::parse(&strings(&["stable", "--hook", "", "--", "pi.exe"])).is_none()
+        );
     }
 
     #[test]
@@ -291,6 +400,19 @@ mod tests {
             }),
             Some(launch(Some("new")))
         );
+        let after_setup = |directory| {
+            WindowsLaunch {
+                setup: Some("npm ci"),
+                ..WindowsLaunch::parse(&launch(directory)[2..]).unwrap()
+            }
+            .to_command("dure-control-plane")
+        };
+        assert_eq!(
+            managed_launch_with_command_directory(&after_setup(Some("old")), |_| {
+                Some("new".into())
+            }),
+            Some(after_setup(Some("new")))
+        );
         for (recorded, current) in [(&recorded, "old"), (&launch(None), "new")] {
             assert_eq!(
                 managed_launch_with_command_directory(recorded, |_| Some(current.into())),
@@ -362,5 +484,89 @@ mod tests {
         ]);
         assert_eq!(managed_launch_program(&foreign), Some("/bin/sh"));
         assert_eq!(managed_launch_program(&[]), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn approval_check_keeps_the_message_and_resume_target_out_of_the_probe() {
+    use crate::fixture_executable::write_fixture_executable;
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("an omp");
+    write_fixture_executable(
+        &program,
+        br#"#!/bin/sh
+if [ "$1" = --version ]; then
+  [ "$#" = 1 ] || exit 5
+  case "$VERSION" in
+    delayed) sleep 0.6; echo omp/15.4.3 ;;
+    timeout) sleep 9; echo omp/15.4.3 ;;
+    bypass) touch "$0.probed"; echo omp/15.4.3 ;;
+    stderr) echo omp/15.4.3 >&2 ;;
+    failed) echo omp/15.4.3; exit 6 ;;
+    *) echo "$VERSION" ;;
+  esac
+  exit 0
+fi
+printf '%s\n' "$@"
+"#,
+    );
+    let mut prefix = unix_approval_prefix("oh-my-pi");
+    assert!(!prefix.is_empty());
+    assert!(unix_approval_prefix("cline").is_empty());
+    prefix.push(program.to_str().unwrap().into());
+    assert_eq!(managed_launch_program(&prefix), program.to_str());
+    let ask = "--approval-mode=always-ask";
+    let skip = "--approval-mode=yolo";
+    let unchecked = format!("{APPROVAL_UNCHECKED}\n");
+    for args in [
+        ["--", "--approval-mode=yolo"],
+        ["--resume", "15c6e93bd08a03fc"],
+    ] {
+        let run = |flag: &str, version: &str, expected: &str, warning: &str| {
+            let result = Command::new(&prefix[0])
+                .args(&prefix[1..])
+                .arg(flag)
+                .args(args)
+                .env("VERSION", version)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap(),
+                expected,
+                "{version}"
+            );
+            assert_eq!(
+                String::from_utf8(result.stderr).unwrap(),
+                warning,
+                "{version}"
+            );
+        };
+        let rest = args.join("\n") + "\n";
+        let requested = format!("{ask}\n{rest}");
+        for version in ["delayed", "omp/15.4.3", "omp/14.10.0", "stderr"] {
+            run(ask, version, &rest, &format!("{APPROVAL_LEGACY}\n"));
+        }
+        for version in ["omp/15.5.0", "omp/15.10.1", "omp/19.8.15"] {
+            run(ask, version, &requested, "");
+        }
+        for version in [
+            "failed",
+            "omp/15.4.x",
+            "unreadable",
+            "",
+            "omp/15.4.3\nwarning",
+        ] {
+            run(ask, version, &requested, &unchecked);
+        }
+        run(skip, "bypass", &format!("{skip}\n{rest}"), "");
+        assert!(!program.with_extension("probed").exists());
+        if args[0] == "--" {
+            let before = std::time::Instant::now();
+            run(ask, "timeout", &requested, &unchecked);
+            assert!((4.8..8.0).contains(&before.elapsed().as_secs_f64()));
+        }
     }
 }

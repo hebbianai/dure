@@ -294,7 +294,8 @@ describe("removing a Run the app has not opened", () => {
       .toEqual({ rest: ["remove", "agent-scheduled-1"], backend: "remote", yes: true });
     expect(parseAgentRemoveCommand(["--name", "agent-scheduled-1", "--backend", "remote", "--yes"]))
       .toMatchObject({ name: "agent-scheduled-1", backend: "remote" });
-    for (const args of [["agent-scheduled-1", "--backend"], ["agent-scheduled-1", "--backend", "--yes"],
+    expect(() => parseAgentRemoveCommand(["agent-scheduled-1", "--backend"])).toThrow("--backend needs a backend profile ID.");
+    for (const args of [["agent-scheduled-1", "--backend", "--yes"],
       ["agent-scheduled-1", "--backend", "a", "--backend", "b"]]) {
       expect(() => parseAgentRemoveCommand(args)).toThrow("Usage:");
     }

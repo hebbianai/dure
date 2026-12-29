@@ -124,7 +124,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
                                 date: "Monday".into(),
                             }])
                         }
-                        Action::GetIssue(_) | Action::SearchIssues(_) => panic!("wrong service"),
+                        _ => panic!("wrong service"),
                     }
                 })
                 .unwrap();
@@ -177,12 +177,7 @@ async fn request(
 ) -> Result<Value, BackendDispatchError> {
     let request = test_request(state, operation, &[capability], body);
     let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
-    apps::read(
-        state,
-        Some(&peer),
-        &serde_json::from_value(request).unwrap(),
-    )
-    .await
+    apps::read(state, Some(&peer), serde_json::from_value(request).unwrap()).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -329,7 +324,7 @@ async fn issues_require_their_own_grant_and_a_bridge_that_knows_the_service() {
     let new = apps::read(
         &state,
         Some(&peer),
-        &serde_json::from_value(request_list).unwrap(),
+        serde_json::from_value(request_list).unwrap(),
     )
     .await
     .unwrap();
@@ -505,6 +500,7 @@ async fn the_mcp_bridge_reads_once_and_returns_a_forwarding_request_only_as_data
     // A new agent need not open a direct conversation first.
     let path = crate::fixture_stream::endpoint(root.path(), "mail.sock");
     let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let mut profile = dure_backend_client::test_support::local_profile(&path);
     profile["deadlineMs"] = json!(10000);
@@ -586,4 +582,110 @@ async fn listing_and_search_use_the_same_private_session_project_and_exact_capab
         json!({"schemaVersion":1,"connectionId":ID,"account":"Work","threads":[{"id":"123abc","subject":"Meeting","sender":"From A","date":"Monday"}]})
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_reads_require_the_capability_project_and_same_live_grant() {
+    use dure_app::app_sign_in::relay::{
+        CUSTOM_CAPABILITY as CAP, CustomToolResultV1, CustomToolV1,
+    };
+    let (_root, state, _) = connected().await;
+    let list = json!({"schemaVersion":1,"session":body()["session"]});
+    let mut tools = list.clone();
+    tools["connectionId"] = json!(ID);
+    let mut call = tools.clone();
+    call["tool"] = json!("lookup");
+    call["arguments"] = json!({"q":"blue"});
+    let invoke = |input| request(&state, "apps.call_tool", CAP, input);
+    let mut desktop = replace_desktop(&state);
+    let host = "docs.example";
+    {
+        let mut apps = state.mail.write().unwrap();
+        let connection = Arc::get_mut(apps.values_mut().next().unwrap()).unwrap();
+        connection.service = Service::Custom;
+        connection.account = host.into();
+    }
+    assert_eq!(
+        invoke(call.clone()).await.unwrap_err().code,
+        "backend_operation_unavailable"
+    );
+    assert!(
+        request(&state, "apps.list_tools", CAP, tools.clone())
+            .await
+            .is_err()
+    );
+    allow(&state);
+    let old = request(&state, "apps.list", "apps.list.v1", list.clone())
+        .await
+        .unwrap();
+    assert_eq!(old["connections"], json!([]));
+    let req = test_request(&state, "apps.list", &["apps.list.v1", CAP], list);
+    let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
+    let new = apps::read(&state, Some(&peer), serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        new["connections"],
+        json!([{"service":"custom","connectionId":ID,"account":host}])
+    );
+    assert!(
+        request(&state, "apps.call_tool", ISSUES_CAPABILITY, call.clone())
+            .await
+            .is_err()
+    );
+    for (key, value) in [
+        ("tool", json!("a/b")),
+        ("arguments", json!([])),
+        ("arguments", json!({"x":"a".repeat(6144)})),
+        ("query", json!("private")),
+    ] {
+        let mut invalid = call.clone();
+        invalid[key] = value;
+        assert!(invoke(invalid).await.is_err());
+    }
+    assert!(desktop.is_empty());
+    let serve = async {
+        let (query, reply) = desktop.recv().await.unwrap();
+        assert!(matches!(query.action, Action::ListTools));
+        assert!(
+            reply
+                .send(Answer::Tools(vec![CustomToolV1 {
+                    name: "lookup".into(),
+                    description: "".into(),
+                    input_schema: json!({})
+                }]))
+                .is_ok()
+        );
+    };
+    let (listed, _) = tokio::join!(request(&state, "apps.list_tools", CAP, tools), serve);
+    assert_eq!(listed.unwrap()["tools"][0]["name"], "lookup");
+    for replace in [false, true] {
+        let serve = async {
+            let (query, reply) = desktop.recv().await.unwrap();
+            assert!(
+                matches!(query.action, Action::CallTool { tool, arguments } if tool == "lookup" && arguments == call["arguments"])
+            );
+            if replace {
+                let mut apps = state.mail.write().unwrap();
+                let entry = apps.values_mut().next().unwrap();
+                *entry = Arc::new(Connection {
+                    service: entry.service,
+                    account: entry.account.clone(),
+                    projects: entry.projects.clone(),
+                    desktop: entry.desktop.clone(),
+                });
+            }
+            assert!(
+                reply
+                    .send(Answer::ToolResult(CustomToolResultV1 { text: MAIL.into() }))
+                    .is_ok()
+            );
+        };
+        let (result, _) = tokio::join!(invoke(call.clone()), serve);
+        if replace {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap()["toolResult"]["text"], MAIL);
+        }
+    }
 }

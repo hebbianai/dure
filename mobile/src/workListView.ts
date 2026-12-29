@@ -24,6 +24,7 @@ import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
 import { stateWords, workingWords } from "./workingTurn";
+import { failureRowText } from "./agentRowText";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold, type PressHoldHooks } from "./pressHold";
@@ -51,6 +52,8 @@ import {
 	type WorkSearch,
 	workScopes,
 } from "./workList";
+import { phoneQueueMatchesSearch, type PhoneQueuedEntry } from "./workQueue";
+import { renderWorkQueueSearchSection } from "./workQueueView";
 import {
 	renderApprovalRow,
 	renderQuestionRow,
@@ -93,6 +96,7 @@ export interface WorkRowGestures extends Pick<PressHoldHooks, "pressing"> {
 
 export interface WorkRowsActions extends WaitActions, Partial<WorkRowGestures> {
 	readonly openFailedStart?: (key: string) => void;
+	readonly openQueued?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]> & { match?: number }) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
@@ -155,8 +159,10 @@ function deliveryUnconfirmed(item: WorkItem): boolean {
 
 /** Its last turn ended because nobody confirmed the message, not because it
  * failed (#4817). */
-const endedUnconfirmed = ({ card, asksLead }: WorkItem): boolean =>
-	(card ?? asksLead)?.failure?.unconfirmed === true;
+function endedUnconfirmed({ card, asksLead }: WorkItem): boolean {
+	const wait = card ?? asksLead;
+	return (wait?.failure ?? wait?.view.turnFailure)?.unconfirmed === true;
+}
 
 /** What the orange mark says, for a screen reader. */
 function unreadText(item: WorkItem): string {
@@ -225,15 +231,21 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
-	if (stop === "limit" && !limitSaid(item, now)) return { text: t(AGENT_STATUS_MARK.limit.labelKey), namesState: true };
-	if (stop === "stopped" && !limitSaid(item, now))
+	if ((stop === "limit" || stop === "stopped") && !limitSaid(item, now))
 		return {
-			text: t(endedUnconfirmed(item) ? "work.conversations.deliveryUnconfirmed" : "agents.chat.lifecycle.turn_failed"),
+			text: endedUnconfirmed(item)
+				? t("work.conversations.deliveryUnconfirmed")
+				: failureRowText(item.view?.turnFailure, stop === "limit"),
 			namesState: true,
 		};
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
-		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+		if (
+			item.view.compactingSinceMs !== undefined ||
+			item.view.heavyTurnWait !== undefined ||
+			item.view.workingSinceMs !== undefined ||
+			item.view.progressUnconfirmed
+		)
 			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}
@@ -316,7 +328,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	item$.dataset.work = item.key;
 	if (
 		workItemStop(item, model.now) ||
-		(!item.talk && (limitSaid(item, model.now) || item.view?.displayState === "limit"))
+		(!item.talk && item.view?.need?.reason === "error")
 	) {
 		item$.classList.add("work-row--stopped");
 	}
@@ -342,7 +354,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	// Nor do such words say that its turn failed.
 	else if (lost && !endedUnconfirmed(item) && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
-		head.append(element("span", "work-row__spoken", `, ${t("agents.chat.lifecycle.turn_failed")}`));
+		head.append(element("span", "work-row__spoken", `, ${failureRowText(view?.turnFailure, false)}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
@@ -525,8 +537,19 @@ function sameScope(a: WorkScope | undefined, b: WorkScope | undefined): boolean 
 /** The quick scopes under the open field: All, Waiting, Working, Pinned and
  * each computer. Waiting reads as the phone's "needs you" (`확인 필요`), not
  * as idle. */
-export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSearchActions): HTMLElement {
+export function renderScopes(
+	list: WorkList,
+	search: WorkSearch,
+	actions: WorkSearchActions,
+	queued: readonly PhoneQueuedEntry[] = [],
+): HTMLElement {
 	const counts = workScopes(list);
+	const computers = [...counts.computers];
+	for (const entry of queued) {
+		if (entry.computer && !computers.includes(entry.computer)) {
+			computers.push(entry.computer);
+		}
+	}
 	const row = element("div", "work-scopes");
 	row.setAttribute("role", "toolbar");
 	row.setAttribute("aria-label", t("work.search.scopes"));
@@ -535,7 +558,7 @@ export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSe
 		[{ kind: "waiting" }, t("work.scope.waiting", { n: counts.waiting })],
 		[{ kind: "working" }, t("work.scope.working", { n: counts.working })],
 		[{ kind: "pinned" }, t("spaces.pane.pinned")],
-		...counts.computers.map((label): [WorkScope, string] => [{ kind: "computer", label }, label]),
+		...computers.map((label): [WorkScope, string] => [{ kind: "computer", label }, label]),
 	];
 	for (const [scope, label] of scopes) {
 		const on = sameScope(scope, search.scope);
@@ -608,8 +631,10 @@ export function renderSearchResults(
 	model: WorkRowsModel,
 	actions: WorkRowsActions,
 	messages?: WorkMatches,
+	queued: readonly PhoneQueuedEntry[] = [],
 ): HTMLElement[] {
 	const found = searchWork(model.list, search);
+	const foundQueue = queued.filter((entry) => phoneQueueMatchesSearch(entry, search));
 	const heading = element("div", "work-heading");
 	const typed = search.query.trim() !== "";
 	const rowsOnly = typed && !messages;
@@ -621,7 +646,10 @@ export function renderSearchResults(
 			rowsOnly ? undefined : found.length,
 		),
 	);
-	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
+	const rows = [
+		...renderWorkQueueSearchSection(foundQueue, model.now, (key) => actions.openQueued?.(key)),
+		...(found.length ? [heading, renderWorkRows("found", found, model, actions)] : []),
+	];
 	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
 	rows.push(...matches);
 	if (!rows.length && !messages?.pending) {

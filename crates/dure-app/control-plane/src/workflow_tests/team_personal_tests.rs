@@ -259,6 +259,98 @@ async fn the_switch_says_only_whether_the_channels_tab_shows() {
     );
 }
 
+#[tokio::test]
+async fn an_agents_channel_post_offers_no_choices() {
+    let (_root, state) = turned_on().await;
+    let agent = "agent-lead";
+    known_agent(&state, agent, "project-one").await;
+    let channel = notes(&state).await;
+    add(&state, agent, &channel).await;
+    let sent = post(&channel, "Which?\n- One\n- Two", "c-which");
+    command(&state, Some(agent), &sent).await.unwrap();
+    let page = super::kept_notice_tests::timeline(&state, &json!(channel)).await;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].get("choices"), None);
+}
+
+#[tokio::test]
+async fn only_the_newest_direct_question_offers_choices_on_the_page_and_watch() {
+    use super::team_personal_files_tests::direct_with;
+    use crate::phone_hub::personal_ops::opened;
+
+    let (_root, state) = turned_on().await;
+    let agent = "agent-lead";
+    known_agent(&state, agent, "project-one").await;
+    let dm = direct_with(&state, agent).await;
+    let text = "Which?\n1. **Here**\n2. There";
+    let cursor = watch(&state, None).await;
+    for id in ["c-first", "c-second"] {
+        let mut sent = json!(post(&dm, text, id));
+        sent["choices"] = json!(["Injected"]);
+        let parsed: Command = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(json!(parsed).get("choices"), None);
+        let body = json!({"schemaVersion": 1, "agent": {"agentId": agent}, "command": sent});
+        let posted = request(&state, "team.personal_command", body)
+            .await
+            .unwrap();
+        assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    }
+    let page = async || super::kept_notice_tests::timeline(&state, &json!(dm)).await;
+    let feed = watch(&state, Some(&cursor["cursor"])).await;
+    let events: Vec<_> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"] == "posted")
+        .cloned()
+        .collect();
+    for messages in [page().await, events] {
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].get("choices"), None);
+        assert_eq!(messages[1]["body"], text);
+        assert_eq!(messages[1]["choices"], json!(["Here", "There"]));
+    }
+    let search = Query::Search {
+        text: "There".into(),
+        kinds: Vec::new(),
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = query(&state, None, &search).await.unwrap();
+    let hits = found["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|hit| hit.get("choices").is_none()));
+
+    let (workspace, home) = opened(&state, None).await.unwrap();
+    let person = crate::team::Who::Person {
+        present: Default::default(),
+    };
+    let crate::team::Decided::Done(stored) =
+        workspace.ask(&home, person, latest(&dm)).await.unwrap()
+    else {
+        panic!("timeline refused")
+    };
+    let kept = &json!(stored)["with"]["messages"][1];
+    assert_eq!(kept["body"], text);
+    assert_eq!(kept.get("choices"), None);
+    command(&state, None, &post(&dm, text, "c-person"))
+        .await
+        .unwrap();
+    let messages = page().await;
+    assert_eq!(messages.len(), 3);
+    assert!(messages.iter().all(|m| m.get("choices").is_none()));
+
+    let mut card = post(&dm, text, "c-card");
+    if let Command::Post { ask, .. } = &mut card {
+        *ask = Some(Box::default());
+    }
+    command(&state, Some(agent), &card).await.unwrap();
+    let messages = page().await;
+    assert!(messages[3]["ask"].is_object());
+    assert_eq!(messages[3].get("choices"), None);
+}
+
 /// The person makes a channel and adds an agent this backend runs. The
 /// agent posts as itself, the person reads it, and nothing is signed.
 #[tokio::test]

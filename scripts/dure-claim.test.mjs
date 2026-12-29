@@ -49,13 +49,15 @@ const record = (claim, updatedAtMs = 1_000) => ({
   updatedAtMs,
 });
 
+const perIssue = "work_claim.per_issue.v1";
+
 /** `result` is the backend's answer, or a function of the operation and body. */
-function harness(result, { environment = {}, cwd = worktree, now = 61_000 } = {}) {
+function harness(result, { environment = {}, cwd = worktree, now = 61_000, legacy = false } = {}) {
   const requestBackend = vi.fn(async (_profile, { operation, body }) => ({
     result: typeof result === "function" ? result(operation, body) : result,
   }));
   const resolveBackend = vi.fn(async () => ({
-    profile: { id: "local" },
+    profile: { id: "local", expected: { capabilities: legacy ? ["work_claim.v1"] : ["work_claim.v1", perIssue] } },
     transportOptions: { deadlineMs: 2_500 },
   }));
   const output = vi.fn();
@@ -111,13 +113,17 @@ describe("dure claim parsing", () => {
     expect(parseClaimCommand("claims", ["--help"])).toEqual({ action: "help" });
   });
 
+  it("names the value missing from a claim", () => {
+    expect(() => parseClaimCommand("claim", ["--paths"])).toThrow(/^--paths needs at least one pattern\.$/u);
+    expect(() => parseClaimCommand("claim", ["--issue"])).toThrow(/^--issue needs an issue number\.$/u);
+  });
+
   it.each([
-    ["claim", ["--paths"]],
-    ["claim", ["--issue"]],
     ["claim", ["--issue", "1", "--issue", "2"]],
     ["claim", ["a", "b", "--issue", "1"]],
     ["claim", ["", "--issue", "1"]],
     ["claim", ["--release", " "]],
+    ["claim", ["--release", "--issue", "#"]],
     ["claim", ["--release", "--paths", "src"]],
     ["claim", ["--all"]],
     ["claim", ["--frobnicate"]],
@@ -165,6 +171,64 @@ describe("repository identity and patterns", () => {
 });
 
 describe("dure claim", () => {
+  it("releases only the requested issue and names every claim when releasing all", async () => {
+    const first = record({ holder: "lead", issue: "1" });
+    const second = record({ holder: "lead", issue: "2" });
+    const one = harness({ released: first });
+    expect(await one.run("claim", ["lead", "--release", "--issue", "#1"])).toBe(0);
+    expect(one.body()).toEqual({
+      operation: "work_claim.release", requiredCapabilities: ["work_claim.v1", perIssue],
+      body: { schemaVersion: 1, repository, holder: "lead", issue: "1" },
+    });
+    expect(one.text()).toContain("lead (#1)");
+    const all = harness({ released: second, releasedClaims: [second, first] });
+    expect(await all.run("claim", ["lead", "--release"])).toBe(0);
+    expect(all.text()).toContain("lead (#1)");
+    expect(all.text()).toContain("lead (#2)");
+    expect(all.body().body).toEqual({ schemaVersion: 1, repository, holder: "lead" });
+  });
+
+  it("never falls back to someone else's checkout claim on a missing issue", async () => {
+    const run = harness({ released: null }, { environment: { HMUX_SESSION_ID: "lead" } });
+    expect(await run.run("claim", ["--release", "--issue", "2"])).toBe(0);
+    expect(run.text()).toMatch(/no claim.*#2/iu);
+    expect(run.requestBackend).toHaveBeenCalledOnce();
+  });
+
+  it("warns of replacement and checks the exact issue before an old backend releases", async () => {
+    const previous = record({ holder: "lead", issue: "1" });
+    const legacy = () => harness((operation, body) => {
+      if (operation === "work_claim.list") return { claims: [previous], complete: true };
+      if (operation === "work_claim.release") return { released: previous };
+      return { recorded: true, claim: record(body.claim), overlaps: [] };
+    }, { legacy: true });
+    const put = legacy();
+    expect(await put.run("claim", ["lead", "--issue", "2"])).toBe(0);
+    expect(put.errorOutput).toHaveBeenCalledWith(expect.stringMatching(/only one claim.*replaced.*#1/iu));
+    expect(put.requests()[1]).toEqual(["work_claim.put", {
+      schemaVersion: 1, dryRun: false, claim: { repository, holder: "lead", issue: "2", paths: [] },
+    }]);
+    const miss = legacy();
+    expect(await miss.run("claim", ["lead", "--release", "--issue", "2"])).toBe(0);
+    expect(miss.text()).toMatch(/no claim.*#2/iu);
+    expect(miss.requests()).toEqual([["work_claim.list", { schemaVersion: 1, repository }]]);
+    const hit = legacy();
+    expect(await hit.run("claim", ["lead", "--release", "--issue", "1"])).toBe(0);
+    expect(hit.requests()[1]).toEqual(["work_claim.release", { schemaVersion: 1, repository, holder: "lead" }]);
+    expect(hit.text()).toContain("lead (#1)");
+    const same = legacy();
+    expect(await same.run("claim", ["lead", "--issue", "#1", "--json"])).toBe(0);
+    expect(same.errorOutput).not.toHaveBeenCalled();
+    expect(JSON.parse(same.text()).claim.claim.issue).toBe("1");
+  });
+
+  it("declines a legacy release when a partial list cannot confirm the issue", async () => {
+    const run = harness({ claims: [], complete: false }, { legacy: true });
+    expect(await run.run("claim", ["lead", "--release", "--issue", "42"])).toBe(0);
+    expect(run.text()).toMatch(/incomplete.*nothing was released/iu);
+    expect(run.requestBackend).toHaveBeenCalledOnce();
+  });
+
   it("accepts a backend agent ID beside the claim in put and list answers", async () => {
     const claim = { ...record({ holder: "1290", branch: "topic" }), agentId: "agent-chat" };
     const put = harness({ schemaVersion: 1, claim, recorded: true, overlaps: [] });
@@ -180,7 +244,7 @@ describe("dure claim", () => {
     const run = harness({ claim: record({ holder: "agent-chat" }), recorded: true, overlaps: [] }, { environment });
     expect(await run.run("claim", ["--issue", "1290", "--branch", "topic"])).toBe(0);
     expect(run.body().body).toEqual({
-      schemaVersion: 1, dryRun: false,
+      schemaVersion: 1, dryRun: false, keepOtherIssues: true,
       claim: { repository, holder: "agent-chat", issue: "1290", branch: "topic", worktree, paths: [] },
     });
     const release = harness({ released: record({ holder: "agent-chat" }) }, { environment });
@@ -228,13 +292,14 @@ describe("dure claim", () => {
     ).toBe(CLAIM_OVERLAP_EXIT_CODE);
     expect(run.resolveBackend).toHaveBeenCalledWith({ backend: undefined, backendSpecified: false });
     expect(run.requestBackend).toHaveBeenCalledExactlyOnceWith(
-      { id: "local" },
+      { id: "local", expected: { capabilities: ["work_claim.v1", perIssue] } },
       {
         operation: "work_claim.put",
-        requiredCapabilities: ["work_claim.v1"],
+        requiredCapabilities: ["work_claim.v1", perIssue],
         body: {
           schemaVersion: 1,
           dryRun: false,
+          keepOtherIssues: true,
           claim: {
             repository,
             holder: "session-a",
@@ -333,12 +398,22 @@ describe("dure claim", () => {
     const release = (holder) => ["work_claim.release", { schemaVersion: 1, repository, holder }];
     const list = () => ["work_claim.list", { schemaVersion: 1, repository }];
 
+    it("does not release the same previous holder's work in another checkout", async () => {
+      const { earlier } = held();
+      const other = record({ holder: "session-old", issue: "3", worktree: main });
+      const run = harness(backend([earlier, other]));
+      expect(await run.run("claim", ["--release"])).toBe(0);
+      expect(run.requests()).toEqual([list(), [
+        "work_claim.release", { schemaVersion: 1, repository, holder: "session-old", issue: "2" },
+      ]]);
+    });
+
     it("releases the one claim recorded for this checkout when the session holds none", async () => {
       const { earlier, elsewhere } = held();
       const run = harness(backend([earlier, elsewhere]), { environment: { HMUX_SESSION_ID: "native-7" } });
       expect(await run.run("claim", ["--release"])).toBe(0);
       expect(run.requests()).toEqual([release("native-7"), list(), release("session-old")]);
-      expect(run.text()).toBe(`Released the claim of session-old for this checkout in ${main}.`);
+      expect(run.text()).toBe(`Released the claim of session-old (#2, branch agent/engine-2) for this checkout in ${main}.`);
 
       const outside = harness(backend([earlier, elsewhere]), { cwd: join(worktree, "Sources") });
       expect(await outside.run("claim", ["--release", "--json"])).toBe(0);
@@ -357,7 +432,7 @@ describe("dure claim", () => {
         [
           `native-7 holds no claim in ${main}.`,
           "Claims recorded for this checkout:",
-          "  session-old (#2, branch agent/engine-2): dure claim --release session-old",
+          "  session-old (#2, branch agent/engine-2): dure claim --release session-old --issue 2",
           "  engine helper: dure claim --release 'engine helper'",
         ].join("\n"),
       );
@@ -405,6 +480,14 @@ describe("dure claim", () => {
 });
 
 describe("dure claims", () => {
+  it("keeps one JSON record per issue even for the same holder", async () => {
+    const claims = ["1", "2"].map((issue) => record({ holder: "lead", issue }));
+    const answer = { schemaVersion: 1, claims, complete: true };
+    const run = harness(answer);
+    expect(await run.run("claims", ["--json"])).toBe(0);
+    expect(JSON.parse(run.text())).toEqual(answer);
+  });
+
   it("lists this repository's claims by default and every repository with --all", async () => {
     const claims = [
       record({ holder: "engine-1", issue: "2", paths: ["Sources/Engine/**"] }, 1_000),

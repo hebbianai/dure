@@ -9,12 +9,13 @@
 // the store says which. Panes never poll, and nothing here starts, stops or
 // answers a recovery; a change made from here, such as a pin, asks for a
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
-import type {
-	RecoveryFault,
-	RecoveryFaultOver,
-	RecoveryHold,
-	RecoveryLimitReached,
-	SignedOutSwitch,
+import {
+	HELD_FOR_UNSENT_TEXT,
+	type RecoveryFault,
+	type RecoveryFaultOver,
+	type RecoveryHold,
+	type RecoveryLimitReached,
+	type SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentRecoveryFacts,
@@ -30,6 +31,8 @@ import {
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
+import { readHeavyTurns } from "@/lib/ipc/dureHeavyTurns";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -59,6 +62,7 @@ export const RECOVERY_FAILED_READS_KEPT = 2;
  * its Agents rests (#3928), absent where the backend can't say. */
 export interface BackendAgentLists extends RecoverySnapshot {
 	readonly resting?: RestingAgents;
+	readonly heavyTurnWaits?: Readonly<Record<string, HeavyTurnWait>>;
 }
 
 /** What this window last heard from one backend. */
@@ -140,13 +144,21 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 			}
 		}),
 	readWaits: async (backendProfileId) => {
-		const [lists, resting] = await Promise.all([
+		const [lists, resting, heavyTurns] = await Promise.all([
 			createAccountRecoveryClient(backendProfileId).waits(),
 			// A failed read fails both, so who rests is kept as long as the
 			// waits are, and no resting Agent reads as ended meanwhile.
 			readRestingAgents(backendProfileId),
+			// Advisory turn waits stay isolated so a non-durable heavy_turn.list
+			// refusal (e.g. `recovering` during handoff) never clears recovery or
+			// resting state.
+			readHeavyTurns(backendProfileId).catch(() => undefined),
 		]);
-		return { ...lists, ...(resting ? { resting } : {}) };
+		return {
+			...lists,
+			...(resting ? { resting } : {}),
+			...(heavyTurns ? { heavyTurnWaits: heavyTurns.waitingByAgent } : {}),
+		};
 	},
 	awaited: isLocalBackendAwaited,
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
@@ -213,6 +225,7 @@ export function mergeRecoveryWaits(
 	} satisfies AgentRecoveryFacts;
 	const limitRecovery: NonNullable<AgentRecoveryFacts["limitRecovery"]> = {};
 	const held: Record<string, RecoveryHold> = {};
+	const movesHeldForText: Record<string, true> = {};
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const chatLimits: Record<string, RecoveryLimitReached> = {};
@@ -221,6 +234,7 @@ export function mergeRecoveryWaits(
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, RestingAfterFailure> = {};
+	const heavyTurnWaits: Record<string, HeavyTurnWait> = {};
 	const profiles = agentProfiles(state);
 	// Keep the existing single owner for consumers indexed by id alone.
 	const rowOwners = new Map(profiles.map(([agent, profile]) => [agent.id, profile]));
@@ -250,10 +264,13 @@ export function mergeRecoveryWaits(
 		if (since !== undefined) restingSince[agentId] = since;
 		const failed = report.lists.resting?.afterFailure[agentId];
 		if (failed) restingAfterFailure[agentId] = failed;
+		const heavyWait = report.lists.heavyTurnWaits?.[agentId];
+		if (heavyWait) heavyTurnWaits[agentId] = heavyWait;
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
-		if (wait && hold) held[agentId] = hold.held;
+		if (hold?.held === HELD_FOR_UNSENT_TEXT) movesHeldForText[agentId] = true;
+		else if (wait && hold) held[agentId] = hold.held;
 		// A backend that predates `kept` keeps only the Agents it pinned.
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Passing-fault classification (`faultProviders` / `faultsOver`) covers
@@ -288,6 +305,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(limitRecovery).length ? { limitRecovery } : {}),
 		...(limitMoves.length ? { limitMoves } : {}),
 		...(Object.keys(held).length ? { held } : {}),
+		...(Object.keys(movesHeldForText).length ? { movesHeldForText } : {}),
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(chatLimits).length ? { chatLimits } : {}),
@@ -296,6 +314,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(faultsOver).length ? { faultsOver } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
 		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
+		...(Object.keys(heavyTurnWaits).length ? { heavyTurnWaits } : {}),
 	};
 }
 

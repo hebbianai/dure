@@ -9,9 +9,8 @@ import {
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
-import { currentLocalAgents, onLocalAgentNames } from "@/components/team/usePersonalAgents";
 import { t } from "@/lib/i18n";
-import { type PersonalSpaceStatus, personalCalls } from "@/lib/ipc/personalWorkspace";
+import { personalCalls } from "@/lib/ipc/personalWorkspace";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
 import { attachTeamWindowServices } from "@/lib/team/teamWindowServices";
@@ -21,13 +20,13 @@ import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
+import { localAgents, onLocalAgentNames } from "@/lib/team/personalAgents";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
 import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 
 const TeamSpaceShown = createContext(false);
 const TeamSpaceSaid = createContext<TeamSpaceStatus | undefined>(undefined);
-const PersonalSpaceSaid = createContext<PersonalSpaceStatus | undefined>(undefined);
 
 /** Whether this window is seen: one nobody sees watches its personal
  * workspace no more until it is seen again. */
@@ -57,17 +56,15 @@ function Shown({
 	offered,
 	link,
 	hosted,
-	personal,
 	children,
 }: {
 	offered: boolean;
 	link: boolean;
 	hosted: number;
-	personal: boolean;
 	children: ReactNode;
 }) {
 	const joined = useOptionalTeamChannels()?.snapshot.organizations.length ?? 0;
-	const shown = channelsTabShown({ offered, link, hosted }, joined, personal);
+	const shown = channelsTabShown({ offered, link, hosted }, joined);
 	// Until the device listed its workspaces, none is known to be missing.
 	// Then, with none, the tab goes, or never came.
 	const listed = useOptionalTeamFlows()?.snapshot.ready === true;
@@ -83,18 +80,12 @@ export function useTeamSpace(): TeamSpaceStatus | undefined {
 	return useContext(TeamSpaceSaid);
 }
 
-/** Whether the person's personal workspace is on: nothing until the backend
- * said. */
-export function usePersonalSpace(): PersonalSpaceStatus | undefined {
-	return useContext(PersonalSpaceSaid);
-}
-
 /** The team space under the whole app window, when the backend says its
  * link may start: one client over the device client for the Channels
  * sidebar and main area together. Where the switch is offered and off, only
- * this device's own list of its workspaces, for Settings. While the
- * person's personal workspace is on, its client beside that one (#2651).
- * Otherwise nothing of it is there, and no team call is made. */
+ * this device's own list of its workspaces, for Settings. Whenever this
+ * computer's backend hosts a founded personal workspace, its client sits
+ * beside that one (#2651) for unread counts and shared read marks. */
 export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	const space = useSyncExternalStore(teamSpace.subscribe, teamSpace.getSnapshot);
 	useEffect(() => teamSpace.start(), []);
@@ -102,11 +93,8 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	useEffect(() => personalSpace.start(), []);
 	const link = space?.link === true;
 	const paused = space?.offered === true && !link;
-	// Open, not only on: while it is on and could not be opened, or until the
-	// backend's word that it is, the Channels view has no client to show it.
-	const personalOpen = personal?.workspace !== undefined;
-	// Known not to be there. Not known yet, the stored tab is left as it is.
-	const none = space !== undefined && !link && !paused && personal !== undefined && !personalOpen;
+	// Until the team status is known, leave the stored tab alone.
+	const none = space !== undefined && !link && !paused;
 	useEffect(() => {
 		if (none) leaveChannels();
 	}, [none]);
@@ -115,12 +103,12 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 		const made = createTauriTeamClient();
 		return link ? made : createPausedTeamClient(made);
 	}, [link, paused]);
-	const organization = personal?.workspace?.organization;
-	const person = personal?.workspace?.person;
+	const organization = personal?.organization;
+	const person = personal?.person;
 	const client = useMemo(() => {
 		if (organization === undefined || person === undefined) return team;
 		const mine = createPersonalTeamClient({ organization, person }, personalCalls, {
-			known: currentLocalAgents,
+			known: localAgents,
 			personName: t("team.personal.you"),
 			visible: seen,
 			onVisible: onSeen,
@@ -153,18 +141,11 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	// the app under them is never mounted again when the hub's word comes.
 	return (
 		<TeamSpaceSaid.Provider value={space}>
-			<PersonalSpaceSaid.Provider value={personal}>
-				<TeamClientSource client={client} flows={flows} attach={attach}>
-					<Shown
-						offered={space?.offered === true}
-						link={link}
-						hosted={space?.hosted ?? 0}
-						personal={personalOpen}
-					>
-						{children}
-					</Shown>
-				</TeamClientSource>
-			</PersonalSpaceSaid.Provider>
+			<TeamClientSource client={client} flows={flows} attach={attach}>
+				<Shown offered={space?.offered === true} link={link} hosted={space?.hosted ?? 0}>
+					{children}
+				</Shown>
+			</TeamClientSource>
 		</TeamSpaceSaid.Provider>
 	);
 }

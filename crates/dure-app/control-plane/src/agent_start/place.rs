@@ -14,7 +14,7 @@ use crate::{BackendDispatchError, ServiceState};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Place {
+pub(crate) enum Place {
     Project {
         #[serde(rename = "projectId")]
         project_id: String,
@@ -43,7 +43,7 @@ impl Place {
     }
 }
 
-pub(super) struct Resolved {
+pub(crate) struct Resolved {
     pub project: ProjectAuthority,
     pub owned: bool,
     register: bool,
@@ -71,7 +71,7 @@ pub(super) async fn resolve(
 
 /// The same project for looking up a preference and starting a Run. No agent
 /// directory, registration or generated agent identity is needed for a read.
-pub(super) async fn lookup(
+pub(crate) async fn lookup(
     state: &ServiceState,
     place: &Place,
 ) -> Result<Option<Resolved>, BackendDispatchError> {
@@ -126,7 +126,12 @@ pub(super) async fn lookup(
                 .unwrap_or("Folder")
                 .to_owned();
             Resolved {
-                project: ProjectAuthority::for_folder(id, display_name, root)?,
+                project: ProjectAuthority::for_folder(
+                    id,
+                    display_name,
+                    root,
+                    state.credential_profiles.dure_home(),
+                )?,
                 owned: false,
                 register: true,
             }
@@ -182,9 +187,7 @@ pub(super) fn close_to_others(state: &ServiceState) -> std::io::Result<()> {
     let above = agents.parent().ok_or(std::io::ErrorKind::NotFound)?;
     // A Windows ACL that lets others in cannot be repaired with chmod.
     #[cfg(windows)]
-    for folder in [above, agents] {
-        dure_private_files::assert_owner_directory(folder).map_err(std::io::Error::other)?;
-    }
+    assert_closed(above, agents)?;
     #[cfg(unix)]
     let alone = std::fs::read_dir(above)?.count() == 1;
     #[cfg(unix)]
@@ -200,6 +203,15 @@ pub(super) fn close_to_others(state: &ServiceState) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Another program may let its accounts read the folder above, as a sandbox
+/// does at the top of a profile.
+#[cfg(windows)]
+fn assert_closed(above: &Path, agents: &Path) -> std::io::Result<()> {
+    use dure_private_files::{assert_only_owner_writes, assert_owner_directory};
+    assert_only_owner_writes(above).map_err(std::io::Error::other)?;
+    assert_owner_directory(agents).map_err(std::io::Error::other)
 }
 
 /// Called only after the existing Run journal admits the final start. Says
@@ -226,4 +238,33 @@ pub(super) async fn materialize(
         .await?;
     }
     Ok(created)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use dure_backend_client::test_support::grant_everyone;
+
+    #[test]
+    fn others_may_read_the_folder_above_the_agents_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let above = root.path().join("Dure");
+        let agents = above.join("Agents");
+        for folder in [&above, &agents] {
+            dure_private_files::create_private_directory(folder).unwrap();
+        }
+        assert_closed(&above, &agents).unwrap();
+        grant_everyone(&above, "(OI)(CI)RX");
+        assert_closed(&above, &agents).unwrap();
+        grant_everyone(&agents, "(OI)(CI)RX");
+        assert!(assert_closed(&above, &agents).is_err());
+
+        let changeable = root.path().join("changeable");
+        let agents = changeable.join("Agents");
+        for folder in [&changeable, &agents] {
+            dure_private_files::create_private_directory(folder).unwrap();
+        }
+        grant_everyone(&changeable, "(OI)(CI)M");
+        assert!(assert_closed(&changeable, &agents).is_err());
+    }
 }

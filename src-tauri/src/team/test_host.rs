@@ -698,6 +698,7 @@ pub(super) fn signed(
         ask: None,
         answers: None,
         replaces: None,
+        choices: Vec::new(),
         replaced_by: None,
         device: Some(joined.device.clone()),
         sent_at_ms: Some(1_000),

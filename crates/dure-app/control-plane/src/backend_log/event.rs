@@ -191,10 +191,10 @@ impl LogField for FixedMessage {
 /// The ID of one run of a backend, as Dure makes it: `local-v1-` and 32
 /// hexadecimal digits. Anything else is no such ID and is left out.
 #[derive(Clone, Debug)]
-pub(super) struct Generation(String);
+pub(crate) struct Generation(String);
 
 impl Generation {
-    pub(super) fn of(id: &str) -> Option<Self> {
+    pub(crate) fn of(id: &str) -> Option<Self> {
         let digits = id.strip_prefix("local-v1-")?;
         lower_hex(digits, 32).then(|| Self(id.into()))
     }
@@ -439,7 +439,7 @@ impl Event {
         self.name
     }
 
-    pub(super) fn fields(&self) -> impl Iterator<Item = (&'static str, &Value)> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         self.fields.iter().map(|field| (field.name, &field.value))
     }
 
@@ -485,6 +485,62 @@ log_codes! {
         /// No backend saw it end. A later one found it gone, with its folder
         /// left behind, which one that ends as it should removes.
         Unseen => "unseen",
+    }
+}
+
+log_codes! {
+    /// What stands directly in Dure's folder.
+    HomeEntry {
+        /// The folder itself.
+        Home => "home",
+        Accounts => "accounts",
+        Backend => "backend",
+        BackendSsh => "backend-ssh",
+        Browser => "browser",
+        Cache => "cache",
+        Channels => "channels",
+        ChatAttachments => "chat-attachments",
+        HostLinks => "backend-hosts.json",
+        Projects => "backend-projects.json",
+        RemovedServers => "backend-profile-removals.d",
+        Runtimes => "runtimes",
+        Servers => "backend-profiles.json",
+        SshReferences => "backend-ssh-references.json",
+        SshRoutes => "backend-ssh-routes.json",
+        State => "state",
+        Team => "team",
+        Usage => "usage-scan-cache-v6.json",
+    }
+}
+
+#[cfg(windows)]
+impl HomeEntry {
+    /// `name` is an entry's, or the path of the folder itself.
+    pub(crate) fn of(name: &std::ffi::OsStr) -> Option<Self> {
+        if std::path::Path::new(name).is_absolute() {
+            return Some(Self::Home);
+        }
+        [
+            Self::Accounts,
+            Self::Backend,
+            Self::BackendSsh,
+            Self::Browser,
+            Self::Cache,
+            Self::Channels,
+            Self::ChatAttachments,
+            Self::HostLinks,
+            Self::Projects,
+            Self::RemovedServers,
+            Self::Runtimes,
+            Self::Servers,
+            Self::SshReferences,
+            Self::SshRoutes,
+            Self::State,
+            Self::Team,
+            Self::Usage,
+        ]
+        .into_iter()
+        .find(|entry| name == entry.name())
     }
 }
 
@@ -658,6 +714,7 @@ log_codes! {
         StorageInspect => "storage.inspect",
         StorageReclaim => "storage.reclaim",
         StorageConversationsInspect => "storage.conversations.inspect",
+        StorageConversationsRemove => "storage.conversations.remove",
         OrchestrationMessageSubmit => "orchestration.message.submit",
         Other => "other",
     }
@@ -942,6 +999,7 @@ impl BackendOperation {
             "storage.inspect" => Self::StorageInspect,
             "storage.reclaim" => Self::StorageReclaim,
             "storage.conversations.inspect" => Self::StorageConversationsInspect,
+            "storage.conversations.remove" => Self::StorageConversationsRemove,
             "orchestration.message.submit" => Self::OrchestrationMessageSubmit,
             _ => Self::Other,
         }
@@ -1300,6 +1358,11 @@ log_events! {
     /// A waiting answer ended on a backend stop, with this much time left.
     secret_wait_interrupted(count: Count, remaining_ms: WaitTimes);
 
+    /// An entry of Dure's folder on Windows could not be closed to other
+    /// accounts, or not be made closed. `home` is the folder itself, in which
+    /// nothing was closed then. Unnamed where this list doesn't know its name.
+    home_entry_left_open(entry: Option<HomeEntry>, errno: Option<SystemCode>);
+
     /// Temporary SSH folders that earlier runs left were removed.
     ssh_folders_removed(count: Count);
 
@@ -1384,6 +1447,3 @@ log_events! {
     /// refused them.
     events_not_written(count: Count);
 }
-
-#[cfg(test)]
-mod tests;

@@ -7,6 +7,7 @@
 // "무엇을 할지(action)"와 "충돌 신호"를 계산한다. 실제 git은 store/백엔드가 이
 // 계획을 받아 실행한다.
 
+import { pathKey, withoutTrailingSlash } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import {
   sanitizeWorktreeSegment,
@@ -105,7 +106,7 @@ export function defaultBranchName(agentName: string): string {
 const DEFAULT_WORKTREE_ROOT = ".worktrees/";
 
 function joinPath(repoPath: string, dir: string, root?: string): string {
-  const base = repoPath.replace(/\/+$/, "");
+  const base = withoutTrailingSlash(repoPath);
   // 앞뒤 슬래시를 정규화해 `..` 같은 상대 루트도 한 겹으로 붙는다.
   const normalized = (root ?? DEFAULT_WORKTREE_ROOT).replace(/^\/+|\/+$/g, "");
   const joined = normalized ? `${base}/${normalized}/${dir}` : `${base}/${dir}`;
@@ -124,15 +125,24 @@ export function defaultWorktreePath(
 
 /** 절대 경로의 `.`/`..`를 접는다 — 심링크는 따지지 않는다(표기 정규화만). */
 function normalizePath(path: string): string {
+  const driveStripped = path.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/i, "");
+  const uncPrefix = /^(?:\\\\\?\\UNC\\|\\\\|\/\/(?=[^\\/]+\/[^\\/]))/i.exec(driveStripped);
+  const stripped = uncPrefix ? driveStripped.slice(uncPrefix[0].length) : driveStripped;
+  const drive = !uncPrefix ? /^[A-Za-z]:(?=[\\/]|$)/.exec(stripped)?.[0] : undefined;
+  const separator = drive || uncPrefix ? /[\\/]/ : "/";
+  const body = drive ? stripped.slice(drive.length) : stripped;
   const out: string[] = [];
-  for (const segment of path.split("/")) {
+  for (const segment of body.split(separator)) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
+      if (uncPrefix && out.length <= 2) continue;
       out.pop();
       continue;
     }
     out.push(segment);
   }
+  if (uncPrefix) return `\\\\${out.join("\\")}`;
+  if (drive) return `${drive}/${out.join("/")}`;
   return `/${out.join("/")}`;
 }
 
@@ -155,6 +165,7 @@ export function planWorktree(input: WorktreePlanInput): WorktreePlan {
   const branch = input.branch.trim();
   const dir = worktreeDirectoryName(branch || input.agentName);
   const worktreePath = joinPath(input.repoPath, dir, input.worktreeRoot);
+  const worktreeKey = pathKey(worktreePath);
 
   const branchRecord = input.branches.find((b) => b.name === branch);
   const branchExists = Boolean(branchRecord);
@@ -164,13 +175,16 @@ export function planWorktree(input: WorktreePlanInput): WorktreePlan {
   const adoptable =
     input.worktrees.find((w) => !w.isMain && w.branch === branch) ??
     (branchRecord?.checkedOutAt
-      ? input.worktrees.find((w) => !w.isMain && w.path === branchRecord.checkedOutAt)
+      ? input.worktrees.find(
+          (w) => !w.isMain && pathKey(w.path) === pathKey(branchRecord.checkedOutAt!),
+        )
       : undefined);
   // 이 브랜치가 기본 체크아웃에 물려 있는가 — 격리 워크트리를 만들 수 없다(git도 거부).
   const inMainWorktree = input.worktrees.some((w) => w.isMain && w.branch === branch);
   // 파생 경로를 이미 다른 워크트리가 점유 중인가 (adopt 대상 자신은 제외).
+  const adoptableKey = adoptable ? pathKey(adoptable.path) : undefined;
   const pathCollision = input.worktrees.find(
-    (w) => w.path === worktreePath && w.path !== adoptable?.path,
+    (w) => pathKey(w.path) === worktreeKey && pathKey(w.path) !== adoptableKey,
   );
 
   const base: Omit<WorktreePlan, "action" | "blocker"> = {
@@ -274,8 +288,9 @@ export interface NamedAgentWorktreeInput {
  */
 export function planNamedAgentWorktree(input: NamedAgentWorktreeInput): WorktreePlan {
   const { branch, worktreePath } = agentNamedWorktree(input.repoPath, input.agentName);
+  const worktreeKey = pathKey(worktreePath);
   const registered = input.worktrees.find(
-    (worktree) => !worktree.isMain && worktree.path === worktreePath,
+    (worktree) => !worktree.isMain && pathKey(worktree.path) === worktreeKey,
   );
   if (registered) {
     return {

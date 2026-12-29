@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
@@ -9,9 +10,16 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 const CLAIM_CAPABILITY = "work_claim.v1";
+const PER_ISSUE = "work_claim.per_issue.v1";
+export const supportsIssueClaims = (backend) => backend.profile.expected?.capabilities?.includes(PER_ISSUE) === true;
 
 export async function requestClaim({ backend, requestBackend = performBackendProfileRequest, deadlineMs }, operation, body) {
-  const { result } = await requestBackend(backend.profile, { operation, body, requiredCapabilities: [CLAIM_CAPABILITY] },
+  const requiredCapabilities = [CLAIM_CAPABILITY];
+  if (operation === "work_claim.put" && body.claim.issue && supportsIssueClaims(backend)) {
+    body = { ...body, keepOtherIssues: true };
+  }
+  if (body.keepOtherIssues || body.issue) requiredCapabilities.push(PER_ISSUE);
+  const { result } = await requestBackend(backend.profile, { operation, body, requiredCapabilities },
     deadlineMs === undefined ? backend.transportOptions : { ...backend.transportOptions, deadlineMs });
   return result;
 }
@@ -23,11 +31,13 @@ const CLAIM_HELP = `dure claim — say what you are working on so others see ove
   dure claim [HOLDER] [--issue N] [--branch NAME] [--worktree PATH]
              [--paths PATTERN...] [--note TEXT] [--check] [--repo PATH]
              [--backend ID] [--json]
-  dure claim --release [HOLDER] [--repo PATH] [--backend ID] [--json]
+  dure claim --release [HOLDER] [--issue N] [--repo PATH] [--backend ID] [--json]
   dure claims [--repo PATH | --all] [--backend ID] [--json]
 
-A claim is advisory: nothing is locked. It belongs to one Git repository (all of
-its worktrees) and replaces the holder's previous claim there. HOLDER defaults
+A claim is advisory and locks nothing. All worktrees share the repository's
+claims. Use --issue N to add or update just that issue; it takes the place of
+a claim without an issue. Without --issue, a claim replaces all of the
+holder's claims in the repository. HOLDER defaults
 to the current Dure session, or to the agent in a Chat; then --branch and
 --worktree default to the current checkout. Outside a session, name the holder
 (an agent or bot name). A claim under a given name stands beside your own.
@@ -41,10 +51,10 @@ worktree, or with paths that can name the same file. --check reports them
 without recording anything. Exit status: 0 no overlap, 3 overlap found,
 2 nothing was claimed or the backend refused.
 
---release without HOLDER releases the current session's claim or, when it
-holds none, the one claim recorded for this checkout, such as one the agent
-made in an earlier session. When several are, it names each with the command
-that releases it.
+--release --issue N releases only that issue. --release alone releases all
+of the holder's claims in the repository. Without HOLDER, if the session has
+none, an unscoped release looks for a single claim on this checkout. When
+there are several, it names each with the command that releases it.
 
 dure claims lists the claims in the current repository; --all lists every
 repository on the backend.`;
@@ -74,12 +84,16 @@ export function parseClaimCommand(command, args) {
         options.paths.push(args[index + 1]);
         index += 1;
       }
-      if (index === start) throw usage(`${argument} needs at least one pattern.`);
+      if (index === start) {
+        const message = `${argument} needs at least one pattern.`;
+        throw args[index + 1] === undefined ? new Error(message) : usage(message);
+      }
       continue;
     }
     if (VALUE_FLAGS.has(argument)) {
       const value = args[index + 1];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined) throw new Error(missingOptionValue(argument, argument === "--worktree" ? "a worktree path" : undefined));
+      if (value.startsWith("--")) {
         throw usage(`${argument} needs a value.`);
       }
       const key = argument.slice(2);
@@ -111,12 +125,13 @@ export function parseClaimCommand(command, args) {
   if (options.positional.length > 1) throw usage("Name at most one holder.");
   const holder = options.positional[0];
   if (holder !== undefined && holder.trim() === "") throw usage("HOLDER must not be empty.");
+  if (options.issue !== undefined && !options.issue.replace(/^#/u, "").trim()) throw usage("--issue needs an issue number.");
   if (options.release) {
-    const refused = ["issue", "branch", "worktree", "note", "check"].find(
+    const refused = ["branch", "worktree", "note", "check"].find(
       (key) => options[key] !== undefined,
     );
     if (refused || options.paths.length > 0) {
-      throw usage("--release takes only HOLDER, --repo, --backend and --json.");
+      throw usage("--release takes only HOLDER, --issue, --repo, --backend and --json.");
     }
     return { action: "release", holder, ...options };
   }
@@ -180,12 +195,14 @@ export function normalizeClaimPaths(patterns, { root, prefix }, platform = proce
   return normalized;
 }
 
-const releaseCommand = (holder) => dureCommandLine(["claim", "--release", holder]);
+const releaseCommand = ({ holder, issue }) =>
+  dureCommandLine(["claim", "--release", holder, ...(issue ? ["--issue", issue] : [])]);
+const issueLabel = (issue) => /^\d+$/u.test(issue) ? `#${issue}` : issue;
 
 function describeClaim(record) {
   const claim = record.claim;
   const parts = [];
-  if (claim.issue) parts.push(/^\d+$/u.test(claim.issue) ? `#${claim.issue}` : claim.issue);
+  if (claim.issue) parts.push(issueLabel(claim.issue));
   if (claim.branch) parts.push(`branch ${claim.branch}`);
   return parts.length > 0 ? `${claim.holder} (${parts.join(", ")})` : claim.holder;
 }
@@ -224,7 +241,7 @@ function formatClaimReceipt(receipt, nowMs = Date.now()) {
     for (const overlap of receipt.overlaps) {
       if (nowMs - overlap.held.updatedAtMs > 24 * 60 * 60 * 1000) {
         lines.push(
-          `  ${overlap.held.claim.holder} last claimed ${ageAgo(nowMs - overlap.held.updatedAtMs)}; release a stale claim with: ${releaseCommand(overlap.held.claim.holder)}`,
+          `  ${overlap.held.claim.holder} last claimed ${ageAgo(nowMs - overlap.held.updatedAtMs)}. To release it, run ${releaseCommand(overlap.held.claim)}`,
         );
       }
     }
@@ -292,29 +309,52 @@ function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform
   return { claim };
 }
 
-/** Releases the named holder's claim or, without one, the session's claim,
- *  else the one claim recorded for this checkout: the agent working here may
- *  have made it in an earlier session. When nothing is released,
- *  `checkoutClaims` holds the claims recorded for this checkout. */
-async function releaseClaim(request, { repository, root }, { named, defaultHolder }) {
-  const release = async (holder) =>
-    (await request("work_claim.release", { schemaVersion: 1, repository, holder })).released ?? null;
-  const holder = named ?? defaultHolder;
-  const released = holder ? await release(holder) : null;
-  if (released) return { holder, released, checkoutClaims: [] };
-  const { claims } = await request("work_claim.list", { schemaVersion: 1, repository });
-  const checkoutClaims = claims.filter((record) => record.claim.worktree === root);
-  if (named !== undefined || checkoutClaims.length !== 1) return { holder, released: null, checkoutClaims };
-  const previous = checkoutClaims[0].claim.holder;
-  return { holder: previous, released: await release(previous), viaCheckout: true, checkoutClaims: [] };
+async function legacyClaim(request, repository, holder) {
+  const { claims, complete } = await request("work_claim.list", { schemaVersion: 1, repository });
+  const current = claims.find(({ claim }) => claim.holder === holder && claim.repository === repository);
+  return { issue: current?.claim.issue, incomplete: !current && !complete };
 }
 
-function formatRelease({ holder, released, viaCheckout, checkoutClaims }, repository) {
+async function releaseClaim(request, { repository, root }, { named, defaultHolder, issue, perIssue }) {
+  const holder = named ?? defaultHolder;
+  const empty = { holder, issue, released: null, checkoutClaims: [] };
+  const release = async (target, selected) => ({
+    ...empty, holder: target,
+    ...await request("work_claim.release", {
+      schemaVersion: 1, repository, holder: target, ...(selected && perIssue ? { issue: selected } : {}),
+    }),
+  });
+  // Never try another holder or an unconditional release for a missing issue.
+  if (issue) {
+    if (!holder) return empty;
+    if (!perIssue) {
+      const previous = await legacyClaim(request, repository, holder);
+      if (previous.issue !== issue) return { ...empty, incomplete: previous.incomplete };
+    }
+    return release(holder, issue);
+  }
+  if (holder) {
+    const answer = await release(holder);
+    if (answer.released) return answer;
+  }
+  const { claims, complete } = await request("work_claim.list", { schemaVersion: 1, repository });
+  const checkoutClaims = claims.filter((record) => record.claim.worktree === root);
+  if (!complete) return { ...empty, checkoutClaims, incomplete: true };
+  if (named !== undefined || checkoutClaims.length !== 1) return { ...empty, checkoutClaims };
+  const [previous] = checkoutClaims;
+  const more = claims.some((record) => record !== previous && record.claim.holder === previous.claim.holder);
+  return { ...await release(previous.claim.holder, more ? previous.claim.issue : undefined), viaCheckout: true };
+}
+
+function formatRelease({ holder, issue, released, releasedClaims, viaCheckout, checkoutClaims, incomplete }, repository) {
   const where = repositoryDisplay(repository);
   if (released) {
-    return `Released the claim of ${released.claim.holder}${viaCheckout ? " for this checkout" : ""} in ${where}.`;
+    const what = releasedClaims ? `claims of ${releasedClaims.map(describeClaim).join(", ")}` : `claim of ${describeClaim(released)}`;
+    return `Released the ${what}${viaCheckout ? " for this checkout" : ""} in ${where}.`;
   }
-  const listed = checkoutClaims.map((record) => `  ${describeClaim(record)}: ${releaseCommand(record.claim.holder)}`);
+  if (incomplete) return `The claim list in ${where} is incomplete. Nothing was released.`;
+  if (issue) return `${holder ?? "This session"} holds no claim for ${issueLabel(issue)} in ${where}. Nothing was released.`;
+  const listed = checkoutClaims.map((record) => `  ${describeClaim(record)}: ${releaseCommand(record.claim)}`);
   if (!holder) {
     return listed.length === 0
       ? `No claim in ${where} is recorded for this checkout.`
@@ -399,19 +439,27 @@ export async function runClaimCommand(
     if (parsed.action === "release") {
       const outcome = await releaseClaim(request, checkout, {
         named: parsed.holder, defaultHolder: sessionId ?? callerClaim(environment)?.agentId,
+        issue: parsed.issue?.replace(/^#/u, ""), perIssue: supportsIssueClaims(backend),
       });
       output(
         parsed.json
           ? JSON.stringify({
               schemaVersion: 1,
               released: outcome.released,
+              ...(outcome.incomplete ? { complete: false } : {}),
+              ...(outcome.releasedClaims ? { releasedClaims: outcome.releasedClaims } : {}),
               ...(outcome.checkoutClaims.length > 0 ? { checkoutClaims: outcome.checkoutClaims } : {}),
             })
           : formatRelease(outcome, checkout.repository),
       );
       return 0;
     }
+    const previous = body.claim?.issue && !body.dryRun && !supportsIssueClaims(backend)
+      ? await legacyClaim(request, body.claim.repository, body.claim.holder) : null;
     const result = await request(operation, body);
+    if (result.recorded && previous?.issue && previous.issue !== body.claim.issue) {
+      errorOutput(`This backend keeps only one claim per holder and replaced ${issueLabel(previous.issue)} with ${issueLabel(body.claim.issue)}.`);
+    }
     const nowMs = now();
     if (parsed.json) output(JSON.stringify(result));
     if (parsed.action === "list") {

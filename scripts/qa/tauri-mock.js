@@ -124,6 +124,11 @@
         return args.shown + 1;
       case "durable_write_newest":
         return args.shown;
+      case "window_visibility_lease_set":
+      case "window_visibility_lease_remove":
+        return null;
+      case "window_visibility_leases_list":
+        return null;
       // The page is the whole window here: what moves in front moves here.
       case "plugin:window|is_focused":
         return document.hasFocus();

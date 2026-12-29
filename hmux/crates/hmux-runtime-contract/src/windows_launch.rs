@@ -6,6 +6,8 @@ use std::path::PathBuf;
 /// The command that starts one program with Dure's environment on Windows.
 pub const WINDOWS_LAUNCH_COMMAND: &str = "managed-launch";
 const WINDOWS_COMMAND_DIRECTORY: &str = "--commands";
+const WINDOWS_HOOK: &str = "--hook";
+const WINDOWS_SETUP: &str = "--setup";
 const WINDOWS_PROGRAM_FOLLOWS: &str = "--";
 
 /// What a launch on Windows puts before its provider program: `launcher`,
@@ -40,10 +42,11 @@ pub fn windows_executable_name(program: &str) -> &str {
 
 /// The npm packages that install a provider's program, by its name. Another
 /// package's command by the same name isn't the provider's.
-const NPM_PACKAGES: [(&str, &str); 9] = [
+const NPM_PACKAGES: [(&str, &str); 10] = [
     ("amp", "@ampcode/cli"),
     ("amp", "@sourcegraph/amp"),
     ("claude", "@anthropic-ai/claude-code"),
+    ("codex", "@openai/codex"),
     ("gemini", "@google/gemini-cli"),
     ("kimi", "@moonshot-ai/kimi-code"),
     ("opencode", "opencode-ai"),
@@ -85,11 +88,31 @@ pub struct WindowsLaunch<'a> {
     pub channel: &'a str,
     /// Goes first on the provider's PATH.
     pub command_directory: Option<&'a str>,
+    /// The channel file for the launcher's optional activity integration.
+    pub hook: Option<&'a str>,
+    /// A person's shell command that has to succeed before the program starts.
+    pub setup: Option<&'a str>,
     pub program: &'a str,
     pub arguments: &'a [String],
 }
 
 impl<'a> WindowsLaunch<'a> {
+    /// The whole command, which [`Self::from_command`] reads back.
+    #[must_use]
+    pub fn to_command(&self, launcher: &str) -> Vec<String> {
+        let mut command =
+            windows_managed_launch_prefix(launcher, self.channel, self.command_directory);
+        for (option, value) in [(WINDOWS_HOOK, self.hook), (WINDOWS_SETUP, self.setup)] {
+            if let Some(value) = value {
+                let end = command.len() - 1;
+                command.splice(end..end, [option.to_owned(), value.to_owned()]);
+            }
+        }
+        command.push(self.program.to_owned());
+        command.extend_from_slice(self.arguments);
+        command
+    }
+
     /// Recognize the complete invocation, including the launcher. Recorded
     /// Windows paths may be read on a host with different path separators.
     pub fn from_command(launcher: &str, arguments: &'a [String]) -> Option<Self> {
@@ -114,8 +137,8 @@ impl<'a> WindowsLaunch<'a> {
         std::env::join_paths(std::iter::once(PathBuf::from(directory)).chain(entries)).map(Some)
     }
 
-    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the
-    /// prefix does not write.
+    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything
+    /// [`Self::to_command`] does not write.
     pub fn parse(arguments: &'a [String]) -> Option<Self> {
         let (channel, rest) = arguments.split_first()?;
         let (command_directory, rest) = match rest {
@@ -124,7 +147,19 @@ impl<'a> WindowsLaunch<'a> {
             }
             _ => (None, rest),
         };
-        if channel.is_empty() || command_directory == Some("") {
+        let (hook, rest) = match rest {
+            [option, file, rest @ ..] if option == WINDOWS_HOOK => (Some(file.as_str()), rest),
+            _ => (None, rest),
+        };
+        let (setup, rest) = match rest {
+            [option, script, rest @ ..] if option == WINDOWS_SETUP => (Some(script.as_str()), rest),
+            _ => (None, rest),
+        };
+        if channel.is_empty()
+            || command_directory == Some("")
+            || hook == Some("")
+            || setup == Some("")
+        {
             return None;
         }
         match rest {
@@ -134,6 +169,8 @@ impl<'a> WindowsLaunch<'a> {
                 Some(Self {
                     channel,
                     command_directory,
+                    hook,
+                    setup,
                     program,
                     arguments,
                 })

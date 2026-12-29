@@ -4,7 +4,10 @@
 // ends, anywhere, its card goes on every surface, as in Chat. With no
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
@@ -26,7 +29,7 @@ import {
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { FailedTurnBar } from "@/components/team/TeamAgentNow";
-import { useAppAgentNow } from "@/components/team/useAgentNow";
+import { useAppAgentNow, useUnlistedChatActivity } from "@/components/team/useAgentNow";
 import { signsInOnItsHost } from "@/components/work/WorkAccount";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
@@ -43,7 +46,7 @@ import {
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { canResendFailedTurn, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
+import { canResendFailedTurn, failedTurnHeldDeleted, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -54,6 +57,10 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { goesOnElsewhere } from "@/lib/agents/providerMove";
+import {
+	structuredActivityDisplayState,
+	unlistedChatProfile,
+} from "@/lib/agents/structuredAgentRuntime";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -61,6 +68,7 @@ import type { Agent } from "@/types";
 
 export function WorkAgentAsks({
 	agent,
+	unlisted,
 	title,
 	line,
 	onOpenTerminal,
@@ -69,6 +77,9 @@ export function WorkAgentAsks({
 	 * conversation's to show; absent for one the app doesn't run, and while
 	 * its work beside shows the card, which keeps the line. */
 	agent?: Agent;
+	/** A Work conversation whose agent isn't in the app's own list yet: its
+	 * backend's chat activity feed still names its session and open requests. */
+	unlisted?: { readonly profile: string; readonly agentId: string };
 	/** What the conversation calls the agent, for its terminal's window. */
 	title?: string;
 	/** The line of what the agent does now. */
@@ -78,9 +89,15 @@ export function WorkAgentAsks({
 	 * while that terminal shows already: the card offers no way there. */
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const target = agent && agentSessionWindowTarget(agent);
-	if (!agent || !target) return line;
-	return target.kind === "chat" ? (
+	if (!agent) return unlisted ? (
+		<UnlistedChatAgentAsks
+			profile={unlisted.profile}
+			agentId={unlisted.agentId}
+			line={line}
+		/>
+	) : line;
+	const target = agentSessionWindowTarget(agent);
+	const own = !target ? line : target.kind === "chat" ? (
 		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
 	) : (
 		<TerminalAgentAsks
@@ -89,6 +106,32 @@ export function WorkAgentAsks({
 			line={line}
 			onOpenTerminal={onOpenTerminal}
 		/>
+	);
+	return <>{own}<WorkReviewAsks agent={agent} title={title} /></>;
+}
+
+/** The same place above the first message box, before a direct conversation exists. */
+export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string }) {
+	const questions = useAgentAttention(useShallow(({ waitingReviews }) =>
+		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
+	));
+	if (!questions.length) return null;
+	// A new revision restarts the press guard while the PR keeps its draft and focus.
+	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
+	return (
+		<AsksPlace>
+			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+				{questions.map((question) => (
+					<WorkWaitingReview
+						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
+						question={question}
+						author={title || agent.displayName || agent.name}
+						projectId={agent.projectId}
+						stack={stack}
+					/>
+				))}
+			</div>
+		</AsksPlace>
 	);
 }
 
@@ -132,7 +175,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const waits = state === "waiting" && goesOnElsewhere(agent.provider);
+	const waits = state === "waiting" && goesOnElsewhere(agent.provider, true);
 	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
 		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
@@ -183,14 +226,44 @@ function ChatAgentAsks({
 	const waits = useAgentAttention(
 		({ recoveryWaits, recoveryFaults }) =>
 			state === "waiting" &&
-			goesOnElsewhere(agent.provider) &&
+			goesOnElsewhere(agent.provider, false) &&
 			recoveryWaits[agent.id] !== undefined &&
 			recoveryFaults[agent.id] === undefined,
 	);
 	if (isFailedDisplayState(state) || waits)
 		return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} onlyOffered={waits} />;
 	return ASKS.has(state) ? (
-		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
+		<ChatAgentSessionAsks agentId={agent.id} profile={profile} line={line} />
+	) : (
+		line
+	);
+}
+
+/** An unlisted headless Chat agent's request, read through the same session
+ * and card as a listed Chat agent once its backend's activity feed reports
+ * that it waits on its person. */
+function UnlistedChatAgentAsks({
+	profile,
+	agentId,
+	line,
+}: {
+	profile: string;
+	agentId: string;
+	line: ReactNode;
+}) {
+	const activity = useUnlistedChatActivity(profile, agentId);
+	const interactionSessionId = activity?.interactionSessionId;
+	const chatProfile = useMemo(
+		() =>
+			interactionSessionId === undefined
+				? undefined
+				: unlistedChatProfile(profile, { interactionSessionId }),
+		[profile, interactionSessionId],
+	);
+	if (!activity || !chatProfile) return line;
+	const state = structuredActivityDisplayState(activity);
+	return ASKS.has(state) ? (
+		<ChatAgentSessionAsks agentId={agentId} profile={chatProfile} line={line} />
 	) : (
 		line
 	);
@@ -267,6 +340,7 @@ function ChatAgentFailedTurn({
 			choosesModel={launchSelection !== undefined}
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+			heldDeleted={failedTurnHeldDeleted(session)}
 			goOn={closed ? undefined : goOn}
 			clientMessageId={session.page?.rows.find(({ item }) => item.itemId === failure.itemId)?.item.clientMessageId}
 			sendAgainFor={available.size ? new Set(available.keys()) : undefined}
@@ -334,6 +408,7 @@ function FailedTurnCard({
 	move,
 	choosesModel,
 	resend,
+	heldDeleted,
 	goOn,
 	clientMessageId,
 	sendAgainFor,
@@ -349,6 +424,7 @@ function FailedTurnCard({
 	move: ReturnType<typeof useWorkFailedTurnSwitch>;
 	choosesModel: boolean;
 	resend?: () => void;
+	heldDeleted?: string;
 	goOn?: ChatGoOn;
 	clientMessageId?: string | null;
 	sendAgainFor?: ReadonlySet<string>;
@@ -362,6 +438,7 @@ function FailedTurnCard({
 			// About holds the agent's model, as it does its account.
 			openModelPicker={choosesModel ? recovery.chooseAccount : undefined}
 			resend={resend}
+			heldDeleted={heldDeleted}
 			goOn={goOn}
 			sendAgainFor={sendAgainFor}
 			sentAgain={sentAgain}
@@ -389,15 +466,15 @@ function FailedTurnCard({
 }
 
 function ChatAgentSessionAsks({
-	agent,
+	agentId,
 	profile,
 	line,
 }: {
-	agent: Agent;
+	agentId: string;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
 }) {
-	const session = useAgentChatSession(agent.id, profile);
+	const session = useAgentChatSession(agentId, profile);
 	const pending = session.page?.pendingRequests ?? [];
 	if (pending.length === 0) return line;
 	return (

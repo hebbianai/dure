@@ -209,7 +209,7 @@ async fn resume(running: bool) {
         fs::read_to_string(dir.join("codex.login")).unwrap(),
         format!(
             "{}\n",
-            dir.canonicalize()
+            dunce::canonicalize(dir)
                 .unwrap()
                 .join("accounts/codex-test")
                 .display()
@@ -220,3 +220,35 @@ async fn resume(running: bool) {
 }
 
 mod codex_cloud_busy;
+
+#[tokio::test]
+async fn pr_review_a_cloud_agent_cannot_be_the_project_reader() {
+    let (root, mut state, _, _) = backend().await;
+    let _repo = register_child_project(&state).await;
+    let _service = install_codex_chat(&root, &mut state, CODEX);
+    let child = apply_registered_child(
+        &state,
+        json!({"agentName":"finch","worktree":{"kind":"cloud"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let id = child.plan.agent_id;
+    assert!(state.store.agent_runs_in_cloud(&id).await.unwrap());
+    let mut wire = orchestration_backend_request(&state, "reader", "", Value::Null);
+    wire.operation = "projects.reader".into();
+    wire.expected.required_capabilities = vec![wire.operation.clone()];
+    wire.body = json!({"schemaVersion":1,"projectId":"child-result-project","readerId":id});
+    let response = crate::dispatch(&state, &wire).await.unwrap();
+    assert_eq!(
+        response["message"], "finch can't answer here. Choose a local reader on Linux or macOS.",
+        "{response}"
+    );
+    assert!(
+        state
+            .store
+            .project_reader("child-result-project")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

@@ -20,12 +20,6 @@ use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescriptor};
 
-/// Names the Dure Agent a Chat agent's own tool processes run for, so a
-/// `dure run` started from one of its tool shells can record that Agent as
-/// the new Run's parent. It is a fact the agent's tools read, not a rule the
-/// agent has to follow. Each structured provider sets it the one way its
-/// process tree passes environment to tool shells.
-pub(crate) const AGENT_ID_ENVIRONMENT_KEY: &str = "DURE_AGENT_ID";
 /// How long a reader waits on what a provider reports about its background
 /// work ([`StructuredProviderRuntimeRegistry::source_work`]).
 pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
@@ -71,27 +65,11 @@ pub(crate) struct StructuredProviderWorkspaceOpenReceiptV1 {
     pub workspace: dure_app::WorkspaceRecordV1,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StructuredProviderRuntimeErrorKindV1 {
-    RequestInvalid,
-    RuntimeUnavailable,
-    CredentialUnavailable,
-    CredentialStale,
-    SourceBusy,
-    RuntimeConflict,
-    LaunchFailed,
-    /// Durable provider state is quiescent until an explicit mutation advances it.
-    ExplicitRecoveryRequired,
-    StopFailed,
-}
-
-impl StructuredProviderRuntimeErrorKindV1 {
-    /// The login the provider would run on can't be used: it is signed out,
-    /// gone, or not the one the binding names any more.
-    pub(crate) fn is_login_failure(self) -> bool {
-        matches!(self, Self::CredentialUnavailable | Self::CredentialStale)
-    }
-}
+mod agent_id;
+mod error_kind;
+pub(crate) mod goal;
+pub(crate) use agent_id::AGENT_ID_ENVIRONMENT_KEY;
+pub(crate) use error_kind::StructuredProviderRuntimeErrorKindV1;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StructuredProviderTargetQuiescenceV1 {
@@ -889,6 +867,11 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
         ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
+    }
+
+    /// A new Claude conversation goes on with the Agent's work (#2857).
+    fn starts_moved_conversations(&self) -> bool {
+        true
     }
 
     /// The SDK host counts each Query's background tasks.

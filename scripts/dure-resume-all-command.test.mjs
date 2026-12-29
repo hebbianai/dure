@@ -199,10 +199,15 @@ describe("dure resume --all", () => {
 
   it("requires --all and rejects a selector", async () => {
     const f = fixture({});
-    expect((await collectResumeAll({ ...f, opts: { rest: [] } })).error.code).toBe("resume_request_invalid");
-    expect((await collectResumeAll({ ...f, opts: { all: true, rest: ["worker"] } })).error.code).toBe("resume_request_invalid");
+    const oneAgent = "For one agent, dure runs resume AGENT previews and --confirm-restart does it.";
+    expect((await collectResumeAll({ ...f, opts: { rest: [] } })).error).toEqual({ code: "resume_request_invalid",
+      message: `dure resume needs --all: it restores every agent whose Host is gone. ${oneAgent}` });
+    expect((await collectResumeAll({ ...f, opts: { all: true, rest: ["worker"] } })).error).toEqual({ code: "resume_request_invalid",
+      message: `dure resume restores every agent whose Host is gone and names none: dure resume --all. ${oneAgent}` });
     expect(parseResumeOptions(["--all", "--dry-run", "--include-exited", "--json"])).toMatchObject({ all: true, dryRun: true, includeExited: true, json: true });
-    expect(() => parseResumeOptions(["--all", "--confirm-restart"])).toThrow();
+    expect(() => parseResumeOptions(["--all", "--confirm-restart"])).toThrow(Object.assign(new Error(
+      `dure resume takes no --confirm-restart: with --all it restores every agent whose Host is gone. ${oneAgent}`),
+    { code: "resume_request_invalid" }));
   });
 
   it("classifies a replaced generation by what is running now", () => {
@@ -231,4 +236,11 @@ describe("dure resume --all", () => {
     expect(text).toContain("  dup (99999999): conversation conv-2");
     expect(text).toContain("  dup (88888888): conversation conv-3");
   });
+});
+
+it("skips shutdown providers without rehosting them", async () => {
+  const f = fixture({ old: { runtime: runtimeFor("old", { providerId: "codebuff" }), session: sessionFor("old", "stale_transport") } });
+  const report = await collectResumeAll(f);
+  expect(f.started).toEqual([]);
+  expect(formatResumeAll(report)).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
 });

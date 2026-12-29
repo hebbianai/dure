@@ -21,8 +21,8 @@ async fn check(child: bool, reply: Reply) {
     let busy = BusyCoordinator::start(&state).await;
     let binding = busy.coordinator.binding.clone();
     let session = &binding.interaction_session_id;
-    let path = root.path().join("late.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let path = crate::fixture_stream::endpoint(root.path(), "late.sock");
+    let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let (seen, id) = tokio::sync::oneshot::channel();
     let completed = json!({"method":"turn/completed","params":{
@@ -33,10 +33,39 @@ async fn check(child: bool, reply: Reply) {
     let (settled, after_settlement) = tokio::sync::oneshot::channel();
     let store = state.store.clone();
     let target = binding.clone();
-    let peer = tokio::spawn(async move {
-        let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+    let accept = tokio::spawn(async move {
+        tokio_tungstenite::accept_async(crate::fixture_stream::accepted(&listener).await)
+            .await
+            .unwrap()
+    });
+    let (client, incoming) =
+        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
             .await
             .unwrap();
+    let mut socket = accept.await.unwrap();
+    let bridge = Arc::new(
+        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+            binding.clone(),
+            client.clone(),
+            binding.provider_conversation_ref.clone().unwrap(),
+            root.path().into(),
+            None,
+            crate::provider_turn_settings::ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                None,
+                None,
+            ),
+            Arc::new(AgentConversationService::new(state.store.clone())),
+        )
+        .await
+        .unwrap(),
+    );
+    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+        early: vec![],
+        incoming,
+    });
+    let observed = Arc::clone(&bridge);
+    let peer = tokio::spawn(async move {
         for method in ["turn/start", "turn/steer"] {
             let request: Value =
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
@@ -54,15 +83,17 @@ async fn check(child: bool, reply: Reply) {
                 let end = Message::Text(completed.to_string().into());
                 if matches!(reply, Reply::EndFirst | Reply::Queued) {
                     socket.send(end.clone()).await.unwrap();
-                    while crate::agent_conversation_outcome::read_tail(&store, &target, 1)
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .active_turn
-                        .is_some()
-                    {
+                    while observed.activity().await.working {
                         tokio::task::yield_now().await;
                     }
+                    assert!(
+                        crate::agent_conversation_outcome::read_tail(&store, &target, 1)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .active_turn
+                            .is_none()
+                    );
                     let id = AgentClientMessageIdV1::new(
                         request["params"]["clientUserMessageId"].as_str().unwrap(),
                     )
@@ -75,6 +106,14 @@ async fn check(child: bool, reply: Reply) {
                             .unwrap()
                             .state,
                         AgentTurnEffectStateV1::Prepared
+                    );
+                    assert!(
+                        store
+                            .read_queued_agent_turns(&target.interaction_session_id, 0)
+                            .await
+                            .unwrap()
+                            .inputs
+                            .is_empty()
                     );
                 }
                 tokio::time::pause();
@@ -127,31 +166,6 @@ async fn check(child: bool, reply: Reply) {
                 .await
                 .unwrap();
         }
-    });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
-    let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
-            binding.clone(),
-            client.clone(),
-            binding.provider_conversation_ref.clone().unwrap(),
-            root.path().into(),
-            None,
-            crate::provider_turn_settings::ProviderTurnSettings::new(
-                ProviderPermissionModeV1::Default,
-                None,
-                None,
-            ),
-            Arc::new(AgentConversationService::new(state.store.clone())),
-        )
-        .await
-        .unwrap(),
-    );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
-        early: vec![],
-        incoming,
     });
 
     let active = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1)
@@ -279,7 +293,8 @@ async fn check(child: bool, reply: Reply) {
         return;
     }
     if matches!(reply, Reply::EndFirst) {
-        hand().await.unwrap_err();
+        assert_eq!(hand().await.unwrap(), Handed::Waits);
+        assert_eq!(busy.queue(&state).await.len(), 1);
     } else {
         for _ in 0..2 {
             if child {
@@ -296,6 +311,18 @@ async fn check(child: bool, reply: Reply) {
         }
     }
     let id = id.await.unwrap();
+    if matches!(reply, Reply::EndFirst) {
+        assert_eq!(
+            state
+                .store
+                .agent_input_effect(session, &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTurnEffectStateV1::Failed
+        );
+    }
     release.send(()).unwrap();
     if matches!(reply, Reply::Stopped) {
         let stop = json!(dure_app::AgentInterruptTurnRequestV1 {

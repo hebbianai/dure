@@ -6,7 +6,7 @@ import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentBackendProfileId, resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
@@ -24,7 +24,7 @@ import {
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { waitingStarts } from "@/lib/work/workNeedsPerson";
+import { unlistedChatWaits, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
@@ -56,9 +56,51 @@ let baseCache:
 			startedKey: string | undefined;
 			starts: unknown;
 			waits: unknown;
+			unlistedWaits: ReadonlySet<string>;
 			result: WorkBaseList;
 	  }
 	| undefined;
+
+let unlistedWaitsCache:
+	| {
+			tiers: unknown;
+			directRows: readonly DirectConversation[];
+			agents: readonly Agent[];
+			value: ReadonlySet<string>;
+	  }
+	| undefined;
+
+function readUnlistedWaits(): ReadonlySet<string> {
+	const { structuredAgentRuntimeTiers: tiers, agents } = useStore.getState();
+	const directRows = directConversations().getState().rows;
+	if (
+		unlistedWaitsCache &&
+		unlistedWaitsCache.tiers === tiers &&
+		unlistedWaitsCache.directRows === directRows &&
+		unlistedWaitsCache.agents === agents
+	) {
+		return unlistedWaitsCache.value;
+	}
+	const next = unlistedChatWaits(tiers, directRows, agents);
+	const previous = unlistedWaitsCache?.value;
+	const value =
+		previous &&
+		previous.size === next.size &&
+		[...previous].every((key) => next.has(key))
+			? previous
+			: next;
+	unlistedWaitsCache = { tiers, directRows, agents, value };
+	return value;
+}
+
+function subscribeUnlistedWaits(listener: () => void): () => void {
+	const stopStore = useStore.subscribe(listener);
+	const stopDirect = directConversations().subscribe(listener);
+	return () => {
+		stopStore();
+		stopDirect();
+	};
+}
 
 let organizedCache:
 	| {
@@ -89,6 +131,11 @@ export function useWorkConversations() {
 	const opening = useWorkConversationStore((state) => state.opening);
 	const starts = useFailedStarts((state) => state.starts);
 	const waits = useFailedStarts((state) => state.waits);
+	const unlistedWaits = useSyncExternalStore(
+		subscribeUnlistedWaits,
+		readUnlistedWaits,
+		readUnlistedWaits,
+	);
 	const base = useMemo(() => {
 		if (
 			baseCache &&
@@ -102,7 +149,8 @@ export function useWorkConversations() {
 			baseCache.directRows === direct.rows &&
 			baseCache.startedKey === startedKey &&
 			baseCache.starts === starts &&
-			baseCache.waits === waits
+			baseCache.waits === waits &&
+			baseCache.unlistedWaits === unlistedWaits
 		) {
 			return baseCache.result;
 		}
@@ -112,6 +160,7 @@ export function useWorkConversations() {
 			startedKey,
 			waitingStarts({ starts, waits }, direct.rows, agents),
 			starts,
+			unlistedWaits,
 		);
 		baseCache = {
 			agents,
@@ -125,10 +174,11 @@ export function useWorkConversations() {
 			startedKey,
 			starts,
 			waits,
+			unlistedWaits,
 			result,
 		};
 		return result;
-	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits]);
+	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits, unlistedWaits]);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
@@ -173,6 +223,17 @@ export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
  * conversation gives it. */
 export function useRowName(row: WorkRow | undefined): string {
 	return workRowName(row, useAgentTitle(row?.agent?.app));
+}
+
+/** A reader can be on another project, but only a local, present agent
+ * can receive a message about this computer's review. */
+export function useWorkReaderKey(readerId: string): string | undefined {
+	const display = useAgentAttention((state) => listedDisplayStates(state)[readerId]);
+	return useStore(({ agents, projects, agentActivity }) => {
+		if ((display ?? agentActivity[readerId]) === "exited") return;
+		const match = resolveBackendAgentTarget(agents, projects, readerId, "local");
+		return match.kind === "match" ? workRowKeyOf(match.agent) : undefined;
+	});
 }
 
 /** The agent's own checkout, including its host when it runs on a server. */

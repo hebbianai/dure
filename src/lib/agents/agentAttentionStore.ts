@@ -1,3 +1,4 @@
+import type { WaitingReview } from "@/lib/ipc/dureProjects";
 import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
@@ -23,6 +24,7 @@ import {
   restingMarkState,
   shownAgentState,
 } from "@/lib/agents/agentStateModel";
+import { type HeavyTurnWait, sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -60,6 +62,9 @@ export interface AgentRecoveryFacts {
   readonly unknown: Record<string, true>;
   /** agentId → why recovery keeps a waiting Agent on its own account. */
   readonly held?: Record<string, RecoveryHold>;
+  /** The terminal Agents whose move to another provider waits until their
+   *  person sent or cleared the text typed there (#2857). */
+  readonly movesHeldForText?: Record<string, true>;
   /** agentId → whether recovery keeps the Agent on its account at its next
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
@@ -83,6 +88,8 @@ export interface AgentRecoveryFacts {
   readonly restingSince?: Record<string, number>;
   /** Those of them whose last turn failed. */
   readonly restingAfterFailure?: Record<string, RestingAfterFailure>;
+  /** agentId → privacy-safe heavy-command turn wait (`dure turn`, #4860). */
+  readonly heavyTurnWaits?: Record<string, HeavyTurnWait>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -119,6 +126,8 @@ interface AgentAttentionStore extends AgentReadFacts {
    *  this window saw it. Absent while no wait is under way or its start is
    *  not known. */
   waitingSince: Record<string, number>;
+  /** Questions this computer's backend lets the person answer for a reader. */
+  waitingReviews: readonly WaitingReview[];
   /** The Agents whose open request is still their lead's to answer
    *  (`leadAnswersUntil`), so it needs no person yet. */
   waitsForLead: Record<string, true>;
@@ -144,6 +153,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → why its backend's recovery keeps the waiting Agent on its
    *  own account, as that backend last reported. */
   recoveryHeld: Record<string, RecoveryHold>;
+  movesHeldForText: Record<string, true>;
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
@@ -163,6 +173,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** The resting Agents whose last turn failed; the attention watcher reads
    *  it, so they keep the state of that failure. */
   restingAfterFailure: Record<string, RestingAfterFailure>;
+  /** agentId → waiting `dure turn` summary (program basename, count ahead,
+   *  queue start), as its owning backend last listed. */
+  heavyTurnWaits: Record<string, HeavyTurnWait>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -257,6 +270,17 @@ function stabilizeLimitsReached(
   return changed ? merged : undefined;
 }
 
+function sameHeavyTurnWaits(
+  left: Readonly<Record<string, HeavyTurnWait>>,
+  right: Readonly<Record<string, HeavyTurnWait>>,
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => sameHeavyTurnWait(left[key], right[key]))
+  );
+}
+
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
   return Object.fromEntries(Object.entries(record).filter(([id]) => alive.has(id)));
 }
@@ -275,6 +299,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeIds: {},
   episodeAt: {},
   waitingSince: {},
+  waitingReviews: [],
   waitsForLead: {},
   displayStates: {},
   switchingAccount: {},
@@ -285,6 +310,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   signedOutSwitches: {},
   recoveryUnknown: {},
   recoveryHeld: {},
+  movesHeldForText: {},
   recoveryKept: {},
   limitMoves: [],
   limitRecovery: {},
@@ -293,11 +319,13 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   waitedLimits: {},
   restingSince: {},
   restingAfterFailure: {},
+  heavyTurnWaits: {},
   setRecoveryFacts: ({
     waits,
     signedOutSwitches,
     unknown,
     held = {},
+    movesHeldForText = {},
     kept = {},
     limitsReached = {},
     chatLimits = {},
@@ -308,6 +336,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     limitRecovery = {},
     restingSince = {},
     restingAfterFailure = {},
+    heavyTurnWaits = {},
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
@@ -323,6 +352,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       }
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
+      if (!sameRecord(s.movesHeldForText, movesHeldForText)) next.movesHeldForText = movesHeldForText;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
       const nextLimits = stabilizeLimitsReached(s.recoveryLimits, limitsReached);
       if (nextLimits) {
@@ -334,6 +364,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (nextWaitedLimits) next.waitedLimits = nextWaitedLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
+      if (!sameHeavyTurnWaits(s.heavyTurnWaits, heavyTurnWaits)) next.heavyTurnWaits = heavyTurnWaits;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -480,12 +511,14 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
+        movesHeldForText: filterKeys(s.movesHeldForText, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
         chatLimits: filterKeys(s.chatLimits, aliveAgentIds),
         waitedLimits: filterKeys(s.waitedLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
         restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
+        heavyTurnWaits: filterKeys(s.heavyTurnWaits, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,
@@ -496,7 +529,14 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
 
 type ListedFacts = Pick<
 	ReturnType<typeof useAgentAttention.getState>,
-	"displayStates" | "restingSince" | "restingAfterFailure" | "recoveryUnknown" | "waitsForLead"
+	| "displayStates"
+	| "restingSince"
+	| "restingAfterFailure"
+	| "recoveryUnknown"
+	| "waitsForLead"
+	| "heavyTurnWaits"
+	| "recoveryWaits"
+	| "recoveryFaults"
 >;
 let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | undefined;
 
@@ -504,15 +544,29 @@ let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | 
  * backend put to rest (#3928) counts as idle there, since a message wakes it,
  * or as failed when its last turn did, and an exit counts as one only once its backend said whether it rests.
  * One whose request is still its lead's to answer waits, for nobody here.
+ * One at its prompt waiting in line for a heavy command (#4860) counts as working
+ * unless it is resting or waiting on automatic recovery.
  * Same facts, same map, so a store selector can return it. */
 export function listedDisplayStates(facts: ListedFacts): ListedFacts["displayStates"] {
-	const { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead } = facts;
+	const {
+		displayStates,
+		restingSince,
+		restingAfterFailure,
+		recoveryUnknown,
+		waitsForLead,
+		heavyTurnWaits,
+		recoveryWaits,
+		recoveryFaults,
+	} = facts;
 	if (
 		listed?.displayStates !== displayStates ||
 		listed.restingSince !== restingSince ||
 		listed.restingAfterFailure !== restingAfterFailure ||
 		listed.recoveryUnknown !== recoveryUnknown ||
-		listed.waitsForLead !== waitsForLead
+		listed.waitsForLead !== waitsForLead ||
+		listed.heavyTurnWaits !== heavyTurnWaits ||
+		listed.recoveryWaits !== recoveryWaits ||
+		listed.recoveryFaults !== recoveryFaults
 	) {
 		const states = { ...displayStates };
 		for (const agentId of Object.keys(recoveryUnknown))
@@ -520,7 +574,28 @@ export function listedDisplayStates(facts: ListedFacts): ListedFacts["displaySta
 		for (const [agentId, since] of Object.entries(restingSince))
 			states[agentId] = restingMarkState(shownAgentState(states[agentId] ?? "unknown", restingAfterFailure[agentId]), since);
 		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "waiting";
-		listed = { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead, states };
+		for (const agentId of Object.keys(heavyTurnWaits)) {
+			if (
+				states[agentId] === "waiting" &&
+				restingSince[agentId] === undefined &&
+				recoveryWaits[agentId] === undefined &&
+				recoveryFaults[agentId] === undefined &&
+				waitsForLead[agentId] !== true
+			) {
+				states[agentId] = "working";
+			}
+		}
+		listed = {
+			displayStates,
+			restingSince,
+			restingAfterFailure,
+			recoveryUnknown,
+			waitsForLead,
+			heavyTurnWaits,
+			recoveryWaits,
+			recoveryFaults,
+			states,
+		};
 	}
 	return listed.states;
 }

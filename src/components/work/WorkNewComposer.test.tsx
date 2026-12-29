@@ -2,14 +2,18 @@
 import { NewAgentNotStarted, type StartNewAgent } from "@/lib/work/startNewAgent";
 import { keepNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { stubSmallPictureDrawing } from "@/test/smallPictureStub";
+import { pastedFile, pastedPicture } from "@/test/webkitPaste";
 import {
 	act,
 	cleanup,
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChooseAnotherFolder } from "@/lib/spaces/registerBackendProject";
 import { WorkNewComposer } from "./WorkNewComposer";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import {
@@ -75,6 +79,7 @@ vi.mock("./useWorkNew", async () => {
 				limited: fixture.limited,
 				offline: fixture.offline,
 				isRepo: fixture.isRepo,
+				inspectChosenFolder: fixture.inspectLocalProject,
 				show: vi.fn(),
 			};
 		},
@@ -690,24 +695,6 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 		expect(useWorkNewStore.getState().choices?.provider).toBe("claude");
 	});
 
-	it("starts no Codex agent on a Windows computer and says why instead of offering to install it (#1954)", () => {
-		fixture.platform = "windows";
-		fixture.installedDetected = true;
-		fixture.installed = ["claude"];
-		useWorkNewStore.getState().change({ provider: "codex", hostId: null });
-		const launch = vi.fn<StartNewAgent>();
-		render(<WorkNewComposer launch={launch} />);
-		expect(
-			screen.getByText(t("agents.startFailure.notOnWindows", { label: "Codex" })).className,
-		).toContain("text-status-warn");
-		expect(
-			document.querySelector('[data-slot="work-new-missing-provider"]'),
-		).toBeNull();
-		write("Review this note");
-		fireEvent.keyDown(box(), { key: "Enter" });
-		expect(launch).not.toHaveBeenCalled();
-	});
-
 	it("never fires for a remote SSH host or cloud destination", () => {
 		fixture.installedDetected = true;
 		fixture.installed = [];
@@ -831,6 +818,23 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 		expect(document.activeElement).toBe(box());
 	});
 
+	it("opens the picker again, without an error, after \"Choose another folder\"", async () => {
+		fixture.tauri = true;
+		fixture.openFolderDialog.mockResolvedValueOnce("D:\\shared").mockResolvedValueOnce("D:\\own");
+		fixture.inspectLocalProject
+			.mockRejectedValueOnce(new ChooseAnotherFolder())
+			.mockImplementationOnce(async (path) => ({ id: "own", name: "own", path, kind: "local", isRepo: false }));
+		render(<WorkNewComposer />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("work.new.chooseFolder") }));
+		});
+
+		expect(fixture.inspectLocalProject.mock.calls).toEqual([["D:\\shared"], ["D:\\own"]]);
+		expect(useWorkNewStore.getState().choices).toMatchObject({ folderPath: "D:\\own", folderIsRepo: false });
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("returns focus without changing folder when native folder picker is cancelled", async () => {
 		fixture.tauri = true;
 		fixture.openFolderDialog.mockResolvedValue(null);
@@ -906,5 +910,39 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 		expect(
 			screen.getByRole("button", { name: t("work.new.history") }),
 		).toBeTruthy();
+	});
+
+	it("renders small image thumbnails for pasted images while non-images stay filename chips", async () => {
+		const stub = stubSmallPictureDrawing();
+		try {
+			render(<WorkNewComposer />);
+			const textbox = box();
+			fireEvent.paste(textbox, pastedPicture());
+			fireEvent.drop(textbox, {
+				dataTransfer: {
+					types: ["Files"],
+					files: [pastedFile("readme.txt", "text/plain", [0x68, 0x69])],
+				},
+			});
+
+			const picture = await screen.findByRole("img", { name: "image.png" });
+			const pictureSlot = picture.closest('[data-slot="attachment-picture"]');
+			expect(pictureSlot).not.toBeNull();
+			expect(picture.getAttribute("title")).toBe("image.png");
+			expect(
+				document.querySelectorAll('[data-slot="attachment-chip"]'),
+			).toHaveLength(1);
+			expect(screen.getByText("readme.txt")).toBeTruthy();
+
+			fireEvent.click(
+				within(pictureSlot as HTMLElement).getByRole("button", {
+					name: t("agents.chat.attachmentRemove"),
+				}),
+			);
+			expect(screen.queryByRole("img", { name: "image.png" })).toBeNull();
+			expect(screen.getByText("readme.txt")).toBeTruthy();
+		} finally {
+			stub.restore();
+		}
 	});
 });

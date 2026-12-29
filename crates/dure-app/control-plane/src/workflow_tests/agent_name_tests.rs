@@ -267,7 +267,7 @@ async fn an_initial_name_answers_with_the_one_that_stands() {
 async fn an_agent_is_called_by_the_name_its_run_was_given() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let folder = repository.path().canonicalize().unwrap();
+    let folder = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "named-project".into(),
@@ -328,7 +328,7 @@ async fn clients_read_the_schedule_that_began_a_run_beside_the_names() {
 async fn a_schedule_titles_its_run_until_it_changes(deleted: bool) {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
-    let folder = repository.path().canonicalize().unwrap();
+    let folder = dunce::canonicalize(repository.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "scheduled-project".into(),

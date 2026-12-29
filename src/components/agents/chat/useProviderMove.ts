@@ -4,11 +4,11 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { backendMovesTerminals, providerMoveTarget } from "@/lib/agents/providerMove";
+import { asksBackendForMove, backendMovesAgent, providerMoveTarget } from "@/lib/agents/providerMove";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { type HandoffTarget, usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
@@ -41,34 +41,39 @@ export function useProviderMoveLogins(
 } {
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
-	// An older backend moves Chats alone, and says so.
-	const [movesTerminals, setMovesTerminals] = useState<string>();
+	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
+	// An older backend moves fewer agents, such as Chats to Codex alone, and
+	// says which.
+	const asks = target !== undefined && asksBackendForMove(target, terminal);
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
 	useEffect(() => {
-		if (!terminal || profileId === undefined) return;
+		if (!asks || profileId === undefined) return;
 		let shown = true;
-		void backendMovesTerminals(profileId).then((moves) => {
-			if (shown) setMovesTerminals(moves ? profileId : undefined);
+		void backendMovesAgent(profileId, target, terminal).then((moves) => {
+			if (shown) setAnswered({ profileId, target, terminal, moves });
 		});
 		return () => {
 			shown = false;
 		};
-	}, [terminal, profileId]);
+	}, [asks, profileId, target, terminal]);
+	const moves =
+		!asks ||
+		(answered?.moves === true &&
+			answered.profileId === profileId &&
+			answered.target === target &&
+			answered.terminal === terminal);
 	const provider =
-		(!terminal || (profileId !== undefined && movesTerminals === profileId)) &&
-		permissionMode !== undefined &&
+		moves &&
 		!own.backend?.loading &&
 		!own.backend?.failed
-			? providerMoveTarget(agent.provider, permissionMode)
+			? target
 			: undefined;
 	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
-	return {
-		provider,
-		choiceOf,
-		pool:
-			provider && !own.inRecoveryGroup(currentCredentialId)
-				? choices.filter((account) => !inRecoveryGroup(account.id))
-				: [],
-	};
+	const pool =
+		provider && !own.inRecoveryGroup(currentCredentialId)
+			? choices.filter((account) => !inRecoveryGroup(account.id))
+			: [];
+	return { provider, choiceOf, pool };
 }
 
 /** The provider an agent can go on with and its logins, and the move there. */
@@ -103,6 +108,9 @@ interface ProviderMovePress {
 	/** Refused in a way another press can't change, such as the
 	 * organization rule: the offer doesn't come back for this failure. */
 	readonly final?: boolean;
+	/** Refused for that login's own folder: another login may take the
+	 * agent. */
+	readonly folderTaken?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -161,12 +169,13 @@ export function useProviderMovePress({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
-				failed: !isSwitchNotFailed(error),
+				failed: !isSwitchNotFailed(error) && !isMoveAsking(error),
 				// A switch under way finishes by itself: nothing to press again.
 				// One Dure couldn't learn of in time is offered again, since a
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
 				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				folderTaken: isOccupiedFolderFailure(error),
 			});
 			throw error;
 		}
@@ -177,7 +186,11 @@ export function useProviderMovePress({
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,
 		// Only a failure another press may get past (no answer, a busy backend,
 		// a move Dure couldn't learn of) offers the move again.
-		offer: pressed?.final ? undefined : move,
+		// After a taken folder, another login is the person's to choose, by name.
+		offer:
+			pressed?.final && !(pressed.folderTaken && move?.targetCredentialId !== pressed.offer.targetCredentialId)
+				? undefined
+				: move,
 		// Its line goes once the failure is answered.
 		failed:
 			pressed?.error === undefined || handled

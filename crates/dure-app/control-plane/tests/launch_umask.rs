@@ -1,12 +1,10 @@
 //! The hub keeps its own files private, and gives the programs it launches the
 //! umask it was started with.
 
-// Shared with the library's tests; this binary only writes scripts.
-#[allow(dead_code)]
-#[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
-#[path = "support/served_hub.rs"]
-mod served_hub;
+// The launched programs report their inherited umask.
+#![cfg(unix)]
+
+include!("support/workflow.rs");
 
 use std::fs;
 use std::os::unix::process::CommandExt;

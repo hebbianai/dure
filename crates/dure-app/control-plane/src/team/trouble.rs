@@ -3,21 +3,13 @@
 //! error's words, which can name a path or hold what is stored.
 
 use dure_app::AgentIdV1;
-use dure_team_sqlite::StoreError;
 
-use super::host::TeamHostError;
 use super::personal::PersonalError;
 use crate::BackendDispatchError;
 use crate::backend_log::event::{
-    AgentId, Reason, SystemCode, SystemRefusal, TeamStep, WorkStep, team_store_failed,
-    work_step_failed,
+    AgentId, Reason, SystemCode, SystemRefusal, WorkStep, work_step_failed,
 };
 use crate::backend_log::record;
-
-/// Records that a team's store failed at `step`.
-pub(super) fn record_team_failed(step: TeamStep, error: &impl SystemRefusal) {
-    record(team_store_failed(step, error.reason(), error.system_code()));
-}
 
 /// Records that `step` of the messages between the person and their agents
 /// failed, for `agent` where it is about one.
@@ -38,43 +30,6 @@ pub(crate) fn record_work_failed(
 impl SystemRefusal for BackendDispatchError {
     fn system_code(&self) -> Option<SystemCode> {
         None
-    }
-}
-
-impl SystemRefusal for StoreError {
-    fn system_code(&self) -> Option<SystemCode> {
-        match self {
-            Self::Io(error) => error.system_code(),
-            _ => None,
-        }
-    }
-
-    fn reason(&self) -> Option<Reason> {
-        Reason::of(self.code())
-    }
-}
-
-impl SystemRefusal for TeamHostError {
-    fn system_code(&self) -> Option<SystemCode> {
-        match self {
-            Self::Unopened(error) | Self::Store(error) => error.system_code(),
-            Self::Storage(error) => error.system_code(),
-            _ => None,
-        }
-    }
-
-    fn reason(&self) -> Option<Reason> {
-        match self {
-            Self::Unknown => Reason::of("unknown"),
-            Self::Unavailable(_) => Reason::of("unavailable"),
-            Self::Unfounded => Reason::of("unfounded"),
-            Self::NotThe(_) => Reason::of("other_command"),
-            Self::Closed => Reason::of("not_hosted"),
-            Self::NoRoute => Reason::of("no_route"),
-            Self::TooMany => Reason::of("too_many"),
-            Self::Unopened(error) | Self::Store(error) => error.reason(),
-            Self::Storage(_) => Reason::of("storage"),
-        }
     }
 }
 
@@ -101,6 +56,8 @@ impl SystemRefusal for PersonalError {
 mod tests {
     use super::*;
     use crate::ControlPlaneError;
+    use crate::team::host::TeamHostError;
+    use dure_team_sqlite::StoreError;
 
     /// What an error says can name a path or a person; its code and the
     /// system's number can't.

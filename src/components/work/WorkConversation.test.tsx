@@ -18,7 +18,7 @@ import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -49,6 +49,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: () => mocks.chatSession(),
+}));
+
+vi.mock("@/lib/ipc/geminiExtension", () => ({
+	geminiExtensions: async () => ({
+		authority: testDureBackendRouteAuthority("local", "one"),
+		source: "/dure/gemini-extensions/dure-lifecycle-v2",
+		homes: [{ key: "a".repeat(64), directory: null, home: "/home/me", dismissed: false }],
+	}),
 }));
 
 vi.mock("@/lib/ipc/dureAgentNativeInput", async (importOriginal) => ({
@@ -256,6 +264,22 @@ describe("WorkConversation", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("shows one inline Gemini offer in Work and opens the column's setup terminal on request", async () => {
+		const open = vi.fn(async () => true);
+		const agent = { ...nativeClaude, provider: "gemini" as const };
+		render(
+			<TooltipProvider>
+				<WorkSignInPlace.Provider value={open}>
+					<WorkConversation agent={agent} forceTerminal />
+				</WorkSignInPlace.Provider>
+			</TooltipProvider>,
+		);
+		const button = await screen.findByText(t("agents.geminiExtension.install"));
+		expect(open).not.toHaveBeenCalled();
+		fireEvent.click(button);
+		expect(open).toHaveBeenCalledOnce();
+	});
+
 	describe("a resting terminal's first message", () => {
 		const firstMessage = { profile: "local", name: "Native Claude" };
 		const place = writeFirstPlace(firstMessage.profile, nativeClaude.id);
@@ -266,6 +290,24 @@ describe("WorkConversation", () => {
 			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
 			render(<TooltipProvider><WorkConversation agent={nativeClaude} firstMessage={firstMessage} /></TooltipProvider>);
 		};
+		it("shows the shutdown message instead of waking a resting Codebuff terminal and keeps live input", async ({ onTestFinished }) => {
+			const lang = currentLang();
+			onTestFinished(() => setLang(lang));
+			setLang("en");
+			const agent = { ...nativeClaude, provider: "codebuff" as const };
+			useStore.setState({ agents: [agent], sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { [agent.id]: "exited" }, restingSince: { [agent.id]: 5 } });
+			render(<TooltipProvider><WorkConversation agent={agent} firstMessage={firstMessage} /></TooltipProvider>);
+			expect(screen.queryByPlaceholderText(t("team.composer.placeholder", { name: firstMessage.name }))).toBeNull();
+			expect(screen.getByText("Codebuff shut down on December 1, 2026. Choose another agent.")).toBeTruthy();
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: { "s-native": workingNativeRuntime } });
+				useAgentAttention.setState({ displayStates: { [agent.id]: "working" }, restingSince: {} });
+			});
+			expect((await screen.findByTestId("work-terminal-view")).dataset.inputDisabled).toBe("false");
+			expect(screen.queryByText(/Codebuff shut down/)).toBeNull();
+		});
+
 		it("shows a held restart in Work in place of Resume and the composer", async () => {
 			vi.useFakeTimers();
 			try {
@@ -440,6 +482,20 @@ describe("WorkConversation", () => {
 			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
 		},
 	);
+
+	it("keeps a resting Codebuff chat readable and restores its composer while running", () => {
+		const agent = { ...chatty, provider: "codebuff" as const };
+		useStore.setState({ agents: [agent] });
+		useAgentAttention.setState({ displayStates: { chatty: "exited" }, restingSince: { chatty: 5 } });
+		mocks.chatSession.mockReturnValue(chattySession());
+		render(<TooltipProvider><WorkConversation agent={agent} /></TooltipProvider>);
+		const input = () => screen.queryByRole("textbox", { name: t("agents.chat.composerLabel") });
+		expect(input()).toBeNull();
+		expect(screen.getByText(/Codebuff/)).toBeTruthy();
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "working" }, restingSince: {} }));
+		expect(input()).toBeTruthy();
+		expect(screen.queryByText(/Codebuff/)).toBeNull();
+	});
 
 	it("keeps a resting Chat child's own timeline and composer in the main column", () => {
 		const app = { ...chatty, runParent: { agentId: "lead" } };

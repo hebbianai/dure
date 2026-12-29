@@ -25,7 +25,15 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import "./toast.css";
 
+/** How long a plain report stays up: the desktop toast's own clock. */
+export const REPORT_MS = 2500;
+
 type ToastTone = "neutral" | "destructive";
+
+interface ToastAction {
+  readonly label: string;
+  readonly run: () => void;
+}
 
 export interface Notice {
   /** What happened, or what did not. */
@@ -33,6 +41,8 @@ export interface Notice {
   /** A second, muted line — which machine, what to look at, the code support
    * asks for. Optional. */
   readonly detail?: string;
+  /** An optional action offered inside the toast (such as Undo or Try again). */
+  readonly action?: ToastAction;
 }
 
 export interface ToastModel extends Notice {
@@ -61,6 +71,18 @@ export function renderToast(
   lines.append(element("span", "toast__title", model.title));
   if (model.detail) lines.append(element("span", "toast__detail", model.detail));
   card.append(lines);
+  if (model.action) {
+    const action = element("button", "toast__action");
+    action.type = "button";
+    action.append(element("span", "toast__action-pill", model.action.label));
+    const run = model.action.run;
+    action.addEventListener("click", (event) => {
+      event.stopPropagation();
+      actions.dismiss();
+      run();
+    });
+    card.append(action);
+  }
   if (failure) {
     const close = element("button", "toast__close");
     close.type = "button";

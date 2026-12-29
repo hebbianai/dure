@@ -42,7 +42,7 @@ async fn disconnected_dialog_response_replays_without_answering_a_new_prompt() {
                         if rejected["error"]["code"] != "browser_caller_mismatch" { return Err(format!("wrong dialog caller accepted: {rejected}")); }
                         let after = cli(&root,&["dialog",resource,"status","--page",page]).await?;
                         if after["result"] != *view { return Err(format!("rejection changed dialog authority: {after}")); }
-                        let mut lost = UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+                        let mut lost = LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
                         let request = envelope(&endpoint,"browser.resource",original.clone());
                         lost.write_all(format!("{request}\n").as_bytes()).await.map_err(|e|e.to_string())?;
                         drop(lost);

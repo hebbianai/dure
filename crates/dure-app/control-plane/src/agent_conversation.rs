@@ -24,7 +24,9 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
 mod admission;
+mod unanswered;
 pub use admission::Admission;
+pub(crate) use unanswered::{STEER_UNANSWERED, steer_unanswered};
 pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
@@ -92,17 +94,6 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new(
         "steer_unsupported",
         "this provider cannot accept mid-turn input",
-    )
-}
-
-pub(crate) use dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE as STEER_UNANSWERED;
-
-/// The error of a steer that left Dure and got no answer: its provider may
-/// have taken it. [`SteerPolicy`] says what it is recorded as.
-pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
-    AgentProviderCommandErrorV1::new(
-        STEER_UNANSWERED,
-        format!("{provider} did not confirm delivery."),
     )
 }
 
@@ -177,6 +168,11 @@ impl CompactionClock {
 enum TurnCommand {
     Start(ReservedInput),
     Steer(SteerPolicy),
+}
+
+struct DetachedWait {
+    deadline: futures_util::future::Shared<tokio::time::Sleep>,
+    turn_end: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 /// A live bridge can keep a command running after its caller leaves.
@@ -505,6 +501,16 @@ where
         request: &AgentTimelineReadRequestV1,
     ) -> Result<AgentTimelineReadV1, AgentConversationErrorV1> {
         Ok(self.store.read_agent_timeline(request).await?)
+    }
+
+    /// [`Self::read`] for a client, which shows the conversation to a
+    /// person: a message its sender deleted reads as that, without its
+    /// words (#5097).
+    pub async fn read_shown(
+        &self,
+        request: &AgentTimelineReadRequestV1,
+    ) -> Result<AgentTimelineReadV1, AgentConversationErrorV1> {
+        Ok(self.store.read_agent_timeline_shown(request).await?)
     }
 
     pub async fn provider_cursor(
@@ -868,9 +874,10 @@ where
         Ok(receipt)
     }
 
-    /// Tells the conversation's readers that what its queue shows changed
-    /// without a row: Dure's notice that waits says something new. A reader
-    /// that misses it reads the queue when anything else changes.
+    /// Tells the conversation's readers of a change that no write of the
+    /// conversation's own announced: Dure's notice that waits says something
+    /// new, without a row, or a row says that a message was deleted. A reader
+    /// that misses it reads both when anything else changes.
     pub(crate) async fn announce_queue_change(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
@@ -1001,6 +1008,7 @@ where
         &self,
         provider: &P,
         attempt_id: &str,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -1015,7 +1023,7 @@ where
         };
         let Some(prepared) = self
             .store
-            .prepare_agent_recovery_turn(attempt_id, now_ms()?)
+            .prepare_agent_recovery_turn_with_policy(attempt_id, now_ms()?, policy_override)
             .await?
         else {
             return Ok(None);
@@ -1071,26 +1079,40 @@ where
             // and the turn's end, in either order, even if the caller leaves.
             let deadline = tokio::time::sleep_until(until).shared();
             let wait = deadline.clone();
-            let task = tokio::spawn(async move {
-                service
-                    .send_turn(
-                        owner.as_ref(),
-                        &binding,
-                        &input,
-                        None,
-                        command,
-                        Some(deadline),
-                    )
-                    .await
+            let end = matches!(command, Steer(Background)).then(|| replies.ended.subscribe());
+            let mut task = tokio::spawn({
+                let detached = DetachedWait {
+                    deadline,
+                    turn_end: end.clone(),
+                };
+                async move {
+                    service
+                        .send_turn(
+                            owner.as_ref(),
+                            &binding,
+                            &input,
+                            None,
+                            command,
+                            Some(detached),
+                        )
+                        .await
+                }
             });
             // #2976: only the original response settles this prepared effect.
             // A replay sees uncertainty and never sends a second command.
+            // If the turn already ended before the deadline, the task stops
+            // waiting on the provider right now; finish its local settlement
+            // instead of racing it against the caller's read.
             let result = tokio::select! {
                 biased;
-                done = task => done,
+                done = &mut task => done,
                 _ = wait => {
-                    prepared.state = AgentTurnEffectStateV1::Uncertain;
-                    return Ok(prepared);
+                    if end.is_some_and(|end| end.has_changed().unwrap_or(true)) {
+                        task.await
+                    } else {
+                        prepared.state = AgentTurnEffectStateV1::Uncertain;
+                        return Ok(prepared);
+                    }
                 }
             };
             result.map_err(|_| {
@@ -1109,15 +1131,18 @@ where
         intent: &AgentStartTurnIntentV1,
         admission: Option<&Admission>,
         command: TurnCommand,
-        deadline: Option<futures_util::future::Shared<tokio::time::Sleep>>,
+        detached: Option<DetachedWait>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         let probing = admission.and_then(Admission::quiet).is_some();
+        let (deadline, turn_end) = match detached {
+            Some(DetachedWait { deadline, turn_end }) => (Some(deadline), turn_end),
+            None => (None, None),
+        };
         let (outcome, committed) = match command {
             Steer(Background)
-                if let Some((replies, _)) = provider.turn_replies()
+                if let Some(mut end) = turn_end
                     && let Some(wait) = deadline.clone() =>
             {
-                let mut end = replies.ended.subscribe();
                 let result = tokio::select! {
                     biased;
                     reply = provider.steer_turn(binding, intent) => reply,

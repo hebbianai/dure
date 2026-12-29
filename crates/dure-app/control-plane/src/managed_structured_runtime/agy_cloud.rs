@@ -238,11 +238,13 @@ impl Remote {
             .await
             .map_err(|_| lost())?
             .ok_or_else(lost)?;
+        let home = self.profiles.dure_home().to_owned();
         let (place, repo) = tokio::task::spawn_blocking(move || {
             let project = crate::project_catalog::ProjectAuthority::for_folder(
                 record.project_id.to_string(),
                 record.display_name,
                 record.root_path,
+                &home,
             )
             .map_err(|_| lost())?;
             let origin = GitReader::new(project.root(), Budget::new(Duration::from_secs(5), 32768))

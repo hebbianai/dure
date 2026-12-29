@@ -20,9 +20,9 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
-    agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
-    conversation_watch, fault_choice, file_diff, folder_browser, git_status, personal,
-    prompt_images, push, session_account, session_file, start_agent,
+    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting, attach,
+    catalog, conversation, conversation_watch, fault_choice, file_diff, folder_browser, git_status,
+    personal, prompt_images, push, session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -45,6 +45,7 @@ pub(super) fn serve(
     let AuthenticatedHello {
         device,
         request,
+        shows_turn_failures,
         takes,
         agent_load_v1,
     } = hello;
@@ -116,6 +117,9 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
+            agent_follow_pr::present(&mut catalog, hub.agent_follow_prs, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -131,10 +135,30 @@ pub(super) fn serve(
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
             });
-            catalog.agent_spawn = hub
-                .agent_spawn
-                .filter(|backend| backend.offered())
-                .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            catalog.agent_spawn =
+                hub.agent_spawn
+                    .filter(|backend| backend.offered())
+                    .map(|backend| {
+                        dure_hub_protocol::agent_spawn::AgentSpawnCapability::served_with_queue(
+                            backend.queue_offered(),
+                        )
+                    });
+            // Both screen-published and watched rows pass this last boundary.
+            for shown in catalog
+                .sessions
+                .iter_mut()
+                .filter_map(|row| row.presentation.as_mut())
+                .chain(
+                    catalog
+                        .chat_sessions
+                        .iter_mut()
+                        .filter_map(|row| row.presentation.as_mut()),
+                )
+            {
+                if !shows_turn_failures || shown.display_state.as_deref() != Some("error") {
+                    shown.turn_failure = None;
+                }
+            }
             // Date only this reply, after all reads, outside the source and kept layout.
             catalog.now_unix_ms = Some(super::devices::now_ms());
             write_frame(&mut tls, catalog::encode(&catalog), "session_list");
@@ -272,11 +296,23 @@ pub(super) fn serve(
         // "아직 안 보냄" 이다 — 그 둘은 사람이 할 일이 다르다.
         HubRequest::AgentSpawnOfferV1
         | HubRequest::AgentSpawnStartV1
-        | HubRequest::AgentSpawnStatusV1 => {
+        | HubRequest::AgentSpawnStatusV1
+        | HubRequest::AgentSpawnQueueListV1
+        | HubRequest::AgentSpawnQueueGetV1
+        | HubRequest::AgentSpawnQueueStartNowV1
+        | HubRequest::AgentSpawnQueueReorderV1
+        | HubRequest::AgentSpawnQueueRemoveV1
+        | HubRequest::AgentSpawnQueueUndoV1 => {
             use dure_hub_protocol::agent_spawn::{self as wire, Ask};
             let ask = match request {
                 HubRequest::AgentSpawnStartV1 => Ask::Start,
                 HubRequest::AgentSpawnStatusV1 => Ask::Status,
+                HubRequest::AgentSpawnQueueListV1 => Ask::QueueList,
+                HubRequest::AgentSpawnQueueGetV1 => Ask::QueueGet,
+                HubRequest::AgentSpawnQueueStartNowV1 => Ask::QueueStartNow,
+                HubRequest::AgentSpawnQueueReorderV1 => Ask::QueueReorder,
+                HubRequest::AgentSpawnQueueRemoveV1 => Ask::QueueRemove,
+                HubRequest::AgentSpawnQueueUndoV1 => Ask::QueueUndo,
                 _ => Ask::Offer,
             };
             let body = wire::read_request(&mut tls, ask);
@@ -432,6 +468,7 @@ pub(super) fn serve(
             &mut tls,
             dure_hub_protocol::agent_setting::encode(&agent_setting::answer(
                 hub.agent_mutes,
+                hub.agent_follow_prs,
                 hub.agent_settings,
                 agent_id,
                 setting,
@@ -748,6 +785,7 @@ pub(super) fn serve(
         // arrives would read as "refused" and invite a second send, so every
         // outcome is written.
         request @ (HubRequest::AgentChatTimelineV1 { .. }
+        | HubRequest::AgentChatContextV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }

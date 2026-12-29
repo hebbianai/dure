@@ -5,7 +5,7 @@ import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
 	| "resume" | "retryStart" | "removeStart" | "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
-	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
+	| "read" | "unread" | "copy" | "copyAgentId" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
 	readonly action: WorkRowMenuAction;
@@ -25,6 +25,8 @@ export interface WorkRowMenuContext {
 	/** The title offers the session ID. The list offers the conversation ID. */
 	readonly inHeader?: boolean;
 	readonly hasSessionId?: boolean;
+	/** A direct conversation can identify an agent even without a local record. */
+	readonly hasAgentId?: boolean;
 	readonly pinned?: boolean;
 	/** Whether the person muted its alerts; unknown for an agent this app
 	 * doesn't list. */
@@ -42,6 +44,9 @@ export interface WorkRowMenuContext {
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
+	const addAgentId = () => {
+		if (context.hasAgentId) entries.push({ action: "copyAgentId", label: t("work.conversation.copyAgentId") });
+	};
 	if (context.appAgent && context.resumeLabel) entries.push({ action: "resume", label: context.resumeLabel });
 	if (context.failedStart === "retry") entries.push({ action: "retryStart", label: t("common.retry") });
 	if (context.appAgent) {
@@ -52,6 +57,7 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 			entries.push({ action: "copySessionId", label: t("work.conversation.copySessionId") });
 		}
 	}
+	if (context.inHeader) addAgentId();
 	if (!context.inHeader && context.unread !== undefined) {
 		entries.push(context.unread
 			? { action: "read", label: t("work.row.markRead") }
@@ -80,6 +86,7 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 	if (context.unread !== undefined) {
 		entries.push({ action: "copy", label: t("sessions.actions.copyConversationId") });
 	}
+	addAgentId();
 	if (context.hidden) entries.push({ action: "restore", label: t("work.row.restore") });
 	else if (context.canHide) entries.push({ action: "hide", label: t("common.hideFromList") });
 	if (context.appAgent) entries.push({ action: "delete", label: t("common.deleteAgent") });

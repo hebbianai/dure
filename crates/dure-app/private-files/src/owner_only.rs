@@ -59,6 +59,33 @@ pub fn assert_owner_directory(path: &Path) -> Result<(), NotOwnerOnly> {
     refuse_others(&entry, "backend root must be owner-only")
 }
 
+/// The folder `path`, of which [`Entry::only_owner_changes`] holds. It is for
+/// one whose files are each checked too, such as Dure's own at the top of the
+/// profile. On macOS and Linux this is [`assert_owner_directory`].
+///
+/// # Errors
+/// When `path` is missing, a link, no folder, another account's, or others may
+/// change it.
+pub fn assert_only_owner_writes(path: &Path) -> Result<(), NotOwnerOnly> {
+    #[cfg(unix)]
+    return assert_owner_directory(path);
+    #[cfg(windows)]
+    {
+        let entry = Entry::at(path)?;
+        if !entry.metadata().is_dir() || entry.is_link() {
+            return Err(NotOwnerOnly::Refused("it must be a folder and no link"));
+        }
+        if entry.only_owner_changes() {
+            return Ok(());
+        }
+        Err(NotOwnerOnly::Refused(
+            entry
+                .way_out()
+                .unwrap_or("other accounts may change what is in it"),
+        ))
+    }
+}
+
 /// On Windows a file that only lacks this account as its owner gets it.
 ///
 /// # Errors

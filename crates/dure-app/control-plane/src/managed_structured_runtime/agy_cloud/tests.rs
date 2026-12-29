@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent_conversation::AgentConversationService;
 use crate::fixture_executable::write_fixture_executable;
+use crate::fixture_programs::absolute;
 use crate::timeline_bridge_test_support::{conversation_with_reference, newest_page, turn_ends};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -9,8 +10,8 @@ use tokio::process::{Child, ChildStdout};
 #[test]
 fn both_clients_run_on_the_selected_account_and_never_the_host_default() {
     let provider = ProviderIdV1::new("antigravity").unwrap();
-    let account = Path::new("/fixture/login with spaces");
-    let login = crate::provider_account_process::account_environment(&provider, account).unwrap();
+    let account = PathBuf::from(absolute("/fixture/login with spaces"));
+    let login = crate::provider_account_process::account_environment(&provider, &account).unwrap();
     for arg in ["--remote-agent", "agentview"] {
         let command = vec!["/fixture/agy".into(), arg.into()];
         assert!(
@@ -24,7 +25,7 @@ fn both_clients_run_on_the_selected_account_and_never_the_host_default() {
                 "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
                 "/fixture/agy",
                 "--gemini_dir",
-                "/fixture/login with spaces/.gemini",
+                account.join(".gemini").to_str().unwrap(),
                 arg
             ]
         );
@@ -154,7 +155,10 @@ impl Pilot {
     async fn new(mode: &str) -> Self {
         let (dir, service, binding) = conversation_with_reference("antigravity", None).await;
         let program = dir.path().join("agy");
-        write_fixture_executable(&program, CLI);
+        write_fixture_executable(
+            &program,
+            CLI.replace("pwd -P", crate::fixture_programs::PRINT_FOLDER),
+        );
         std::fs::write(dir.path().join("mode"), mode).unwrap();
         for args in [
             vec!["init", "-q"],
@@ -186,7 +190,11 @@ impl Pilot {
             .await
             .unwrap();
         let mut project = store.project(&workspace.project_id).await.unwrap().unwrap();
-        project.root_path = dir.path().canonicalize().unwrap().to_str().unwrap().into();
+        project.root_path = dunce::canonicalize(dir.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into();
         store.upsert_project(&project).await.unwrap();
         let remote = Remote {
             launcher: Launcher::Fixture,
@@ -280,7 +288,7 @@ async fn no_task_or_answer_on_fallback_missing_project_prompt_or_wrong_attachmen
 #[tokio::test]
 async fn client_and_viewer_use_the_registered_project_even_with_a_linked_workspace() {
     let p = Pilot::new("ready").await;
-    let root = p.dir.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(p.dir.path()).unwrap();
     let store = p.remote.store.as_ref();
     let mut workspace = super::super::agent_workspace(store, &p.binding)
         .await
@@ -318,7 +326,10 @@ async fn client_and_viewer_use_the_registered_project_even_with_a_linked_workspa
         .start_turn(&p.remote, &p.intent("first"), None)
         .await
         .unwrap();
-    assert_eq!(p.file("folders"), format!("{}\n", root.display()).repeat(2));
+    assert_eq!(
+        p.file("folders"),
+        format!("{}\n", crate::fixture_programs::printed(&root)).repeat(2)
+    );
     assert!(!root.join(linked).join("args").exists());
 }
 

@@ -15,10 +15,11 @@
 //!
 //! The prompt is the one the last typed turn showed (`KnownPrompt`), or else
 //! the one this Enter was pressed at, known by what stood around the line as
-//! it began. In a panel with a hidden cursor before the first typed turn,
-//! neither is available. Once the provider has taken the Enter and rests,
-//! the visible cursor at an empty prompt with a placeholder ends that wait.
-//! Where the Host could tell nothing, only a report can end the
+//! it began. When neither matches — for example after an Enter inside a panel
+//! before any typed turn, on a ruleless shaded Codex prompt, or when the
+//! prompt marker/frame changed — a visible empty Codex prompt with its faint
+//! placeholder still ends the wait once the agent rests and no submit waits on
+//! a turn report. Where the Host could tell nothing, only a report can end the
 //! wait, so any report does that ends the wait of an agent prompt behind a
 //! submit (`InputAcknowledgement::ProviderReport`).
 //!
@@ -239,34 +240,35 @@ impl TerminalReplay {
         let enter = self.person_enter.as_ref()?;
         let typed_since = self.has_unsubmitted_controller_draft();
         let row = self.cursor_row().ok()?;
-        let start = match &enter.pressed_at {
-            Some(EnterSite::Line(anchor)) => Some(anchor),
-            Some(EnterSite::HiddenCursor) => {
-                // An arrow in the panel can look like history recall. Let
-                // settle_person_enter read it at the returned line, just as
-                // at a known prompt. A submit or counted text still waits.
-                if self
-                    .pending_controller_input
-                    .unacknowledged_submit()
-                    .is_some()
-                    || self.unsent_text_holds_prompts()
-                    || !self.agent_rests()
-                    || !self.keys_reach_line_editor()
-                    || !self.terminal.cursor_visible()
-                    || self.synchronized_update.is_open()
-                {
-                    return None;
-                }
-                return row.empty_prompt_with_placeholder();
+        if !matches!(enter.pressed_at, Some(EnterSite::HiddenCursor)) {
+            let start = match &enter.pressed_at {
+                Some(EnterSite::Line(anchor)) => Some(anchor),
+                Some(EnterSite::HiddenCursor) | None => None,
+            };
+            if let Some(matched) =
+                self.line_view
+                    .line_start_after_enter(&row, start)
+                    .filter(|start| {
+                        row.line_from(start)
+                            .is_some_and(|line| typed_since || line.chars() == 0)
+                    })
+            {
+                return Some(matched);
             }
-            None => None,
-        };
-        self.line_view
-            .line_start_after_enter(&row, start)
-            .filter(|start| {
-                row.line_from(start)
-                    .is_some_and(|line| typed_since || line.chars() == 0)
-            })
+        }
+        // An arrow in the panel can look like history recall. Let
+        // settle_person_enter read it at the returned line, just as at a
+        // known prompt. A submit waiting on a turn report, or counted text,
+        // still waits.
+        let submit_waits_for_report = self
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_some()
+            && !self.submit_may_settle_at_empty_prompt();
+        if submit_waits_for_report || self.unsent_text_holds_prompts() || !self.agent_rests() {
+            return None;
+        }
+        self.visible_empty_prompt_with_placeholder(&row)
     }
 
     /// Looks for the prompt after a person's Enter, once per periodic tick,

@@ -109,49 +109,60 @@ describe("a release", () => {
   const release = (...jobs) => ({ run: run(10), jobs });
   const named = (name, status, overrides) => mac(status, { name, ...overrides });
   const preflight = named("host-preflight", "completed");
+  const hmux = (status, overrides) => named("macos-hmux", status, overrides);
+  const backend = (status, overrides) => named("macos-backend", status, overrides);
   const build = (status, overrides) => named("build", status, overrides);
+  const allBuilds = (status = "in_progress", overrides) => [
+    hmux(status, overrides),
+    backend(status, overrides),
+    build(status, overrides),
+  ];
   // The Linux supply runs on hosted Linux, and holds no one (#2866).
   const supply = (status) => ({ ...linux(status), name: "linux-packages / Hmux for Linux" });
   const decide = (jobs, overrides = {}) => decideTurn(state({ release: release(...jobs), ...overrides }));
 
-  it("goes first until its build has a runner", () => {
+  it("goes first until every parallel macOS build job has a runner", () => {
     for (const [jobs, reason] of [
       // GitHub lists a stage's jobs only once they are queued.
       [[], "has not queued its builds yet"],
       [[linux("completed"), named("host-preflight", "queued")], "has hosted macOS jobs waiting for a runner"],
       [[preflight], "has not queued its builds yet"],
-      [[preflight, build("queued"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      // Partial listing of the parallel stage still holds the line.
+      [[preflight, hmux("in_progress")], "has not queued its builds yet"],
+      [[preflight, hmux("in_progress"), backend("in_progress")], "has not queued its builds yet"],
+      [[preflight, hmux("in_progress"), backend("queued"), build("in_progress"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight, hmux("in_progress"), backend("in_progress"), build("queued"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
       // An approval the build waits for, with and without its labels.
-      [[preflight, build("waiting"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
-      [[preflight, build("waiting", { labels: [] }), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight, hmux("in_progress"), backend("in_progress"), build("waiting"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight, hmux("in_progress"), backend("in_progress"), build("waiting", { labels: [] }), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
     ]) {
       expect(decide(jobs, { frontSince: NOW - 290 * MINUTE })).toEqual({ start: false, run: run(10), reason });
     }
   });
 
   it("lets the line go on for the rest of it, which needs no other hosted macOS runner", () => {
-    expect(decide([preflight, build("in_progress"), supply("in_progress")])).toEqual({ start: true, because: "turn" });
+    expect(decide([preflight, ...allBuilds("in_progress"), supply("in_progress")])).toEqual({ start: true, because: "turn" });
     // Nor does its Linux supply, waiting for a Linux runner or not yet listed.
-    expect(decide([preflight, build("in_progress"), supply("queued")])).toEqual({ start: true, because: "turn" });
-    expect(decide([preflight, build("in_progress")])).toEqual({ start: true, because: "turn" });
-    expect(decide([preflight, build("completed"), supply("completed"), linux("in_progress")]).start).toBe(true);
-    // A release whose checks failed skips both, and one without Linux skips one.
+    expect(decide([preflight, ...allBuilds("in_progress"), supply("queued")])).toEqual({ start: true, because: "turn" });
+    expect(decide([preflight, ...allBuilds("in_progress")])).toEqual({ start: true, because: "turn" });
+    expect(decide([preflight, ...allBuilds("completed"), supply("completed"), linux("in_progress")]).start).toBe(true);
+    // A release whose checks failed skips all builds, and one without Linux skips one.
     const skipped = { conclusion: "skipped", runner_name: null };
-    expect(decide([named("host-preflight", "completed", { conclusion: "failure" }), build("completed", skipped), named("linux-packages", "completed", skipped)]).start).toBe(true);
-    expect(decide([preflight, build("in_progress"), named("linux-packages", "completed", skipped)]).start).toBe(true);
+    expect(decide([named("host-preflight", "completed", { conclusion: "failure" }), ...allBuilds("completed", skipped), named("linux-packages", "completed", skipped)]).start).toBe(true);
+    expect(decide([preflight, ...allBuilds("in_progress"), named("linux-packages", "completed", skipped)]).start).toBe(true);
     // A build on the maintainers' own machine needs no hosted runner.
-    expect(decide([build("queued", { labels: ["self-hosted", "macOS"] }), supply("in_progress")]).start).toBe(true);
+    expect(decide([...allBuilds("queued", { labels: ["self-hosted", "macOS"] }), supply("in_progress")]).start).toBe(true);
     // The queue and the run before still count then.
-    expect(decide([preflight, build("in_progress"), supply("in_progress")], { main: [entry(6, mac("queued"))] }).run.id).toBe(6);
+    expect(decide([preflight, ...allBuilds("in_progress"), supply("in_progress")], { main: [entry(6, mac("queued"))] }).run.id).toBe(6);
   });
 
   it("gets the line back while a job it runs again waits for a runner", () => {
-    expect(decide([preflight, build("queued"), supply("completed")])).toMatchObject({ start: false, run: run(10) });
-    expect(decide([preflight, build("in_progress"), supply("completed")]).start).toBe(true);
+    expect(decide([preflight, hmux("completed"), backend("completed"), build("queued"), supply("completed")])).toMatchObject({ start: false, run: run(10) });
+    expect(decide([preflight, hmux("completed"), backend("completed"), build("in_progress"), supply("completed")]).start).toBe(true);
   });
 
   it("gets the line back while an entitled build's launch check waits for runners, and only then", () => {
-    const done = [preflight, build("completed"), supply("completed")];
+    const done = [preflight, ...allBuilds("completed"), supply("completed")];
     const launch = (label, status) => job(label, status, { name: `launch / Launch on ${label}` });
     expect(decide([...done, launch("macos-15", "queued"), launch("macos-26", "in_progress")])).toEqual({
       start: false,
@@ -216,7 +227,15 @@ describe("the rule switched off", () => {
   });
 
   it("is five hours for a release until it is finished, also since the run asked", () => {
-    const release = { run: run(10), jobs: [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })] };
+    const release = {
+      run: run(10),
+      jobs: [
+        mac("in_progress", { name: "macos-hmux" }),
+        mac("in_progress", { name: "macos-backend" }),
+        mac("in_progress", { name: "build" }),
+        mac("in_progress", { name: "linux-packages / Hmux for Linux" }),
+      ],
+    };
     expect(decideTurn(state({ release })).start).toBe(true);
     expect(off({ release, askedAt: NOW - 299 * MINUTE })).toMatchObject({ start: false, run: run(10) });
     expect(off({ release, askedAt: NOW - 300 * MINUTE })).toEqual({ start: true, because: "switched off" });

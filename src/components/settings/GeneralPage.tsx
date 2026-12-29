@@ -1,5 +1,7 @@
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { DictationModelSection } from "@/components/settings/DictationModelSection";
+import { HeavyTurnLimitSetting } from "@/components/settings/HeavyTurnLimitSetting";
+import { WorkingAgentsLimitSetting } from "@/components/settings/WorkingAgentsLimitSetting";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -160,6 +162,8 @@ export function AgentSettings() {
           ]}
         />
       </SettingRow>
+      <WorkingAgentsLimitSetting />
+      <HeavyTurnLimitSetting />
     </SettingsSection>
   );
 }

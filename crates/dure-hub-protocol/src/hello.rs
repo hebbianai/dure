@@ -49,7 +49,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 ///    resuming an agent that ended, a failed start with its reason,
 ///    cancelling a waiting account switch, a reply to one message in Work,
 ///    and when a Claude sign-in ends.
-pub const NEWEST_PHONE_FEATURE: u16 = 5;
+/// 6. Phone 0.2.4: a fresh start with a handover from an agent's chat, how
+///    full its context is, following its pull request and opening it, why a
+///    turn failed with what to do about it, a deleted message in its place,
+///    earlier messages found from the Work list, and a task that goes to the
+///    cloud with the question about the changes it made.
+pub const NEWEST_PHONE_FEATURE: u16 = 6;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.
@@ -92,11 +97,18 @@ pub struct HubHello {
     /// the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tells_held_hosts: bool,
+    /// This phone reads structured failed-turn reasons on catalog rows.
+    /// Absent on older phones, ignored by older hubs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_turn_failures: bool,
     /// This app shows and acknowledges per-file changes on Chat cards.
     /// Absent on older phones, ignored by older hubs. Sent on the read and
     /// the answer so both choose the same presentation independently.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_diffs: bool,
+    /// Only a phone that displays conversation usage asks for the longer tail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_chat_context: bool,
     /// This app draws where a cloud agent left its changes
     /// ([`crate::agent_chat::AgentChatItem::CloudChanges`]). Without it the
     /// row stays out of the timeline: an older phone reads no answer behind a
@@ -104,6 +116,13 @@ pub struct HubHello {
     /// Sent with a chat timeline request; older hubs ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_cloud_changes: bool,
+    /// This app says of a message in a Chat that its sender deleted it
+    /// ([`crate::agent_chat::AgentChatItem::MessageDeleted`]). Without it the
+    /// row stays out of the timeline, for the same reason: an older phone
+    /// reads no answer behind a row it doesn't know. Sent with a chat
+    /// timeline request; older hubs ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_deleted_messages: bool,
     /// This app answers a Chat's request from its alert, so a timeline tells
     /// it which conversation the request is in. Absent on older phones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -303,6 +322,16 @@ pub enum HubRequest {
     AgentSpawnOfferV1,
     AgentSpawnStartV1,
     AgentSpawnStatusV1,
+    /// Waiting starts in Work's queue (`agent_spawn.queue.v1`), with a bounded
+    /// closed request after acknowledgement. Older hubs read these as
+    /// [`Self::Unsupported`]; newer phones send them only when the catalog
+    /// advertises `agent_spawn.queue.v1` inside `agent_spawn.capabilities`.
+    AgentSpawnQueueListV1,
+    AgentSpawnQueueGetV1,
+    AgentSpawnQueueStartNowV1,
+    AgentSpawnQueueReorderV1,
+    AgentSpawnQueueRemoveV1,
+    AgentSpawnQueueUndoV1,
     /// Read one folder and its immediate child directories on the hub.
     BrowseFolder {
         /// Absence starts at the home directory.
@@ -605,6 +634,12 @@ pub enum HubRequest {
         /// not quiet answer alerts. Older hubs ignore this field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person_views: Option<bool>,
+    },
+    /// Details asks for counts without opening or marking the Chat read.
+    /// Older hubs acknowledge an unsupported request and close.
+    AgentChatContextV1 {
+        box_id: String,
+        agent_id: String,
     },
     /// Send one message, the way the desktop's composer does: it starts a
     /// turn when none is running, steers the running turn, or waits behind
@@ -1002,8 +1037,11 @@ impl std::fmt::Debug for HubHello {
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
+            .field("shows_turn_failures", &self.shows_turn_failures)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
+            .field("shows_chat_context", &self.shows_chat_context)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
+            .field("shows_deleted_messages", &self.shows_deleted_messages)
             .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
     }
@@ -1072,7 +1110,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
 /// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`])
 /// and, for a timeline, that it shows a cloud agent's changes
-/// ([`HubHello::shows_cloud_changes`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
+/// ([`HubHello::shows_cloud_changes`]), says which messages were deleted
+/// ([`HubHello::shows_deleted_messages`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true, false)
 }
@@ -1098,6 +1137,9 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_turn_failures: from_the_phone_app && request.is_catalog(),
+            shows_chat_context: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             agent_load_v1: (keep_during_handover
                 && matches!(request, HubRequest::AgentPromptV1 { .. }))
                 || from_the_phone_app
@@ -1115,6 +1157,8 @@ fn encode_greeting(
                         | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
             shows_cloud_changes: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
+            shows_deleted_messages: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             answers_chat_alerts: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
@@ -1214,7 +1258,23 @@ mod tests {
     }
 
     #[test]
-    fn chat_diffs_are_opted_in_by_the_phone_greeting_only() {
+    fn only_the_phones_catalog_greeting_asks_for_turn_failures() {
+        let phone = encode_phone_hello_for("token", HubRequest::Catalog).unwrap();
+        let old = encode_hello_for("token", HubRequest::Catalog).unwrap();
+        let other = encode_phone_hello_for("token", HubRequest::LaunchOffer).unwrap();
+        for (frame, expected) in [(phone, Some(true)), (old, None), (other, None)] {
+            let hello = read_hello(&mut frame.as_slice()).unwrap();
+            let wire = serde_json::to_value(hello).unwrap();
+            assert_eq!(
+                wire.get("shows_turn_failures")
+                    .and_then(serde_json::Value::as_bool),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn chat_diffs_and_context_are_opted_in_by_the_phone_greeting_only() {
         for request in agent_chat_requests() {
             let expected = matches!(
                 request,
@@ -1222,6 +1282,7 @@ mod tests {
                     | HubRequest::AgentChatAnswerV1 { .. }
                     | HubRequest::AgentChatAlertAnswerV1 { .. }
             );
+            let timeline = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
             let old = encode_hello_for("token", request).unwrap();
             for (frame, enabled) in [(old, false), (phone, expected)] {
@@ -1233,12 +1294,17 @@ mod tests {
                         .and_then(serde_json::Value::as_bool),
                     enabled.then_some(true)
                 );
+                assert_eq!(
+                    wire.get("shows_chat_context")
+                        .and_then(serde_json::Value::as_bool),
+                    (enabled && timeline).then_some(true)
+                );
             }
         }
     }
 
     #[test]
-    fn only_a_phone_that_reads_a_timeline_says_it_draws_cloud_changes() {
+    fn only_a_phone_that_reads_a_timeline_says_which_rows_it_draws() {
         for request in agent_chat_requests() {
             let reads = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
@@ -1246,8 +1312,10 @@ mod tests {
             for (frame, says) in [(old, false), (phone, reads)] {
                 let hello = read_hello(&mut frame.as_slice()).unwrap();
                 assert_eq!(hello.shows_cloud_changes, says);
+                assert_eq!(hello.shows_deleted_messages, says);
                 let wire = serde_json::to_value(hello).unwrap();
                 assert_eq!(wire.get("shows_cloud_changes").is_some(), says);
+                assert_eq!(wire.get("shows_deleted_messages").is_some(), says);
             }
         }
     }
@@ -1796,6 +1864,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_chat_context_is_not_a_timeline_even_for_an_earlier_hub() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierRequest {
+            AgentChatTimelineV1,
+            #[serde(other)]
+            Unsupported,
+        }
+        let wire = serde_json::json!({
+            "kind": "agent_chat_context_v1", "box_id": "box", "agent_id": "ada"
+        });
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        let frame = encode_phone_hello_for("token", request.clone()).unwrap();
+        let hello = read_hello(&mut frame.as_slice()).unwrap();
+        assert_eq!(hello.request, request);
+        let sent = serde_json::to_value(hello.request).unwrap();
+        assert_eq!(sent, wire);
+        assert_eq!(
+            serde_json::from_value::<EarlierRequest>(sent).unwrap(),
+            EarlierRequest::Unsupported
+        );
+    }
+
+    #[test]
     fn a_separate_request_for_alert_answers() {
         #[derive(Debug, Deserialize, PartialEq)]
         #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1897,6 +1989,10 @@ mod tests {
                     shown: None,
                 },
             },
+            HubRequest::AgentChatContextV1 {
+                box_id: "this-laptop".to_string(),
+                agent_id: "agent-1".to_string(),
+            },
             HubRequest::AgentChatWatchV1 {
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
@@ -1931,6 +2027,7 @@ mod tests {
                 "agent_chat_answer_v1",
                 "agent_chat_answer_v1",
                 "agent_chat_alert_answer_v1",
+                "agent_chat_context_v1",
                 "agent_chat_watch_v1",
             ]
         );
@@ -2271,8 +2368,11 @@ mod tests {
                 request: HubRequest::Catalog,
                 removal_notice: false,
                 tells_held_hosts: false,
+                shows_turn_failures: false,
                 shows_chat_diffs: false,
+                shows_chat_context: false,
                 shows_cloud_changes: false,
+                shows_deleted_messages: false,
                 answers_chat_alerts: false,
                 agent_load_v1: false,
             },
@@ -2320,8 +2420,11 @@ mod tests {
             },
             removal_notice: true,
             tells_held_hosts: true,
+            shows_turn_failures: false,
             shows_chat_diffs: false,
+            shows_chat_context: false,
             shows_cloud_changes: false,
+            shows_deleted_messages: false,
             answers_chat_alerts: false,
             agent_load_v1: false,
         };

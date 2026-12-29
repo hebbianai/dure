@@ -1,3 +1,4 @@
+import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
@@ -6,8 +7,9 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listedNow } from "./listed-agent-names.mjs";
-import { PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
+import { PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
+import { supersededRefusal } from "./run-reference.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -234,6 +236,10 @@ export async function collectManagedRehostPreview({
   });
   if (!report.ok) return failure(report.error, { agentId });
   const observation = report.result;
+  const superseded = supersededRefusal(observation);
+  if (superseded) return { ...base, agentId, ...superseded };
+  const ended = shutdownRefusal(observation.receipt?.providerId ?? observation.projectionContext?.agent?.providerId);
+  if (ended) return failure(ended, { agentId, observation });
   const changed = permissionOverride === undefined ? undefined
     : permissionRestart({ agentId, observation, permissionOverride, backendId: backend.profile.id });
   if (changed) return { ...base, agentId, backend: report.backend, observation, ...changed };
@@ -536,7 +542,7 @@ export async function runManagedRehostPreview(opts, registryPath, resolveBackend
       ...formatManagedRecoveryCommands(report.continuation),
     ]
     : [];
-  const output = opts.json ? JSON.stringify(report) : report.ok
+  const output = opts.json ? JSON.stringify(report) : report.error?.code === "provider_service_ended" ? report.error.message : report.ok
     ? (label !== report.agentId ? withAgentId(okLines, { agentId: report.agentId }) : okLines).join("\n")
     : [`${report.error.remoteCode ?? report.error.code}: ${report.error.message}`,
       ...formatNameCandidates(report.error.candidates), "No runtime execution was requested."].join("\n");

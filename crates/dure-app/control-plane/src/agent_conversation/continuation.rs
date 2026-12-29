@@ -443,6 +443,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(state.child_hosts.reader()),
             Box::new(state.wake_watch.reader()),
             Box::new(state.at_rest.reader()),
+            Box::new(state.start_queue.reader()),
             Box::new(host_pass::ProviderConversations),
         ],
         state.phone_hub.nudges(),
@@ -494,11 +495,18 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             }
             notification = notifications.recv() => match notification {
                 Ok(notification) => {
-                    if notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery)) { continue; }
+                    if notification.kinds.iter().all(|kind| *kind == AgentConversationNotificationKindV1::LiveText) { continue; }
+                    let only_meta = notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery));
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
-                        Ok(Some(binding)) => { pending.insert(binding.agent_id); }
+                        Ok(Some(binding)) => {
+                            state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            if !only_meta {
+                                pending.insert(binding.agent_id);
+                            }
+                        }
                         Ok(None) => {}
-                        Err(_) => wakes.owe_scan("agent_conversation_store_failed", clock()?),
+                        Err(_) if !only_meta => wakes.owe_scan("agent_conversation_store_failed", clock()?),
+                        Err(_) => {}
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => scan(&state, &mut pending, &mut wakes).await?,

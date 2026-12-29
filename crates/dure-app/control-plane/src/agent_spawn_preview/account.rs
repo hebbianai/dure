@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::ServiceState;
 use crate::agent_start::proven_environment;
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Choice {
+pub(crate) enum Choice {
     /// Nobody picked the account for this agent: the one Dure takes first
     /// among the listed ones, which can be the selected one.
     Automatic,
@@ -60,6 +60,10 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+    /// Read-only observations (`agent_spawn.queue.*`) must not write recovery rows.
+    pub(crate) read_only: bool,
+    /// A preview can change the login, but its environment is already fixed.
+    default_only: bool,
 }
 
 /// Who needs an account.
@@ -84,6 +88,7 @@ pub(super) async fn choose(
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
+    project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Option<Notice> {
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
@@ -114,6 +119,47 @@ pub(super) async fn choose(
     }
     let now = crate::now_ms().ok()?;
     let model = request.model.as_ref().map(|selection| selection.as_str());
+    // When a project account set restricts this start and the requested login
+    // is outside it, an automatic choice must pick an allowed login from the
+    // project's set rather than starting on the disallowed one.
+    if existing.is_none()
+        && project_set.is_restricted()
+        && choice.may_change()
+        && crate::project_accounts::check_account_start(
+            state,
+            project_set,
+            &request.provider_id,
+            source,
+            now,
+            false,
+        )
+        .await
+        .is_err()
+    {
+        if let Ok(Some(profile)) = tokio::time::timeout(
+            std::time::Duration::from_millis(650),
+            alternative(state, request, model, now, root, false),
+        )
+        .await
+        {
+            request.execution_profile = profile;
+        } else if !(matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+            && request.provider_id.as_str() == "antigravity")
+            && crate::project_accounts::check_account_start(
+                state,
+                project_set,
+                &request.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await
+            .is_ok()
+        {
+            request.execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        }
+        return None;
+    }
     let login = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
@@ -138,7 +184,7 @@ pub(super) async fn choose(
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now, root),
+            alternative(state, request, model, now, root, false),
         )
         .await
         {
@@ -157,6 +203,60 @@ pub(super) async fn choose(
     })
 }
 
+/// With the cloud fixed and no environment named, a new preview can
+/// take another login only if its default ran the project successfully.
+pub(super) async fn after_task_limit(
+    state: &ServiceState,
+    request: &mut AgentSpawnPreviewIntentV1,
+    choice: Option<Choice>,
+    now: i64,
+    root: &std::path::Path,
+) -> Result<Notice, crate::BackendDispatchError> {
+    let provider = &request.provider_id;
+    let source = &request.execution_profile;
+    if choice == Some(Choice::Automatic)
+        && matches!(
+            request.worktree,
+            AgentSpawnWorktreePolicyV1::Cloud {
+                environment_id: None
+            }
+        )
+        && state
+            .credential_profiles
+            .observe_profile_login(provider, source, now)
+            .await
+            .is_some_and(|login| login.allows_alternative(source))
+        && let Some(account) = candidate(
+            state,
+            provider,
+            source,
+            None,
+            now,
+            Need::Start(Launch {
+                request,
+                root,
+                may_stay: false,
+                included_room: Some(crate::agent_start::ROOM_PERCENT),
+                read_only: false,
+                default_only: true,
+            }),
+        )
+        .await
+        && let Some((profile, notice)) =
+            with_week(state, request, account.execution_profile(), None, now).await
+    {
+        request.execution_profile = profile;
+        return Ok(notice);
+    }
+    let (alternative, message) = state
+        .credential_profiles
+        .cloud_task_advice(provider, source)
+        .await;
+    Err(crate::BackendDispatchError::terminal("cloud_task_limit")
+        .with_message(&message)
+        .with_details(serde_json::json!({ "alternative": alternative })))
+}
+
 /// The account to take first while the request's own has room, when that is
 /// another one. The agent stays as selected without a week to say why.
 async fn first(
@@ -166,9 +266,19 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let choice = chosen(state, request, model, now, root, true);
+    let choice = chosen(state, request, model, now, root, true, false);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
+    with_week(state, request, profile, model, now).await
+}
+
+async fn with_week(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    profile: AgentExecutionProfileV1,
+    model: Option<&str>,
+    now: i64,
+) -> Option<(AgentExecutionProfileV1, Notice)> {
     let login = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, &profile, now)
@@ -187,8 +297,9 @@ pub(crate) async fn alternative(
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false).await
+    chosen(state, request, model, now, root, false, read_only).await
 }
 
 async fn chosen(
@@ -198,6 +309,7 @@ async fn chosen(
     now: i64,
     root: &std::path::Path,
     may_stay: bool,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
@@ -220,6 +332,8 @@ async fn chosen(
             root,
             may_stay,
             included_room: None,
+            read_only,
+            default_only: false,
         }),
     )
     .await
@@ -245,6 +359,8 @@ pub(crate) async fn for_cloud(
         root,
         may_stay,
         included_room: Some(included_room),
+        read_only: false,
+        default_only: false,
     };
     candidate(
         state,
@@ -299,30 +415,117 @@ pub(crate) async fn candidate(
                 .credential_profiles
                 .first_setup_open(provider, source)
                 .await);
-    let mut policy = state
-        .store
-        .provider_recovery_policy(provider)
-        .await
-        .ok()??;
-    if !policy.enabled || !policy.shares(source) {
-        return None;
-    }
+    let project_set = match need {
+        Need::Start(launch) => {
+            crate::project_accounts::effective_set_for_start(
+                state,
+                &launch.request.project_id,
+                launch.request.parent_agent.as_ref(),
+                launch.request.parent.as_ref(),
+            )
+            .await
+            .ok()?
+            .set
+        }
+        Need::Move { agent, .. } => crate::project_accounts::effective_set_for_agent(state, agent)
+            .await
+            .ok()?,
+    };
+    let mut policy = if project_set.is_restricted() {
+        match state.store.provider_recovery_policy(provider).await.ok()? {
+            Some(global) if global.enabled => {
+                crate::project_accounts::build_effective_policy(state, &project_set, &global, now)
+                    .await
+                    .ok()?
+            }
+            _ if launch.is_some()
+                && crate::project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    provider,
+                    source,
+                    now,
+                    false,
+                )
+                .await
+                .is_err() =>
+            {
+                let accounts: Vec<dure_app::ProviderRecoveryAccountV1> =
+                    crate::project_accounts::allowed_start_logins(
+                        state,
+                        &project_set,
+                        provider,
+                        &[],
+                        false,
+                        now,
+                    )
+                    .await
+                    .ok()?
+                    .into_iter()
+                    .filter_map(|(_, account)| account)
+                    .collect();
+                if accounts.is_empty() {
+                    return None;
+                }
+                dure_app::ProviderRecoveryPolicyV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    revision: 0,
+                    enabled: true,
+                    accounts,
+                    continue_after_reset: false,
+                    groups: Vec::new(),
+                    go_on_with: Vec::new(),
+                    terminals_go_on_with: Vec::new(),
+                    terminals_go_on_since_ms: None,
+                    activated_at_ms: Some(now),
+                    updated_at_ms: now,
+                }
+            }
+            _ => return None,
+        }
+    } else {
+        let policy = state
+            .store
+            .provider_recovery_policy(provider)
+            .await
+            .ok()??;
+        if !policy.enabled || !policy.shares(source) {
+            return None;
+        }
+        policy
+    };
     if let Some(offered) = offered {
         policy
             .accounts
             .retain(|account| account.profile == *offered);
     }
-    let mut pool = if launch.is_none() {
-        // Offering a move must not reconcile or update the recovery journal.
+    let mut pool = if launch.is_none_or(|launch| launch.read_only) {
+        // Offering a move or observing the queue must not reconcile or update the recovery journal.
         state
             .credential_profiles
-            .observe_recovery_pool((&policy, source), model, matching, &policy, now, terminal)
+            .observe_recovery_pool(
+                (&policy, source),
+                model,
+                matching,
+                (&policy, &project_set),
+                now,
+                terminal,
+            )
             .await
             .ok()?
     } else {
-        crate::agent_recovery::observe_pool(state, &policy, (&policy, source), model, now, terminal)
-            .await
-            .ok()?
+        crate::agent_recovery::observe_pool(
+            state,
+            &policy,
+            (&policy, source),
+            model,
+            now,
+            terminal,
+            &project_set,
+        )
+        .await
+        .ok()?
     };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
@@ -375,9 +578,14 @@ pub(crate) async fn candidate(
         {
             // Another login's environments say nothing about this project.
             let project = launch.request.project_id.as_str();
-            if proven_environment(state, provider, &target, project)
-                .await
-                .is_none()
+            let environment = proven_environment(state, provider, &target, project).await;
+            if environment.is_none()
+                || (launch.default_only && environment != Some(None))
+                || state
+                    .store
+                    .codex_cloud_task_limited(&target, now)
+                    .await
+                    .unwrap_or(true)
             {
                 excluded.push(account.profile);
                 continue;

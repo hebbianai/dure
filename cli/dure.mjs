@@ -21,13 +21,14 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, checkMissingValue, parseLaunchArgs, parseOpts, parseWorkflowOpts } from "./lib/cli-options.mjs";
+import { missingOptionValue } from "./lib/option-value.mjs";
 import { writeCliActionError } from "./lib/cli-action-error.mjs";
-import { misplacedMessageOption } from "./lib/message-arguments.mjs";
+import { misplacedMessageOption, unknownMessageFlag } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, requestedRunProvider, runParentProblem, runPermissions, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -97,9 +98,12 @@ import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
-import { commandGroupHelp, commandUsage, formatGroupHelp, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { RUNS_COMMANDS } from "./lib/runs-commands-help.mjs";
 import { helpForCommandGroup } from "./lib/command-help-registry.mjs";
 import { INTEGRATION_COMMANDS } from "./lib/integration-commands-help.mjs";
+import { LEAD_COMMANDS } from "./lib/lead-commands-help.mjs";
+import { LEAD_MERGE_POLICIES, leadRunPrompt } from "./lib/lead-run-prompt.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
@@ -123,6 +127,7 @@ import {
   refreshSkills,
   providerTargets,
   removeSkill,
+  unbundledSkills,
 } from "./lib/skill-install.mjs";
 
 const CLI_COMMAND = "dure";
@@ -1459,6 +1464,8 @@ async function emitSessionQuery(action, opts) {
 }
 
 async function cmdLs(opts) {
+  const host = opts.rest.slice(0, opts.literalStart).find(arg => arg === "--host" || arg.startsWith("--host="));
+  if (host) fail(unknownMessageFlag(host, ["--backend"], null));
   if (
     opts.rest.length !== 0 ||
     opts.workspace !== undefined ||
@@ -1518,39 +1525,27 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
-  if (
-    (action === "list" && opts.rest.length !== 1) ||
-    (["register", "show"].includes(action) &&
-      (opts.rest.length !== 2 || !projectId)) ||
-    (registering &&
-      ((opts.pathSpecified && !opts.path) ||
-        (opts.nameSpecified && !opts.name))) ||
-    (!registering && (opts.pathSpecified || opts.nameSpecified))
-  ) {
-    fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
-  }
-  const {
-    collectProjectCommand,
-    formatProjectCommand,
-    projectCommandExitCode,
-    projectErrorReport,
-  } = await import("./lib/project-client.mjs");
+  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport, validProjectArguments } =
+    await import("./lib/project-client.mjs");
+  if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   const backend = await backendProfileQueryContext(opts);
+  if (action === "accounts") return (await import("./lib/project-accounts-client.mjs")).runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
     projectId: shown.projectId,
+    reader: opts.rest[2],
+    loadRegistry: loadClientProjection,
     projectPath: registering
       ? backendProjectPathSelector(opts, backend, true)
       : undefined,
     displayName: registering ? opts.name || projectId : undefined,
     backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
     verbose: opts.verbose === true,
   });
   process.stdout.write(
@@ -1568,7 +1563,7 @@ async function cmdProviderLaunchDefaults(opts) {
     providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
   } = await import("./lib/provider-launch-defaults.mjs");
-  const command = providerLaunchDefaultsCommand(sub, opts.rest);
+  const command = opts.permissionOverride === undefined && providerLaunchDefaultsCommand(sub, opts.rest);
   if (!command) fail(`Usage: ${commandUsage(PROVIDER_DEFAULTS_COMMANDS, sub)}`);
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
@@ -1585,8 +1580,7 @@ async function cmdProviderLaunchDefaults(opts) {
 
 async function cmdAgentSpawn(sub, opts) {
   const action = sub;
-  const operationId = opts.operationId;
-  const idempotencyKey = opts.idempotencyKey;
+  const { operationId, idempotencyKey } = opts;
   // --worktree NAME selects the same dedicated checkout `dure run` does.
   const namedWorktree =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
@@ -1606,8 +1600,9 @@ async function cmdAgentSpawn(sub, opts) {
         : opts.worktree === false
           ? { kind: "project_root" }
           : null;
-  const invalidPreview =
-    action === "preview" &&
+  const permissionError = action === "preview" ? permissionProblem(opts) : (opts.permissionOverride !== undefined || opts.skipPermissions) && SPAWN_USAGE;
+  if (permissionError) fail(permissionError);
+  const invalidPreview = action === "preview" &&
     ((Boolean(opts.project) ? 1 : 0) + (opts.pathSpecified ? 1 : 0) !== 1 ||
       (opts.pathSpecified && !opts.path) ||
       !opts.provider ||
@@ -1620,7 +1615,6 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      permissionProblem(opts) !== null ||
       runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&
@@ -1778,9 +1772,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 async function cmdRun(opts, { legacySpawn = false } = {}) {
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
-  const requestedProviderId = legacySpawn
-    ? opts.provider || opts.agent || undefined
-    : opts.provider || undefined;
+  const { requestedProviderId, refusal } = requestedRunProvider(opts, legacySpawn);
   if (legacySpawn && opts.reuse) {
     return cmdLegacySpawnReuse(
       opts,
@@ -1789,17 +1781,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       requestedProviderId,
     );
   }
+  if (refusal && !opts.json) fail(refusal.message, 2);
+  if (refusal) return writeCliActionError(refusal.message, opts, "dure.agent-spawn/v1", "dure.run.error", refusal.code);
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
   const problem = cloudRunProblem(providerId, opts);
   if (problem) fail(problem, 2);
-  const leadRun =
-    opts.lead === true || opts.mergePolicy !== undefined
-      ? await import("./lib/lead-run-prompt.mjs")
-      : null;
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
   const usageProblem = runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn,
-    mergePolicies: leadRun?.LEAD_MERGE_POLICIES ?? [], sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
+    mergePolicies: LEAD_MERGE_POLICIES, sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
   if (usageProblem) fail(`${usageProblem}\n${RUN_OPTIONS_HINT}`);
   if (opts.listEnvironments) {
     const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
@@ -1814,14 +1804,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     }
     return;
   }
-  // --lead: the prompt is the goal; the Run carries the bundled
-  // lead brief in front of it. Composed here, after validation, so an empty
-  // goal is refused by the usage check above like any missing prompt.
+  // Validate the goal before adding the lead instructions so an empty goal still fails.
   const task = cloudTask(prompt, opts.push);
-  const runPrompt =
-    opts.lead === true
-      ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
-      : task || undefined;
+  const runPrompt = opts.lead === true ? leadRunPrompt(task, { mergePolicy: opts.mergePolicy }) : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
   const { callerForRun } = await import("./lib/caller-agent.mjs");
   const { keepsClientOutbox } = await import("./lib/client-introduction.mjs");
@@ -1848,15 +1833,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (!opts.idempotencyKey && !opts.handOff) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
-  const {
-    agentRunExitCode,
-    collectAgentRun,
-    runDestination,
-    formatAgentRun,
-    interactionFallbackNotice,
-    resolveAgentRunInterface,
-    resolveAgentRunAccount,
-  } = await import("./lib/agent-run.mjs");
+  const { agentRunExitCode, collectAgentRun, runDestination, formatAgentRun, worksInCallerCheckout,
+    interactionFallbackNotice, resolveAgentRunInterface, resolveAgentRunAccount } = await import("./lib/agent-run.mjs");
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error", caller);
   if (!runParent) return;
   const projectPath = opts.projectSpecified
@@ -1883,7 +1861,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (!legacySpawn && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
+    if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -1902,6 +1880,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
+  if (opts.whenRoom) return (await import("./lib/run-queue.mjs")).runQueuedAgent(opts, { projectPath, providerId, worktree, executionProfile, runInterface, runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs });
   const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
@@ -1914,9 +1893,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: handOff ? "require_approvals" : opts.skipPermissions
-      ? "bypass_approvals"
-      : opts.permissionOverride,
+    ...runPermissions(opts),
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,
@@ -1929,7 +1906,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
+  if (report.place?.path && (opts.json || !worksInCallerCheckout(report))) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there
@@ -2561,6 +2538,7 @@ async function cmdOrch(args) {
     process.exitCode = await runEventCanaryCommand(args.filter((_, index) => index !== at), CLI_SCRIPT_PATH);
     return;
   }
+  if (opts.missingValue) fail(missingOptionValue(opts.missingValue));
   if (subcommand === "invoke") return await cmdOrchestrationInvoke(opts);
   if (subcommand === "tool") return await cmdOrchestrationTool(opts);
   return cmdOrchestrationStatus(subcommand, opts);
@@ -2696,7 +2674,7 @@ async function terminalLaunchIntegrationDependency() {
 
 async function cmdEnvironmentDoctor(opts) {
   const { reportEnvironment } = await import("./lib/environment-doctor-lines.mjs");
-  await reportEnvironment(environmentDependencies, opts);
+  await reportEnvironment(environmentDependencies, opts, APP_CHANNEL);
 }
 
 async function environmentDependencies() {
@@ -2995,6 +2973,15 @@ function cmdSkills(opts) {
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
         }
       }
+      if (!explicitName) {
+        try {
+          for (const name of unbundledSkills(targets.get(provider), names)) {
+            process.stdout.write(`  ${provider}: kept '${name}', which this Dure no longer ships. To remove it: dure skills remove ${name}\n`);
+          }
+        } catch (error) {
+          process.stderr.write(`  ${provider}: could not check for older skills. ${skillErrorMessage(error)}\n`);
+        }
+      }
     }
     if (failed) process.exitCode = 1;
     return;
@@ -3140,66 +3127,6 @@ async function cmdInstall(opts) {
   }
 }
 
-function parseWorkflowOpts(args) {
-  const workflowUsage = () =>
-    hasCommand(WORKFLOW_COMMANDS, args[0]) ? `Usage: ${commandUsage(WORKFLOW_COMMANDS, args[0])}` : formatGroupHelp(WORKFLOW_COMMANDS);
-  const opts = { rest: [], json: false, backendSpecified: false, stdin: false };
-  for (let index = 0; index < args.length; index++) {
-    const argument = args[index];
-    if (argument === "--json") {
-      opts.json = true;
-      continue;
-    }
-    if (argument === "--stdin") {
-      if (opts.stdin) fail(workflowUsage());
-      opts.stdin = true;
-      continue;
-    }
-    if (argument === "--backend") {
-      const value = args[index + 1];
-      if (opts.backendSpecified || value === undefined || value.startsWith("--")) {
-        fail(workflowUsage());
-      }
-      opts.backendSpecified = true;
-      opts.backend = value;
-      index += 1;
-      continue;
-    }
-    const field =
-      argument === "--task"
-        ? "task"
-        : argument === "--dispatch"
-          ? "dispatch"
-          : argument === "--generation"
-            ? "generation"
-            : argument === "--result"
-              ? "result"
-              : argument === "--summary"
-                ? "summary"
-                : argument === "--file"
-                  ? "file"
-                  : argument === "--instructions"
-                    ? "instructions"
-                    : argument === "--provider"
-                      ? "provider"
-                      : argument === "--idempotency-key"
-                        ? "idempotencyKey"
-                        : null;
-    if (field) {
-      const value = args[index + 1];
-      if (opts[field] !== undefined || value === undefined || value.startsWith("--")) {
-        fail(workflowUsage());
-      }
-      opts[field] = value;
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith("-")) fail(workflowUsage());
-    opts.rest.push(argument);
-  }
-  return opts;
-}
-
 const HELP = `dure — command-line control for Dure agents
 
 Usage:
@@ -3254,6 +3181,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       --worktree NAME selects a dedicated checkout. Local runs default to the project root
                                       --setup-command runs in the same pane before the provider
                                       Opens no pane when started by another agent; pass --space to open one
+${formatGroupRows(LEAD_COMMANDS)}
   dure spawn [run options] [prompt] Deprecated alias for the same Run path
   dure spawn --reuse --project <project> --name <name> [--agent <provider>]
                                       Reuse an existing Agent or successor without creating a provider
@@ -3572,7 +3500,7 @@ async function main() {
   if (cmd === "accounts" || (cmd === "help" && rest[0] === "accounts")) {
     const { runAccountsCommand } = await import("./lib/accounts-command.mjs");
     try {
-      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
+      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection }) ? 0 : 2;
     } catch (error) {
       fail(error.message);
     }
@@ -3583,6 +3511,11 @@ async function main() {
   if (backendModule) {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
+  }
+  if (cmd === "lead") {
+    if (!groupSubcommand(LEAD_COMMANDS, rest, ["brief", "labels"])) return;
+    const { runLeadCommand } = await import("./lib/lead-command.mjs");
+    return runLeadCommand(rest, fail);
   }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
@@ -3614,12 +3547,13 @@ async function main() {
     const { runProviderCapabilitiesCommand } = await import("./lib/provider-capabilities.mjs");
     return runProviderCapabilitiesCommand(cmd === "help" ? ["--help"] : rest, CLI_SCRIPT_PATH);
   }
-  if (cmd === "runs" || (cmd === "help" && rest[0] === "runs")) {
-    const { RUNS_HELP, parseRunsOptions, collectRunsCommand, formatRunsCommand, runsCommandExitCode } = await import("./lib/runs-command.mjs");
-    if (cmd === "help" || rest.length === 0 || rest.some((arg) => arg === "--help" || arg === "-h")) {
-      process.stdout.write(`${RUNS_HELP}\n`);
+  if (cmd === "runs") {
+    const help = commandGroupHelp(RUNS_COMMANDS, rest);
+    if (help !== undefined) {
+      process.stdout.write(`${help}\n`);
       return;
     }
+    const { parseRunsOptions, collectRunsCommand, formatRunsCommand, runsCommandExitCode } = await import("./lib/runs-command.mjs");
     let opts;
     try { opts = parseRunsOptions(rest); } catch (error) {
       writeCliActionError(error, { json: rest.includes("--json") }, "dure.runs/v1", "dure.runs.error", "runs_request_invalid");
@@ -3672,6 +3606,7 @@ async function main() {
     const opts = parseOpts(rest);
     try {
       checkedIdempotencyKey(opts.idempotencyKey);
+      if (opts.missingValue) throw new Error(missingOptionValue(opts.missingValue));
       assertNoConversationProjectOptions(opts);
     } catch (error) {
       writeCliActionError(error, opts, "dure.agent-runtime/v1", "dure.agent_runtime.error");
@@ -3812,8 +3747,9 @@ async function main() {
       loadServer, loadRegistry: loadClientProjection, fail,
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
-  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest, fail) : parseOpts(rest));
   if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
+  checkMissingValue(cmd, opts, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -3898,6 +3834,12 @@ async function main() {
         : classified.token !== undefined
           ? `Unrecognized flag "${classified.token}" for dure feedback: options must come before the text and must be one of --kind, --contact, --json, --yes, --help. If this is meant to be feedback text, put your text after a literal "--", or pipe it via stdin.`
           : "dure feedback's argument scan and the shared parser disagree about the feedback text — refusing to send a possibly corrupted report. This is an internal inconsistency; please report it.";
+      process.stderr.write(formatFeedbackError(message, opts.json));
+      process.exitCode = 2;
+      return;
+    }
+    if (opts.missingValue) {
+      const message = missingOptionValue(opts.missingValue);
       process.stderr.write(formatFeedbackError(message, opts.json));
       process.exitCode = 2;
       return;

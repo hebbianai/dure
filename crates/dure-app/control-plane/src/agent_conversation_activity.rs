@@ -123,7 +123,7 @@ impl TurnFailure {
     }
 
     /// Only plain tokens and a status: never the provider's words.
-    fn record(&self) -> Value {
+    pub(crate) fn record(&self) -> Value {
         let mut record = json!({ "reason": self.reason.as_token() });
         let Some(cause) = &self.cause else {
             return record;
@@ -516,7 +516,7 @@ impl ActivityFeed {
         store: &SqliteDomainStore,
         agent_id: &AgentIdV1,
     ) -> Result<Option<AgentActivityV1>, String> {
-        observe_with(store, &self.runtimes, agent_id, self.cloud_turns).await
+        observe_with(store, &self.runtimes, agent_id, self.cloud_turns, |_| {}).await
     }
 
     async fn agent_of(
@@ -567,21 +567,24 @@ fn absorb(
 /// sees it. What runtime recovery keeps of the conversation's own login, or
 /// of a runtime only a person can start again (`runtimes`), is announced
 /// the same way.
+#[cfg(test)]
 pub(crate) async fn observe(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    observe_with(store, runtimes, agent_id, false).await
+    observe_with(store, runtimes, agent_id, false, |_| {}).await
 }
 
-/// [`observe`], reading with `cloud_turns` whether the last turn of an Agent
-/// in a cloud is unconfirmed too.
-async fn observe_with(
+/// Read activity, including unconfirmed cloud turns when requested.
+/// A listing can inspect the same committed page without adding its queue
+/// evidence to the activity feed or reading the conversation again.
+pub(crate) async fn observe_with(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
     cloud_turns: bool,
+    inspect: impl FnOnce(&AgentTimelinePageV1),
 ) -> Result<Option<AgentActivityV1>, String> {
     let runtime = chat_runtime(store, agent_id).await?;
     if !matches!(runtime, Some(ChatRuntime::Running(_))) {
@@ -598,7 +601,7 @@ async fn observe_with(
         ) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };
-    activity(store, runtimes, lifecycle, binding, cloud_turns)
+    activity(store, runtimes, lifecycle, binding, cloud_turns, inspect)
         .await
         .map(Some)
 }
@@ -628,6 +631,7 @@ async fn activity(
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
     cloud_turns: bool,
+    inspect: impl FnOnce(&AgentTimelinePageV1),
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
     // The one reading a conversation in a cloud needs more rows for. A start
@@ -653,6 +657,7 @@ async fn activity(
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        inspect(&page);
         let limited = stopped_at_limit(&page);
         runtimes.note_limit_stop(&binding.agent_id, limited);
         if in_cloud {

@@ -14,10 +14,11 @@ import { onOpenSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { resetPluginViewCatalogForTests } from "@/components/plugins/usePluginViewCatalog";
 import type { PageId } from "./settingsNav";
 import { useStore } from "@/store";
+import * as projects from "@/lib/ipc/dureProjects";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const reads = vi.hoisted(()=>({
   get:vi.fn(),
-  servers:vi.fn(),
   trust:vi.fn(),
   home:vi.fn(async()=>({appRoot:"/demo"})),
   plugins:vi.fn(async()=>({schema_version:2 as const,outcomes:[]})),
@@ -32,13 +33,11 @@ vi.mock("@/lib/ipc/dureAccountRecovery",async original=>({
   ...await original<typeof import("@/lib/ipc/dureAccountRecovery")>(),
   createAccountRecoveryClient:(profile:string)=>({get:(provider:string,...args:unknown[])=>reads.get(profile,provider,...args)}),
 }));
-vi.mock("@/lib/ipc/dureAccountServers",()=>({listAccountServers:reads.servers}));
 vi.mock("./useTrustedFolders",()=>({useTrustedFolders:()=>{reads.trust();return {places:[]}}}));
 beforeEach(()=>{
   reads.get.mockReset().mockImplementation(async (profileId,providerId)=>({
     providerId,profiles:[],policy:null,routeAuthority:{profileId},agentRan:null,
   }));
-  reads.servers.mockReset().mockResolvedValue([]);
   reads.trust.mockReset();
   reads.home.mockClear();
   reads.plugins.mockReset().mockResolvedValue({ schema_version: 2, outcomes: [] });
@@ -74,15 +73,11 @@ vi.mock("./BackendsPage", () => ({
 
 const space = vi.hoisted(() => ({
   says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
-  personal: undefined as { offered: boolean; on: boolean } | undefined,
   look: vi.fn(),
-  lookPersonal: vi.fn(),
 }));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { look: space.look } }));
-vi.mock("@/lib/team/personalSpace", () => ({ personalSpace: { look: space.lookPersonal } }));
 vi.mock("@/components/team/TeamSpaceRoot", () => ({
   useTeamSpace: () => space.says,
-  usePersonalSpace: () => space.personal,
   useChannelsTabShown: () => false,
 }));
 
@@ -91,7 +86,6 @@ afterEach(() => {
   resetPluginViewCatalogForTests();
   backendsShown.value = true;
   space.says = undefined;
-  space.personal = undefined;
 });
 
 describe("Settings destinations", () => {
@@ -126,23 +120,39 @@ describe("Settings destinations", () => {
     expect(screen.getByRole("tab", { name: page, selected: true })).toBeTruthy();
   });
 
-  it.each(LANGUAGES)("names the page with the personal switch as team availability changes in $id", async ({ id }) => {
+  it.each(LANGUAGES)("reports hosting.personal_off without naming a Settings page in $id", async ({ id }) => {
     await ensureLangLoaded(id);
     setLang(id);
-    space.personal = { offered: true, on: false };
-    const notice = () => <TeamNoticeText notice={{ reason: "hosting.personal_off" }} />;
-    const view = render(notice());
-    expect.soft(view.container.textContent).toContain(t("settings.nav.appearance"));
-    space.says = { offered: true, link: false, hosted: 0 };
-    view.rerender(notice());
-    expect.soft(view.container.textContent).toContain(t("team.flows.settings.title"));
-    space.personal = { offered: false, on: false };
-    view.rerender(notice());
+    const view = render(<TeamNoticeText notice={{ reason: "hosting.personal_off" }} />);
+    expect(view.container.textContent).toBe(t("team.notice.personalOffNoSwitch"));
     expect(view.container.textContent).not.toContain(t("settings.dialog.title"));
   });
 });
 
 describe("SettingsDialog", () => {
+  it("scrolls to the author project's reader after the backend resolves its folder", async () => {
+    const previous = useStore.getState().projects;
+    const read = vi.spyOn(projects, "readProjectReader").mockResolvedValue({
+      projectId: "run-name", reader: null, readerId: null, ended: false, paths: ["src/"],
+      authority: testDureBackendRouteAuthority("dure-local", "generation"),
+    });
+    const scroll = vi.fn();
+    const before = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      useStore.setState({ projects: [{ id: "desktop", kind: "local", path: "/app", isRepo: true, name: "Payments" }] });
+      render(<SettingsDialog initialPage="agents" initialReaderProject="desktop" onClose={vi.fn()} />);
+      const field = await screen.findByRole("combobox", { name: "Payments" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(scroll.mock.contexts).toContain(field);
+    } finally {
+      if (before) HTMLElement.prototype.scrollIntoView = before;
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      read.mockRestore();
+      useStore.setState({ projects: previous });
+    }
+  });
+
   it("opens on appearance and language without reading accounts", () => {
     // 첫 방문 랜딩은 가장 단순한 페이지여야 한다(철학 불변조건 11: 간결한
     // 기본값). Accounts는 설정 중 가장 복잡한 표면이라 기본 랜딩으로 부적합.
@@ -285,7 +295,6 @@ describe("SettingsDialog", () => {
     expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     cleanup();
 
-    space.personal = { offered: true, on: false };
     const snapshot: TeamFlowsSnapshot = {
       hosting: { available: true, phones: [] },
       invites: new Map(),
@@ -298,42 +307,31 @@ describe("SettingsDialog", () => {
       <TeamFlowsProvider
         source={{ snapshot, actions: { readHosting: async () => {} } as TeamFlowsActions }}
       >
-        <div data-testid="notice"><TeamNoticeText notice={{ reason: "hosting.personal_off" }} /></div>
         <SettingsDialog onClose={vi.fn()} initialPage="workspaces" />
       </TeamFlowsProvider>,
     );
     expect(screen.getByRole("heading", { name: workspaces })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
-    expect(screen.getByTestId("notice").textContent).toContain(workspaces);
+    expect(screen.queryAllByRole("switch")).toEqual([]);
     expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
   });
 
   it("asks for team chat's switch as it opens, since an offer from the CLI tells no window", () => {
     space.look.mockClear();
-    space.lookPersonal.mockClear();
     const { rerender } = render(<SettingsDialog onClose={vi.fn()} />);
     rerender(<SettingsDialog onClose={vi.fn()} />);
     expect(space.look).toHaveBeenCalledTimes(1);
-    // And the personal workspace's, which a backend may have begun to offer since.
-    expect(space.lookPersonal).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the personal switch without listing a team page when no team is offered", () => {
-    const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
-    for (const on of [false, true]) {
-      space.personal = { offered: true, on };
-      render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeNull();
-      expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
-      cleanup();
-    }
-    // A backend from before it, or one that hasn't said yet: nothing to turn.
-    for (const personal of [{ offered: false, on: false }, undefined]) {
-      space.personal = personal;
-      render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeNull();
-      cleanup();
-    }
+  it("shows no personal workspace switch on Appearance or Workspaces", () => {
+    render(<SettingsDialog onClose={vi.fn()} initialPage="appearance" />);
+    expect(screen.queryByRole("tab", { name: t("team.flows.settings.title") })).toBeNull();
+    expect(screen.queryByText(/Unread from this computer/i)).toBeNull();
+    expect(screen.queryByText(/Channels tab/i)).toBeNull();
+    cleanup();
+
+    space.says = { offered: true, link: true, hosted: 0 };
+    render(<SettingsDialog onClose={vi.fn()} initialPage="workspaces" />);
+    expect(screen.getAllByRole("switch")).toEqual([screen.getByRole("switch", { name: t("team.space.title") })]);
   });
 
   it("lists Phone in Basic and finds pairing under the former Mobile name", () => {
@@ -485,11 +483,10 @@ it.each(["accounts","providers","agentTooling","plugins","usage"] as const)("ope
   }
 });
 
-it("keeps the linked provider when another section opens and loads account tools only on demand", async () => {
+it("keeps the linked provider when another section opens and loads trusted folders only on demand", async () => {
   useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
   render(<SettingsDialog initialPage="accounts" initialProvider="claude" onClose={vi.fn()} />);
   await waitFor(() => expect(rule()).toBeTruthy());
-  expect(reads.servers).not.toHaveBeenCalled();
   expect(reads.trust).not.toHaveBeenCalled();
   expect(reads.home).toHaveBeenCalledOnce();
   const linked = "claude";
@@ -499,8 +496,6 @@ it("keeps the linked provider when another section opens and loads account tools
   fireEvent.click(screen.getByText(t("settings.stats.title")));
   await waitFor(() => expect(document.querySelector("[data-section=usage]")?.hasAttribute("open")).toBe(true));
   expect(providerRow("claude").open).toBe(true);
-  fireEvent.click(screen.getByText(t("settings.accounts.toolServers")));
-  await waitFor(() => expect(reads.servers).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByText(t("settings.trustedFolders.title")));
   await waitFor(() => expect(reads.trust).toHaveBeenCalled());
   expect(observed()).toHaveLength(1);

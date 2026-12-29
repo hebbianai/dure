@@ -30,9 +30,9 @@ use dure_app::{
     PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
     ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutReceiptV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1,
-    PullRequestEventV1, ScheduleRecordV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
-    WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1,
-    WorkflowSessionLaunchRequestV1,
+    PullRequestEventV1, QueuedStartRequestV1, QueuedStartWaitReasonV1, ScheduleRecordV1,
+    SessionCheckoutBindingV1, SessionCheckoutIdentityV1, WorkClaimRecordV1,
+    WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
 };
 use serde_json::Value;
 
@@ -180,6 +180,14 @@ const READS: &[(&str, Read)] = &[
         read::<AgentSpawnJournalReceiptV1>,
     ),
     (
+        "agent_start_queue.request_json",
+        read::<QueuedStartRequestV1>,
+    ),
+    (
+        "agent_start_queue.wait_reason_json",
+        read::<QueuedStartWaitReasonV1>,
+    ),
+    (
         "agent_timeline_rows.body_json",
         read::<AgentTimelineItemBodyV1>,
     ),
@@ -295,6 +303,10 @@ const READS: &[(&str, Read)] = &[
         read::<Value>,
     ),
     ("work_claims.record_json", read::<WorkClaimRecordV1>),
+    (
+        "work_claims.other_issues_json",
+        read::<crate::work_claims::OtherIssues>,
+    ),
     (
         "workflow_definition_receipts.result_json",
         definition_receipt,

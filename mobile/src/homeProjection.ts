@@ -21,6 +21,7 @@ import {
 } from "@/lib/agents/needsPerson";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import { parseHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
@@ -33,7 +34,7 @@ import {
 import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
-import type { NeedsPersonStatus } from "./agentRowText";
+import { failureRowText, listedTurnFailure, type NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRelations } from "./homeRelations";
 import { type HeldAccounts, hostGroupId } from "./hostAccounts";
@@ -65,6 +66,7 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** That it goes on by itself after a fault that passes (#4529), as its
 	 * computer says, and why it was cut off (`goesOnAfterFault`). */
 	readonly recoveryFault?: SessionPresentation["recoveryFault"];
+	readonly turnFailure?: ReturnType<typeof listedTurnFailure>;
 	/** When the usage limit that stopped the agent resets: a terminal agent's
 	 * that nothing continues by itself (#2170), also at Claude's own limit
 	 * dialog (#4708), or a Chat agent's (#4588). */
@@ -161,6 +163,8 @@ export interface NeedsYouCard {
 	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
 	 * until it was read. */
 	readonly failure?: AgentChatLastFailure | null;
+	/** The timeline read for an agent still listed in error shows a turn running now. */
+	readonly turnRunning?: true;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -276,7 +280,7 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
-	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | "running" | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
@@ -297,7 +301,8 @@ export function openRequests(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
-		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
+		const rawFailure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
+		const failure = rawFailure === "running" ? undefined : rawFailure;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -307,6 +312,7 @@ export function openRequests(
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
 			...(failure === undefined ? {} : { failure }),
+			...(rawFailure === "running" ? { turnRunning: true as const } : {}),
 			...(server ? { server } : {}),
 		});
 	}
@@ -461,7 +467,8 @@ export function silentComputers(rows: readonly HomeRow[]): HubComputer[] {
 
 /** A presentation as this phone reads it: the catalog's display state
  * resolved back to the one the desktop derived (`presentedDisplayState`). */
-type PresentedSession = Omit<SessionPresentation, "displayState"> & {
+type PresentedSession = Omit<SessionPresentation, "displayState" | "turnFailure"> & {
+	readonly turnFailure?: HomeRow["turnFailure"];
 	readonly displayState?: AgentDisplayState;
 };
 
@@ -527,9 +534,21 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.key];
 		const shown = presentations.get(row.key);
+		const parsedHeavyTurnWait = shown ? parseHeavyTurnWait(shown.heavyTurnWait) : undefined;
+		const presentedState = shown ? presentedDisplayState(shown) : undefined;
+		const canShowHeavyTurnWait =
+			parsedHeavyTurnWait !== undefined &&
+			shown?.restingSinceMs === undefined &&
+			shown?.continuesAtMs === undefined &&
+			shown?.recoveryFault === undefined;
+		const displayState: AgentDisplayState | undefined =
+			presentedState === "waiting" && canShowHeavyTurnWait ? "working" : presentedState;
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
-			displayState: presentedDisplayState(shown),
+			heavyTurnWait:
+				displayState === "working" && canShowHeavyTurnWait ? parsedHeavyTurnWait : undefined,
+			displayState,
+			turnFailure: shown.displayState === "error" ? listedTurnFailure(shown.turnFailure) : undefined,
 		};
 		// A row on a Host's account is on that Host, whichever way it came:
 		// it keeps its machine, and its place, when the way changes.
@@ -641,18 +660,19 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 	};
 }
 
-/** A reached usage limit reported by a reachable route for this row. */
-export function sessionLimitResetMs(routes: readonly RowRoute[]): number | undefined {
+/** The stop reported by a reachable route. A future reset takes precedence. */
+export function sessionStop(routes: readonly RowRoute[]): { limitResetsAtMs?: number; failureText?: string } {
+	let failure: HomeRow["turnFailure"];
+	let atLimit: boolean | undefined;
+	let limitResetsAtMs: number | undefined;
 	for (const { hub, session } of routes) {
-		if (!hub.reachable) continue;
-		const { presentation } = session;
-		if (
-			presentation &&
-			isFailedDisplayState(presentedDisplayState(presentation)) &&
-			presentation.limitResetsAtMs !== undefined
-		) {
-			return presentation.limitResetsAtMs;
+		const shown = session.presentation;
+		if (!hub.reachable || !shown || !isFailedDisplayState(presentedDisplayState(shown)) || shown.continuesAtMs) continue;
+		if (!failure || failure.row === "agents.chat.lifecycle.turn_failed") {
+			failure = listedTurnFailure(shown.turnFailure) ?? failure;
 		}
+		atLimit ||= shown.atLimit === true;
+		limitResetsAtMs ??= shown.limitResetsAtMs;
 	}
-	return undefined;
+	return atLimit === undefined ? {} : { limitResetsAtMs, failureText: failureRowText(failure, atLimit) };
 }

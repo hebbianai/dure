@@ -403,8 +403,8 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
 /// A provider that records the input of each turn it starts, and the
 /// runtime generation it started on.
 #[derive(Default)]
-struct RecordingCommands {
-    inputs: StdMutex<Vec<String>>,
+pub(super) struct RecordingCommands {
+    pub(super) inputs: StdMutex<Vec<String>>,
     started_on: StdMutex<Vec<String>>,
     /// Set for a provider that takes input into its running turn, which
     /// `steered` then records.
@@ -478,7 +478,7 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
 pub(super) struct RelaunchingRuntime {
     state_store: Arc<SqliteDomainStore>,
     registry: Arc<crate::agent_conversation_api::AgentConversationRuntimeRegistry>,
-    commands: Arc<RecordingCommands>,
+    pub(super) commands: Arc<RecordingCommands>,
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     failed_launches: AtomicUsize,
@@ -1695,7 +1695,11 @@ async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
 /// the registry and the conversation is told, as when a Codex provider's
 /// connection ends and the backend stops it. `turn` is false for a provider
 /// that ends between turns.
-async fn provider_ends(state: &ServiceState, binding: &AgentInteractionBindingV1, turn: bool) {
+pub(super) async fn provider_ends(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    turn: bool,
+) {
     if turn {
         state
             .store
@@ -2106,7 +2110,7 @@ async fn sender_deletes(state: &ServiceState, binding: &AgentInteractionBindingV
         interaction_id: format!("message.{message}"),
         input_id: message.into(),
     };
-    let taken_back = crate::agent_inbox::withdraw_all(state, &binding.agent_id, &ids);
+    let taken_back = crate::agent_inbox::withdraw_all(state, &binding.agent_id, &ids, true);
     taken_back.await.unwrap();
 }
 
@@ -2164,6 +2168,103 @@ async fn a_message_deleted_while_its_turn_held_it_is_not_given_again() {
         );
         assert!(matches!(told, Ok(None)), "{deleted}");
     }
+}
+
+/// A message its sender deleted while a turn held it reads as deleted to a
+/// client (#5097): the conversation's read gives its row as that fact, in
+/// the message's place and without its words, and those who watch the
+/// conversation are told to read again. The conversation keeps the row as
+/// it was written.
+#[tokio::test]
+async fn a_message_deleted_while_its_turn_held_it_reads_as_deleted_to_a_client() {
+    use crate::agent_conversation_api::AgentConversationChangeV1::Changed;
+    let (_root, state, binding, _runtime, loops) = headless_chat_fixture(false).await;
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_takes_a_steered_message(&state, &binding, true).await;
+    let tail = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "direction": "tail",
+        "cursor": null,
+        "limit": 32,
+    });
+    // What a client reads of the steered message: each row's place, and
+    // what it says.
+    let read = async || {
+        let read = crate::child_result_notices::serve(
+            &state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &tail,
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        );
+        let read = read.await.expect("a read is the conversation's to answer");
+        let rows = read.expect("reads")["read"]["page"]["rows"].clone();
+        let rows = rows.as_array().expect("rows").clone().into_iter();
+        rows.filter(|row| row["item"]["clientMessageId"] == "message-steered")
+            .map(|row| {
+                (
+                    row["cursor"]["sequence"].clone(),
+                    row["item"]["body"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = read().await;
+    let mut watch = state.agent_conversations.subscribe(&tail).await.unwrap();
+
+    sender_deletes(&state, &binding, "message-steered").await;
+    let after = read().await;
+    let said = after.last().and_then(|(sequence, _)| sequence.as_i64());
+    let told = async {
+        loop {
+            match watch.next().await {
+                Some(Changed(change)) if Some(change.timeline_cursor.sequence) >= said => {
+                    break true;
+                }
+                Some(_) => {}
+                None => break false,
+            }
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    let page = serde_json::from_value(tail.clone()).unwrap();
+    let page = state.store.read_agent_timeline(&page);
+    let dure_app::AgentTimelineReadV1::Page { page } = page.await.unwrap() else {
+        panic!("the conversation reads as a page");
+    };
+    for task in loops {
+        task.abort();
+    }
+
+    let words = "and is the build green?";
+    let words = json!({ "type": "message", "role": "user", "markdown": words });
+    assert_eq!(
+        before.iter().map(|row| &row.1).collect::<Vec<_>>(),
+        [&words]
+    );
+    let deleted = |value: Value| {
+        json!({
+            "type": "provider_evidence",
+            "namespace": "dure.delivery",
+            "kind": "deleted",
+            "value": value,
+        })
+    };
+    assert_eq!(
+        after.iter().map(|row| row.1.clone()).collect::<Vec<_>>(),
+        [
+            deleted(json!({ "clientMessageId": "message-steered", "message": true })),
+            deleted(json!({ "clientMessageId": "message-steered" })),
+        ]
+    );
+    assert_eq!(after[0].0, before[0].0, "in the message's place");
+    assert!(matches!(told, Ok(true)), "nobody was told to read again");
+    let written = page.rows.iter().map(|row| &row.item.body);
+    let written: Vec<_> = written
+        .map(|body| serde_json::to_value(body).unwrap())
+        .collect();
+    assert!(written.contains(&words), "the row as it was written");
 }
 
 /// Between the row that says the provider's process ended and the step that
@@ -3214,6 +3315,108 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
     }
 }
 
+/// Where the store cannot put that notice together again it withdraws the
+/// notice (#5068). Here the first message that is left has an ID too long to
+/// make a second ID of, so the notice cannot wait under it. The agent hears
+/// nothing, neither the deleted words nor the others, and is not told of the
+/// cut again. Each message that is left reads as one of which nobody knows
+/// whether the agent has it, which is what Work reads of it: its sender
+/// decides whether to send it again. Sent again, as a new message with its
+/// words, it reaches the agent alone: neither the notice nor the deleted
+/// words come with it.
+#[tokio::test]
+async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let (_root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
+    // Nothing starts what waits by itself: each step of the
+    // conversation's loop is taken here.
+    let conversation = loops.pop().unwrap();
+    conversation.abort();
+    let _ = conversation.await;
+    let step = async || {
+        let agent = &binding.agent_id;
+        let _ = crate::agent_conversation::continuation::advance(&state, agent, None).await;
+    };
+    let session = &binding.interaction_session_id;
+    let waits = async || {
+        let queue = state.store.read_queued_agent_turns(session, 0);
+        queue.await.unwrap().inputs.len()
+    };
+    let long = format!("message-{}", "m".repeat(152));
+    let again = dure_app::refused_steer_queue_id(&long);
+    assert!(dure_app::AgentClientMessageIdV1::new(again).is_err());
+
+    provider_takes_a_message(&state, &binding, true).await;
+    for (message, input, at) in [
+        (long.as_str(), "and is the build green?", 2),
+        ("message-later", "and the tests?", 3),
+    ] {
+        let steer = dure_app::AgentStartTurnIntentV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new(message).unwrap(),
+            input: input.into(),
+            requested_at_ms: binding.updated_at_ms + at,
+        };
+        let person = Some(dure_app::AgentInputOriginV1::Person);
+        let joined = state.store.record_agent_steer_intent(&steer, person);
+        joined.await.unwrap();
+        provider_acknowledges(&state, steer).await;
+    }
+    provider_ends(&state, &binding, false).await;
+    let told = eventually(async || {
+        step().await;
+        waits().await == 1
+    })
+    .await;
+    let mut changes = state.agent_conversations.service().subscribe();
+    sender_deletes(&state, &binding, "message-taken").await;
+    let announced = changes.try_recv().is_ok();
+    let waiting = waits().await;
+    // A step would start what waits, and one after it would tell of the cut
+    // again.
+    for _ in 0..3 {
+        step().await;
+    }
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let mut unconfirmed = Vec::new();
+    for message in ["message-taken", long.as_str(), "message-later"] {
+        let read = crate::phone_hub::personal_delivery::read_chat_input(&state, &binding, message);
+        let effect = read.await.unwrap().effect;
+        if effect.is_some_and(|effect| {
+            dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+        }) {
+            unconfirmed.push(message);
+        }
+    }
+    // The cut replaced the runtime: the message is sent on the one of now.
+    let current = state.store.agent_interaction_for_agent(&binding.agent_id);
+    let current = current.await.unwrap().unwrap();
+    queue_input(&state, &current, "and the tests?").await;
+    let sent = eventually(async || {
+        step().await;
+        !runtime.commands.inputs.lock().unwrap().is_empty()
+    })
+    .await;
+    for _ in 0..3 {
+        step().await;
+    }
+    let heard_again = runtime.commands.inputs.lock().unwrap().clone();
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the notice of the cut was never queued");
+    assert!(announced, "the queue's readers are told");
+    assert_eq!(waiting, 0, "the notice is withdrawn");
+    assert!(heard.is_empty(), "{heard:?}");
+    assert_eq!(unconfirmed, [long.as_str(), "message-later"]);
+    sent.expect("the message sent again never reached the provider");
+    assert_eq!(heard_again, ["and the tests?"]);
+}
+
 /// The notice of a cut is one input: it holds every message of the turn or
 /// none. The sender of a steered message its provider never acknowledged was
 /// not told that it was delivered, and decides whether to send it again, so
@@ -3797,6 +4000,7 @@ async fn hibernated_on_forgotten_account() -> (
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
     use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
     let (_root, state, binding, runtime, loops, operation_id, _) =
@@ -3851,6 +4055,7 @@ async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
 /// wake targets the Agent's own login (#3202). A switch there is another
 /// target and takes only a registered account.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
     let (_root, state, binding, runtime, loops, hibernation, login) =
         hibernated_on_forgotten_account().await;

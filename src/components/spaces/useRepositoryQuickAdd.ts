@@ -18,12 +18,10 @@ import {
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
-import { showErrorToast } from "@/lib/toast";
+import { presentServerSignIn } from "@/lib/agents/presentServerSignIn";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
-import { leaveStartRefusalOnPane } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import {
@@ -204,26 +202,18 @@ export function useRepositoryQuickAdd(
 					}
 				} catch (cause) {
 					if (action.attempt === attempt) action.attempt = null;
-					// The agent is there; its pane asks how to sign in on the server.
-					const signIn = serverSignInNeeded(cause);
-					if ("remoteAgent" in prepared && signIn) {
-						const agent = prepared.remoteAgent;
-						pendingAgentActions.current.delete(actionKey);
-						withDesktopDockview(
+					if (
+						"remoteAgent" in prepared &&
+						presentServerSignIn(
+							prepared.remoteAgent,
+							cause,
 							desktopId,
-							() => {
-								const panelId = openAgentPanel(desktopId, agent, position);
-								if (panelId) {
-									leaveStartRefusalOnPane({ desktopId, panelId }, cause);
-								}
-							},
-							{ kind: "open-agent", agentId: agent.id },
-						);
-						// Another window's pane doesn't know this start was refused.
-						const here = getCurrentWebviewWindow().label;
-						if (space && presentingWindowLabel(space, here) !== here) {
-							showErrorToast(signIn, paneId ? { paneId } : undefined);
-						}
+							space && presentingWindowLabel(space, getCurrentWebviewWindow().label),
+							position,
+							paneId,
+						)
+					) {
+						pendingAgentActions.current.delete(actionKey);
 						return;
 					}
 					// Remote retries keep the registered Agent, as the dialog does.

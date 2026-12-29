@@ -4,12 +4,12 @@ import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRe
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
 import { Button } from "@/components/ui/button";
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	nativeAgentApprovalCardRequest,
 	nativeAgentApprovalChoice,
 	nativeAgentApprovalDecisions,
 } from "@/lib/agents/chat/nativeAgentApproval";
-import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	type NativeAgentRequestAnswer,
@@ -77,10 +77,16 @@ export function useNativeAgentRequests(
 	runtime: HmuxAgentRuntimeState | undefined,
 	{ requestAnswer, setRequestAnswer }: NativeAgentRequestAnswerState,
 ): NativeAgentRequestsView {
-	const answering = useNativeAgentQuestionAnswering(agent, runtime);
-	const requests = nativeAgentRequests(runtime, requestAnswer, answering);
+	const { backend, answering } = useNativeAgentQuestionAnswering(agent, runtime);
+	const requests = nativeAgentRequests(
+		runtime,
+		requestAnswer,
+		backend,
+		answering,
+	);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	const backendProfileId = managedBackendProfileId(agent);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {
@@ -88,7 +94,7 @@ export function useNativeAgentRequests(
 	}, [runtime?.attentionId]);
 	// What was given for the question shown, and never for one before it.
 	const given =
-		typeof answering === "object" &&
+		answering &&
 		answering.terminalEpoch === terminalEpoch &&
 		answering.question.attentionId === question?.attentionId
 			? answering
@@ -101,12 +107,17 @@ export function useNativeAgentRequests(
 			expectedTerminalEpoch: string;
 		}) => Promise<unknown>,
 	) => {
-		if (answer?.state === "sending" || terminalEpoch === undefined) return;
+		if (
+			!backendProfileId ||
+			!requests.answersHere ||
+			answer?.state === "sending" ||
+			terminalEpoch === undefined
+		) return;
 		setRequestAnswer({ attentionId, state: "sending" });
 		try {
 			await send({
 				agentId: agent.id,
-				backendProfileId: nativeAgentPromptBackendProfileId(agent),
+				backendProfileId,
 				expectedTerminalEpoch: terminalEpoch,
 			});
 			setRequestAnswer({ attentionId, state: "sent" });
@@ -131,6 +142,7 @@ export function useNativeAgentRequests(
 		const { byAgent, change } = useAnswerings.getState();
 		const held = byAgent.get(agent.id);
 		if (
+			!backendProfileId ||
 			held?.question.attentionId !== attentionId ||
 			held.outcome?.state === "sending"
 		)
@@ -144,7 +156,7 @@ export function useNativeAgentRequests(
 			await answerNativeAgentQuestions(
 				{
 					agentId: agent.id,
-					backendProfileId: nativeAgentPromptBackendProfileId(agent),
+					backendProfileId,
 					expectedTerminalEpoch: held.terminalEpoch,
 				},
 				attentionId,
@@ -280,6 +292,7 @@ export function NativeAgentRequestCards({
 					alwaysRule={approval.request.alwaysRule}
 					busy={busy}
 					onAnswer={requests.answerApproval}
+					answersElsewhere={requests.answersInTerminal}
 					// What the card leaves to the terminal, said beside its answers
 					// in plain words.
 					aside={
@@ -298,10 +311,12 @@ export function NativeAgentRequestCards({
 						)}
 						busy={busy}
 						onAnswer={requests.answerQuestion}
-						answersElsewhere={!answerable && !stage}
+						answersElsewhere={
+							!answerable && (!stage || (stage === "terminal" && !draft))
+						}
 						questionDeclinable={false}
 						questionDraft={
-							(stage || draft) && {
+							(stage === "open" || draft) && {
 								selections: draft?.selections ?? {},
 								otherAnswers: draft?.ownWords ?? {},
 								pick: requests.pick,

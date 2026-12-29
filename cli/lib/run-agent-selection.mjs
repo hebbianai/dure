@@ -667,7 +667,7 @@ function validSessionResolution(value, sessionId) {
  * null when the backend cannot say. This needs no app Agent list, so it still
  * resolves a live Session after the app lost its state. It maps identity only;
  * the caller re-reads each Agent's runtime. */
-export async function sessionAgentIds({ sessionId, workspaceId, backend, requestBackend }) {
+export async function sessionAgentIds({ sessionId, workspaceId, backend, requestBackend, requireComplete = false }) {
   if (!backend.profile.expected?.capabilities?.includes(NATIVE_SESSION_RESOLVE_CAPABILITY)) return null;
   let response;
   try {
@@ -684,6 +684,7 @@ export async function sessionAgentIds({ sessionId, workspaceId, backend, request
   if (!validSessionResolution(response.result, sessionId)) {
     throw Object.assign(new Error("The backend returned an invalid Session lookup."), { code: "runs_response_invalid" });
   }
+  if (requireComplete && !response.result.complete) return null;
   return response.result.agents.filter((owner) => !workspaceId || owner.workspaceId === workspaceId).map((owner) => owner.agentId);
 }
 

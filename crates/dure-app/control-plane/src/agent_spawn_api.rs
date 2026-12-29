@@ -175,6 +175,7 @@ struct PreviewInput<'a> {
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
     start: Option<StartIdentity<'a>>,
+    start_folder: Option<&'a str>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -218,6 +219,7 @@ pub(crate) fn existing_workspace_authority(
     Ok(authority)
 }
 
+#[cfg(test)]
 pub(crate) async fn preview(
     store: &SqliteDomainStore,
     agent_providers: &AgentProviderRegistry,
@@ -226,6 +228,30 @@ pub(crate) async fn preview(
     project: ProjectProjection,
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    preview_with_start_folder(
+        store,
+        agent_providers,
+        backend_id,
+        backend_generation,
+        project,
+        request,
+        recorded_at_ms,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn preview_with_start_folder(
+    store: &SqliteDomainStore,
+    agent_providers: &AgentProviderRegistry,
+    backend_id: &str,
+    backend_generation: &str,
+    project: ProjectProjection,
+    request: AgentSpawnPreviewIntentV1,
+    recorded_at_ms: i64,
+    start_folder: Option<&str>,
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
     preview_inner(
         store,
@@ -238,6 +264,7 @@ pub(crate) async fn preview(
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
             start: None,
+            start_folder,
         },
     )
     .await
@@ -263,6 +290,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
             start: None,
+            start_folder: None,
         },
     )
     .await
@@ -295,6 +323,7 @@ pub(crate) async fn preview_for_start(
             } else {
                 WorktreeBaseReconciliation::Exact
             },
+            start_folder: None,
         },
     )
     .await
@@ -313,6 +342,7 @@ async fn preview_inner(
         worktree_base_reconciliation,
         recorded_at_ms,
         start,
+        start_folder,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -372,12 +402,29 @@ async fn preview_inner(
     // rejection the store reports carries only the static spawn code.
     let mut provider_failure = None;
     let appended = store
-        .append_agent_spawn_plan_resolving_provider_defaults(
+        .append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
             draft,
             event_id,
             recorded_at_ms,
             start.is_some_and(|start| start.started_by_agent),
+            start_folder,
             |plan| {
+                let plan = if plan.request.permission_mode
+                    == ProviderPermissionModeV1::SkipPermissions
+                    && !dure_provider_adapter::native_provider_launch_overrides(
+                        &plan.request.provider_id,
+                    )
+                    .contains(&dure_app::ProviderLaunchPermissionOverrideV1::BypassApprovals)
+                {
+                    plan.without_inherited_bypass().map_err(|error| {
+                        DomainStoreErrorV1::InvalidRecord {
+                            field: "agentSpawnPlan",
+                            reason: error.to_string(),
+                        }
+                    })?
+                } else {
+                    plan
+                };
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);
                 }
@@ -1636,6 +1683,60 @@ mod tests {
 
         let replay = fixture.preview(selected, 3).await.unwrap();
         assert_eq!(replay, first);
+    }
+
+    #[tokio::test]
+    async fn approval_choices_need_no_installed_executable_during_preview() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("unchecked");
+        intent.provider_id = ProviderIdV1::new("oh-my-pi").unwrap();
+        fixture.preview(intent.clone(), 2).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+        intent.idempotency_key = "requires-proof".into();
+        fixture.preview(intent.clone(), 3).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::BypassApprovals);
+        intent.idempotency_key = "saved-bypass".into();
+        fixture.preview(intent, 4).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsupported_saved_bypass_uses_provider_rules_but_an_explicit_bypass_fails() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("droid-default");
+        intent.provider_id = ProviderIdV1::new("droid").unwrap();
+        fixture
+            .store
+            .put_provider_launch_defaults(
+                &ProviderLaunchDefaultsPutRequestV1 {
+                    schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1,
+                    idempotency_key: "old-default".into(),
+                    expected_revision: 0,
+                    defaults: BTreeMap::from([(
+                        intent.provider_id.clone(),
+                        ProviderLaunchDefaultV1::new(
+                            ProviderLaunchPermissionModeV1::BypassApprovals,
+                        ),
+                    )]),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        let receipt = fixture.preview(intent.clone(), 2).await.unwrap();
+        assert_eq!(
+            receipt.plan.request.permission_mode,
+            ProviderPermissionModeV1::Default
+        );
+        assert_eq!(fixture.preview(intent.clone(), 3).await.unwrap(), receipt);
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::BypassApprovals);
+        intent.idempotency_key = "explicit-bypass".into();
+        assert!(
+            fixture
+                .preview(intent, 4)
+                .await
+                .unwrap_err()
+                .ends_with("permission_mode_unsupported")
+        );
     }
 
     #[tokio::test]

@@ -17,6 +17,11 @@ export const PROJECTS_COMMANDS = Object.freeze({
       summary: ["Read the exact project authority used by daemonless spawn"],
     },
     {
+      name: "reader",
+      usage: ["dure projects reader PROJECT [AGENT | --off] [--backend ID] [--json]"],
+      summary: ["Show, choose or turn off the agent that reads finished pull requests"],
+    },
+    {
       name: "register",
       usage: [
         "dure projects register <id> [--path PATH] [--name NAME]",
@@ -24,8 +29,23 @@ export const PROJECTS_COMMANDS = Object.freeze({
       ],
       summary: ["Register cwd or the specified path on the selected backend"],
     },
+    {
+      name: "accounts",
+      usage: ["dure projects accounts <id> [--backend ID] [--json] [--verbose] [--deadline-ms N]"],
+      summary: ["Show which accounts this project's agents may use"],
+    },
   ],
   notes: [
+    {
+      about: ["reader"],
+      text: `Automatic reviews are off by default. For open pull requests out of draft, Dure
+asks one at a time after checks pass. If no checks appear, Dure looks again at
+least five minutes later before asking. Show the reader to see its current question,
+how many wait and whether it can answer. The base branch's CODEOWNERS names the files to read.
+A blanket * counts only without narrower rules. Without CODEOWNERS all files count.
+A reader you choose instead gets the questions that wait for the earlier one.
+An agent using your GitHub login can merge outside Dure.`,
+    },
     {
       about: ["register"],
       text: `Register a directory explicitly in the selected backend's project catalog.
@@ -37,6 +57,22 @@ ${DURE_SLUG_RULE}.
                     Local paths are resolved from the current directory.
                     For SSH, use an absolute path on the selected backend.
   --name NAME       Display name; defaults to <project-id>.`,
+    },
+    {
+      about: ["accounts"],
+      text: `Show the allowed account set for a project on the selected backend (read-only).
+When a project has an allowed account set, only those accounts may be used for
+its agents (replacing recovery groups and same-organization rules), and every
+registered account in the set counts as on the recovery list for that project;
+cross-provider moves still require the person's switch for that provider.
+An empty set allows no accounts.
+Only the person in the Dure app can widen a project's account set: the CLI
+never widens a set and never moves or starts an agent outside its set
+(--anyway included).
+Known limit: this keeps agents to the rule. It doesn't protect against a
+program that runs as your own user and changes Dure's files. While a project's
+record can't be read, its agents also don't retry after a provider's passing error.
+Not covered: an agent that sends text to an agent of another project.`,
     },
     {
       text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).

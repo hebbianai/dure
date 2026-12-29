@@ -138,6 +138,7 @@ fn chosen(start: &Value) -> &str {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn start_avoids_the_parent_then_keeps_policy_order_and_replays_after_a_move() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -155,6 +156,7 @@ async fn start_avoids_the_parent_then_keeps_policy_order_and_replays_after_a_mov
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn start_uses_the_parent_when_only_it_has_room_and_warns() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -180,6 +182,7 @@ async fn start_uses_the_parent_when_only_it_has_room_and_warns() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_the_direct_parent_matters_and_a_chosen_or_available_login_stays() {
     let pool = Pool::new().await;
     let grand = pool.chat("grand", None, 2).await;
@@ -211,6 +214,7 @@ async fn only_the_direct_parent_matters_and_a_chosen_or_available_login_stays() 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_avoids_the_direct_parent_at_prepare_and_after_reselection() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -232,6 +236,7 @@ async fn recovery_avoids_the_direct_parent_at_prepare_and_after_reselection() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_shares_only_as_a_fallback_and_explains_it_without_changing_the_retry() {
     let pool = Pool::new().await;
     pool.fill_others().await;
@@ -239,6 +244,7 @@ async fn recovery_shares_only_as_a_fallback_and_explains_it_without_changing_the
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_explains_when_only_the_parent_has_known_room() {
     assert_shared_recovery(Pool::with_unknown_usage(&["west", "east"]).await).await;
 }
@@ -278,6 +284,7 @@ async fn assert_shared_recovery(pool: Pool) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_pin_keeps_a_child_on_its_account() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -301,6 +308,7 @@ async fn recovery_pin_keeps_a_child_on_its_account() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_ended_or_unknown_parent_has_no_preference() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -331,6 +339,7 @@ async fn an_ended_or_unknown_parent_has_no_preference() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn another_providers_parent_does_not_own_the_same_account_id() {
     let pool = Pool::new().await;
     let lead = claude_lead(&pool.state, pool.accounts[0].execution_profile()).await;
@@ -341,6 +350,7 @@ async fn another_providers_parent_does_not_own_the_same_account_id() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_recovery_rechecks_the_parents_login_before_switching() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -363,6 +373,7 @@ async fn a_recovery_rechecks_the_parents_login_before_switching() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_avoids_the_destination_of_a_lead_still_moving() {
     let pool = Pool::new().await;
     let lead = pool.chat("conversation-retained", None, 3).await;
@@ -379,6 +390,7 @@ async fn recovery_avoids_the_destination_of_a_lead_still_moving() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_lead_at_rest_keeps_its_login() {
     let pool = Pool::new().await;
     let lead = pool.chat("lead", None, 2).await;
@@ -412,6 +424,7 @@ async fn a_lead_at_rest_keeps_its_login() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_lead_awaiting_repair_counts_on_the_target_login() {
     let pool = Pool::new().await;
     let lead = pool.chat("conversation-retained", None, 3).await;
@@ -452,6 +465,7 @@ async fn a_lead_awaiting_repair_counts_on_the_target_login() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_provider_process_exit_does_not_close_the_lead() {
     let pool = Pool::new().await;
     let mut lead = super::super::child_result_delivery_tests::ChatConversation {
@@ -509,12 +523,10 @@ async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_u
                 })
             });
             let path = home.join("claude-usage-snapshots.json");
-            fs::write(
+            crate::fixture_files::write_private(
                 &path,
                 json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
-            )
-            .unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            );
             for id in accounts {
                 fs::write(
                     home.join(format!("accounts/claude-{id}/.credentials.json")),
@@ -530,10 +542,12 @@ async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_u
     let home = state.descriptor.database_path.parent().unwrap();
     let folder = home.join("checkout");
     fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
     let trust = |account: &str| {
         let path = home.join(format!("accounts/claude-{account}/.claude.json"));
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        record["projects"] =
+            json!({(crate::fixture_programs::printed(&folder)):{"hasTrustDialogAccepted":true}});
         fs::write(path, record.to_string()).unwrap();
     };
     trust("trusted");
@@ -551,7 +565,7 @@ async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_u
     }))
     .unwrap();
     let candidate =
-        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder, false);
     assert_eq!(
         candidate().await,
         Some(policy.accounts[0].execution_profile())

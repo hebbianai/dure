@@ -67,7 +67,7 @@ async fn assert_same_target_recovery(fault: ResumeFault) {
     let (stage, cause) = match fault {
         ResumeFault::Timeout => {
             let executable = &state.hmux_identity.executable_path;
-            let original = fs::read_to_string(executable).unwrap();
+            let original = crate::fixture_programs::script_at(executable);
             // Replace the fixture process with sleep so timeout cleanup owns
             // the exact blocked process, not a shell with an orphaned child.
             write_fixture_executable(
@@ -184,7 +184,7 @@ async fn assert_same_target_recovery(fault: ResumeFault) {
         authority.binding.binding_generation,
         source_authority.binding.binding_generation + 1,
     );
-    assert!(launcher.requests.lock().unwrap().is_empty());
+    assert!(launcher.requests().is_empty());
     assert_eq!(
         failure.code,
         match fault {

@@ -792,6 +792,13 @@ pub struct AgentRuntimeStateProjection {
     /// ignore it; without it the Host is older, or was never asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_prompt: Option<FreshPromptProjection>,
+    /// When the running provider's usage-limit menu was first observed open
+    /// below its prompt (such as agy's "Quota limit reached" menu beside its
+    /// keyboard hint row), on the Host's clock in Unix milliseconds. Present
+    /// only while that menu stands beside a running agent; omitted otherwise
+    /// and by older Hosts, and ignored by older decoders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_menu_since_unix_ms: Option<u64>,
 }
 
 /// How many messages the person's input holds back, from whom, and since when.
@@ -1058,6 +1065,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("startup_gate", &self.startup_gate)
             .field("input_reason", &self.input_reason)
             .field("fresh_prompt", &self.fresh_prompt)
+            .field("limit_menu_since_unix_ms", &self.limit_menu_since_unix_ms)
             .finish()
     }
 }
@@ -1502,6 +1510,59 @@ pub struct ManagedProviderStopReceipt {
     pub request_id: String,
     pub state: ManagedProviderStopReceiptState,
     pub reason: Option<OperationReceiptReason>,
+}
+
+/// Asks a managed Host to write a single bare Escape to close a running
+/// provider's usage-limit menu once the caller's own reading says the limit
+/// has reset. The Host writes nothing unless the limit menu is still open on
+/// its settled screen, no other dialog holds the keys, no paste is open, and
+/// nobody typed into that menu within the quiet window.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DismissLimitMenu {
+    pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DismissLimitMenuState {
+    Written,
+    Refused,
+    Failed,
+}
+
+/// Why a managed Host did not write the bare Escape to close a usage-limit
+/// menu. Forward-compatible: unknown future reasons decode as `Unknown`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DismissLimitMenuRefusal {
+    /// No usage-limit menu is open below the running agent's prompt, or the
+    /// screen is mid-update or behind another dialog.
+    NotOpen,
+    /// A person typed into the limit menu within the quiet window, so the
+    /// Host leaves the menu to them.
+    PersonActive,
+    /// A dismiss Escape was written moments ago and the Host waits for the
+    /// program to close the menu before sending another.
+    Cooldown,
+    /// A bracketed paste is open on the PTY writer, so Escape would be pasted
+    /// text.
+    PasteOpen,
+    /// The Host is exiting or the provider is no longer running.
+    HostExiting,
+    /// The connection is not authorized to dismiss the limit menu.
+    AuthorizationDenied,
+    /// The Escape byte could not be written to the PTY.
+    PtyWriteFailed,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DismissLimitMenuReceipt {
+    pub request_id: String,
+    pub state: DismissLimitMenuState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DismissLimitMenuRefusal>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

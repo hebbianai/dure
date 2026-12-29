@@ -56,10 +56,12 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
 mod agent_turn_model;
+mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
-use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+use agent_spawn_preview::preview_agent_spawn;
+use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
 use start_attendance::Attendance;
 mod agent_goal;
@@ -70,8 +72,10 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod agent_start_queue;
 mod asked_folders;
 mod attach_progress;
+mod backend_dispatch_error;
 pub mod backend_log;
 #[cfg(unix)]
 mod backend_runtime_root;
@@ -90,7 +94,14 @@ pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
-pub mod claude_timeline_bridge;
+pub mod claude_timeline_bridge {
+    mod turn_settings;
+    include!("claude_timeline_bridge.rs");
+
+    #[cfg(test)]
+    #[path = "outcome_tests.rs"]
+    mod tests;
+}
 #[cfg(windows)]
 pub mod cli_command;
 mod codex_app_server_protocol;
@@ -98,17 +109,22 @@ pub mod codex_connection_driver;
 mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
+mod conversation_folder;
 mod dispatch_deadlines;
 mod exact_path;
+mod file_access;
 mod first_prompt;
 #[cfg(test)]
-mod fixture_executable;
+pub mod fixture_executable;
 #[cfg(test)]
-mod fixture_files;
+pub mod fixture_files;
+#[cfg(test)]
+mod fixture_programs;
 #[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
 mod gateway;
+mod gemini_extension;
 mod generation_lock;
 mod heavy_turn;
 #[cfg(unix)]
@@ -129,15 +145,16 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
@@ -205,6 +222,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod project_accounts;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -221,6 +239,7 @@ mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
 mod timeline_turns;
+mod wall_clock;
 mod work_claim;
 mod workspace_git;
 
@@ -228,11 +247,10 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_orchestration::contract::{
     AnswerDecisionReceipt, AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest,
@@ -294,7 +312,11 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
+use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
+pub(crate) use file_access::may_run;
+use file_access::{made_or_opened, owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
+use wall_clock::now_ms;
 mod control_plane_build_identity;
 mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
@@ -924,6 +946,7 @@ struct ServiceState {
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
+    start_queue: Arc<agent_start_queue::StartQueue>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -937,6 +960,7 @@ struct ServiceState {
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
     agent_mutes: Arc<agent_mute::AgentMutes>,
+    agent_unfinished: Arc<agent_unfinished::AgentUnfinished>,
     /// Starts that wait for the person to trust their folder.
     folder_questions: folder_questions::FolderQuestions,
     /// The client outbox's wake signal, read slots and waiting reads.
@@ -1188,23 +1212,6 @@ pub fn decode_gateway_socket_hex(value: &str) -> Result<PathBuf, ControlPlaneErr
     Ok(path)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BackendFailureDispositionV1 {
-    Unassigned,
-    StaleGeneration,
-    RetrySame,
-    Terminal,
-}
-
-#[derive(Clone, Debug)]
-struct BackendDispatchError {
-    code: String,
-    message: String,
-    details: Option<Value>,
-    disposition: BackendFailureDispositionV1,
-}
-
 impl BackendDispatchError {
     /// Nothing is known to have changed: the same request may be sent again.
     fn retry_same(code: &str, message: &str) -> Self {
@@ -1225,6 +1232,21 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    /// Whether its message is a sentence for the person. Any other begins with
+    /// the code, and may name the reason behind it.
+    fn is_worded(&self) -> bool {
+        !self.message.starts_with(&self.code)
+    }
+
+    /// Its code, with the reason where the message names one.
+    fn into_coded(self) -> String {
+        if self.is_worded() {
+            self.code
+        } else {
+            self.message
+        }
     }
 
     fn with_message(mut self, message: &str) -> Self {
@@ -1264,28 +1286,6 @@ impl BackendDispatchError {
     }
 }
 
-impl From<String> for BackendDispatchError {
-    fn from(message: String) -> Self {
-        let code = message
-            .split(':')
-            .next()
-            .unwrap_or("backend_operation_failed")
-            .to_string();
-        Self {
-            code,
-            message,
-            details: None,
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-}
-
-impl From<&str> for BackendDispatchError {
-    fn from(message: &str) -> Self {
-        message.to_string().into()
-    }
-}
-
 /// A login a switch would launch on and can't prepare, refused before
 /// anything changed. The code stays the registry's, which recovery and
 /// clients classify; the message is the check a start names, when there is
@@ -1303,14 +1303,6 @@ impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for Ba
             None => refused,
         }
     }
-}
-
-fn now_ms() -> Result<i64, ControlPlaneError> {
-    let value = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ControlPlaneError::Invalid("system clock is before the Unix epoch"))?
-        .as_millis();
-    i64::try_from(value).map_err(|_| ControlPlaneError::Invalid("system clock is out of range"))
 }
 
 /// A moment as the text Dure writes for an agent names it.
@@ -1472,54 +1464,6 @@ fn ensure_backend_root(
     backend_runtime_root::ensure(home)
 }
 
-fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).write(true), path)
-}
-
-/// [`owner_file`], opened to append.
-fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).append(true), path)
-}
-
-/// Opens or creates the owner-only regular file at `path` with `options`,
-/// never through a link.
-fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
-    #[cfg(unix)]
-    let file = options
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)?;
-    #[cfg(windows)]
-    let file = made_or_opened(options, path)?;
-    let entry = Entry::of(&file)?;
-    if !entry.metadata().is_file() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be a regular file",
-        ));
-    }
-    if !entry.owner_only() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be owner-only",
-        ));
-    }
-    Ok(file)
-}
-
-/// Opens the file at `path` with `options`, never through a link, and makes it
-/// first, private, when nothing is there.
-fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    use dure_private_files::{create_private_file, open_without_following};
-    match create_private_file(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Entry::kept_at(path)?;
-        }
-        Err(error) => return Err(error),
-    }
-    open_without_following(path, options)
-}
-
 /// Opens or creates the store file at `path`, in the backend's private folder,
 /// and leaves it owner-only. The app's helper made it with the umask's mode
 /// where it started an agent before this backend was installed (#4085). A link,
@@ -1616,15 +1560,6 @@ pub struct HmuxToolchainIdentity {
     pub discovery_root: PathBuf,
     pub discovery_device: String,
     pub discovery_inode: String,
-}
-
-/// Whether the system runs a file like this as a program. Windows goes by the
-/// name it is started with.
-pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    return metadata.mode() & 0o111 != 0;
-    #[cfg(windows)]
-    metadata.is_file()
 }
 
 fn modified(state: &FileState) -> String {
@@ -2512,8 +2447,14 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    // A structured refusal already has its wire code, guidance and disposition,
+    // and so has one with words of its own.
+    if agent_spawn_preview::is_structured_refusal(&error) || error.is_worded() {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -2526,6 +2467,7 @@ async fn agent_spawn_preview_failure(
     // repository changes.
     if code == "agent_spawn_project_not_found"
         || code == workspace_git::AGENT_SPAWN_WORKTREE_BRANCH_EXISTS
+        || code == agent_spawn_preview::SETUP_NEEDS_GIT_FOR_WINDOWS
     {
         return BackendDispatchError::terminal(&code);
     }
@@ -2610,6 +2552,7 @@ async fn apply_agent_spawn_once(
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let mut locked_agent_ids = vec![observed.plan.agent_id.clone()];
     if agent_spawn_apply::requires_external_context(&observed) {
+        agent_spawn_preview::require_active_provider(observed.plan.request.provider_id.as_str())?;
         if let AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } =
             &observed.plan.request.worktree
         {
@@ -2618,6 +2561,56 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let already_launched = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.stage,
+            dure_app::AgentSpawnStageV1::RuntimeLaunch
+                | dure_app::AgentSpawnStageV1::StructuredLaunch
+        )
+    });
+    if !already_launched {
+        let project_accounts::StartAccountSet {
+            set: project_set,
+            cross_project_helper,
+        } = project_accounts::effective_set_for_start(
+            state,
+            &receipt.plan.request.project_id,
+            receipt.plan.request.parent_agent.as_ref(),
+            receipt.plan.request.parent.as_ref(),
+        )
+        .await?;
+        if project_set.is_restricted()
+            || receipt
+                .plan
+                .request
+                .provider_conversation_ref
+                .as_option()
+                .is_some()
+        {
+            let now = now_ms()
+                .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
+            if project_set.is_restricted() {
+                project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    now,
+                    cross_project_helper,
+                )
+                .await?;
+            }
+            project_accounts::check_conversation_resume(
+                state,
+                &receipt.plan.request.project_id,
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                receipt.plan.request.provider_conversation_ref.as_option(),
+                now,
+            )
+            .await?;
+        }
+    }
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
     // The plan alone can't distinguish a child's order from "Reports to".
@@ -2655,6 +2648,14 @@ async fn apply_agent_spawn_once(
         let project = agent_start::execution_project(state, &catalog, &receipt)?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
+        let start_folder = match &receipt.plan.launch {
+            AgentSpawnLaunchPlanV1::NativeCli { .. } => state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+            AgentSpawnLaunchPlanV1::StructuredProtocol => None,
+        };
         let launch = match &receipt.plan.launch {
             AgentSpawnLaunchPlanV1::NativeCli { runtime, .. } => {
                 if !state
@@ -2714,6 +2715,7 @@ async fn apply_agent_spawn_once(
                     provider_executable,
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
+                    start_folder: start_folder.clone(),
                     prompt_target,
                     first_run_prompts: provider.first_run_prompts,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
@@ -2737,9 +2739,11 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
-                    state.folder_questions.hold(state, &receipt).await?
-                }
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => state
+                    .folder_questions
+                    .hold(state, &receipt)
+                    .await?
+                    .started_in(start_folder.as_deref()),
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
@@ -3133,6 +3137,23 @@ async fn delegate_once(
             Some(launch) => launch,
             None => workflow_launch_request(state, &request, launch_receipt).await?,
         };
+        // Delegated workers run on ProviderDefault; enforce the coordinator's
+        // effective project account set before launching.
+        let coordinator_set =
+            project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
+        if coordinator_set.is_restricted() {
+            let now =
+                now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
+            project_accounts::check_account_start(
+                state,
+                &coordinator_set,
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await?;
+        }
         let provider_state_environment =
             provider_credential_profile::native_provider_state_environment(
                 &launch.provider_id,
@@ -3151,6 +3172,7 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?,
     };
+    let mut permission_mode = None;
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
@@ -3161,6 +3183,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         // An agent coordinates it, and the prepared launch doesn't keep this.
         launch.unattended = true;
+        permission_mode = Some(launch.permission_mode.clone());
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -3254,7 +3277,11 @@ async fn delegate_once(
     let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": observed }))
+    let mut answer = json!({ "schemaVersion": 1, "receipt": observed });
+    if let Some(mode) = permission_mode {
+        answer["permissionMode"] = json!(mode);
+    }
+    Ok(answer)
 }
 
 async fn ensure_delegate_once_effective_launch(
@@ -4530,7 +4557,7 @@ fn workflow_response(
     Ok(value)
 }
 
-async fn dispatch_authorized(
+pub(crate) async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,
@@ -4538,7 +4565,10 @@ async fn dispatch_authorized(
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
-        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+        pull_requests::review::REVIEW
+            | pull_requests::review::ANSWER
+            | pull_requests::review::READER
+            | pull_requests::review::WAITING
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }
@@ -4659,6 +4689,11 @@ async fn dispatch_authorized(
         | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
+        // Served on this computer's socket alone (`handle_connection`), where
+        // the calling desktop window process is verified (#4898).
+        storage_api::CONVERSATIONS_REMOVE_OPERATION | pull_requests::review::PERSON_ANSWER => Err(
+            BackendDispatchError::terminal("backend_operation_unavailable"),
+        ),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -4680,6 +4715,12 @@ async fn dispatch_authorized(
         agent_mute::SET_OPERATION => {
             boxed_operation(|| agent_mute::set(state, &request.body)).await
         }
+        agent_unfinished::LIST_OPERATION => {
+            boxed_operation(|| agent_unfinished::list(state, &request.body)).await
+        }
+        agent_unfinished::DISMISS_OPERATION => {
+            boxed_operation(|| agent_unfinished::dismiss(state, &request.body)).await
+        }
         agent_name::SET_OPERATION => {
             boxed_operation(|| agent_name::set(state, &request.body)).await
         }
@@ -4696,7 +4737,7 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_read::mark(state, &request.body)).await
         }
         account_usage::by_agent::OPERATION => {
-            boxed_operation(|| account_usage::by_agent::read(state, &request.body)).await
+            boxed_operation(|| account_usage::by_agent::read(state, request)).await
         }
         account_usage::REFRESH_OPERATION => {
             boxed_operation(|| account_usage::refresh(state, &request.body)).await
@@ -4785,6 +4826,9 @@ async fn dispatch_authorized(
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
         }
+        op if agent_start_queue::takes(op) => {
+            boxed_operation(|| agent_start_queue::invoke(state, &authority, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4807,9 +4851,13 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+            match boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
+            {
                 Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
         }
         "agent_spawn.apply" => {
@@ -4874,6 +4922,18 @@ async fn dispatch_authorized(
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
         }
+        project_accounts::GET => {
+            boxed_operation(|| project_accounts::get(state, &request.body)).await
+        }
+        project_accounts::LIST => {
+            boxed_operation(|| project_accounts::list(state, &request.body)).await
+        }
+        project_accounts::SET => {
+            boxed_operation(|| project_accounts::set(state, &request.body)).await
+        }
+        project_accounts::CLEAR => {
+            boxed_operation(|| project_accounts::clear(state, &request.body)).await
+        }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
@@ -4911,8 +4971,7 @@ async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
-        | provider_credential_profile::servers::LIST_OPERATION
-        | provider_credential_profile::servers::COPY_OPERATION
+        | "provider_extension.gemini"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }
@@ -5434,15 +5493,17 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
     let request = async {
         let mut stream = stream.check().await?;
         // Which process connected, and when it started: an agent's secret goes
-        // only to its own session (#2843).
+        // only to its own session (#2843), and conversation removal only to the
+        // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
+        let opened = dure_backend_client::peer::program(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer))
+        io::Result::Ok((stream, peer, opened))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer) = request?;
+    let (stream, peer, opened) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5482,7 +5543,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == dure_app::app_sign_in::relay::REGISTER {
             if alone && validate_request(&request, &state).is_ok() {
-                let _ = apps::register(&state, reader, request).await;
+                let _ = apps::register(&state, reader, opened.as_ref(), request).await;
             }
             return Ok(());
         }
@@ -5500,6 +5561,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         }
         if request.operation == agent_mute::SUBSCRIBE_OPERATION {
             return agent_mute::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_unfinished::SUBSCRIBE_OPERATION {
+            return agent_unfinished::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
             let required = &request.expected.required_capabilities;
@@ -5553,18 +5617,81 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
+                        let desktop_capability = match request.operation.as_str() {
+                            storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+                                Some("storage.conversations.remove.v1")
+                            }
+                            pull_requests::review::PERSON_ANSWER => {
+                                Some(pull_requests::review::PERSON_ANSWER)
+                            }
+                            _ => None,
+                        };
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
+                                || desktop_capability.is_some()
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        // Only operations reserved for the person inspect the desktop binary.
+                        let desktop_check = desktop_capability.map(|capability| {
+                            (
+                                capability,
+                                agent_process::check_local_desktop_peer(
+                                    &dispatch_state,
+                                    reader.get_ref(),
+                                    opened.as_ref(),
+                                    peer.as_ref(),
+                                ),
+                            )
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
-                                // Served on this socket alone, where the
-                                // caller's process is known.
+                                if let Some((capability, verified)) = desktop_check {
+                                    let already_verified =
+                                        verified.map_err(BackendDispatchError::terminal)?;
+                                    let required = &request.expected.required_capabilities;
+                                    if !dispatch_state.is_mutation_authority()
+                                        || !required.iter().any(|c| c == capability)
+                                        // Only a signature proves that Dure's own
+                                        // app speaks for the person (#4940).
+                                        || (capability == pull_requests::review::PERSON_ANSWER
+                                            && !already_verified)
+                                        || required
+                                            .iter()
+                                            .any(|c| c == "backend.transport.ssh_gateway")
+                                        || agent_process::verify_desktop_caller(
+                                            &dispatch_state,
+                                            already_verified,
+                                            peer.as_ref(),
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        return Err(BackendDispatchError::terminal(
+                                            "backend_operation_unavailable",
+                                        ));
+                                    }
+                                    if capability == pull_requests::review::PERSON_ANSWER {
+                                        return boxed_operation(|| {
+                                            pull_requests::review::dispatch(
+                                                &dispatch_state,
+                                                &request,
+                                                None,
+                                            )
+                                        })
+                                        .await;
+                                    }
+                                    return boxed_operation(|| {
+                                        storage_api::remove_conversations(
+                                            &dispatch_state,
+                                            &request.body,
+                                        )
+                                    })
+                                    .await;
+                                }
                                 if request.operation == pull_requests::review::ANSWER {
                                     return boxed_operation(|| {
                                         pull_requests::review::dispatch(
@@ -5576,7 +5703,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     .await;
                                 }
                                 if mail {
-                                    return apps::read(&dispatch_state, peer.as_ref(), &request)
+                                    return apps::read(&dispatch_state, peer.as_ref(), request)
                                         .await;
                                 }
                                 if let Some(body) = secret_body {
@@ -5689,5 +5816,7 @@ pub async fn preflight(
     })
 }
 
+#[cfg(test)]
+mod service_fixture;
 #[cfg(test)]
 mod workflow_tests;

@@ -1,38 +1,9 @@
-//! One file of what this hub keeps for its phones (#1246, #2485): in memory, and
-//! in the hub's home for the next host.
-//!
-//! It is kept only while a phone may use it ([`Switch::On`]):
-//!
-//! - each new value replaces the last whole, in memory at once and in the file
-//!   right after;
-//! - once it is off ([`Switch::Off`]) memory is clear at once, the file is
-//!   deleted right after, and nothing is kept until it is on again.
-//!
-//! # What the file may say
-//!
-//! A change makes the file [`Saved::Stale`] until the disk follows: what it says
-//! is not to be gone by any more. Where something a little older is still good
-//! ([`Kept::OLDER_IS_GOOD`]), the file is [`Saved::Older`] instead while this is
-//! on. A stale file is never read, only replaced or deleted, again and again
-//! until that works. The next host can't know that a file is stale, so one that
-//! can't be deleted is emptied. Only a file that can be neither, such as one
-//! somebody locked, can be read by it.
-//!
-//! # Who waits on the disk
-//!
-//! Neither what tells a new value, which the screen link calls under its own
-//! lock, nor the hub as phones come and go. They say what should be, and a
-//! thread of its own makes the disk follow. Only turning the hub off, starting
-//! over and beginning to host wait, since they answer for what is on the disk.
-
 use crate::backend_log::event::{FileStep, OwnFile};
 use crate::backend_log::record_file_failed;
 use crate::{ControlPlaneError, private_record};
 use dure_private_files::Entry;
 use std::fs;
 use std::io;
-#[cfg(all(test, unix))]
-use std::os::unix::fs::MetadataExt as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -90,6 +61,32 @@ enum Saved {
 /// Told what the last host kept, once it is read.
 type Heard<T> = Box<dyn Fn(&T) + Send + Sync>;
 
+/// One file of what this hub keeps for its phones (#1246, #2485): in memory, and
+/// in the hub's home for the next host.
+///
+/// It is kept only while a phone may use it ([`Switch::On`]):
+///
+/// - each new value replaces the last whole, in memory at once and in the file
+///   right after;
+/// - once it is off ([`Switch::Off`]) memory is clear at once, the file is
+///   deleted right after, and nothing is kept until it is on again.
+///
+/// # What the file may say
+///
+/// A change makes the file [`Saved::Stale`] until the disk follows: what it says
+/// is not to be gone by any more. Where something a little older is still good
+/// ([`Kept::OLDER_IS_GOOD`]), the file is [`Saved::Older`] instead while this is
+/// on. A stale file is never read, only replaced or deleted, again and again
+/// until that works. The next host can't know that a file is stale, so one that
+/// can't be deleted is emptied. Only a file that can be neither, such as one
+/// somebody locked, can be read by it.
+///
+/// # Who waits on the disk
+///
+/// Neither what tells a new value, which the screen link calls under its own
+/// lock, nor the hub as phones come and go. They say what should be, and a
+/// thread of its own makes the disk follow. Only turning the hub off, starting
+/// over and beginning to host wait, since they answer for what is on the disk.
 pub(super) struct KeptFile<T: Kept> {
     record: Arc<Record<T>>,
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -472,7 +469,7 @@ pub(super) fn is_own_folder(directory: &Path) -> io::Result<bool> {
         Ok(home) => Ok(home.metadata().is_dir()
             && !home.is_link()
             && home.is_this_accounts()
-            && (cfg!(unix) || home.owner_only())),
+            && (cfg!(unix) || home.only_owner_changes())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
@@ -513,7 +510,3 @@ pub(super) fn empty(path: &Path) -> io::Result<()> {
     file.set_len(0)?;
     file.sync_all()
 }
-
-#[cfg(test)]
-#[path = "kept_file_tests.rs"]
-mod tests;

@@ -13,6 +13,7 @@
  * DOM or a computer; `chatView.ts` draws it.
  */
 
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
@@ -136,7 +137,7 @@ export function opensChatOnly(
  * Whether a chat-owned agent ended with nobody knowing how its last turn in a
  * cloud ended (#4607): its computer reads the conversation and takes no
  * message for it. One that rests ended too, for a phone that knows no more, and
- * a message wakes it.
+ * a message wakes it only while the provider can still launch.
  */
 export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_chat" | "presentation">>): boolean {
   const shown = session.presentation;
@@ -146,7 +147,7 @@ export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_cha
 
 /** The backend offers Resume on one generation of a terminal agent. */
 export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
-  if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
+  if (isShutdownProvider(session.provider_id) || !session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
       session.presentation?.restingSinceMs !== undefined || session.failure?.code !== "provider_exited" ||
       session.failure.terminal_epoch !== session.terminal_epoch) return undefined;
   return session.presentation?.agentId?.trim() || undefined;
@@ -155,7 +156,7 @@ export function resumableAgentId(session: RemoteSession & Partial<HubProbeSessio
 /** A resting terminal has no prompt. Only its computer's agent ID can open
  * the person's conversation, whether or not it also serves a transcript. */
 export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
-  if (!personal || session.ready || session.agent_chat || sessionRestingSince(session) === undefined) return undefined;
+  if (!personal || session.ready || session.agent_chat || isShutdownProvider(session.provider_id) || sessionRestingSince(session) === undefined) return undefined;
   return session.presentation?.agentId?.trim() || undefined;
 }
 
@@ -522,9 +523,10 @@ function sameText(left: string, right: string): boolean {
  * not its words: a prompt sent with pictures comes back with a line naming
  * each (`splitPromptAttachments`).
  */
-function userMatches(transcript: ChatTranscript | undefined, text: string): number {
+export function userMatches(transcript: ChatTranscript | undefined, text: string, title?: string): number {
   return (transcript?.entries ?? []).filter(
-    (entry) => entry.role === "user" && sameText(splitPromptAttachments(entry.text).body, text),
+    (entry) => entry.role === "user" && ((title !== undefined && entry.text.startsWith(title) && sameText(entry.text.slice(title.length), text)) ||
+      sameText(splitPromptAttachments(entry.text).body, text)),
   ).length;
 }
 

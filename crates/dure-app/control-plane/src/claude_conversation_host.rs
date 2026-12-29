@@ -939,7 +939,7 @@ where
         }
         query_binding.insert(
             "instructions".into(),
-            json!(crate::agent_goal::tool_instructions(
+            json!(crate::structured_provider_runtime::goal::tool_instructions(
                 &attachment.binding.agent_id
             )),
         );
@@ -1695,35 +1695,62 @@ fn spawn_event_router<S>(
     S: AgentTimelineStore + 'static,
 {
     tokio::spawn(async move {
+        // A failed commit leaves its event unacknowledged. A final event
+        // has no later push to expose the gap, so replay even in silence.
+        let mut retry = BTreeMap::<ClaudeDch1QueryIdentity, Weak<ConversationRoute<S>>>::new();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let event = events.recv().await;
+            let event = tokio::select! {
+                event = events.recv() => Some(event),
+                _ = tick.tick(), if !retry.is_empty() => None,
+            };
             let Some(routes) = routes.upgrade() else {
                 break;
             };
-            let touched = match event {
-                Ok(frame) => {
-                    let route = routes.read().await.get(&frame.identity).cloned();
-                    let Some(route) = route else {
+            let (push, touched) = match event {
+                Some(Ok(frame)) => {
+                    let Some(route) = routes.read().await.get(&frame.identity).cloned() else {
                         continue;
                     };
-                    let _ = route.ingest(&frame).await;
-                    vec![(frame.identity, route)]
+                    (Some(frame), vec![route])
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let active = routes
-                        .read()
-                        .await
-                        .iter()
-                        .map(|(identity, route)| (identity.clone(), Arc::clone(route)))
-                        .collect::<Vec<_>>();
-                    for (_, route) in &active {
-                        let _ = route.reconcile().await;
-                    }
-                    active
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    (None, routes.read().await.values().cloned().collect())
                 }
-                Err(broadcast::error::RecvError::Closed) => break,
+                Some(Err(broadcast::error::RecvError::Closed)) => break,
+                None => {
+                    let current = routes.read().await;
+                    retry.retain(|id, old| {
+                        current
+                            .get(id)
+                            .is_some_and(|route| old.ptr_eq(&Arc::downgrade(route)))
+                    });
+                    (None, retry.values().filter_map(Weak::upgrade).collect())
+                }
             };
-            for (identity, route) in touched {
+            for route in touched {
+                let identity = route.bridge.identity();
+                let result = match &push {
+                    Some(frame) => route.ingest(frame).await,
+                    None => route.reconcile().await,
+                };
+                if let Err(error) = result
+                    && !route.bridge.query_exited()
+                {
+                    if retry
+                        .insert(identity.clone(), Arc::downgrade(&route))
+                        .is_none()
+                    {
+                        tracing::warn!(session = %route.interaction_session_id, %error,
+                            "Claude timeline update failed, retrying provider replay");
+                    }
+                    continue;
+                }
+                // A duplicate push can succeed while a later event is missing.
+                if push.is_none() || route.bridge.query_exited() {
+                    retry.remove(identity);
+                }
                 if !route.bridge.query_exited() {
                     continue;
                 }
@@ -1732,7 +1759,7 @@ fn spawn_event_router<S>(
                 else {
                     break;
                 };
-                retire_exited_route(&routes, &runtime_registry, &service, &identity, &route).await;
+                retire_exited_route(&routes, &runtime_registry, &service, identity, &route).await;
             }
         }
     });
@@ -2312,7 +2339,7 @@ mod tests {
         ClaudeConversationAttachmentV1,
     ) {
         let identity = route.bridge.identity();
-        let executable = std::env::current_exe().unwrap();
+        let executable = crate::fixture_programs::never_started(root);
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
             &executable,
             &executable,
@@ -2347,6 +2374,92 @@ mod tests {
             conversation_observer: None,
         };
         (host, attachment)
+    }
+
+    #[tokio::test]
+    async fn a_failed_final_push_replays_without_another_event_or_prompt() {
+        use crate::claude_sdk_host_client::{ClaudeDch1EventFrame, encode_frame, read_frame};
+        use crate::timeline_bridge_test_support::{
+            conversation_with_reference, leave_a_turn_running, newest_page, told_activity,
+        };
+        use tokio::io::AsyncWriteExt;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        leave_a_turn_running(&service, &binding, "first").await;
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(home.path().join("domain.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_end BEFORE INSERT ON agent_timeline_rows
+            WHEN NEW.lifecycle_state = 'turn_completed' BEGIN SELECT RAISE(ABORT, 'busy'); END",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let identity = query_of(&binding);
+        let (route, _, peer) = route_with_peer(&service, &binding, &identity).await;
+        let (host, _) = reattachment(home.path(), &service, &binding, &route).await;
+        let (tx, events) = broadcast::channel(4);
+        spawn_event_router(
+            Arc::downgrade(&host.routes),
+            Arc::downgrade(&host.runtime_registry),
+            Arc::downgrade(&service),
+            events,
+        );
+        let end = json!({"sequence":2,"kind":"turn_completed",
+            "payload":{"clientMessageId":"first-lost-message"}});
+        let mut changes = service.subscribe();
+        tx.send(ClaudeDch1EventFrame {
+            identity,
+            event: serde_json::from_value(end.clone()).unwrap(),
+        })
+        .unwrap();
+
+        // The host is now idle. Only replay can supply the missed boundary.
+        let (mut reader, mut writer) = peer.into_split();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for sequence in 1.. {
+                let request = read_frame(&mut reader).await.unwrap();
+                let action = request["action"].as_str().unwrap();
+                let result = match action {
+                    "ack_history" | "ack" => json!({}),
+                    "replay" => {
+                        assert_eq!(request["payload"]["afterSequence"], 1);
+                        let page = newest_page(&service, &binding).await;
+                        assert!(page.active_turn.is_some());
+                        assert_eq!(told_activity(&page)["attention"], "none");
+                        sqlx::query("DROP TRIGGER fail_end")
+                            .execute(&db)
+                            .await
+                            .unwrap();
+                        json!({"events":[end],"latestSequence":2,"hasMore":false})
+                    }
+                    "pending_snapshot" => json!({"observedThroughSequence":2,"requests":[]}),
+                    _ => panic!("unexpected provider command: {action}"),
+                };
+                writer
+                    .write_all(
+                        &encode_frame(json!({
+                            "hostGeneration":"host-1","kind":"response","ok":true,
+                            "requestSequence":request["requestSequence"],"serverSequence":sequence,
+                            "result":result,
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if action == "pending_snapshot" {
+                    break;
+                }
+            }
+            changes.recv().await.unwrap();
+        })
+        .await
+        .expect("the last event must be retried even when the Query goes silent");
+        assert!(newest_page(&service, &binding).await.active_turn.is_none());
     }
 
     #[tokio::test]

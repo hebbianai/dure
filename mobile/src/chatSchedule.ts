@@ -1,7 +1,7 @@
 /**
  * When a chat asks for its transcript again, besides a turn starting or
  * ending (#361, #592, #827, #2006): on a slow interval while it is shown, and
- * through a watch while the agent works and it is shown.
+ * through a computer's watch while shown or a server's stream while working.
  *
  * A computer's watch (`watch`) says the transcript grew, and the chat reads
  * it with its cursor. A server, where every read is a new SSH exec channel,
@@ -14,8 +14,8 @@
 
 import type { ChatTranscript } from "./chat";
 import { isCommandError } from "./commandError";
-import { createHubWatch } from "./hubWatch";
-import type { ConversationCursor, ConversationTranscriptAnswer, WatchNotice } from "./ipc";
+import { type ChatWatch, type ChatWatchLoad, createChatWatch, createHubWatch } from "./hubWatch";
+import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { FollowNotice } from "./watchCommands";
 
 /** What can tell a chat that its transcript grew. */
@@ -24,7 +24,7 @@ export interface ChatWatchSources {
    * Be told when the transcript grows (`ipc.hubConversationWatch`). Given
    * only when the catalog entry carries `chat_watch`.
    */
-  readonly watch?: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
+  readonly watch?: ChatWatch;
   /**
    * Be handed each answer as the transcript grows, read on from `after`
    * (`ipc.sshConversationFollow`). Given for a server's session.
@@ -50,7 +50,7 @@ export interface ChatScheduleTarget {
 export interface ChatSchedule {
   /** Ask on the interval, or stop. */
   poll(on: boolean): void;
-  /** Hold a watch while `wanted` (the agent works and the chat is shown), or let it go. */
+  /** Hold a watch while `wanted`, or let it go. */
   hold(wanted: boolean): void;
 }
 
@@ -61,7 +61,7 @@ interface FollowedAnswer {
 }
 
 export function createChatSchedule(
-  sources: ChatWatchSources & { readonly pollMs: number },
+  sources: ChatWatchSources & { readonly pollMs: number; readonly load: ChatWatchLoad },
   target: ChatScheduleTarget,
 ): ChatSchedule {
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -69,7 +69,7 @@ export function createChatSchedule(
   /** A server that refused the stream is not asked for it again. */
   let followRefused = false;
   const watcher = sources.watch
-    ? createHubWatch({ open: sources.watch, changed: () => target.refresh() })
+    ? createChatWatch(sources.watch, sources.load, { changed: () => target.refresh() })
     : sources.follow
       ? createHubWatch<FollowedAnswer>({
           open: openFollow(sources.follow),
@@ -77,10 +77,15 @@ export function createChatSchedule(
         })
       : undefined;
 
-  /** What to watch: the conversation shown, while it is wanted. */
+  // A hub watches the session even before it has a transcript. Keep that
+  // watch for the first conversation, then renew when the conversation changes.
+  const initial = "initial";
   function key(): string | undefined {
     const shown = target.shown();
     if (!wanted || (sources.follow && (followRefused || !shown?.cursor?.transcript))) return undefined;
+    if (sources.watch) {
+      return shown?.conversationId ? `conversation:${shown.conversationId}` : initial;
+    }
     return shown?.conversationId;
   }
 
@@ -123,7 +128,7 @@ export function createChatSchedule(
     },
     hold(next) {
       wanted = next;
-      watcher?.hold(key());
+      watcher?.hold(key(), sources.watch ? initial : undefined);
     },
   };
 }

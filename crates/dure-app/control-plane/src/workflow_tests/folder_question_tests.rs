@@ -88,7 +88,11 @@ fn without_trust(root: TempDir, mut state: ServiceState, launcher: FakeLauncher)
     ));
     let folder = root.path().join("elsewhere/a folder");
     fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap().to_str().unwrap().to_string();
+    let folder = dunce::canonicalize(&folder)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     Untrusting {
         _root: root,
         state,
@@ -209,6 +213,50 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
     .unwrap();
     let held = state.folder_questions.hold(state, &run).await;
     assert_eq!(held, Ok(FolderHold::AnywhereBut(on.folder.into())));
+}
+
+/// A Claude conversation that goes on in a subfolder (#2062) is asked about
+/// that folder, and one whose provider may run there already is not held.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_conversation_from_a_subfolder_is_asked_about_that_folder() {
+    let mut on = untrusting().await;
+    let project =
+        super::conversation_resume_tests::ClaudeProject::new(on._root.path(), &mut on.state).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let started = project.root.join("packages/app");
+    project.started_in(&started);
+    let planned = call(state, "agent_spawn.preview", project.request("subfolder")).await;
+    let plan = planned.unwrap()["receipt"]["plan"].clone();
+    let apply = |run: &dure_app::AgentSpawnJournalReceiptV1| {
+        json!({"schemaVersion":1, "operationId":plan["operationId"], "planToken":plan["planToken"],
+            "expectedLastSequence":run.last_sequence, "prompt":null})
+    };
+    let run = recorded(state, "subfolder").await;
+    let waiting = call(state, "agent_spawn.apply", apply(&run)).await.unwrap();
+    let recovery = &waiting["receipt"]["recovery"];
+    assert_eq!(recovery["error_code"], WAITING, "{waiting}");
+    assert_eq!(questions(state).await[0]["folder"], json!(started));
+
+    let run = cut_off(state, "subfolder").await;
+    let release = state.store.release_agent_start(&run.operation_id).await;
+    release.unwrap();
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the start asks for a terminal")
+    };
+    drop(
+        hmux_client::recovery_journal::managed_create_ledger::reserve(
+            &state.hmux_identity.discovery_root,
+            run.plan.workspace_id.as_str(),
+            session_id,
+            &agent_spawn_apply::launch_key(&run.operation_id),
+            &"a".repeat(64),
+        ),
+    );
+    call(state, "agent_spawn.apply", apply(&run)).await.unwrap();
+    assert!(questions(state).await.is_empty());
+    assert_eq!(on.launcher.requests().len(), 1);
 }
 
 /// The prompt of a start that ended while no backend ran, or whose record is
@@ -350,6 +398,7 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
     let Untrusting {
         _root,
@@ -380,6 +429,7 @@ async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_folder_removal_requires_the_declined_run_at_that_time_and_never_appends() {
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::hello::HubRequest;
@@ -687,7 +737,7 @@ async fn a_retry_waits_unless_its_try_had_the_same_folder_and_account() {
 /// The same backend with Claude's own record in the person's home, which trusts
 /// nothing yet.
 fn with_claudes_record(on: &mut Untrusting) {
-    let home = on._root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(on._root.path()).unwrap();
     fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
     on.state.credential_profiles =
         Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -708,7 +758,15 @@ fn trusted(on: &Untrusting) -> Vec<String> {
     projects
         .iter()
         .filter(|(_, project)| project["hasTrustDialogAccepted"] == true)
-        .map(|(folder, _)| folder.clone())
+        .map(|(folder, _)| {
+            if cfg!(windows) {
+                // Claude names folders with `/` there.
+                assert!(!folder.contains('\\'), "{folder}");
+                folder.replace('/', "\\")
+            } else {
+                folder.clone()
+            }
+        })
         .collect()
 }
 
@@ -744,7 +802,8 @@ async fn a_worktree_start_asks_once_about_its_repository() {
     settle(state, &asked[0], "go_on").await.unwrap();
     assert!(on.launcher.requests().is_empty());
 
-    let record = json!({"projects":{(on.folder.as_str()):{"hasTrustDialogAccepted":true}}});
+    let trusted_folder = crate::fixture_programs::printed(Path::new(&on.folder));
+    let record = json!({"projects":{(trusted_folder):{"hasTrustDialogAccepted":true}}});
     fs::write(on._root.path().join(".claude.json"), record.to_string()).unwrap();
     for question in &asked {
         let launched = settle(state, question, "go_on").await.unwrap();
@@ -825,7 +884,7 @@ async fn a_worktree_of_a_repository_that_is_the_home_folder_is_asked_about_itsel
     let mut on = untrusting().await;
     with_claudes_record(&mut on);
     commit_repository(on._root.path());
-    let home = on._root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(on._root.path()).unwrap();
     let _app = on.state.folder_questions.changes().feed();
     let mut request = claude("dotfiles", home.to_str().unwrap());
     request.as_object_mut().unwrap().remove("worktree");
@@ -1436,7 +1495,7 @@ async fn a_new_folder_is_trusted_once_only_the_user_can_replace_it() {
 async fn a_folder_in_place_of_a_made_one_is_not_trusted() {
     let mut on = untrusting().await;
     with_claudes_record(&mut on);
-    let home = on._root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(on._root.path()).unwrap();
     let state = &on.state;
     let started = start(state, terminal("replaced")).await.unwrap();
     let folder = PathBuf::from(started["place"]["path"].as_str().unwrap());
@@ -1491,7 +1550,7 @@ async fn removing_an_agent_takes_back_the_trust_for_its_folder() {
         "removed-interaction",
     )
     .await;
-    let folder = on._root.path().canonicalize().unwrap().join("made");
+    let folder = dunce::canonicalize(on._root.path()).unwrap().join("made");
     dure_private_files::create_private_directory(&folder).unwrap();
     state
         .credential_profiles

@@ -1,7 +1,7 @@
 use super::phone_hub_chat_tests::hosted;
-use super::runtime_native_rehost_tests::ready_hmux_session_json;
 use super::*;
 use crate::phone_hub::test_support::Phone;
+use crate::service_fixture::rehost::ready_hmux_session_json;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
@@ -137,6 +137,7 @@ async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_two_phones_and_a_lost_answer_start_one_exact_conversation() {
     for provider in ["claude", "codex"] {
         let (_root, _dest, state, launcher) = ended(provider, advanced()).await;
@@ -181,6 +182,7 @@ async fn phone_resume_two_phones_and_a_lost_answer_start_one_exact_conversation(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_rechecks_the_source_after_a_desktop_resume_has_the_lock() {
     let (_root, _dest, state, launcher) = ended("codex", advanced()).await;
     let (backend, phone) = hosted(state).await;
@@ -234,6 +236,7 @@ async fn phone_resume_rechecks_permission_after_waiting_for_the_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_failure() {
     let (_root, _dest, state, launcher) =
         ended("codex", LaunchOutcome::Reject("start_failed")).await;
@@ -275,6 +278,7 @@ async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_a_session_that_does_not_belong_to_the_agent() {
     let (_root, _dest, state, launcher) = ended("codex", advanced()).await;
     let (backend, phone) = hosted(state).await;
@@ -293,6 +297,7 @@ async fn phone_resume_refuses_a_session_that_does_not_belong_to_the_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
     let (_root, _dest, state, launcher) =
         ended("codex", LaunchOutcome::Reject("start_failed")).await;
@@ -366,6 +371,7 @@ async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
     let (_root, _dest, state, launcher) =
         ended("codex", LaunchOutcome::Fail("retryable_launch_failed")).await;
@@ -388,6 +394,7 @@ async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_a_recorded_close_even_if_the_host_reports_a_failure() {
     let (_root, _dest, state, launcher) = ended("codex", advanced()).await;
     let agent = AgentIdV1::new(AGENT).unwrap();
@@ -406,6 +413,7 @@ async fn phone_resume_refuses_a_recorded_close_even_if_the_host_reports_a_failur
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_keeps_the_account_change_waiting_for_rest() {
     use dure_app::{
         AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestPickV1,
@@ -587,6 +595,7 @@ async fn phone_resume_slow_store_gives_each_row_a_turn_on_successive_lists() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
     for (launch, reason) in [
         (
@@ -622,6 +631,7 @@ async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_missing_profile_reports_an_unavailable_account_before_launch() {
     let (root, _dest, state, launcher) = ended("codex", advanced()).await;
     fs::rename(
@@ -642,6 +652,7 @@ async fn phone_resume_missing_profile_reports_an_unavailable_account_before_laun
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
     let (_root, _dest, state, launcher) = ended(
         "codex",

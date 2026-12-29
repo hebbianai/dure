@@ -39,6 +39,74 @@ function response(result, generation = "generation-1") {
 }
 
 describe("provider launch defaults CLI contract", () => {
+  it("turns off a saved OpenCode bypass and explains the provider rules", async () => {
+    const providerId = "opencode";
+    const saved = { ...current, defaults: { opencode: { permissionMode: "bypass_approvals" } } };
+    const idempotencyKey = "restore-provider-rules";
+    const report = await collectProviderLaunchDefaults({
+      action: "set", providerId, permissionMode: "require_approvals", idempotencyKey,
+      backend: { profile: profile("local", "local") },
+      requestBackend: async (_profile, { operation, body }) => {
+        if (operation === "provider_launch_defaults.get") return response({ schemaVersion: 1, document: saved });
+        expect(body.defaults.opencode.permissionMode).toBe("require_approvals");
+        return response({ schemaVersion: 1, receipt: {
+          schemaVersion: 1, idempotencyKey, expectedRevision: 4, disposition: "updated", updatedAtMs: 10,
+          document: { ...saved, revision: 5, defaults: body.defaults, fingerprint: "sha256:" + "e".repeat(64) },
+        } });
+      },
+    });
+    expect(report.complete).toBe(true);
+    const notice = "OpenCode runs commands without asking, unless you changed that in OpenCode.";
+    expect(report.permissionNotices).toEqual({ opencode: notice });
+    expect(formatProviderLaunchDefaults(report).split("\n")).toContain(notice);
+  });
+
+  it.each([
+    [[], { cline: "Cline runs commands without asking, unless you changed that in Cline." }],
+    [["agent_spawn.command_approval.v1"], undefined],
+  ])("says that an older backend doesn't make Cline ask (capabilities %j)", async (capabilities, notices) => {
+    const saved = { ...current, defaults: { cline: { permissionMode: "bypass_approvals" } } };
+    const idempotencyKey = "cline-asks-again";
+    const target = profile("local", "local");
+    const report = await collectProviderLaunchDefaults({
+      action: "set", providerId: "cline", permissionMode: "require_approvals", idempotencyKey,
+      backend: { profile: { ...target, expected: { ...target.expected, capabilities } } },
+      requestBackend: async (_profile, { operation, body }) => {
+        if (operation === "provider_launch_defaults.get") return response({ schemaVersion: 1, document: saved });
+        return response({ schemaVersion: 1, receipt: {
+          schemaVersion: 1, idempotencyKey, expectedRevision: 4, disposition: "updated", updatedAtMs: 10,
+          document: { ...saved, revision: 5, defaults: body.defaults, fingerprint: "sha256:" + "e".repeat(64) },
+        } });
+      },
+    });
+    expect(report.complete).toBe(true);
+    expect(report.permissionNotices).toEqual(notices);
+  });
+
+  it("shows which saved bypass will fall back to provider rules without rewriting it", async () => {
+    const bypass = { permissionMode: "bypass_approvals" };
+    const document = { ...current, defaults: { droid: bypass, opencode: bypass, kiro: bypass, cline: bypass } };
+    const report = await collectProviderLaunchDefaults({
+      action: "get", backend: { profile: profile("local", "local") },
+      requestBackend: async () => response({ schemaVersion: 1, document }),
+    });
+    expect(report.document).toEqual(document);
+    expect(report.permissionNotices).toEqual({ droid: "Droid has no bypass_approvals mode." });
+    expect(formatProviderLaunchDefaults(report).split("\n")).toEqual(expect.arrayContaining([
+      "droid\tbypass_approvals\tDroid has no bypass_approvals mode.",
+      "opencode\tbypass_approvals", "kiro\tbypass_approvals", "cline\tbypass_approvals",
+    ]));
+  });
+
+  it.each([["goose", "bypass_approvals"], ["droid", "bypass_approvals"]])(
+    "refuses a misleading default for %s before writing", async (providerId, permissionMode) => {
+      const report = await collectProviderLaunchDefaults({ action: "set", providerId, permissionMode,
+        idempotencyKey: "change-mode", backend: { profile: profile("local", "local") },
+        requestBackend: () => { throw new Error("unexpected request"); } });
+      expect(report.error.code).toBe("permission_mode_unsupported");
+    },
+  );
+
   it.each([
     ["local", "local"],
     ["ssh-a", "ssh"],

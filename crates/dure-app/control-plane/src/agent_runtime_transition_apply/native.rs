@@ -48,7 +48,7 @@ use stop::{stop_exact, stop_unreachable};
 
 pub(super) fn preflight_target(
     state: &ServiceState,
-    source: &AgentRuntimeSelectionV1,
+    target_provider: &dure_app::ProviderIdV1,
     launch: &dure_app::AgentRuntimeLaunchSelectionV1,
     permission_mode: &dure_app::ProviderPermissionModeV1,
     provider_conversation_ref: Option<&str>,
@@ -61,7 +61,7 @@ pub(super) fn preflight_target(
     let plan = state
         .agent_providers
         .launch_plan(
-            &source.provider_id,
+            target_provider,
             permission_mode,
             launch.model.as_ref(),
             launch.effort.as_ref(),
@@ -1425,7 +1425,16 @@ async fn target_launch(
             std::path::PathBuf::from(&movement.target_workspace.root_path),
         )
     } else {
-        wake_workspace(state, transition, source).await?
+        let (workspace_id, root) = wake_workspace(state, transition, source).await?;
+        let folder = state
+            .store
+            .agent_runtime_transition_start_folder(&transition.intent.operation_id)
+            .await
+            .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
+        (
+            workspace_id,
+            folder.map(std::path::PathBuf::from).unwrap_or(root),
+        )
     };
     let working_directory = workspace
         .to_str()

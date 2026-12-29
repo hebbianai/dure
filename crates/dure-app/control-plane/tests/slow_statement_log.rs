@@ -2,8 +2,10 @@
 //! log by its shape alone. Its own test process, as the log takes the
 //! process's reports.
 
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use dure_app_sqlite::slow_statements;
 use sqlx::ConnectOptions;
@@ -11,8 +13,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 
 #[tokio::test]
 async fn a_slow_statement_of_a_store_connection_is_logged_by_its_shape() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     dure_control_plane::slow_statement_log::install(root.path()).unwrap();
     let mut connection = slow_statements::connect_options(
         SqliteConnectOptions::new()

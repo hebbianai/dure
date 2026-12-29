@@ -36,6 +36,8 @@ use super::{
 };
 
 mod bound_socket;
+#[cfg(windows)]
+mod closed_home;
 pub(crate) mod start_steps;
 
 use bound_socket::BoundSocket;
@@ -364,6 +366,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::pull_requests::review::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_start_queue::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
@@ -509,6 +512,9 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     let start = StartSteps::begin();
     start.enter(StartStep::OpenLogs);
     let backend_root = options.home.join("backend");
+    // The checks below ask for folders that nobody else may open.
+    #[cfg(windows)]
+    let left_open = closed_home::prepare(&options.home);
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
     let has_folder = backend_root.is_dir();
@@ -516,6 +522,8 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
+    #[cfg(windows)]
+    closed_home::record_and_go_on(left_open, options.home.clone());
     let _give_up_at_end = GiveUpAtEnd(start.clone());
     let signals = EndingSignals::observe(start.clone());
     crate::phone_hub::record_library_troubles();
@@ -961,6 +969,7 @@ async fn prepare_control_plane(
             config: profile_dialing,
         }),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        agent_unfinished: crate::agent_unfinished::AgentUnfinished::new(),
         folder_questions: Default::default(),
         store,
         credential_profiles,
@@ -971,6 +980,7 @@ async fn prepare_control_plane(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)

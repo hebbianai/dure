@@ -13,6 +13,18 @@ const schedulePauses = {
   about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
 };
 
+const workCorner = {
+  page: "scripts/qa/work-goes-on.fixture.html",
+  scenes: ["limit-corner"],
+  about: "A folder question in the corner above a Work conversation's last message and account switch",
+};
+
+const customApps = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -22,6 +34,12 @@ const chatContext = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
   scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
   about: "Chat composer with conversation context usage and its tooltip",
+};
+
+const chatQueue = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"],
+  about: "A conversation and its composer with three messages, a closed or open queue, a long queue and a notice",
 };
 
 const agentKeptMessages = {
@@ -74,10 +92,20 @@ const paneHealthHover = {
     )),
 };
 
+const projectReaders = {
+  page: "scripts/qa/project-readers.fixture.html",
+  scenes: ["settings", "team", "files", "long", "reason", "moved", "refused", "read-only", "list"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => scene + "-" + lang)),
+  about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
-    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+    ["rows", "confirm-one", "confirm-many", "result", "auto-remove-offer", "auto-remove-on"].map(
+      (state) => `${state}-${lang}`,
+    ),
+  ),
 };
 
 /**
@@ -92,6 +120,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
+    page: "scripts/qa/gemini-extension.fixture.html",
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["local", "server", "terminal", "cancelled", "installed", "settings"].map((state) => `${state}-${lang}`)),
+    viewport: { width, height: 640 },
+    about: "Gemini extension on this computer and a server, its setup terminal, confirmation and Settings",
+  }])),
+  "shared-project": {
+    page: "scripts/qa/shared-project.fixture.html",
+    viewport: { width: 720, height: 480 },
+    about: "Adding a Windows project folder other accounts can change",
   },
   "accounts-setup": {
     ...accountsSetup,
@@ -109,6 +149,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },
+  "apps-custom-narrow": { ...customApps, viewport: { width: 390, height: 880 } },
   "apps-narrow": {
     page: "scripts/qa/mail.fixture.html",
     viewport: { width: 390, height: 780 },
@@ -123,9 +165,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "conversation-storage": {
     page: "scripts/qa/conversation-storage.fixture.html",
-    viewport: { width: 760, height: 560 },
-    scenes: ["empty", "few", "many", "stopped", "many-ko"],
-    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+    viewport: { width: 760, height: 640 },
+    scenes: ["empty", "few", "many", "stopped", "confirm", "removed", "many-ko", "confirm-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, inline removal confirmation, post-removal summary, and Korean",
   },
   "markdown-svg": {
     ...markdownSvg,
@@ -159,6 +201,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
   },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"],
+    about: "Settings with Hermes bypass off and on beside Cline and Oh My Pi, and the permissions in Work New for Goose, Claude Code and Oh My Pi",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
@@ -167,6 +215,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
     about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+  },
+  "work-new-server-permissions": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
+    about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -205,6 +259,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["login-denied-en", "login-denied-ko"],
     about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
   },
+  "backend-remove-dialog": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 720, height: 820 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["agents", "stopping", "partial", "paused"].map((state) => `remove-dialog-${state}-${lang}`)),
+    about: "Remove backend while agents run there: the button that stops them, while it does, partly done, and the plan afterwards",
+  },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 460 },
@@ -232,8 +293,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; and a start that nobody confirmed, beside one its host refused",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -244,11 +305,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow", "deleted", "deleted-ko", "deletedNotice"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, a Chat whose notice of the cut Dure withdrew, also in a narrow pane, and a message its sender deleted while a turn held it: in a turn that ran, also in Korean, and in a cut turn whose notice went on without it",
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
+  "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },
@@ -327,10 +390,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
   },
+  "project-readers": {
+    ...projectReaders,
+    viewport: { width: 720, height: 740 },
+  },
+  "project-readers-narrow": {
+    ...projectReaders,
+    viewport: { width: 380, height: 1000 },
+  },
   "settings-storage": {
     ...settingsStorage,
     viewport: { width: 760, height: 760 },
-    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+    about: "Settings → Storage worktrees: ignored-files rows, single/multi confirmations, post-removal result, one-time auto-remove offer, and auto-remove enabled with quiet history in English, Korean and French",
   },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
@@ -401,12 +472,6 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
   },
-  "team-channels-personal": {
-    page: "scripts/qa/team-channels-personal.fixture.html",
-    viewport: { width: 1200, height: 760 },
-    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
-    about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
-  },
   "work-backend-start": {
     page: "scripts/qa/work-backend-start.fixture.html",
     viewport: { width: 1200, height: 640 },
@@ -447,14 +512,29 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
-    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
+  "work-corner-1440": { ...workCorner, viewport: { width: 1440, height: 800 } },
+  "work-corner-1000": { ...workCorner, viewport: { width: 1000, height: 800 } },
+  "work-corner-720": { ...workCorner, viewport: { width: 720, height: 800 } },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
-    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
+  },
+  "work-heavy-turn": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
+  },
+  "work-start-queue": {
+    page: "scripts/qa/work-start-queue.fixture.html",
+    viewport: { width: 920, height: 560 },
+    scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
@@ -494,17 +574,42 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
+  "chat-dictation": {
+    page: "scripts/qa/chat-dictation.fixture.html",
+    viewport: { width: 640, height: 220 },
+    scenes: ["download", "download-ko", "installed", "installed-ko"],
+    about: "Slow CPU dictation in a composer with a faster model to download or already installed",
+  },
   "settings-dictation": {
     page: "scripts/qa/settings-dictation.fixture.html",
     viewport: { width: 760, height: 760 },
-    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
-    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko", "cpu", "cpu-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, fresh install, and a CPU default with Turbo still in use",
   },
   "settings-dictation-narrow": {
     page: "scripts/qa/settings-dictation.fixture.html",
     viewport: { width: 320, height: 760 },
     scenes: ["ready", "ready-ko", "downloading", "failed"],
     about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
+  },
+  "macos-perms": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 760, height: 860 },
+    scenes: [
+      "v26-not-allowed",
+      "v27-not-allowed",
+      "v273-not-allowed",
+      "v273-allowed",
+      "v273-not-allowed-ko",
+      "v273-allowed-ko",
+    ],
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+  },
+  "macos-perms-narrow": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 420, height: 860 },
+    scenes: ["v273-not-allowed", "v273-allowed", "v273-not-allowed-ko", "v273-allowed-ko"],
+    about: "Settings › macOS permissions on macOS 27.3 in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

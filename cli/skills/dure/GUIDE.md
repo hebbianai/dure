@@ -28,8 +28,9 @@ dure transcript NAME    # a chat agent's conversation
 ```
 
 Before you edit files others may touch, `dure claim --issue 245 --paths 'src/lib/**'`
-says what you took and lists who overlaps; `dure claims` lists all, and
-`dure claim --release` ends yours. → who, claim
+adds or updates that issue and lists who overlaps. `dure claims` lists all.
+`dure claim --release --issue 245` ends just that claim. `dure claim --release`
+ends all of yours in this repository. → who, claim
 
 ## Start another agent
 
@@ -48,6 +49,8 @@ exit 3 or 4 was made: 3 means only its pane failed, 4 that it waits, mostly for
 the person. Read what it printed, and don't start it again. `dure runs` also
 renames an agent, puts it under another one, follows its pull request's checks
 and chooses which of its results reach you. → run, children
+
+`dure run --cloud` starts a text task on the provider's cloud. → cloud
 
 `dure run --lead "goal"` starts a lead that splits a goal across workers. They
 merge their own green pull requests unless you add `--merge-policy review`
@@ -89,7 +92,7 @@ from its own handover, and `dure runs compact NAME` compacts it. → handover
 
 | You have | Use |
 |---|---|
-| a choice for them | `dure notify --option A --option B -- "question"`, not a numbered list |
+| a choice for them | `dure notify --option A --option B -- "question"` (`--many` for more than one), not a numbered list |
 | a value you need | `dure notify --field NAME -- "question"` |
 | leave to spend money, delete, publish, give access or sign in | add `--permission` to that question |
 | a picture, page or document | `dure notify --file PATH -- "what it shows"` |
@@ -101,7 +104,7 @@ What `dure notify` keeps is in your conversation with the person in Work, on
 the computer and the phone, and their answer comes to you as a message. When a
 message of theirs says that your final response returns by itself, the response
 can carry files and a question instead: end it with one block, and nothing
-after it.
+after it (`many: yes` for more than one choice).
 
 ````text
 ```dure
@@ -115,8 +118,7 @@ question: Which version goes in the report?
 Once a `dure notify` without `--progress` was kept, your final response is
 not sent, so put the whole answer in that message. Give a command they should
 run as the exact text to paste, in a code block of its own, and say why first.
-Stay quiet about progress and finished turns: Dure shows those.
-`dure channel post CHANNEL "..."` writes where they asked to read. → person
+Stay quiet about progress and finished turns: Dure shows those. → person
 
 ## Stop, find or wake an agent
 
@@ -136,6 +138,7 @@ An agent that is idle for a day rests, and a message wakes it in most cases;
 ## Accounts, limits and models
 
 `dure accounts list` shows each login and how much of its limits is used.
+`dure accounts list --running` shows only agents with a live session on each login.
 `dure ls` shows an agent that stopped at a limit, and when it continues.
 `dure run --account ID` starts on one account. `dure runs switch-account NAME
 --account ID` previews moving an agent with its conversation, and

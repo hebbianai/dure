@@ -913,6 +913,8 @@ describe("dure projects CLI", () => {
       state: "succeeded",
       presentation: "headless",
       interactionProfile: "native_cli",
+      permissionMode: "default",
+      permissionOrigin: "backend_fallback",
       parent: null,
       parentAgent: null,
       sendDelivery: null,
@@ -951,4 +953,27 @@ describe("dure projects CLI", () => {
     expect(existsSync(join(root, "server.json"))).toBe(false);
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
   });
+});
+
+it("explains automatic reading and refuses an agent with --off", () => {
+  const root = temporaryRoot();
+  const run = (...args) => runCli(root, ["projects", "reader", ...args]);
+  const help = run("--help");
+  expect(help.status).toBe(0);
+  for (const word of ["PROJECT", "AGENT", "--off", "CODEOWNERS", "five minutes", "wait", "An agent using your GitHub login can merge outside Dure."])
+    expect(help.stdout).toContain(word);
+  expect(run("app", "Finch", "--off").status).not.toBe(0);
+});
+
+onUnix("checks project reader support before looking up a project on an old backend", () => {
+  const root = temporaryRoot();
+  const remote = installRemoteFixture(root);
+  const result = runCli(root, ["projects", "reader", "My App", "--off", "--backend", "remote-b"], {
+    DURE_PROJECT_COMMAND_LOG: remote.log,
+    DURE_PROJECT_CATALOG_STATE: remote.state,
+    PATH: `${remote.bin}:${process.env.PATH}`,
+  });
+  expect(result.status).toBe(2);
+  expect(result.stdout.trim()).toBe("This Dure backend can't set a project reader yet. Update it.");
+  expect(existsSync(remote.log)).toBe(false);
 });

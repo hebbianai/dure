@@ -1,3 +1,5 @@
+import { useWorkStartQueueStore } from "./workStartQueueStore";
+import { signInDraft } from "./workNewSignIn";
 import type { NewAgentChoices } from "./newAgentDraft";
 export type { NewAgentChoices } from "./newAgentDraft";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
@@ -36,7 +38,7 @@ export function startedRowKey({ started }: Pick<WorkNewState, "started">): strin
 }
 
 /** Window selection and launch choices only. Conversation drafts keep the note. */
-export const useWorkNewStore = create<WorkNewState>((set) => ({
+export const useWorkNewStore = create<WorkNewState>((set, get) => ({
 	open: false,
 	focusRequest: 0,
 	attempt: null,
@@ -58,8 +60,16 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 		const drafts = useComposerDrafts.getState();
 		const draft = draftAt(drafts, NEW_AGENT_DRAFT);
 		const kept = Boolean(draft.body || draft.files.length || draft.sending);
+		if (!kept && !prefill && !get().choices && !get().attempt) {
+			const recovered = signInDraft();
+			if (recovered) {
+				drafts.change(NEW_AGENT_DRAFT, () => ({ body: recovered.body, files: recovered.files }));
+				initial = recovered.choices;
+			}
+		}
 		if (prefill && !kept)
 			drafts.change(NEW_AGENT_DRAFT, () => ({ body: prefill.promptText }));
+		useWorkStartQueueStore.getState().clearSelection();
 		set((state) => ({
 			open: true,
 			focusRequest: state.focusRequest + 1,

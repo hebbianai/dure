@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import vectors from "../../../../crates/dure-app/phone-hub/testdata/context-usage-v1.json";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { projectAgentChatTranscript } from "./agentChatProjection";
 import type { AgentTimelineItemBodyV1 } from "./agentConversationTypes";
@@ -32,6 +33,12 @@ const valid = { usedTokens: 124_000, capacityTokens: 200_000, model: "sol" };
 const reading = evidence(valid);
 
 describe("context usage", () => {
+	it.each(vectors)("matches the phone for $usedTokens of $capacityTokens", ({ usedTokens, capacityTokens, expected }) => {
+		const usage = contextUsage(conversation(evidence({ usedTokens, capacityTokens })));
+		if (expected) expect(usage).toMatchObject(expected);
+		else expect(usage).toBeUndefined();
+	});
+
 	it("carries context usage over consecutive pages but drops it across a gap", () => {
 		const other = evidence({}, "prompt_state");
 		const tail = (first: number, ...items: AgentTimelineItemBodyV1[]) => {

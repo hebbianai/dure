@@ -27,6 +27,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { ProjectReaderSection } from "@/components/settings/ProjectReaderSection";
 import { CloudUses } from "@/components/settings/CloudUses";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
@@ -46,10 +47,10 @@ import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport"
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
-import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
-import { personalSpace } from "@/lib/team/personalSpace";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { teamSpace } from "@/lib/team/teamSpace";
-import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
+import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 
 import type { Provider } from "@/types";
 
@@ -62,6 +63,7 @@ type Destination = {
   focusPage?: boolean;
   server?: string;
   provider?: Provider;
+  readerProject?: string;
 };
 
 export function SettingsDialog({
@@ -69,22 +71,25 @@ export function SettingsDialog({
   initialPage,
   initialServer,
   initialProvider,
+  initialReaderProject,
 }: {
   onClose: () => void;
   initialPage?: PageId;
   initialServer?: string;
   initialProvider?: Provider;
+  initialReaderProject?: string;
 }) {
   const mac = isMacPlatform();
   const [apps, setApps] = useState(false);
   useEffect(() => {
     if (mac) void mailSupported().then(setApps);
   }, [mac]);
-  const { team, personal, personalPage } = useWorkspaceSettings();
+  const flows = useOptionalTeamFlows();
+  const teamOffered = useTeamSpace()?.offered;
+  const team = Boolean(flows || teamOffered);
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
-    personalSpace.look();
   }, []);
 
   const [trusted, setTrusted] = useState(false);
@@ -94,33 +99,35 @@ export function SettingsDialog({
     route: initialPage ?? "appearance",
     server: initialServer,
     provider: initialProvider,
+    readerProject: initialReaderProject,
   });
   const { route, label, server } = destination;
-  const previous = useRef({ initialPage, initialServer, initialProvider });
+  const previous = useRef({ initialPage, initialServer, initialProvider, initialReaderProject });
   useEffect(() => {
     if (
       previous.current.initialPage === initialPage &&
       previous.current.initialServer === initialServer &&
-      previous.current.initialProvider === initialProvider
+      previous.current.initialProvider === initialProvider &&
+      previous.current.initialReaderProject === initialReaderProject
     ) {
       return;
     }
-    previous.current = { initialPage, initialServer, initialProvider };
+    previous.current = { initialPage, initialServer, initialProvider, initialReaderProject };
     // Opening Settings while it is open, as ⌘, does, keeps the page and
     // whatever runs in it.
     if (!initialPage) return;
-    show({ route: initialPage, server: initialServer, provider: initialProvider });
+    show({ route: initialPage, server: initialServer, provider: initialProvider, readerProject: initialReaderProject });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage, initialServer, initialProvider]);
+  }, [initialPage, initialServer, initialProvider, initialReaderProject]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
   const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage, apps),
-    [mac, apps, team, backends, personal?.offered, providers, accounts, usage],
+    () => settingsNavigationGroups(mac, team, backends, providers, accounts, usage, apps),
+    [mac, apps, team, backends, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
@@ -349,6 +356,7 @@ export function SettingsDialog({
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
                   <AccountsPage embedded target={destination} />
+                  <ProjectReaderSection readerProject={destination.readerProject} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
                   <CloudUses />
@@ -382,7 +390,6 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}

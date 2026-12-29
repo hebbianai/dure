@@ -110,6 +110,106 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
     }
 }
 
+/// Word to continue that reached nobody shows on the agent, and is sent again
+/// once to its own terminal, about the stopped turn and no schedule (#4621).
+#[tokio::test]
+async fn missed_word_to_continue_shows_and_can_be_sent_again() {
+    for (outcome, expected) in [
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            "failed",
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            "uncertain",
+        ),
+    ] {
+        let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        record_wakeup(root.path(), 12 * 60_000);
+        let deliverer = FakePromptDeliverer::new([outcome, DeliveryOutcome::Succeed]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, "claude", settled_on("usage_limit"), false, None);
+        let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+        let _ = agent_runtime_transition_apply::apply(&state, "limit-missed", switch.clone()).await;
+        let (told, receipt) = commit(&state, &deliverer, "limit-missed", switch.clone()).await;
+        assert_eq!(told.len(), 1, "{expected}");
+        assert_eq!(receipt["turnNotice"]["state"], expected, "{receipt}");
+        assert!(receipt.get("scheduleNotice").is_none(), "{receipt}");
+
+        // Only a caller that asks for the notice is answered it.
+        for (operation, body) in [
+            (
+                "agent_runtime.transition",
+                serde_json::to_value(&switch).unwrap(),
+            ),
+            (
+                "agent_runtime.projection.inspect",
+                json!({"schemaVersion": 1, "agentId": "coordinator-1"}),
+            ),
+        ] {
+            let mut ask = orchestration_backend_request(&state, "limit-missed", "", Value::Null);
+            ask.operation = operation.into();
+            ask.body = body;
+            for asks in [true, false] {
+                ask.expected.required_capabilities = asks
+                    .then(|| "agent_runtime.turn_notice.v1".into())
+                    .into_iter()
+                    .collect();
+                let answer = dispatch(&state, &ask).await.unwrap();
+                assert_eq!(
+                    answer["receipt"]["selectionRevision"], 2,
+                    "{operation} {answer}"
+                );
+                assert_eq!(
+                    answer["receipt"].get("turnNotice"),
+                    asks.then_some(&receipt["turnNotice"]),
+                    "{operation}"
+                );
+            }
+        }
+
+        let mut retry = orchestration_backend_request(&state, "retry-turn", "", Value::Null);
+        retry.operation = "agent_runtime.native.input".into();
+        retry.expected.required_capabilities.clear();
+        retry.body = json!({"schemaVersion": 1, "agentId": "coordinator-1",
+            "expectedSelectionRevision": 2, "expectedTerminalEpoch": "switched-terminal",
+            "retryScheduleNoticeRevision": receipt["turnNotice"]["revision"]});
+        dispatch(&state, &retry).await.unwrap();
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_changed"
+        );
+        let told = deliverer.requests();
+        assert_eq!(told.len(), 2, "{expected}");
+        // The wakeup the move dropped is named again; its minutes may differ.
+        for told in &told {
+            let handoff = &told.handoff;
+            assert!(
+                handoff.starts_with("Your previous turn stopped at a usage limit."),
+                "{handoff}"
+            );
+            assert!(
+                handoff.contains(r#""prompt":"Check the deploy""#),
+                "{handoff}"
+            );
+        }
+        let value = serde_json::to_value(
+            agent_runtime_transition_apply::inspect(
+                &state,
+                agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+                    schema_version: 1,
+                    agent_id: AgentIdV1::new("coordinator-1").unwrap(),
+                },
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(value["receipt"].get("turnNotice").is_none(), "{value}");
+    }
+}
+
 /// A switch at the limit goes at once, so Claude Code drops the wakeup the
 /// session had set as it resumes on the new account: the same first prompt
 /// names the restart gap, any cut-off workflows, and the wakeup to be set
@@ -171,6 +271,8 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
 /// (#4681): one in a process session of its own that outlived the provider,
 /// neither one that ended nor a helper that shares the provider's session.
 /// Its arguments are told nowhere.
+// The process it leaves behind is told apart by its Unix process session.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -210,6 +312,7 @@ async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
 /// still reads cut-off workflows even after the old generation is stale (#4645).
 /// An unchanged-login edit on the same signed-out generation does not continue.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
     let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
@@ -274,10 +377,9 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let profile_dir = root.path().join("accounts/claude-move");
     let retired_dir = root.path().join("accounts/claude-move-retired");
     fs::rename(&profile_dir, &retired_dir).unwrap();
-    fs::create_dir(&profile_dir).unwrap();
-    fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
-        fs::canonicalize(root.path().join(".claude/projects")).unwrap(),
+    dure_private_files::create_private_directory(&profile_dir).unwrap();
+    link_directory(
+        dunce::canonicalize(root.path().join(".claude/projects")).unwrap(),
         profile_dir.join("projects"),
     )
     .unwrap();
@@ -339,6 +441,7 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
 /// fix, and a source that did not stop continue nothing, and their new
 /// session is sent nothing.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
     for (case, runtime, attempt) in [
         ("same account", settled_on("rate_limit"), "model-change"),
@@ -378,6 +481,7 @@ async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
 /// with a move to another account, the person's move tells its new session,
 /// with the wakeup the first move dropped.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
     for (case, attempt_stops, tells) in [
         ("recovery still runs", false, 0),
@@ -528,9 +632,8 @@ async fn to_another_account(
         },
     ));
     let profile = root.join("accounts/claude-person");
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
+    dure_private_files::create_private_directory(&profile).unwrap();
+    link_directory(
         dunce::canonicalize(root.join(".claude/projects")).unwrap(),
         profile.join("projects"),
     )
@@ -604,6 +707,7 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             100,
         )
@@ -624,6 +728,7 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
                     turn_completed_count: Some(1),
                     limit_resets_at_ms: None,
                     source_credential_generation: None,
+                    go_on_window: None,
                 })
                     .into(),
             ),

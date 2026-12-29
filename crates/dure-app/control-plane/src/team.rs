@@ -20,16 +20,29 @@
 //! when it is next asked for.
 
 mod attested;
+/// The cursors of whoever watches an organization (contract D0, 9.3): text
+/// that only this host can make or read. The rules are the core's, which says
+/// what a cursor holds and how long it lasts.
 mod cursor;
 mod gate;
 mod home;
+/// The organizations this backend hosts, each open in its store, and the one
+/// way a request reaches one.
 mod host;
 mod personal;
+/// What a host gives the rules that only a running host has: the time, and
+/// a check of the signatures members send. The store gives new ids itself.
 mod ports;
+/// Whether this host takes a device that keeps its keys in a plain file as
+/// one the system binds its keys to (D0 section 7, ruling 12). Such keys
+/// exist only in a disposable test root, made by a development build of the
+/// app; this host takes them only where it was started for such a test too.
 mod test_keys;
-#[cfg(test)]
-mod tests;
 mod trouble;
+/// What a member's watch of an organization needs beside the core's rules
+/// (#1405 point 11, D0 9.2): a wake for when the organization stores
+/// something, and the call that ends a removed device's connections. Its
+/// cursors are sealed by the host ([`super::cursor`]).
 mod watch;
 
 pub(crate) use attested::SignedCommand;

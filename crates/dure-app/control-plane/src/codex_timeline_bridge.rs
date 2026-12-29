@@ -18,7 +18,7 @@ use dure_app::{
     AgentTimelineTextKindV1, AgentTimelineToolStateV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
     MAX_AGENT_TIMELINE_EVENT_MUTATIONS_V1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, oneshot, watch};
 use tokio::time::{Duration, timeout};
 
@@ -36,16 +36,23 @@ use crate::provider_timeline_journal::{LostStarts, accept_input, session_start};
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 mod commands;
+/// The files an edit changes, as the card that asks for it names them
+/// (#2569). Codex's question carries neither a path nor a reason; the edit it
+/// is about, which Codex reports just before it, has the paths.
 mod edited_files;
 mod events;
 mod history;
+/// A Codex approval as the common pending request: what it asks, and whether
+/// that says everything.
 mod pending;
 mod projection;
+mod turn_failure;
 mod turn_settings;
 
+use turn_failure::codex_error_reason;
 /// Why a Codex turn failed, by the app-server's own error enum, and whether
 /// that passes; the native terminal driver reads both too.
-pub(crate) use projection::{passing_failure_cause, turn_failure_reason};
+pub(crate) use turn_failure::{passing_failure_cause, turn_failure_reason};
 
 use edited_files::*;
 use pending::*;
@@ -640,68 +647,6 @@ fn provider_turn_matches(active: &ActiveTurn, observed: Option<&str>) -> bool {
     match (active.provider_turn_id.as_deref(), observed) {
         (Some(expected), Some(observed)) => expected == observed,
         (None, Some(_)) | (_, None) => true,
-    }
-}
-
-fn pending_response(
-    method: &str,
-    params: &Value,
-    answer: &Value,
-) -> Result<Value, AgentProviderCommandErrorV1> {
-    let decision = answer.get("decision").and_then(Value::as_str);
-    match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(json!({
-            "decision": if decision == Some("allow") { "accept" } else { "decline" },
-        })),
-        "mcpServer/elicitation/request"
-            if is_mcp_tool_approval(params) || asks_to_reconnect(params) =>
-        {
-            Ok(json!({
-                "action": if decision == Some("allow") { "accept" } else { "decline" },
-            }))
-        }
-        "item/permissions/requestApproval" => {
-            let mut permissions = Map::new();
-            if decision == Some("allow") {
-                for key in ["network", "fileSystem"] {
-                    if let Some(value) = params.pointer(&format!("/permissions/{key}"))
-                        && !value.is_null()
-                    {
-                        permissions.insert(key.into(), value.clone());
-                    }
-                }
-            }
-            Ok(json!({ "permissions": permissions, "scope": PERMISSION_GRANT_SCOPE }))
-        }
-        "item/tool/requestUserInput" => {
-            let submitted = answer.get("answers").and_then(Value::as_object);
-            let mut answers = Map::new();
-            for question in params
-                .get("questions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let Some(id) = question.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(text) = question.get("question").and_then(Value::as_str) else {
-                    continue;
-                };
-                let key = question.get("id").and_then(Value::as_str).unwrap_or(text);
-                let values = submitted
-                    .and_then(|submitted| submitted.get(key))
-                    .and_then(Value::as_str)
-                    .map(|value| vec![Value::String(value.into())])
-                    .unwrap_or_default();
-                answers.insert(id.into(), json!({ "answers": values }));
-            }
-            Ok(json!({ "answers": answers }))
-        }
-        _ => Err(AgentProviderCommandErrorV1::new(
-            "answer_invalid",
-            "unsupported Codex request",
-        )),
     }
 }
 
@@ -2253,8 +2198,12 @@ mod tests {
             input: "Prompt 1".into(),
             requested_at_ms: now_ms().unwrap(),
         };
-        let (first, _incoming, _server) =
-            refusing_codex(&temporary.path().join("first.sock"), service, binding).await;
+        let (first, _incoming, _server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "first.sock"),
+            service,
+            binding,
+        )
+        .await;
         let error = service.start_turn(&first, &intent, None).await.unwrap_err();
         let page = newest_page(service, binding).await;
         assert!(says_unconfirmed(&page), "{error:?} {:?}", page.rows);
@@ -2328,8 +2277,12 @@ mod tests {
                 } else {
                     binding
                 };
-                let (codex, _incoming, _server) =
-                    refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+                let (codex, _incoming, _server) = refusing_codex(
+                    &crate::fixture_stream::endpoint(temporary.path(), "next.sock"),
+                    &service,
+                    &binding,
+                )
+                .await;
                 let window = codex
                     .reconcile_history(turn_one_of(&turn), 0)
                     .await
@@ -2437,8 +2390,12 @@ mod tests {
                 requested_at_ms: now_ms().unwrap(),
             };
             store.record_agent_turn_intent(&intent, None).await.unwrap();
-            let (codex, _incoming, _server) =
-                refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+            let (codex, _incoming, _server) = refusing_codex(
+                &crate::fixture_stream::endpoint(temporary.path(), "next.sock"),
+                &service,
+                &binding,
+            )
+            .await;
             let turn = if named {
                 dure_turn("inProgress", None)
             } else {
@@ -2477,8 +2434,12 @@ mod tests {
             requested_at_ms: now_ms().unwrap(),
         };
         store.record_agent_turn_intent(&intent, None).await.unwrap();
-        let (codex, _incoming, _server) =
-            refusing_codex(&temporary.path().join("codex.sock"), &service, &binding).await;
+        let (codex, _incoming, _server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "codex.sock"),
+            &service,
+            &binding,
+        )
+        .await;
         codex
             .timeline_projection
             .lock()

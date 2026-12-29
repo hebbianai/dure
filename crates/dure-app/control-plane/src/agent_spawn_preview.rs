@@ -1,14 +1,18 @@
 mod account;
 mod provider;
-#[cfg(test)]
-pub(crate) use account::alternative;
-pub(crate) use account::{Need, candidate, for_cloud};
-pub(crate) use provider::{lookup, suggest};
+pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
+pub(crate) use provider::{
+    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
+    lookup, suggest,
+};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
+
+/// A setup command on Windows runs in the bash of Git for Windows.
+pub(crate) const SETUP_NEEDS_GIT_FOR_WINDOWS: &str = "agent_spawn_setup_git_for_windows_missing";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,6 +21,11 @@ struct AgentSpawnPreviewBody {
     idempotency_key: String,
     #[serde(default)]
     include_presentation_project: bool,
+    /// Adds `startFolder` (the subfolder inside the checkout recorded at
+    /// preview, or null when starting at the root) for clients that advertise
+    /// `agent_spawn.start_folder.v1`.
+    #[serde(default)]
+    include_start_folder: bool,
     #[serde(default)]
     project_id: Option<ProjectIdV1>,
     #[serde(default)]
@@ -83,14 +92,63 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+// A test can close a provider between a successful request and its replay.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CLOSED_PROVIDER: &'static str;
+}
+
+/// Refuse before resolving logins or recording a plan. Saved identities and
+/// completed receipts are still valid after their provider closes.
+pub(crate) fn require_active_provider(provider: &str) -> Result<(), BackendDispatchError> {
+    let message = dure_provider_adapter::provider_shutdown_message(provider);
+    #[cfg(test)]
+    let message = message.or_else(|| {
+        CLOSED_PROVIDER
+            .try_with(|id| *id == provider)
+            .unwrap_or(false)
+            .then_some("Provider closed during test")
+    });
+    if let Some(message) = message {
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_provider_unavailable")
+                .with_message(message)
+                .with_details(
+                    json!({"providerId": provider, "reasonCode": "provider_service_ended"}),
+                ),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn service_ended(error: &BackendDispatchError) -> bool {
+    error.code == "agent_spawn_provider_unavailable"
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details["reasonCode"] == "provider_service_ended")
+}
+
+/// Whether a preview refusal already carries a structured code, message, and
+/// disposition and should be returned directly instead of re-parsed through
+/// `agent_spawn_preview_failure`.
+pub(super) fn is_structured_refusal(error: &BackendDispatchError) -> bool {
+    error.details.is_some()
+        || matches!(
+            error.code.as_str(),
+            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                | dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1
+                | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+                | "agent_manager_chain_too_long"
+        )
+}
+
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None)
-        .await
-        .map_err(|error| error.message)
+) -> Result<Value, BackendDispatchError> {
+    preview_agent_spawn_at(state, authority, body, None).await
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -122,6 +180,7 @@ pub(crate) async fn preview_agent_spawn_at(
             .is_some_and(|path| !valid_project_path(path))
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
+        || (incoming.include_start_folder && resolved.is_some())
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -269,19 +328,95 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
+    let crate::project_accounts::StartAccountSet {
+        set: effective_set,
+        cross_project_helper,
+    } = if existing.is_none() {
+        crate::project_accounts::effective_set_for_start(
+            state,
+            &request.project_id,
+            request.parent_agent.as_ref(),
+            request.parent.as_ref(),
+        )
+        .await?
+    } else {
+        crate::project_accounts::StartAccountSet::default()
+    };
     let provider_notice = if request.provider_id.as_str() == "auto" {
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
         }
-        Some(provider::choose(state, &mut request, existing.as_ref()).await?)
+        Some(provider::choose(state, &mut request, existing.as_ref(), &effective_set).await?)
     } else {
         None
     };
+    let may_change_account = incoming
+        .account_choice
+        .is_some_and(account::Choice::may_change);
+    let mut preselected_notice = None;
+    if existing.is_none() {
+        require_active_provider(request.provider_id.as_str())?;
+    }
+    if existing.is_none() && effective_set.is_restricted() {
+        let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
+        if !may_change_account {
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        } else if crate::project_accounts::check_account_start(
+            state,
+            &effective_set,
+            &request.provider_id,
+            &request.execution_profile,
+            now,
+            cross_project_helper,
+        )
+        .await
+        .is_err()
+        {
+            // When the caller's initial login is outside the project's set,
+            // choose an allowed login first so resolving/checking the old
+            // disallowed login never blocks automatic selection.
+            if let Some(choice) = incoming.account_choice {
+                preselected_notice = account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                    &effective_set,
+                )
+                .await;
+            }
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        }
+    }
     let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
         .await
         .map_err(|error| error.code().to_string())?;
+    if existing.is_none()
+        && request.setup_command.is_some()
+        && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
+    {
+        return Err(SETUP_NEEDS_GIT_FOR_WINDOWS.into());
+    }
     if cloud && existing.is_none() {
         state
             .structured_runtimes
@@ -315,20 +450,69 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
-    let account_notice = match incoming.account_choice {
-        Some(choice) => {
-            account::choose(
+    let account_notice = if cloud
+        && existing.is_none()
+        && request.provider_id.as_str() == "codex"
+        && let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable")?
+        && state
+            .store
+            .codex_cloud_task_limited(&request.execution_profile, now)
+            .await
+            .map_err(agent_spawn_support::store_error)?
+    {
+        Some(
+            account::after_task_limit(
                 state,
                 &mut request,
-                names_account,
-                choice,
-                existing.as_ref(),
+                incoming.account_choice,
+                now,
                 project.root(),
             )
-            .await
+            .await?,
+        )
+    } else {
+        match incoming.account_choice {
+            Some(choice) if preselected_notice.is_none() => {
+                account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                    &effective_set,
+                )
+                .await
+            }
+            _ => preselected_notice,
         }
-        None => None,
     };
+    if existing.is_none()
+        && (effective_set.is_restricted()
+            || request.provider_conversation_ref.as_option().is_some())
+    {
+        let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
+        if effective_set.is_restricted() {
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        }
+        crate::project_accounts::check_conversation_resume(
+            state,
+            &request.project_id,
+            &request.provider_id,
+            &request.execution_profile,
+            request.provider_conversation_ref.as_option(),
+            now,
+        )
+        .await?;
+    }
     if !cloud
         && existing.is_none()
         && request.prompt_digest.is_some()
@@ -340,6 +524,11 @@ pub(crate) async fn preview_agent_spawn_at(
     {
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
+    let start_folder = if !cloud && existing.is_none() && resolved.is_none() {
+        conversation_folder::for_start(state, &request, project.root()).await
+    } else {
+        None
+    };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, start, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -364,7 +553,7 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     } else {
-        agent_spawn_api::preview(
+        agent_spawn_api::preview_with_start_folder(
             &state.store,
             state.agent_providers.as_ref(),
             &authority.backend_id,
@@ -372,6 +561,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
+            start_folder.as_deref(),
         )
         .await?
     };
@@ -389,6 +579,17 @@ pub(crate) async fn preview_agent_spawn_at(
             &receipt.plan.request.execution_profile,
         );
     }
+    let persisted_start_folder = if incoming.include_start_folder {
+        Some(
+            state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+        )
+    } else {
+        None
+    };
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
     if let Some(notice) = provider_notice {
         response["providerNotice"] = notice;
@@ -398,6 +599,9 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     if let Some(project) = presentation_project {
         response["presentationProject"] = project;
+    }
+    if let Some(folder) = persisted_start_folder {
+        response["startFolder"] = json!(folder);
     }
     Ok(response)
 }

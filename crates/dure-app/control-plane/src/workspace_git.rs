@@ -160,6 +160,37 @@ pub(crate) async fn restore_owned_checkout(
     Ok(restore_workspace(request).await?.root)
 }
 
+/// The workspace ref keeps the launch commit reachable for wake. Verify it
+/// and compare the branch tip in one transaction so a concurrent commit wins.
+pub(crate) async fn remove_untouched_branch(
+    repository: &Path,
+    workspace_id: &WorkspaceIdV1,
+    branch: &str,
+    start: &str,
+) {
+    let reference = format!("refs/heads/{branch}");
+    if !matches!(read_ref(repository, &reference).await, Ok(Some(tip)) if tip == start) {
+        return;
+    }
+    let Ok(entries) = list_worktrees(repository).await else {
+        return;
+    };
+    if entries
+        .iter()
+        .any(|entry| entry.branch_ref.as_deref() == Some(&reference))
+    {
+        return;
+    }
+    let lease = lease_ref(workspace_id);
+    let transaction = format!("verify {lease} {start}\ndelete {reference} {start}\n");
+    let _ = git_output(
+        repository,
+        ["update-ref", "--no-deref", "--stdin"],
+        Some(transaction.as_bytes()),
+    )
+    .await;
+}
+
 async fn claim_workspace(
     mut handle: WorkspaceHandle,
     registration_id: OperationIdV1,
@@ -462,7 +493,7 @@ pub(crate) mod tests {
         use dure_git_checkout::capture_git_checkout_instance;
 
         pub(crate) async fn selected_checkout(root: &Path) -> GitCheckoutReferenceV1 {
-            let root = root.canonicalize().unwrap();
+            let root = dunce::canonicalize(root).unwrap();
             let checkout = root.join("preexisting-checkout");
             assert!(
                 git_output(
@@ -505,6 +536,8 @@ pub(crate) mod tests {
             vec!["config", "user.name", "Fixture"],
             vec!["config", "commit.gpgsign", "false"],
             vec!["config", "core.hooksPath", "/dev/null"],
+            // Git for Windows would write CRLF into checkouts.
+            vec!["config", "core.autocrlf", "false"],
         ] {
             assert!(
                 git_output(root.path(), arguments, None)

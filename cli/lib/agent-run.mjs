@@ -1,4 +1,6 @@
+import { terminalApprovalLines } from "./permission-override.mjs";
 import { createHash } from "node:crypto";
+import { isAbsolute, relative, sep } from "node:path";
 import { AppControlClientError, isAppConnectionError, requestAppControl } from "./app-control-client.mjs";
 import {
   agentSpawnErrorReport,
@@ -294,6 +296,7 @@ async function startAgentRun({
   generatedKey = false,
   worktree = { kind: "project_root" },
   permissionOverride,
+  handOff,
   model,
   effort,
   executionProfile,
@@ -394,6 +397,7 @@ async function startAgentRun({
     agentNameSupplied,
     worktree,
     permissionOverride,
+    handOff,
     model,
     effort,
     executionProfile: profile,
@@ -409,6 +413,7 @@ async function startAgentRun({
     backend,
     deadlineMs,
     requestBackend,
+    resolvePermissionOrigin: action !== "preview",
     verbose,
   });
   let planned = await spawn(interactionPreference);
@@ -497,8 +502,15 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
-    accountWarning: checkLead ? accountWarning : undefined });
+  const gemini = request.providerId === "gemini";
+  // The extension check runs alongside the start. It never gates an apply.
+  // For Gemini, only the extension advisory waits; any account-limit warning
+  // still runs before the worktree is created and stays in the report on failure.
+  const checking = readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
+    accountWarning: checkLead && !gemini ? accountWarning : undefined });
+  // Observe rejection immediately, even when apply fails or returns early.
+  const deferred = gemini && checking.catch(() => []);
+  const hostWarnings = deferred ? [] : await checking;
   if (missingRoute) {
     const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
     const message = missingRoute === "messages_off"
@@ -509,7 +521,7 @@ async function startAgentRun({
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
   const place = placeChoice && await import("./run-place.mjs");
-  if (accountNotice && !checkLead && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
+  if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
     issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
@@ -528,6 +540,12 @@ async function startAgentRun({
     requestBackend,
     verbose,
   });
+  if (deferred && started.receipt?.state === "succeeded") {
+    for (const warning of await deferred) {
+      hostWarnings.push(warning);
+      warn(`${warning.message}\n`);
+    }
+  }
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
   if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
@@ -557,6 +575,14 @@ export function agentRunExitCode(report) {
   return exitCode === 1 && startWaits(report.receipt) ? RUN_WAITS_EXIT_CODE : exitCode;
 }
 
+/** A project root can also be another project or the same path on a server. */
+export function worksInCallerCheckout({ place, receipt, source }) {
+  if (source?.transport !== "local" || place?.kind !== "project" || receipt?.state !== "succeeded" ||
+      receipt.plan.request.worktree.kind !== "project_root") return false;
+  const fromRoot = relative(place.path, process.cwd());
+  return !isAbsolute(fromRoot) && fromRoot.split(sep)[0] !== "..";
+}
+
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
  * login or first-run question that stopped it, then where its pane opened
  * (`presentation`) and a failed `registration` in the app's Agent list, when
@@ -567,9 +593,12 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
   const agentId = report.receipt?.plan?.agentId;
   return [
     formatRunReceipt(report),
+    worksInCallerCheckout(report) && `Works in your checkout, ${report.place.path}. For its own: --worktree.`,
     report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
+    ...(presentation?.state !== "opened" && report.receipt?.state === "succeeded"
+      ? terminalApprovalLines(report.receipt.plan.request.providerId, report.receipt.plan.request.permissionMode) : []),
     registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
       (!presentation || presentation.state === "headless"

@@ -9,10 +9,10 @@ import { LANGUAGES } from "@/locales/languages";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 describe("Settings by subject", () => {
-  const nav = settingsNavigationGroups(true, true, true, false, [], [], null, true);
+  const nav = settingsNavigationGroups(true, true, true, [], [], null, true);
   it("hides Mail until this desktop supports it", () => {
     expect(settingsPageFor(settingsNavigationGroups(true, true, true), "apps")).toBeUndefined();
-    const other = settingsNavigationGroups(false, true, true, false, [], [], null, true);
+    const other = settingsNavigationGroups(false, true, true, [], [], null, true);
     expect(settingsPageFor(other, "apps")).toBeUndefined();
   });
   it.each(LANGUAGES)("takes Settings page names from their titles in $id", async ({ id }) => {
@@ -27,9 +27,8 @@ describe("Settings by subject", () => {
           "onboarding.firstSteps.phone.body", "onboarding.firstSteps.phone.action",
         ],
         "team.flows.settings.title": [
-          "team.notice.foundingUnsettled", "team.notice.hostingOff", "team.notice.personalOff",
+          "team.notice.foundingUnsettled", "team.notice.hostingOff",
         ],
-        "settings.nav.appearance": ["team.notice.personalOff"],
         "settings.nav.servers": [
           "settings.mobile.servers.showInBackends", "agents.nativeChat.error.showBackends",
           "settings.mobile.answers.serverId", "ipc.dureBackend.stoppedOnTheWay", "workspace.backendRelease.action",
@@ -59,7 +58,8 @@ describe("Settings by subject", () => {
 
   it("omits retired rows from search and Beta labels", () => {
     for (const label of ["구분선 두께", "미니맵", "고정된 탭을 닫기 전에 확인", "기본 차이점 보기",
-      "기본 Diff 파일 트리", "자동 저장 지연", "Claude 스캔 중", "Codex 스캔 중"]) {
+      "기본 Diff 파일 트리", "자동 저장 지연", "Claude 스캔 중", "Codex 스캔 중",
+      "Unread from this computer's agents", "이 컴퓨터 에이전트의 읽지 않은 메시지", "Channels tab", "채널 탭"]) {
       expect.soft(filterSettingsNavigation(nav, label), label).toEqual([]);
       expect.soft(betaSetting(label), label).toBe(false);
     }
@@ -121,7 +121,7 @@ describe("Settings by subject", () => {
     const grokRead = {
       grokLogins: [servedLogin(null, { capturedAt: 1_000 })],
     } as unknown as UsageRecentReport;
-    const read = settingsNavigationGroups(true, true, true, false, [], [], grokRead);
+    const read = settingsNavigationGroups(true, true, true, [], [], grokRead);
     expect(usageProviders([], grokRead)).toContain("grok");
     for (const p of usageProviders([], grokRead)) {
       const label = t("settings.appearance.usage.title", { provider: usageProviderName(p) });
@@ -141,6 +141,8 @@ describe("Settings by subject", () => {
       ["updates", "agents.update.auto.title"],
       ["updates", "settings.general.appUpdates.betaTitle"],
       ["macos", "settings.macosPerms.usb.label"],
+      ["macos", "settings.macosPerms.accessibility.v27.label"],
+      ["macos", "settings.macosPerms.accessibility.v273.label"],
       ["shortcuts", "app.quickMessage.title"],
       ...allShortcuts().map(s => ["shortcuts", s.command]),
     ]) {
@@ -177,7 +179,7 @@ describe("Settings by subject", () => {
 it("keeps search destinations for the old agent labels and every folded section", () => {
   setLang("en");
   try {
-    const nav = settingsNavigationGroups(true, true, true, true, ["claude","codex"]);
+    const nav = settingsNavigationGroups(true, true, true, ["claude","codex"]);
     const expected = {
       agents: ["New agents", "Default agent", "Auto", "New agents open in", "Default agent pane", "Chat",
         "Permissions for new agents", "Permission prompts skipped", "Provider rules", "Don't ask", "Skip approvals",

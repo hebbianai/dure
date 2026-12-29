@@ -8,6 +8,19 @@ import { collectProviderLaunchDefaults } from "../cli/lib/provider-launch-defaul
 import { collectScheduleCommand } from "../cli/lib/schedule-client.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
 import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
+import { projectRootRefusal } from "../cli/lib/project-root-refusal.mjs";
+
+it("directs Windows users to the main window for a shared project", () => {
+  expect(projectRootRefusal("backend_project_root_writable_by_others", "win32")).toEqual({
+    disposition: "terminal",
+    message: "To use a folder other accounts can change, choose it in Dure’s main window.",
+  });
+});
+
+it.each(["darwin", "linux"])("keeps the folder permission advice on %s", (platform) => {
+  expect(projectRootRefusal("backend_project_root_writable_by_others", platform).message)
+    .toContain("chmod go-w <project-folder>");
+});
 
 function backend() {
   return {
@@ -141,6 +154,28 @@ it.each([
   expect(JSON.stringify(report)).not.toContain("/Users/someone");
 });
 
+it("says that a setup command needs Git for Windows", async () => {
+  const report = await collectAgentSpawnQuery({
+    action: "preview",
+    projectId: "dure",
+    providerId: "codex",
+    agentName: "codex-1",
+    idempotencyKey: "spawn-request-1",
+    worktree: { kind: "dedicated", branch: "agent/codex-1" },
+    setupCommand: "npm ci",
+    backend: backend(),
+    requestBackend: async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "agent_spawn_setup_git_for_windows_missing", disposition: "terminal" },
+      });
+    },
+  });
+  expect(report.error.message).toBe(
+    "Git for Windows is missing, so install it to run this command. Nothing was started.",
+  );
+  expect(agentSpawnQueryExitCode(report)).toBe(2);
+});
+
 it("says a Run's branch already exists instead of leaving the refusal bare", async () => {
   const report = await collectAgentSpawnQuery({
     action: "preview",
@@ -198,7 +233,7 @@ describe.each([
   },
 ])("$name project root refusal", ({ collect, format }) => {
   it.each([
-    ["backend_project_root_writable_by_others", "chmod go-w <project-folder>"],
+    ["backend_project_root_writable_by_others", process.platform === "win32" ? "add it in Dure’s main window" : "chmod go-w <project-folder>"],
     ["backend_project_root_unsafe", "a directory you own"],
   ])("explains %s as a terminal folder fix", async (remoteCode, advice) => {
     const report = await collect(async () => {

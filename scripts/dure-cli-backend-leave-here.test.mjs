@@ -41,6 +41,22 @@ function computer() {
 }
 
 describe("the clean-up that Dure's uninstaller on Windows runs", () => {
+  it("takes the stable command off PATH before deleting its receipt even beside a development channel", async () => {
+    const { file, home, leave, there } = computer();
+    const receipt = ".local/share/hebbian-ide-cli/bin/.windows-cli-path";
+    file(receipt, "added");
+    file(".local/share/hebbian-ide-cli/channels/dev/keep");
+    const calls = [];
+    const failed = await leave({ removeFromPath: (profile) => {
+      calls.push([profile, there(receipt)]);
+      throw new Error("Path changed");
+    } });
+    expect(calls).toEqual([[home, true]]);
+    expect(failed).toEqual([{ what: "the user PATH", why: "Path changed" }]);
+    expect(there(receipt)).toBe(false);
+    expect(there(".local/share/hebbian-ide-cli/channels/dev/keep")).toBe(true);
+  });
+
   it("removes Dure's programs and entries, and leaves what the person made", async () => {
     const { at, file, leave, there } = computer();
     const mine = { type: "command", command: "mine" };
@@ -93,13 +109,27 @@ describe("the clean-up that Dure's uninstaller on Windows runs", () => {
   ])("leaves a development build what it uses, known by %s", async (other) => {
     const { file, home, leave, there } = computer();
     file(other);
+    const extension = ".gemini/extensions/dure-lifecycle-v2/gemini-extension.json";
+    file(extension);
     let ended;
     const request = () => { throw new Error("its backend must not be asked to stop"); };
     expect(await leave({ endPrograms: (folders) => { ended = folders; }, request })).toEqual([]);
     for (const kept of [other, TERMINALS, CLAUDE]) expect(there(kept), kept).toBe(true);
     expect(there(RELEASE)).toBe(false);
+    expect(there(extension)).toBe(true);
     expect(ended).toEqual(whatGoes({ home, dureHome: join(home, ".dure") }).programs);
     expect(ended.some((folder) => folder.includes("hmux") || folder.includes("channels"))).toBe(false);
+  });
+
+  it("removes Dure's Windows extension from Qwen Code and keeps neighboring extensions", async () => {
+    const { file, leave, there } = computer();
+    const extension = ".qwen/extensions/dure-lifecycle-windows-v1";
+    const other = ".qwen/extensions/other/hooks/hooks.json";
+    file(`${extension}/hooks/hooks.json`, "{}");
+    file(other, "{}");
+    expect(await leave()).toEqual([]);
+    expect(there(extension)).toBe(false);
+    expect(there(other)).toBe(true);
   });
 
   it("leaves a folder of the person's whose name begins like one of Dure's files", async () => {

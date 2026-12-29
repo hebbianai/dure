@@ -25,7 +25,7 @@ async fn failed_transferred_creation_retains_the_recovery_checkout_until_close_r
         "transfer-workspace",
         "local-shell",
         PermissionMode::Default,
-        seed.checkout.canonicalize().unwrap(),
+        dunce::canonicalize(&seed.checkout).unwrap(),
         vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -133,7 +133,7 @@ async fn failed_transferred_creation_retains_the_recovery_checkout_until_close_r
     dure_session_runtime::reconcile_checkout_users(
         state.store.as_ref().clone(),
         runtime,
-        hmux.discovery.canonicalize().unwrap(),
+        dunce::canonicalize(&hmux.discovery).unwrap(),
         registration.clone(),
     )
     .await

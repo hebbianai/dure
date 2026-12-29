@@ -1,11 +1,9 @@
 //! The served hub leaves a durable run record that explains how it ended.
 
-// Shared with the library's tests; this binary only writes scripts.
-#[allow(dead_code)]
-#[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
-#[path = "support/served_hub.rs"]
-mod served_hub;
+// The run record distinguishes SIGTERM, SIGKILL and SIGHUP.
+#![cfg(unix)]
+
+include!("support/workflow.rs");
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -33,6 +31,7 @@ fn start_hub(root: &Path, generation: Option<&str>, reason: &str) -> Child {
 
 fn start_hub_ignoring_hangup(root: &Path, generation: Option<&str>, reason: &str) -> Child {
     let mut command = serve_command(root, generation, reason);
+    // SAFETY: The child only changes a signal disposition and reads errno before exec.
     unsafe {
         command.pre_exec(|| {
             if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
@@ -74,6 +73,7 @@ fn record_for(root: &Path, process_id: u32) -> Value {
 }
 
 fn kill(child: &Child, signal: libc::c_int) {
+    // SAFETY: The child belongs to the test and has not been reaped.
     assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
 }
 

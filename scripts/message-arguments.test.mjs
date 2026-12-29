@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { RUN_HELP, SPAWN_USAGE } from "../cli/lib/agent-run-help.mjs";
 import { checkedIdempotencyKey, parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
 import { classifyMessageArgs, flagTakenAsMessage, unknownMessageFlag } from "../cli/lib/message-arguments.mjs";
+import { SEND_OPTIONS, SEND_INPUT_OPTIONS, CLIENT_STATUS } from "../cli/lib/send-command.mjs";
+import { SEND_HELP } from "../cli/lib/send-help.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
@@ -24,7 +26,7 @@ describe("message options at the CLI boundary", () => {
   it.each([
     ["notify"], ["send", "worker"], ["send", "--to-client", "worker"],
     ["send", "--to-client", "--parent"], ["send", "--to-client", "--via", "remote", "worker"],
-    ["feedback"], ["channel", "post", "notes"], ["run"], ["spawn"],
+    ["feedback"], ["run"], ["spawn"],
     ["schedule", "create"], ["schedule", "put"], ["schedules", "create"],
   ])("refuses an option after the message in %j with exit 2", (...command) => {
     const root = mkdtempSync(join(tmpdir(), "dure-message-options-"));
@@ -55,14 +57,27 @@ describe("message options at the CLI boundary", () => {
       .toBe("Unknown flag --bakend. Did you mean --backend? To use it as text, put it after -- or quote it inside the message.");
   });
 
+  it.each([
+    ["send", SEND_HELP, [...Object.keys({ ...SEND_OPTIONS, ...SEND_INPUT_OPTIONS }), CLIENT_STATUS]],
+    ["run", RUN_HELP, Object.keys(RUN_OPTIONS)],
+  ])("names every accepted spelling in dure %s --help", (_, help, flags) => {
+    const named = new Set(help.match(/(?<![\w-])--?[a-z][\w-]*/g));
+    expect(flags.filter((flag) => !named.has(flag))).toEqual([]);
+  });
+
   it("accepts every option in the help for its launch form", () => {
-    const usage = RUN_HELP.split("Usage:\n")[1].split("\n\n")[0];
+    // The options now follow the examples, with the legacy spawn forms last.
+    const usage = RUN_HELP.split("Usage:\n")[1];
     for (const form of [usage, SPAWN_USAGE].join("\n").split(/\n\s*(?=dure (?:run|spawn)\b)/)) {
       const [, command, action] = form.match(/dure (run|spawn)(?: (preview|apply|status))?/);
-      for (const flag of form.match(/--[a-z][a-z-]*/g) ?? []) {
+      for (const flag of form.match(/(?<![\w-])--?[a-z][\w-]*/g) ?? []) {
         const args = [...(action ? [action] : []), ...(flag === "--reporter" ? ["--hand-off"] : []),
           flag, flag === "--issue" ? "123" : "value"];
         const result = parseLaunchArgs(command, args);
+        if (flag === "--help" || flag === "-h") {
+          expect(result.help, flag).toBe(true);
+          continue;
+        }
         expect(result.opts?.rest, `${command} ${args.join(" ")}`).toBeDefined();
         expect(result.opts.rest).not.toContain(flag);
       }

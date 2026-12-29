@@ -2,11 +2,9 @@
 //! Hmux still owns the provider process tree, terminal and admitted runtime state.
 
 mod descendants;
-mod diagnostics;
-mod lifecycle;
-mod progress;
-#[cfg(test)]
-mod tests;
+pub(crate) mod diagnostics;
+pub(crate) mod lifecycle;
+pub(crate) mod progress;
 
 use super::*;
 use hmux_client::{
@@ -17,31 +15,33 @@ use lifecycle::Lifecycle;
 use std::sync::Arc;
 use tokio::{sync::Mutex, task::JoinSet};
 
-struct Options {
+pub(crate) struct Options {
     runtime: PathBuf,
     executable: OsString,
-    arguments: Vec<OsString>,
+    pub(crate) arguments: Vec<OsString>,
 }
 
-struct ManagedLifecycle {
-    guidance: Option<String>,
-    resume_permissions: Option<Value>,
-    reporter: ManagedAgentStateReporter,
-    request: ManagedAttachRequest,
-    fence: SessionFence,
-    diagnostics: Option<diagnostics::Diagnostics>,
-    projection: Lifecycle,
-    recovery: Option<Recovery>,
-    recovery_changed: Arc<tokio::sync::Notify>,
+pub(crate) struct ManagedLifecycle {
+    pub(crate) guidance: Option<String>,
+    pub(crate) resume_permissions: Option<Value>,
+    pub(crate) reporter: ManagedAgentStateReporter,
+    pub(crate) request: ManagedAttachRequest,
+    pub(crate) fence: SessionFence,
+    pub(crate) diagnostics: Option<diagnostics::Diagnostics>,
+    pub(crate) projection: Lifecycle,
+    pub(crate) recovery: Option<Recovery>,
+    pub(crate) recovery_changed: Arc<tokio::sync::Notify>,
 }
 
-struct Recovery {
-    after: Instant,
-    delay: Duration,
+pub(crate) struct Recovery {
+    pub(crate) after: Instant,
+    pub(crate) delay: Duration,
 }
 
 impl Options {
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, CodexConnectionDriverError> {
+    pub(crate) fn parse(
+        mut args: impl Iterator<Item = OsString>,
+    ) -> Result<Self, CodexConnectionDriverError> {
         if args.next().as_deref() != Some(std::ffi::OsStr::new("--runtime")) {
             return Err(CodexConnectionDriverError::new("arguments_invalid"));
         }
@@ -64,7 +64,7 @@ impl Options {
         })
     }
 
-    fn server_arguments(&self) -> Result<Vec<OsString>, CodexConnectionDriverError> {
+    pub(crate) fn server_arguments(&self) -> Result<Vec<OsString>, CodexConnectionDriverError> {
         let mut result = Vec::new();
         let mut args = self.arguments.iter();
         while let Some(argument) = args.next() {
@@ -104,7 +104,7 @@ impl Options {
     /// Codex rejects permission overrides on a `--remote` resume. For a
     /// `resume` launch, return the TUI arguments without them and the same
     /// permissions as `thread/resume` params for the relay to apply.
-    fn tui_arguments(&self) -> (Vec<OsString>, Option<Value>) {
+    pub(crate) fn tui_arguments(&self) -> (Vec<OsString>, Option<Value>) {
         const VALUE_FLAGS: &[&str] = &[
             "-c",
             "--config",
@@ -189,7 +189,7 @@ fn conversation_thread_params<'a>(
 
 /// Merge primary-checkout guidance into a native `thread/start` or
 /// `thread/resume` request.
-fn inject_thread_developer_guidance(payload: &mut Value, guidance: &str) -> bool {
+pub(crate) fn inject_thread_developer_guidance(payload: &mut Value, guidance: &str) -> bool {
     let Some(params) = conversation_thread_params(payload, &["thread/start", "thread/resume"])
     else {
         return false;
@@ -204,7 +204,7 @@ fn inject_thread_developer_guidance(payload: &mut Value, guidance: &str) -> bool
 
 /// Carry the launch's permissions, withheld from a `--remote` resume TUI, on
 /// the pane conversation's `thread/resume` unless the client chose its own.
-fn apply_resume_permissions(payload: &mut Value, permissions: &Value) -> bool {
+pub(crate) fn apply_resume_permissions(payload: &mut Value, permissions: &Value) -> bool {
     let (Some(params), Some(permissions)) = (
         conversation_thread_params(payload, &["thread/resume"]),
         permissions.as_object(),
@@ -241,7 +241,6 @@ pub async fn run_from_arguments(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
     let options = Options::parse(args)?;
-    supported()?;
     let fence = fence()?;
     let request = ManagedAttachRequest::new(&fence.session_id, &fence.workspace_id)
         .map_err(|_| CodexConnectionDriverError::new("native_fence_invalid"))?;
@@ -259,34 +258,51 @@ pub async fn run_from_arguments(
     if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
         reporter = reporter.with_discovery_root(root);
     }
-    let mut directory = tempfile::Builder::new();
-    directory.prefix("dure-codex-");
     #[cfg(unix)]
-    directory.permissions(fs::Permissions::from_mode(0o700));
-    let directory = directory
+    let directory = tempfile::Builder::new()
+        .prefix("dure-codex-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|_| CodexConnectionDriverError::new("native_socket_directory_failed"))?;
+    #[cfg(windows)]
+    let directory = windows::SocketFolder::create()?;
+    #[cfg(unix)]
     let endpoint = directory.path().join("client.sock");
-    let upstream_path = directory.path().join("server.sock");
-    validate_socket_target(&endpoint)?;
-    validate_socket_target(&upstream_path)?;
-    let listener = bind_endpoint(&endpoint)?;
+    #[cfg(windows)]
+    let endpoint = directory.clients();
+    #[cfg(unix)]
+    let listener = {
+        validate_socket_target(&endpoint)?;
+        bind_endpoint(&endpoint)?
+    };
+    #[cfg(windows)]
+    let listener = directory.listen()?;
     let diagnostics = diagnostics::Diagnostics::open(directory.path()).ok();
-    let mut server = Command::new(&options.executable)
+    let mut server = codex(&options.executable)?;
+    server
         .arg("app-server")
         .args(options.server_arguments()?)
-        .arg("--listen")
-        .arg(format!("unix://{}", upstream_path.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    let (mut server, upstream_address) = {
+        let path = directory.path().join("server.sock");
+        validate_socket_target(&path)?;
+        let server = server
+            .arg("--listen")
+            .arg(format!("unix://{}", path.display()))
+            .spawn()
+            .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
+        (server, path)
+    };
+    #[cfg(windows)]
+    let (mut server, upstream_address) = directory.start_server(&mut server)?;
     let (tui_arguments, resume_permissions) = options.tui_arguments();
     let result = async {
-        let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES).await?;
-        let mut tui = Command::new(&options.executable)
+        let upstream = connect_upstream(&upstream_address, &mut server, MAX_MESSAGE_BYTES).await?;
+        let mut tui = codex(&options.executable)?
             .arg("--remote")
             .arg(format!("unix://{}", endpoint.display()))
             .args(&tui_arguments)
@@ -298,7 +314,7 @@ pub async fn run_from_arguments(
             .map_err(|_| CodexConnectionDriverError::new("native_tui_launch_failed"))?;
         let result = serve(
             listener,
-            upstream_path,
+            upstream_address,
             upstream,
             &mut server,
             &mut tui,
@@ -329,9 +345,9 @@ pub async fn run_from_arguments(
     result
 }
 
-async fn serve(
+pub(crate) async fn serve(
     listener: LocalListener,
-    upstream_path: PathBuf,
+    upstream_address: UpstreamAddress,
     upstream: Socket,
     server: &mut Child,
     tui: &mut Child,
@@ -352,19 +368,16 @@ async fn serve(
                     connection += 1;
                     let connection = connection;
                     let upstream = first_upstream.take();
-                    let upstream_path = upstream_path.clone();
+                    let upstream_address = upstream_address.clone();
                     let lifecycle = Arc::clone(&lifecycle);
                     connections.spawn(async move {
                         // A picker handshake must not block the existing TUI.
-                        let Ok(stream) = client.check().await else {
-                            return Ok(());
-                        };
-                        let Ok(downstream) = accept_async_with_config(stream, Some(websocket_configuration())).await else {
+                        let Some(downstream) = taken_client(client).await else {
                             return Ok(());
                         };
                         let upstream = match upstream {
                             Some(upstream) => upstream,
-                            None => open_upstream(&upstream_path).await?,
+                            None => open_upstream(&upstream_address).await?,
                         };
                         let result = relay(upstream, downstream, connection, &lifecycle).await;
                         lifecycle.lock().await.projection.disconnected(connection);
@@ -496,7 +509,7 @@ async fn relay(
     }
 }
 
-fn tui_exited(
+pub(crate) fn tui_exited(
     status: std::io::Result<std::process::ExitStatus>,
 ) -> Result<(), CodexConnectionDriverError> {
     let status = status.map_err(|_| CodexConnectionDriverError::new("native_tui_wait_failed"))?;
@@ -511,7 +524,7 @@ impl ManagedLifecycle {
     /// When `connection` recovers what the Host did not take. The selected one
     /// does, and any while only the driver can speak of Codex's question about
     /// hooks: no conversation is selected then.
-    fn recovery_deadline(&self, connection: u64) -> Option<Instant> {
+    pub(crate) fn recovery_deadline(&self, connection: u64) -> Option<Instant> {
         let recovers = self.projection.is_selected_connection(connection)
             || self.projection.unsettled_hook_review(&self.fence).is_some();
         self.recovery
@@ -522,7 +535,7 @@ impl ManagedLifecycle {
 
     /// Tells the Host again what it did not take, or returns the request that
     /// asks Codex where its conversation stands.
-    async fn recover(
+    pub(crate) async fn recover(
         &mut self,
         connection: u64,
     ) -> Result<Option<Value>, CodexConnectionDriverError> {
@@ -546,7 +559,7 @@ impl ManagedLifecycle {
         Ok(self.projection.reconciliation_request(connection))
     }
 
-    async fn client(
+    pub(crate) async fn client(
         &mut self,
         connection: u64,
         payload: &Value,
@@ -567,7 +580,7 @@ impl ManagedLifecycle {
         Ok(admitted)
     }
 
-    async fn provider(
+    pub(crate) async fn provider(
         &mut self,
         connection: u64,
         payload: &Value,
@@ -599,7 +612,7 @@ impl ManagedLifecycle {
         }
     }
 
-    async fn publish(
+    pub(crate) async fn publish(
         &mut self,
         evidence: &Value,
         report: hmux_client::AgentStateReport,

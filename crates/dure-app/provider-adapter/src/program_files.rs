@@ -101,6 +101,11 @@ fn with_node(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Optio
     if !is_node_script(&program) {
         return Ok((program, None));
     }
+    let node = windows_node(&program, path)?;
+    Ok((node, Some(program)))
+}
+
+fn node_folders<'a>(program: &Path, path: Option<&'a OsStr>) -> impl Iterator<Item = PathBuf> + 'a {
     let beside_commands = program
         .ancestors()
         .filter(|folder| {
@@ -111,9 +116,16 @@ fn with_node(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Optio
         .last()
         .and_then(Path::parent)
         .map(Path::to_path_buf);
-    let node = beside_commands
+    beside_commands
         .into_iter()
-        .chain(folders_in(path.unwrap_or_default()))
+        .chain(std::env::split_paths(path.unwrap_or_default()))
+        .filter(|folder| folder.is_absolute())
+}
+
+/// The same Node for the npm entry point, extension installer and hooks.
+/// Never resolve an executable relative to the project.
+pub fn windows_node(program: &Path, path: Option<&OsStr>) -> io::Result<PathBuf> {
+    node_folders(program, path)
         .map(|folder| folder.join("node.exe"))
         .find(|node| node.is_file())
         .ok_or_else(|| {
@@ -124,13 +136,40 @@ fn with_node(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Optio
                     program.display()
                 ),
             )
-        })?;
-    Ok((node, Some(program)))
+        })
 }
 
 #[cfg(test)]
 mod npm_tests {
     use super::*;
+
+    #[test]
+    fn hook_node_uses_the_agents_npm_installation_then_only_absolute_search_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let npm = root.path().join("npm & agent");
+        let elsewhere = root.path().join("elsewhere");
+        let script = npm.join("node_modules/@google/gemini-cli/cli.js");
+        let path = std::env::join_paths([
+            Path::new(""),
+            Path::new("."),
+            Path::new("tools"),
+            &elsewhere,
+        ])
+        .unwrap();
+        assert_eq!(
+            node_folders(&script, Some(&path)).collect::<Vec<_>>(),
+            [npm.clone(), elsewhere.clone()]
+        );
+        for folder in [&elsewhere, &npm] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("node.exe"), "").unwrap();
+            assert_eq!(
+                windows_node(&script, Some(&path)).unwrap(),
+                folder.join("node.exe")
+            );
+        }
+        assert!(windows_node(Path::new("tools/node_modules/pi/cli.js"), None).is_err());
+    }
 
     fn installed(folder: &Path, package: &str, bin: &str) -> PathBuf {
         let package = folder.join("node_modules").join(package);

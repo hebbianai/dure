@@ -2,6 +2,8 @@ import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { useStore } from "@/store";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { GeminiExtensionSettings } from "@/components/agents/GeminiExtension";
+import { GEMINI_PROVIDER, refreshGeminiExtensions, useGeminiExtensions, useGeminiInstallation } from "@/lib/agents/geminiExtension";
 import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { Disclosure } from "@/components/ui/disclosure";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -32,7 +34,7 @@ import {
 import {
   missingProviderInstallCommands,
   type ProviderInstallCommand,
-  offeredProviderInstallCommand,
+  providerInstallCommand,
 } from "@/lib/agents/providerInstallCommand";
 import { providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
@@ -172,7 +174,11 @@ const CAPABILITY_GROUPS: ReadonlyArray<{
 ];
 
 function CapabilityList({ provider }: { provider: Provider }) {
-  const rows = providerCapabilities(provider);
+  const rows = providerCapabilities(provider).map((row) =>
+    row.key === "skipPermissions" && row.supported
+      ? { ...row, detail: t("agents.chat.permissionSkip") }
+      : row,
+  );
   const supported = rows.filter((row) => row.supported);
   const missing = rows.length - supported.length;
   // The count says what it counts: all of them, or how many are not there —
@@ -305,7 +311,7 @@ function CliNotReadyDetail({ detail, message }: { detail: string; message?: stri
 }
 
 /** One bounded probe for the list. Rechecking an updated CLI only touches its row. */
-export function useProviderDetails(providers: readonly Provider[], enabled: boolean) {
+export function useProviderDetails(providers: readonly Provider[], enabled: boolean, profileId?: string) {
   const [wiring, setWiring] = useState<ProviderWiringStatus | null>(null);
   const [wiringFailed, setWiringFailed] = useState(false);
   const [preflights, setPreflights] = useState<
@@ -314,6 +320,9 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
   const [rawFile, setRawFile] = useState<OpenRawFile | null>(null);
   const installed = useStore((state) => state.installedAgents);
   const visibleProviders = useVisibleProviders();
+  const geminiProfile = visibleProviders.includes(GEMINI_PROVIDER) ? profileId : undefined;
+  const gemini = useGeminiExtensions(geminiProfile);
+  const installation = useGeminiInstallation(gemini);
   const terminal = useSignInDialog();
   const install = (entry: ProviderInstallCommand) =>
     void terminal.open({
@@ -384,6 +393,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
 
   // Only an explicit recheck runs every CLI. Bound simultaneous processes.
   function recheck() {
+    if (geminiProfile) refreshGeminiExtensions(geminiProfile);
     scanInstalled();
     setPreflights({});
     const queue = [...providers];
@@ -415,7 +425,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
     );
     const rawFiles = RAW_FILES[provider];
     const installCommand =
-      display.key === "missing" ? offeredProviderInstallCommand(provider) : undefined;
+      display.key === "missing" ? providerInstallCommand(provider) : undefined;
     return (
       <Disclosure label={t("common.details")} data-provider-details={provider} open={expanded === provider}
         onOpenChange={open => {
@@ -539,6 +549,9 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
   const others = missingProviderInstallCommands(visibleProviders, [...providers]);
   return {
     installed, status, scan, attention, details, dialog: terminal.dialog,
+    geminiMissing: !!gemini?.homes.length,
+    geminiInstalled: installation.installed,
+    geminiExtension: gemini && <GeminiExtensionSettings snapshot={gemini} open={terminal.open} {...installation} />,
     installers: others.length > 0 && <ProviderInstallList entries={others} onInstall={install} />,
     recheck: <Button type="button" variant="ghost" size="icon-sm" onClick={recheck}
       aria-label={t("common.recheck")} title={t("common.recheck")}><RefreshCw /></Button>,

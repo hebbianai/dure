@@ -29,7 +29,7 @@ async fn move_to(state: &ServiceState, folder: &Path) -> String {
     workspace.root_path = folder.to_str().unwrap().into();
     workspace.updated_at_ms += 1;
     state.store.upsert_workspace(&workspace).await.unwrap();
-    let folder = std::fs::canonicalize(folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
     folder.to_str().unwrap().to_owned()
 }
 

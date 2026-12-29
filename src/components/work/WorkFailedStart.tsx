@@ -11,7 +11,7 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { showErrorToast } from "@/lib/toast";
@@ -61,7 +61,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 		</span>
 	) : step ? (
 		<FailureLine
-			text={<QuickDispatchFailureText text={startStepSentence(step, server, t)} />}
+			text={<QuickDispatchFailureText text={startStepSentence(step, server, t, currentLang())} />}
 			details={startStepDetails(step)}
 			stacked={row.child !== undefined}
 		/>

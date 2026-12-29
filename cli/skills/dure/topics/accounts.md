@@ -24,8 +24,33 @@ there is that host's default login, which the child gets anyway.
 
 ```sh
 dure accounts list                 # each login: its IDs, sign-in, limits used, agents on it
+dure accounts list --running       # only agents with a confirmed live session
 dure accounts usage --hours 24     # calls and tokens per agent, for Claude and Codex
+dure accounts usage --hours 24 --compare  # include the preceding 24 hours
 ```
+
+Usage groups the selected host's logs by agent ID across logins when supported.
+For each model, MODEL is the agent's share of all recorded tokens on that model.
+FORKS is its forks' share of the agent's tokens on that model. Counts include
+cache reads and reported writes. They don't measure plan use.
+Use `--account` for one login. JSON keeps per-login `rows` alongside `agents`.
+
+Under an agent's total,
+`itself` counts its conversation, `its forks` counts its subagents and forks,
+and `unknown` counts calls whose origin the records don't identify. A worker
+registered in Dure has its own row. Copied history counts once. Agents with
+only their own calls show just the total.
+
+`--compare` uses two adjacent windows of the same length. Check each window
+for incomplete results. In `--json`, each row's `breakdown` has exact counts
+for `itself`, `forks` and `unknown`. The `previous` window has its own rows and
+`complete` flag. Older backends return only the current totals.
+
+Running agents come first, with the latest turn's age and model when known.
+Use `--json` for the full list. If a Host or session cannot be read, the agent's
+state is unknown. The selected backend cannot confirm sessions on another
+Host or in a provider's cloud. With `--running`, the text counts each unknown
+agent it omitted once, even across logins.
 
 An account is named by its ID or name from that list, on the backend that
 runs the agent. For a new login on a server,
@@ -63,7 +88,8 @@ before the reset starts a turn that stops the same way, unless the agent moved
 to another account or model since. Where `CONTINUES` says `no`, the reset
 alone wakes nobody: send to it afterwards. On a current Host, a `--track`
 message sent earlier waits for the reset where that machine's usage readings
-record it, and wakes the agent then; elsewhere it starts a turn at once.
+record it. The wake follows within minutes of a reset, someone typing in
+the terminal or the conversation continuing. Elsewhere it starts a turn at once.
 
 When the limit is for one group of models, the login's other models still
 run: `dure runtime switch AGENT_ID chat|terminal --model MODEL` with the mode
@@ -76,3 +102,16 @@ sharing Antigravity conversations between accounts
 (`--share-conversations`), are for the person to switch on. Going on without
 an agent's background work (`--without-background-work`) needs the word of
 the person, or of the agent whose work it is.
+
+## Selection and recovery
+
+A start accepts app and registered account IDs even with the app closed.
+`dure recovery get PROVIDER` lists registered IDs. The receipt's
+`executionProfile` names the reference and generation. Change recovery later
+with `dure runs recovery NAME on|off`.
+
+When choosing among accounts with room, Dure prefers one the lead isn't
+using, then usage that would expire first. It spreads simultaneous starts.
+A named or saved cloud environment keeps its login. Other cloud starts
+move only to verified destinations. A default login stays when its plan or
+organization is unknown.

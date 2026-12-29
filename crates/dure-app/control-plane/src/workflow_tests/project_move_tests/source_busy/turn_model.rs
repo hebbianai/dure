@@ -86,6 +86,55 @@ async fn an_agent_says_what_its_latest_turn_ran_on_and_whether_it_is_set_to_that
     }
 }
 
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_terminal_move_without_a_selection_launches_on_the_last_model_used() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    append_records(root.path(), &turn(NOW, NOW, "claude-opus-5-6"));
+    // The provider reports the new model only on the answer.
+    let model = "claude-sonnet-5-6";
+    let [prompt, mut reply] = turn(NOW, NOW, model);
+    reply.as_object_mut().unwrap().remove("requestedModel");
+    append_records(root.path(), &[prompt, reply]);
+
+    let plan = preview(&state, "move-after-model-change").await.unwrap()["plan"].clone();
+    assert!(plan["source"]["model"].is_null());
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+    repin(&mut state);
+    apply(&state, plan).await.unwrap();
+    let requests = launcher.requests();
+    assert_eq!(requests.len(), 1);
+    let args = &requests[0].provider_arguments;
+    for expected in [["--model", model], ["--effort", "high"]] {
+        assert!(args.windows(2).any(|pair| pair == expected), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_keeps_the_last_model_unless_a_newer_pick_replaced_it() {
+    let model = "claude-sonnet-5-6";
+    let picked = "claude-haiku-5-5";
+    for (change, expected) in [
+        (Relaunch::PermissionOnly, model),
+        (Relaunch::Picked(picked), picked),
+    ] {
+        let (root, _destination, state) = claude_agent(None).await;
+        let before = "1970-01-01T00:00:01.000Z";
+        let after = "1970-01-01T00:00:03.000Z";
+        append_records(root.path(), &turn(before, before, "claude-opus-5-6"));
+        append_records(root.path(), &turn(before, before, model));
+        let [prompt, answer] = turn(before, after, model);
+        append_records(root.path(), &[prompt]);
+        relaunched_with(&state, change, 2_000).await;
+        assert_eq!(next_model(&state).await.as_deref(), Some(expected));
+        append_records(root.path(), &[answer]);
+        assert_eq!(next_model(&state).await.as_deref(), Some(expected));
+        append_records(root.path(), &turn(after, after, model));
+        assert_eq!(next_model(&state).await.as_deref(), Some(model));
+    }
+}
+
 /// A model picked while the Agent works reaches its next call only.
 #[tokio::test]
 async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it() {
@@ -101,6 +150,21 @@ async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it()
     assert_eq!(agent["latestTurn"]["model"], "claude-opus-5-6");
     assert_eq!(agent["latestTurn"]["effort"], "high");
     assert_eq!(agent["differs"], false);
+    assert_eq!(
+        next_model(&state).await.as_deref(),
+        Some("claude-sonnet-5-6")
+    );
+}
+
+async fn next_model(state: &ServiceState) -> Option<String> {
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let selection = state
+        .store
+        .agent_runtime_selection(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    agent_runtime_transition_apply::successor_model(state, &selection).await
 }
 
 /// The answer is kept while the conversation's file stays as it was read, and
@@ -369,7 +433,7 @@ async fn open_question() -> (TempDir, TempDir, ServiceState) {
 async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view() {
     let (root, _destination, mut state) = open_question().await;
     let path = &state.hmux_identity.executable_path;
-    let script = fs::read_to_string(path).unwrap();
+    let script = crate::fixture_programs::script_at(path);
     let gate = root.path().join("block");
     let calls = root.path().join("calls");
     write_fixture_executable(
@@ -499,6 +563,7 @@ async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_first_prompt() {
     let (_root, _destination, state, deliverer, id, message) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
@@ -694,6 +759,7 @@ async fn missed_handover(target: Value, uncertain: bool, attempts: usize) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_a_person_typed_first() {
     missed_handover(json!({"agentRuntimeState":{"terminal_epoch":"worker-terminal","revision":"1",
         "observed_through_output_seq":"0","lifecycle":"running","activity":"waiting","attention":"none",
@@ -701,16 +767,19 @@ async fn handover_a_person_typed_first() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_lost_receipt_is_never_retyped() {
     missed_handover(json!({}), true, 1).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_stops_after_three_certain_refusals() {
     missed_handover(json!({}), false, 3).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_early_process_exit_releases_messages() {
     missed_handover(json!({"lifecycle":"exited","health":"exited"}), false, 0).await;
 }
@@ -902,16 +971,19 @@ async fn handover_ready_before_admission_times_out_when_the_selection_cannot_be_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_exited_source_leaves_recovery_in_charge() {
     admitted_source(Some(source_inspection("claude", "exited", None))).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_unreadable_source_leaves_recovery_in_charge() {
     admitted_source(Some(Value::Null)).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_live_source_retires_only_after_rest() {
     admitted_source(None).await;
 }
@@ -970,6 +1042,7 @@ async fn admitted_source(source: Option<Value>) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_an_older_backend_resumed_the_same_terminal_conversation() {
     let (_root, _destination, mut state, deliverer, id, _) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;

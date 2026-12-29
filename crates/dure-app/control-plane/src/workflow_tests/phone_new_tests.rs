@@ -87,6 +87,30 @@ async fn new_is_offered_by_the_running_backend_that_declares_its_capability() {
 }
 
 #[tokio::test]
+async fn original_phone_offer_request_gets_only_the_selected_providers_modes() {
+    let (_root, state, _) = backend().await;
+    let answer = ask(
+        &state,
+        Ask::Offer,
+        json!({"schemaVersion":1,"providerId":"goose"}),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    for id in ["charm", "kiro", "rovo-dev"] {
+        assert!(
+            !answer["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|provider| provider["providerId"] == id)
+        );
+    }
+    assert_eq!(answer["permissions"], json!(["require_approvals"]));
+    assert_eq!(answer["commandApproval"], "does_not_ask");
+}
+
+#[tokio::test]
 async fn revocation_between_offer_and_start_prevents_all_effects() {
     let (_root, state, launcher) = backend().await;
     let paired = Arc::new(AtomicBool::new(true));
@@ -144,9 +168,7 @@ async fn a_phone_keeps_the_persons_note_and_reply_when_they_choose_reports_to() 
             &state.projects_catalog_path,
             "phone-project".into(),
             "Phone project".into(),
-            folder
-                .path()
-                .canonicalize()
+            dunce::canonicalize(folder.path())
                 .unwrap()
                 .to_str()
                 .unwrap()

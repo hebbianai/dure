@@ -6,12 +6,14 @@ import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
+import * as layout from "@/lib/hub/sidebarLayout";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { forgetToldAgents, noteUntold, offerModel } from "@/lib/hub/modelOffers";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
-import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
 import * as git from "@/components/hub/useHubGitStatus";
@@ -833,6 +835,46 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
 	});
 
+	it("publishes a changed Chat cause without rebuilding the layout on equivalent readings", () => {
+		const chat = { ...agent, interactionProfile: {
+			kind: "structured_protocol", backendProfileId: "server", interactionSessionId: "chat",
+		} } as Agent;
+		const tier = (status: number) => ({ server: { [chat.id]: {
+			agentId: chat.id, interactionSessionId: "chat", timelineEpoch: "epoch", turnCompletedSequence: "1",
+			lifecycle: "running", activity: "waiting", attention: "error",
+			turnFailure: { reason: "provider_error", cause: { status, error: null, requiredRuntimeVersion: null, words: null } },
+		} } } as const);
+		useAgentAttention.setState({ displayStates: { [chat.id]: "error" } });
+		useStore.setState({ agents: [chat], structuredAgentRuntimeTiers: tier(400) });
+		const send = vi.fn();
+		const build = vi.spyOn(layout, "buildSidebarLayout");
+		try {
+			renderHook(() => useHubSidebarLayout(send));
+			const shown = () => lastSent(send).placements[chat.id].presentation?.turnFailure;
+			expect(shown()).toEqual({ reason: "provider_error", status: 400 });
+			build.mockClear();
+			act(() => useStore.setState({ structuredAgentRuntimeTiers: tier(400) }));
+			expect(build).not.toHaveBeenCalled();
+			act(() => useStore.setState({ structuredAgentRuntimeTiers: tier(503) }));
+			expect(shown()).toEqual({ reason: "provider_error", status: 503 });
+		} finally {
+			build.mockRestore();
+		}
+	});
+
+	it("publishes the terminal turn reason only for a current failure", () => {
+		const send = vi.fn();
+		useStore.setState({ sessionAgentRuntimeState: {
+			[agent.sessionId]: { ...failedAt("failed-1"), turnFailure: "rate_limit" },
+		} });
+		useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } });
+		renderHook(() => useHubSidebarLayout(send));
+		const shown = () => lastSent(send).placements["hmux-1"].presentation;
+		expect(shown()).toMatchObject({ displayState: "error", atLimit: true, turnFailure: { reason: "rate_limit" } });
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(shown()).not.toHaveProperty("turnFailure");
+	});
+
 	/** #4708: Claude's own limit dialog reaches the phone as a turn the limit
 	 * stopped, open or unopened; any other dialog stays a dialog. */
 	it("sends an agent at Claude's own limit dialog as stopped at its limit", () => {
@@ -927,6 +969,34 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => useAgentAttention.setState({ restingSince: {} }));
 		act(() => forgetToldAgents({ [agent.id]: "working" }));
 		expect(sent()).toBeUndefined();
+	});
+
+	it("sends that the backend's word to go on was missed, until the agent has worked (#4621)", () => {
+		const fenced = { ...agent, runtimeBinding: managedBindingFixture({ sessionId: "hmux-1", stopFence: stopFenceFixture() }) };
+		const waiting = { ...working("x"), terminalEpoch: stopFenceFixture().terminalEpoch, activity: "waiting" as const };
+		useStore.setState({
+			agents: [fenced],
+			sessionAgentRuntimeState: { [agent.sessionId]: waiting },
+			sessionScheduleNotices: { [agent.sessionId]: { local: {
+				ownerKey: agentRuntimePresentationOwnerKey(fenced), routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+				selectionRevision: 4, state: "failed", revision: 2, turn: true,
+			} } },
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
+		expect(sent()).toBe(true);
+		// One that may have arrived is not said to be missed.
+		const notices = useStore.getState().sessionScheduleNotices;
+		const uncertain = { ...notices[agent.sessionId].local, state: "uncertain" as const };
+		act(() => useStore.setState({ sessionScheduleNotices: { [agent.sessionId]: { local: uncertain } } }));
+		expect(sent()).toBeUndefined();
+		act(() => useStore.setState({ sessionScheduleNotices: notices }));
+		expect(sent()).toBe(true);
+		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: { ...waiting, turnCompletedCount: "1" } } }));
+		expect(sent()).toBeUndefined();
+		act(() => useStore.setState({ sessionScheduleNotices: {} }));
 	});
 
 	it("sends that a stopped agent's change of model waits, and no offer beside it (#4621)", () => {

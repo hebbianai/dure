@@ -421,6 +421,13 @@ pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
+mod queued_batch_message;
+pub use queued_batch_message::{
+    MAX_QUEUED_BATCH_BYTES_V1, POSSIBLE_DUPLICATE_NOTE_V1, QueuedBatchMessage,
+    format_queued_message_utc, queued_batch_prefix_count, queued_batch_with_messages,
+    queued_message_sender_from_input, with_possible_duplicate_note,
+};
+
 mod cloud_result;
 pub use cloud_result::{
     AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,
@@ -445,6 +452,9 @@ pub use turn_failure_cause::{
     AGENT_MODEL_QUOTA_CAUSE_V1, AGENT_PROVIDER_ERROR_CODE_V1,
     AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
+
+mod deleted_message;
+pub use deleted_message::{AgentDeletedMessageV1, AgentDeletedMessageWasV1};
 
 mod turn_stop_asked;
 pub use turn_stop_asked::{
@@ -2050,6 +2060,14 @@ pub trait AgentTimelineStore: Send + Sync {
     ) -> DomainStoreFuture<'a, AgentPendingAnswerReceiptV1>;
 
     fn read_agent_timeline<'a>(
+        &'a self,
+        request: &'a AgentTimelineReadRequestV1,
+    ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;
+
+    /// [`Self::read_agent_timeline`] as a client shows it: the row of a
+    /// message its sender deleted says so in the message's place, without
+    /// its words (#5097). What acts on the conversation reads the other.
+    fn read_agent_timeline_shown<'a>(
         &'a self,
         request: &'a AgentTimelineReadRequestV1,
     ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;

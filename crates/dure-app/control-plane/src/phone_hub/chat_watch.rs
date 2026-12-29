@@ -309,6 +309,10 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         compacting_since_ms: activity.compacting_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
         cloud_turn_unconfirmed: activity.cloud_turn_unconfirmed,
+        turn_failure: activity
+            .turn_failure
+            .as_ref()
+            .and_then(|failure| serde_json::from_value(failure.record()).ok()),
         at_limit: activity.at_limit,
     }
 }

@@ -98,7 +98,7 @@ async fn terminal_with_conversation(
         .hmux_identity
         .discovery_root
         .join("current-session.json");
-    let mut host = runtime_native_rehost_tests::ready_hmux_session_json(
+    let mut host = crate::service_fixture::rehost::ready_hmux_session_json(
         seed.current_session.as_ref().unwrap(),
         "dispatch-conversation-current",
         None,
@@ -556,13 +556,21 @@ async fn a_sleeping_chat_needs_a_completed_turn_and_can_lose_its_checkout_before
         assert!(
             schedule_runtime::lifecycle::remove_checkout_if_disposable(
                 &state,
-                &seed.spawn_operation_id,
+                &state
+                    .store
+                    .agent_spawn_receipt(&seed.spawn_operation_id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
                 seed.checkout.clone(),
-                "agent/dispatch-stop".into()
             )
             .await
         );
         assert!(!seed.checkout.exists());
+        assert_eq!(
+            run_git(&seed.repository, &["rev-parse", "agent/dispatch-stop"]),
+            run_git(&seed.repository, &["rev-parse", "main"])
+        );
         let row = read(&state, &["schedule.cleanup_v1".into()]).await;
         assert_eq!(row["runtime"]["errorCode"], "schedule_runtime_sleeping");
         if finished {

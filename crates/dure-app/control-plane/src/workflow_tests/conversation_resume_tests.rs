@@ -4,6 +4,7 @@
 //! provider's resume launch and the Hmux create as its single writer, and that
 //! a conversation another session holds is refused without touching it.
 
+use super::project_move_tests::link_directory;
 use super::*;
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
@@ -40,9 +41,7 @@ async fn register_resume_project(state: &ServiceState) -> TempDir {
         &state.projects_catalog_path,
         PROJECT_ID.into(),
         "Conversation resume fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_string_lossy()
             .into_owned(),
@@ -147,7 +146,7 @@ async fn spawn_resumes_an_exact_conversation_in_a_new_terminal_agent() {
 async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let repository = register_resume_project(&state).await;
-    let project_root = repository.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(repository.path()).unwrap();
     let checkout =
         crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project_root)
             .await;
@@ -187,7 +186,8 @@ async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
             &worktree_request("resume-worktree", &project_root)
         )
         .await
-        .unwrap_err(),
+        .unwrap_err()
+        .code,
         "agent_spawn_idempotency_conflict"
     );
 
@@ -208,13 +208,270 @@ async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
                 &worktree_request("resume-worktree-refused", &path)
             )
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code,
             code,
             "{}",
             path.display()
         );
     }
     assert_eq!(launcher.requests().len(), 1);
+}
+
+/// Claude's record of `conversation`, started in `folder`.
+pub(super) fn record_claude_conversation(projects: &Path, conversation: &str, folder: &Path) {
+    let folder = folder.to_str().unwrap();
+    let key = dure_provider_profile::transcript::claude_project_key(folder);
+    fs::create_dir(projects.join(&key)).unwrap();
+    let record = json!({ "type": "user", "sessionId": conversation, "cwd": folder });
+    let file = projects.join(key).join(format!("{conversation}.jsonl"));
+    fs::write(file, format!("{record}\n")).unwrap();
+}
+
+/// A Claude account whose conversations a test writes as Claude does, and a
+/// registered project with the subfolder `packages/app`.
+pub(super) struct ClaudeProject {
+    _repository: TempDir,
+    pub(super) root: PathBuf,
+    projects: PathBuf,
+    profile: Value,
+}
+
+impl ClaudeProject {
+    pub(super) async fn new(home: &Path, state: &mut ServiceState) -> Self {
+        let repository = register_resume_project(state).await;
+        let root = dunce::canonicalize(repository.path()).unwrap();
+        fs::create_dir_all(root.join("packages/app")).unwrap();
+        // Its launch adds to a settings file.
+        let settings = home.join("managed-claude-settings.json");
+        crate::fixture_files::write_private(&settings, "{}");
+        state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
+            "claude",
+            home.join("codex-fixture").to_str().unwrap(),
+            dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+                path: settings.to_str().unwrap().into(),
+            },
+            None,
+        ));
+        let accounts = home.join("accounts");
+        let account = accounts.join("claude-work");
+        let shared = home.join(".claude/projects");
+        fs::create_dir_all(&shared).unwrap();
+        for folder in [&accounts, &account] {
+            dure_private_files::create_private_folders(folder).unwrap();
+        }
+        let projects = account.join("projects");
+        link_directory(dunce::canonicalize(shared).unwrap(), &projects).unwrap();
+        let registered = state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: "work".into(),
+                    profile_directory_name: "claude-work".into(),
+                },
+            )
+            .await
+            .unwrap();
+        Self {
+            _repository: repository,
+            root,
+            projects,
+            profile: serde_json::to_value(AgentExecutionProfileV1::CredentialReference {
+                reference_id: registered.reference_id,
+                credential_generation: Some(registered.credential_generation),
+            })
+            .unwrap(),
+        }
+    }
+
+    /// Forgets every conversation, and records one as started in `folder`.
+    pub(super) fn started_in(&self, folder: &Path) {
+        for project in fs::read_dir(&self.projects).unwrap() {
+            fs::remove_dir_all(project.unwrap().path()).unwrap();
+        }
+        record_claude_conversation(&self.projects, CONVERSATION, folder);
+    }
+
+    pub(super) fn request(&self, key: &str) -> Value {
+        let mut request = resume_request(key);
+        request["providerId"] = json!("claude");
+        request["executionProfile"] = self.profile.clone();
+        request
+    }
+}
+
+fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
+    std::iter::repeat_with(|| LaunchOutcome::Succeed)
+        .take(starts)
+        .collect()
+}
+
+/// The start finds the folder once at preview and names it when asked, while
+/// the Agent's workspace stays the checkout.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
+    let (root, mut state, launcher, _) = fixture(succeeding(2)).await;
+    let project = ClaudeProject::new(root.path(), &mut state).await;
+    let started = project.root.join("packages/app");
+    project.started_in(&started);
+    let mut request = project.request("resume-subfolder");
+    request["includeStartFolder"] = json!(true);
+    let (preview, applied) = preview_and_apply_request(&state, &request).await;
+    assert_eq!(preview["startFolder"], json!(started), "{preview}");
+    assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+    let launched = |index: usize| PathBuf::from(&launcher.requests()[index].working_directory);
+    assert_eq!(launched(0), started);
+    let workspace = preview["receipt"]["plan"]["workspaceId"].as_str().unwrap();
+    let workspace = WorkspaceIdV1::new(workspace).unwrap();
+    let workspace = state.store.workspace(&workspace).await.unwrap().unwrap();
+    assert_eq!(Path::new(&workspace.root_path), project.root);
+    // A replay starts nothing again and keeps naming the frozen folder, even
+    // once the folder is gone.
+    fs::remove_dir(&started).unwrap();
+    let (replayed_preview, replayed_apply) = preview_and_apply_request(&state, &request).await;
+    assert_eq!(replayed_preview["startFolder"], json!(started));
+    assert_eq!(replayed_apply, applied);
+    assert_eq!(launcher.requests().len(), 1);
+
+    // So does one from a subfolder of the worktree the request names; without
+    // `includeStartFolder`, older clients receive no `startFolder` field.
+    let checkout =
+        crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project.root)
+            .await;
+    let nested = Path::new(&checkout.canonical_path).join("packages/app");
+    fs::create_dir_all(&nested).unwrap();
+    project.started_in(&nested);
+    let mut in_worktree = project.request("resume-worktree-subfolder");
+    in_worktree["worktree"] =
+        json!({ "kind": "existing_checkout_path", "path": checkout.canonical_path });
+    let (worktree_preview, _) = preview_and_apply_request(&state, &in_worktree).await;
+    assert!(worktree_preview.get("startFolder").is_none());
+    assert_eq!(launched(1), nested);
+}
+
+/// A retry after an uncertain launch must send the exact same Hmux working
+/// directory even when the subfolder disappears or appears between tries, so
+/// Hmux reconciles to the running session instead of stopping it (#2062).
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_folder_is_gone() {
+    let (root, mut state, launcher, _) = fixture(vec![
+        LaunchOutcome::Fail("hmux_managed_create_pending"),
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Fail("hmux_managed_create_pending"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    let project = ClaudeProject::new(root.path(), &mut state).await;
+    let started = project.root.join("packages/app");
+    project.started_in(&started);
+
+    let mut request = project.request("retry-with-folder-gone");
+    request["includeStartFolder"] = json!(true);
+    let (preview, uncertain) = preview_and_apply_request(&state, &request).await;
+    assert_eq!(preview["startFolder"], json!(started));
+    assert_eq!(
+        uncertain["receipt"]["state"], "retry_required",
+        "{uncertain}"
+    );
+    // Folder disappears between the uncertain first launch and the retry.
+    fs::remove_dir(&started).unwrap();
+    let (replayed_preview, retried) = preview_and_apply_request(&state, &request).await;
+    assert_eq!(replayed_preview["startFolder"], json!(started));
+    assert_eq!(retried["receipt"]["state"], "succeeded", "{retried}");
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(Path::new(&launches[0].working_directory), started);
+    assert_eq!(
+        launches[1].working_directory, launches[0].working_directory,
+        "retry must keep the preview-frozen subfolder instead of switching to the root"
+    );
+    assert_eq!(
+        launches[1].launch_idempotency_key,
+        launches[0].launch_idempotency_key
+    );
+
+    // Opposite direction: planned while the folder was missing (or under an
+    // older backend), then the folder appears before retry -> retry stays at
+    // the checkout root.
+    let mut at_root = project.request("retry-with-folder-appearing");
+    at_root["includeStartFolder"] = json!(true);
+    let (root_preview, root_uncertain) = preview_and_apply_request(&state, &at_root).await;
+    assert_eq!(root_preview["startFolder"], Value::Null);
+    assert_eq!(root_uncertain["receipt"]["state"], "retry_required");
+    fs::create_dir_all(&started).unwrap();
+    let (_, root_retried) = preview_and_apply_request(&state, &at_root).await;
+    assert_eq!(root_retried["receipt"]["state"], "succeeded");
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 4);
+    assert_eq!(Path::new(&launches[2].working_directory), project.root);
+    assert_eq!(Path::new(&launches[3].working_directory), project.root);
+}
+
+/// Claude finds a conversation by its ID from the root too, so a start that
+/// can't use the recorded folder is neither refused nor put anywhere else.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
+    let (root, mut state, launcher, _) = fixture(succeeding(7)).await;
+    let project = ClaudeProject::new(root.path(), &mut state).await;
+    let app = project.root.join("packages/app");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = dunce::canonicalize(elsewhere.path()).unwrap();
+    let starts_at = async |expected: &Path, request: Value| {
+        let (_, applied) = preview_and_apply_request(&state, &request).await;
+        assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+        let launched = launcher.requests().pop().unwrap().working_directory;
+        assert_eq!(Path::new(&launched), expected, "{}", request["agentName"]);
+    };
+
+    starts_at(&project.root, project.request("no-record")).await;
+    project.started_in(&elsewhere);
+    starts_at(&project.root, project.request("outside")).await;
+    project.started_in(&app);
+    fs::remove_dir(&app).unwrap();
+    starts_at(&project.root, project.request("gone")).await;
+    link_directory(&elsewhere, &app).unwrap();
+    starts_at(&project.root, project.request("link-outside")).await;
+    // On Windows a link to a folder goes as a folder does.
+    if cfg!(windows) {
+        fs::remove_dir(&app).unwrap();
+    } else {
+        fs::remove_file(&app).unwrap();
+    }
+    fs::create_dir(project.root.join("other")).unwrap();
+    link_directory(project.root.join("other"), &app).unwrap();
+    starts_at(&project.root, project.request("link-inside")).await;
+
+    let checkout =
+        crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project.root)
+            .await;
+    let nested = Path::new(&checkout.canonical_path).join("packages/app");
+    assert!(nested.starts_with(&project.root));
+    fs::create_dir_all(&nested).unwrap();
+    project.started_in(&nested);
+    starts_at(&project.root, project.request("other-worktree")).await;
+
+    // The project can also be a folder without a `.git` of its own.
+    let below = project.root.join("packages/web");
+    let nested = below.join(".worktrees/x/src");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(below.join(".worktrees/x/.git"), "gitdir: elsewhere\n").unwrap();
+    let path = below.to_str().unwrap().to_owned();
+    register_project(
+        &state.projects_catalog_path,
+        "below".into(),
+        "Below".into(),
+        path,
+    )
+    .unwrap();
+    project.started_in(&nested);
+    let mut request = project.request("worktree-below-the-repository-root");
+    request["projectId"] = json!("below");
+    starts_at(&below, request).await;
 }
 
 #[tokio::test]
@@ -360,4 +617,25 @@ async fn started_providers(arguments: &Path, count: usize) -> String {
     })
     .await
     .unwrap_or_else(|_| panic!("provider {count} must actually start"))
+}
+
+#[tokio::test]
+async fn shutdown_refuses_an_exact_resume_before_launch() {
+    let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let _repository = register_resume_project(&state).await;
+    let mut wire = orchestration_backend_request(&state, "resume-shutdown", "", Value::Null);
+    wire.operation = "agent_spawn.preview".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.preview.v2".into()];
+    wire.body = resume_request("resume-shutdown");
+    wire.body["providerId"] = json!("codebuff");
+    let failure = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(
+        failure.details.unwrap()["reasonCode"],
+        "provider_service_ended"
+    );
+    assert_eq!(
+        failure.message,
+        "Codebuff shut down on December 1, 2026. Choose another agent."
+    );
+    assert!(launcher.requests().is_empty());
 }

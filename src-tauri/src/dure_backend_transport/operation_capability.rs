@@ -35,6 +35,14 @@ const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
 /// What a person chose for an agent that goes on by itself (#4529). Asked only
 /// of a backend that lists such agents, so one that lists none isn't missing it.
 const FAULT_CHOICE: &str = "account_recovery.fault.v1";
+/// Heavy command turn queue (#4860). A backend that predates it simply reports
+/// no waiting heavy commands.
+const HEAVY_TURN: &str = "heavy_turn.v1";
+/// Older hosts still start Gemini. They have no install offer.
+const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
+/// New-agent start queue and working-agent limit (#4858). A backend that
+/// predates it stays on the immediate launch path and hides the queue UI.
+const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -144,8 +152,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
-    // Accounts of other providers an agent goes on with at a limit (#2857);
-    // such a backend has the two below too. The first match wins.
+    // Accounts of other providers an agent goes on with at a limit (#2857):
+    // terminal agents, then Chats. A backend with one of these also has those
+    // below it. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("terminalsGoOnWith").is_some(),
+        capability: "account_recovery.terminals_go_on_with.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
@@ -253,8 +267,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
     },
+    // Back to Claude's terminal: a backend with only the entry below moves
+    // terminals to Codex alone. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            let field = |name| body.get(name).and_then(serde_json::Value::as_str);
+            field("targetProviderId") == Some("claude")
+                && field("targetInteractionProfile") == Some("native_cli")
+        },
+        capability: "agent_runtime.transition.provider_move.terminal.to_claude.v1",
+    },
     // The same from a terminal to the other provider's terminal: a backend
-    // with only the entry below refuses it. The first match wins.
+    // with only the entry below refuses it.
     BodyCapability {
         operations: &["agent_runtime.transition"],
         applies: |body| {
@@ -265,6 +290,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
                     == Some("native_cli")
         },
         capability: "agent_runtime.transition.provider_move.terminal.v1",
+    },
+    // Back to Claude's Chat: a backend with only the entry below moves Chats
+    // to Codex alone.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            body.get("targetProviderId")
+                .and_then(serde_json::Value::as_str)
+                == Some("claude")
+        },
+        capability: "agent_runtime.transition.provider_move.to_claude.v1",
     },
     // A move to another provider's Chat, which stays the same agent (#2857);
     // an older backend refuses the field.
@@ -381,14 +417,18 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent, a profile's or a relay's (#1799). Settings opens in a
-/// full window, the main one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 5] = [
+/// person for consent, a profile's or a relay's (#1799), removing old
+/// provider conversations after confirmation (#4898), or answering a pull
+/// request for the person (#4940). Settings opens in a full window, the main
+/// one or one torn out.
+const FULL_WINDOWS_ONLY: [&str; 7] = [
+    "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
     "client_link.relay.ask",
     "client_link.relay.put",
+    "storage.conversations.remove",
 ];
 
 /// Why a window's page may not send an operation.
@@ -458,6 +498,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
+                    | HEAVY_TURN
+                    | GEMINI_EXTENSION
+                    | AGENT_START_QUEUE
             ) && enabled_in_build(capability)
         })
 }
@@ -473,6 +516,22 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
         "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
+}
+
+/// The missed word to continue a stopped turn (#4621), in every answer that
+/// carries a runtime's receipt. A backend without it says nothing of it.
+pub(super) fn turn_notice(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const NOTICE: &str = "agent_runtime.turn_notice.v1";
+    (matches!(
+        operation,
+        "agent_runtime.transition"
+            | "agent_runtime.projection.inspect"
+            | "agent_runtime.native_rehost.reconcile"
+            | "agent_runtime.native_resume.publish"
+            | "agent_runtime.hibernate"
+            | "agent_runtime.wake"
+    ) && declared.iter().any(|name| name == NOTICE))
+    .then_some(NOTICE)
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -840,6 +899,8 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.pr_review.person_answer.v1",
+                "agent_runtime.pr_review.waiting.v1",
                 "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
@@ -854,20 +915,17 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
+                "projects.reader",
+                "projects.resolve",
                 "provider_credential_profile.clear_name",
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
-                "provider_credential_profile.servers.copy",
-                "provider_credential_profile.servers.list",
                 "storage.conversations.inspect",
+                "storage.conversations.remove",
             ]
         );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
-        }
-        // A copied server takes its token along, so a phone sends neither.
-        for operation in listed.app.keys() {
-            assert!(!operation.contains(".servers."), "{operation}");
         }
         assert_eq!(
             super::window_operation_capability("agent_runtime.load.v1", false),
@@ -896,17 +954,23 @@ mod tests {
             super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
+            super::HEAVY_TURN,
+            super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
+            "agent_runtime.pr_review.person_answer.v1",
+            "agent_runtime.pr_review.waiting.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
             "agent_spawn.cloud_offer.v1",
             "client_link.v1",
             "client_link.relay.v1",
+            "projects.reader",
+            "projects.resolve",
             "provider_credential_profile.clear_name.v1",
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
-            "provider_credential_profile.servers.v1",
             "storage.conversations.v1",
+            "storage.conversations.remove.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }
@@ -948,6 +1012,7 @@ mod tests {
     #[test]
     fn only_a_full_window_asks_for_consent() {
         use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
+        assert!(FULL_WINDOWS_ONLY.contains(&"agent_runtime.pr_review.person_answer.v1"));
         for operation in FULL_WINDOWS_ONLY {
             assert!(
                 super::OPERATIONS.local.contains_key(operation),
@@ -1075,6 +1140,28 @@ mod tests {
             Some("agent_runtime.transition.provider_move.terminal.v1")
         );
         assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "claude",
+                    "targetInteractionProfile": "native_cli"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.terminal.to_claude.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "claude",
+                    "targetInteractionProfile": "structured_protocol"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.to_claude.v1")
+        );
+        assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
             super::operation_capability(operation)
         );
@@ -1101,6 +1188,21 @@ mod tests {
             ),
             super::operation_capability(operation)
         );
+    }
+
+    #[test]
+    fn the_missed_word_to_continue_is_asked_for_only_where_the_backend_has_it() {
+        let notice = "agent_runtime.turn_notice.v1";
+        assert!(!super::requestable_capabilities().any(|name| name == notice));
+        let declared = [notice.to_owned()];
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.projection.inspect",
+        ] {
+            assert_eq!(super::turn_notice(operation, &declared), Some(notice));
+            assert_eq!(super::turn_notice(operation, &[]), None);
+        }
+        assert_eq!(super::turn_notice("agent_runtime.stop", &declared), None);
     }
 
     #[cfg(unix)]
@@ -1142,6 +1244,51 @@ mod tests {
                 );
                 selected.profile.expected.capabilities.pop();
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use dure_phone_hub::agent_chat::{ChatHint, SELECTION_CAPABILITY};
+        use serde_json::json;
+
+        let body = json!({});
+        for (name, hint, asks) in [
+            ("agent_conversation.read", Some(ChatHint::Selection), true),
+            ("agent_conversation.read", None, false),
+            (
+                "agent_conversation.inspect",
+                Some(ChatHint::Selection),
+                false,
+            ),
+        ] {
+            let mut operation = SupportedOperation::parse(name, &body).unwrap();
+            operation.hint = hint;
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let capabilities = &mut selected.profile.expected.capabilities;
+            capabilities.push(operation.capability.into());
+            let older = operation.required(&selected, &body).unwrap();
+            assert!(!older.contains(&SELECTION_CAPABILITY), "{name}");
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(SELECTION_CAPABILITY.into());
+            let mut expected = older;
+            if asks {
+                expected.push(SELECTION_CAPABILITY);
+            }
+            assert_eq!(
+                operation.required(&selected, &body).unwrap(),
+                expected,
+                "{name} {hint:?}"
+            );
         }
     }
 
@@ -1488,6 +1635,13 @@ mod tests {
             ),
             Some("account_recovery.go_on_with.v1")
         );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"groups": [], "goOnWith": [], "terminalsGoOnWith": []})
+            ),
+            Some("account_recovery.terminals_go_on_with.v1")
+        );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
             assert_eq!(
@@ -1628,5 +1782,34 @@ mod tests {
             assert_eq!(operation_capability(operation), Some(operation));
         }
         assert_eq!(operation_capability("schedule.force"), None);
+    }
+
+    #[test]
+    fn agent_start_queue_operations_negotiate_queue_capability_without_gating_older_hosts() {
+        for operation in [
+            "agent_spawn.queue.enqueue",
+            "agent_spawn.queue.list",
+            "agent_spawn.queue.get",
+            "agent_spawn.queue.start_now",
+            "agent_spawn.queue.reorder",
+            "agent_spawn.queue.remove",
+            "agent_spawn.queue.limit.get",
+            "agent_spawn.queue.limit.set",
+        ] {
+            assert_eq!(
+                operation_capability(operation),
+                Some("agent_spawn.queue.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::window_may_send(operation, Some("server"), true, false),
+                Ok(()),
+                "{operation}"
+            );
+        }
+        assert!(
+            !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
+            "older SSH backends remain usable without agent_spawn.queue.v1"
+        );
     }
 }

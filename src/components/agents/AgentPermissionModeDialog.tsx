@@ -1,3 +1,6 @@
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { commandApprovalHint, permissionModeLabel, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { AlertTriangle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -24,13 +27,7 @@ import {
 	type ManagedAgentRehostInspection,
 } from "@/lib/sessions/managed/managedAgentRehost";
 import { showToast } from "@/lib/toast";
-import { type Agent, PROVIDERS } from "@/types";
-
-function permissionModeLabel(mode: AgentPermissionModeV1): string {
-	return mode === "skip_permissions"
-		? t("agents.permission.skipPrompts")
-		: t("agents.permission.defaultPrompts");
-}
+import type { Agent } from "@/types";
 
 export function AgentPermissionModeDialog({
 	agent,
@@ -92,7 +89,7 @@ export function AgentPermissionModeDialog({
 			return undefined;
 		}
 	}, [inspection, targetMode]);
-	const bypassSupported = Boolean(PROVIDERS[agent.provider].skipPermFlag);
+	const bypassSupported = supportsSkipPermissions(agent.provider);
 	const currentMode = inspection
 		? inspection.permissionMode === "bypass_approvals"
 			? "skip_permissions"
@@ -100,6 +97,9 @@ export function AgentPermissionModeDialog({
 		: undefined;
 	const unsupportedTarget =
 		targetMode === "skip_permissions" && !bypassSupported;
+	const { supported } = useLaunchPermissions(agentBackendProfileId(agent));
+	const approvalHint = preview && (targetMode === "default" || unsupportedTarget)
+		? commandApprovalHint(agent.provider, supported) : undefined;
 
 	const submit = async () => {
 		if (!inspection || !preview || unsupportedTarget || busy) return;
@@ -134,32 +134,41 @@ export function AgentPermissionModeDialog({
 								? permissionModeLabel(preview.currentMode)
 								: t("common.checking")}
 						</span>
-						<Label
-							htmlFor={selectId}
-							className="self-center text-muted-foreground"
-						>
-							{t("agents.permission.targetMode")}
-						</Label>
-						<SelectField
-							id={selectId}
-							value={targetMode}
-							disabled={loading || busy || !inspection}
-							onValueChange={(nextValue) =>
-								setTargetMode(nextValue as AgentPermissionModeV1)
-							}
-							className="disabled:opacity-50"
-						>
-							<SelectOption value="default" disabled={currentMode === "default"}>
-								{permissionModeLabel("default")}
-							</SelectOption>
-							<SelectOption
-								value="skip_permissions"
-								disabled={!bypassSupported || currentMode === "skip_permissions"}
-							>
-								{permissionModeLabel("skip_permissions")}
-							</SelectOption>
-						</SelectField>
+						{!unsupportedTarget && (
+							<>
+								<Label
+									htmlFor={selectId}
+									className="self-center text-muted-foreground"
+								>
+									{t("agents.permission.targetMode")}
+								</Label>
+								<SelectField
+									id={selectId}
+									value={targetMode}
+									disabled={loading || busy || !inspection}
+									onValueChange={(nextValue) =>
+										setTargetMode(nextValue as AgentPermissionModeV1)
+									}
+									className="disabled:opacity-50"
+								>
+									<SelectOption value="default" disabled={currentMode === "default"}>
+										{permissionModeLabel("default")}
+									</SelectOption>
+									{bypassSupported && (
+										<SelectOption
+											value="skip_permissions"
+											disabled={currentMode === "skip_permissions"}
+										>
+											{permissionModeLabel("skip_permissions")}
+										</SelectOption>
+									)}
+								</SelectField>
+							</>
+						)}
 					</InsetPanel>
+					{approvalHint && (
+						<p className="text-sm text-muted-foreground">{approvalHint}</p>
+					)}
 					<Alert icon={false} tone="warn" className="flex gap-2">
 						<AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
 						<div className="grid gap-1">

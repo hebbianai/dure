@@ -1,16 +1,16 @@
 // Native Windows Hmux runtime entry point.
 
+mod agent_state_report;
 #[path = "server/client_connection/transport.rs"]
 mod client_transport;
-mod agent_state_report;
 mod managed_agent_state_report;
-mod managed_create_failure;
+mod managed_conversation_writer;
 mod managed_create_advance;
 mod managed_create_chain_stop;
+mod managed_create_failure;
 mod managed_create_intent;
 mod managed_create_reconcile;
 mod managed_starting_generation;
-mod managed_conversation_writer;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod windows_conpty;
@@ -22,8 +22,9 @@ mod windows_terminal_encoding;
 
 use crate::terminal_geometry::{TerminalSurfaceGeometry, select_terminal_surface_geometry};
 
+use crate::controller_input_effect::ControllerInputEffect;
+use crate::structured_upstream::StructuredUpstream;
 use client_transport::{ClientTransport, SharedFrameWriter};
-use hmux_host::local_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
 use hmux_client::recovery_journal::managed_create_ledger::{
     self, ManagedStartingGeneration, ManagedStartingProviderContainment,
 };
@@ -38,12 +39,18 @@ use hmux_host::local_discovery::{
     SessionClass, SessionRetirementPolicy, StartingManifest, launch_program_label,
     workspace_id_for_path,
 };
+use hmux_host::local_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
+use hmux_host::local_protocol::{
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, select_managed_agent_prompt_capability,
+};
 use hmux_host::local_protocol::{
     AGENT_RUNTIME_STATE_CAPABILITY, AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-    AttachMode, AuthorizationPosture, ErrorCode, ErrorFrame,
+    AttachMode, AuthorizationPosture, DismissLimitMenuReceipt, DismissLimitMenuRefusal,
+    DismissLimitMenuState, ErrorCode, ErrorFrame,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
-    HelloAck, InputReceipt, InputReceiptState, LifecycleState,
+    HelloAck, InputReceipt, InputReceiptState, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
     MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
@@ -55,20 +62,15 @@ use hmux_host::local_protocol::{
     STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshotProfile, SessionFence,
     StandaloneTerminateReceipt, StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
-use hmux_host::local_protocol::{
-    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
-    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
-    select_managed_agent_prompt_capability,
-};
-use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
 use hmux_host::local_transport::{TransportError, TransportInterrupt};
-use hmux_local_platform::peer_attestation::SessionScope;
 use hmux_host::provider_epoch::{ProviderExitKind, ProviderExitStatus};
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{
     ExecutionLocationObservation, FreshPromptHold, ProviderConversationIdentityObservation,
     ReplayResult, TerminalReplayLimits, WorkingDirectoryObservation,
 };
+use hmux_local_platform::peer_attestation::SessionScope;
+use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND, MANAGED_ATTACH_BROKER_SUBCOMMAND,
@@ -76,17 +78,17 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
-    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
-    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
-    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
-    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedStopBrokerResponse,
-    ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRefusalReason, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse,
-    StandaloneCreateReceipt, StandaloneCreateRequest, StandaloneRecipeRequirement,
-    TerminalDefaultColors, TerminalEnvironment, read_json_frame, read_managed_attach_finalization,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, MANAGED_STOP_BROKER_SUBCOMMAND,
+    MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedAttachBrokerResponse, ManagedAttachRequest,
+    ManagedCreateBrokerResponse, ManagedCreateGenerationFence, ManagedCreateOutcome,
+    ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
+    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment,
+    STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse, StandaloneCreateReceipt,
+    StandaloneCreateRequest, StandaloneRecipeRequirement, TerminalDefaultColors,
+    TerminalEnvironment, read_json_frame, read_managed_attach_finalization,
     read_managed_attach_request, read_managed_create_request, read_managed_stop_reconcile_request,
     read_managed_stop_request, read_standalone_create_request, write_json_frame,
     write_managed_attach_response, write_managed_create_response, write_managed_stop_response,
@@ -113,16 +115,14 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
-use windows_conpty::ConPtyProcess;
+use windows_conpty::{ConPtyProcess, ProviderPriority, console_replies};
 use windows_provider_environment::provider_environment;
-use crate::structured_upstream::StructuredUpstream;
-use windows_terminal::WindowsTerminalSurface;
-use crate::controller_input_effect::ControllerInputEffect;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows_terminal::WindowsTerminalSurface;
 
 const BUILD_INFO_SUBCOMMAND: &str = "hmux-build-info";
 const INTERNAL_HOST_SUBCOMMAND: &str = "internal-hmux-windows-host";
@@ -222,6 +222,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
+        LIMIT_MENU_DISMISS_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
         PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
@@ -320,9 +321,7 @@ fn run() -> Result<()> {
     let arguments = runtime_arguments(env::args().skip(1));
     match arguments.as_slice() {
         [command] if command == BUILD_INFO_SUBCOMMAND => write_build_info(),
-        [command] if command == STANDALONE_CREATE_BROKER_SUBCOMMAND => {
-            standalone_create_broker()
-        }
+        [command] if command == STANDALONE_CREATE_BROKER_SUBCOMMAND => standalone_create_broker(),
         [command] if command == MANAGED_CREATE_BROKER_SUBCOMMAND => managed_create_broker(),
         [command] if command == MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND => {
             managed_create_reconcile::broker()
@@ -417,22 +416,18 @@ fn managed_create_broker() -> Result<()> {
     let response = match read_managed_create_request(&mut io::stdin()) {
         Ok(request) => match launch_managed(request) {
             Ok(receipt) => ManagedCreateBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => {
-                match managed_create_failure::failure_code(error.as_ref()) {
-                    Some(code) => ManagedCreateBrokerResponse::refused(code, error.to_string()),
-                    None => ManagedCreateBrokerResponse::retryable(
-                        "hmux_managed_launch_failed",
-                        error.to_string(),
-                    ),
-                }
-            }
+            Err(error) => match managed_create_failure::failure_code(error.as_ref()) {
+                Some(code) => ManagedCreateBrokerResponse::refused(code, error.to_string()),
+                None => ManagedCreateBrokerResponse::retryable(
+                    "hmux_managed_launch_failed",
+                    error.to_string(),
+                ),
+            },
         },
-        Err(error) => {
-            ManagedCreateBrokerResponse::refused(
-                hmux_runtime_contract::MANAGED_CREATE_REQUEST_INVALID_CODE,
-                error.to_string(),
-            )
-        }
+        Err(error) => ManagedCreateBrokerResponse::refused(
+            hmux_runtime_contract::MANAGED_CREATE_REQUEST_INVALID_CODE,
+            error.to_string(),
+        ),
     };
     write_managed_create_response(&mut io::stdout(), &response)?;
     Ok(())
@@ -472,8 +467,11 @@ fn launch_managed_with_lineage(
     let root = DiscoveryRoot::create(&discovery_root)?;
     prepare_host_admission_capacity(&discovery_root);
     let create_maintenance = root.acquire_maintenance_shared()?;
-    let (mut intent, terminal_default_colors) =
-        match managed_create_intent::acquire_with_lineage(&discovery_root, &request, lineage)? {
+    let (mut intent, terminal_default_colors) = match managed_create_intent::acquire_with_lineage(
+        &discovery_root,
+        &request,
+        lineage,
+    )? {
         managed_create_intent::ManagedCreateIntent::Completed(receipt) => {
             return managed_create_intent::replay_receipt(&request, &discovery_root, receipt);
         }
@@ -599,13 +597,12 @@ fn managed_ready(
     root: &DiscoveryRoot,
     request: &ManagedCreateRequest,
 ) -> Result<Option<ReadyManifest>> {
-    let found = match root
-        .find_current_manifest_by_session(request.workspace_id(), request.session_id())
-    {
-        Ok(found) => found,
-        Err(hmux_host::local_discovery::DiscoveryError::SessionNotFound) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
+    let found =
+        match root.find_current_manifest_by_session(request.workspace_id(), request.session_id()) {
+            Ok(found) => found,
+            Err(hmux_host::local_discovery::DiscoveryError::SessionNotFound) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
     let common = found.manifest.common();
     if common.session_class != SessionClass::Managed
         || common.provider_id != request.provider_id()
@@ -634,13 +631,9 @@ fn managed_receipt(
     let ready = managed_ready(root, request)?
         .ok_or("managed create receipt cannot fence a session that is not ready")?;
     let common = &ready.common;
-    if !managed_create_failure::ready_satisfies_required_capabilities(
-        request,
-        &common.capabilities,
-    ) {
-        return Err(
-            "managed create Host is ready without a required request capability".into(),
-        );
+    if !managed_create_failure::ready_satisfies_required_capabilities(request, &common.capabilities)
+    {
+        return Err("managed create Host is ready without a required request capability".into());
     }
     let fence = ManagedCreateGenerationFence::new(
         &common.lifetime.runner_principal,
@@ -821,8 +814,8 @@ fn reconcile_managed_stop(
             "managed stop intent was not found".to_string(),
         ));
     };
-    let intent = managed_stop_intent::reconcile(&root, request)
-        .map_err(managed_stop_intent_error)?;
+    let intent =
+        managed_stop_intent::reconcile(&root, request).map_err(managed_stop_intent_error)?;
     continue_managed_stop_intent(&root, intent)
 }
 
@@ -856,8 +849,7 @@ fn stop_managed_provider(
             "managed session is still starting".to_string(),
         ));
     }
-    let intent = managed_stop_intent::acquire(&root, request)
-        .map_err(managed_stop_intent_error)?;
+    let intent = managed_stop_intent::acquire(&root, request).map_err(managed_stop_intent_error)?;
     match intent {
         managed_stop_intent::ManagedStopIntent::Pending(intent) => {
             execute_managed_stop_request(&root, request, intent, true)
@@ -871,11 +863,11 @@ fn continue_managed_stop_intent(
     intent: managed_stop_intent::ManagedStopIntent,
 ) -> std::result::Result<ManagedStopReceipt, WindowsManagedStopError> {
     match intent {
-        managed_stop_intent::ManagedStopIntent::Pending(_) => Err(
-            WindowsManagedStopError::OutcomeUnknown(
+        managed_stop_intent::ManagedStopIntent::Pending(_) => {
+            Err(WindowsManagedStopError::OutcomeUnknown(
                 "managed stop reconciliation unexpectedly created a fresh intent".to_string(),
-            ),
-        ),
+            ))
+        }
         managed_stop_intent::ManagedStopIntent::Resume { request, intent } => {
             execute_managed_stop_request(root, &request, intent, false)
         }
@@ -914,9 +906,7 @@ fn execute_managed_stop_request(
         .map_err(|error| WindowsManagedStopError::OutcomeUnknown(error.to_string()))?;
     if let Err(error) = validate_managed_stop_fence(request, &found.manifest) {
         if fresh {
-            intent
-                .refuse(request)
-                .map_err(managed_stop_intent_error)?;
+            intent.refuse(request).map_err(managed_stop_intent_error)?;
             return Err(WindowsManagedStopError::RefusedFor(
                 ManagedStopRefusalReason::GenerationChanged,
                 error,
@@ -1097,9 +1087,11 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         .session_name()
         .map(str::to_owned)
         .unwrap_or_else(|| format!("hmux-{}", &random[..6]));
-    if catalog.list_named(&session_name)?.iter().any(|descriptor| {
-        descriptor.session_class == hmux_client::SessionClass::Standalone
-    }) {
+    if catalog
+        .list_named(&session_name)?
+        .iter()
+        .any(|descriptor| descriptor.session_class == hmux_client::SessionClass::Standalone)
+    {
         return Err(format!("an Hmux session named `{session_name}` already exists").into());
     }
     let workspace_id = workspace_id_for_path(&provider_cwd);
@@ -1459,6 +1451,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             .map(|&(key, value)| (key.into(), Some(value.into()))),
     );
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::BeforeProviderSpawn)?;
+    let priority = match packet.session_class {
+        SessionClass::Managed => ProviderPriority::Lowered,
+        SessionClass::Standalone => ProviderPriority::Normal,
+    };
     let suspended = ConPtyProcess::spawn_suspended(
         &packet.provider_program,
         &packet.provider_args,
@@ -1466,6 +1462,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         &environment,
         packet.initial_rows,
         packet.initial_columns,
+        priority,
     )?;
     let provider_process = process_proof(suspended.process().process_id())?;
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::ProviderSpawnedBeforeCheckpoint)?;
@@ -1495,9 +1492,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             capability_token.clone(),
             packet.conversation_identity.clone(),
         )?
-        .with_provider_containment(
-            ManagedStartingProviderContainment::WindowsKillOnJobCloseV1,
-        )?;
+        .with_provider_containment(ManagedStartingProviderContainment::WindowsKillOnJobCloseV1)?;
         managed_create_ledger::checkpoint_starting_generation_exact(
             &packet.discovery_root,
             &packet.workspace_id,
@@ -1520,17 +1515,25 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     if launch.agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
     } else if packet.session_class == SessionClass::Managed
-        && let Some(provider) = direct_launch::managed_shell_agent(&packet.provider_id, launch.program)
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, launch.program)
     {
         session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
+        dure_provider_hooks::program_status::empty_launch_turn(
+            &packet.provider_id,
+            launch.arguments,
+        ),
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            controller_turn: dure_provider_hooks::program_status::controller_turn,
             silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
             menu_row: dure_provider_hooks::program_status::menu_row,
+            limit_menu_heading: dure_provider_hooks::program_status::limit_menu_heading,
+            startup_dialog: dure_provider_hooks::program_status::startup_dialog,
         },
     )?;
     // ConPTY may keep the program's own status (OSC 7501) from the Host.
@@ -1579,8 +1582,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         fence: fence.clone(),
         host_process,
         host: Mutex::new(session_host),
-        agent_prompt_admission:
-            agent_prompt_admission::AgentPromptAdmissionSignal::default(),
+        agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         provider: Arc::clone(&provider),
         controller_submit: Mutex::new(crate::controller_input::SubmitScanner::default()),
         subscribers: Mutex::new(HashMap::new()),
@@ -1625,8 +1627,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         let now = Instant::now();
         if now >= next_agent_runtime_expiry {
             // A failed expiry must not end the wait: the exit still has to be recorded.
-            let _ = state.expire_agent_runtime_state(now);
-            next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
+            let regular = now + AGENT_RUNTIME_EXPIRY_POLL;
+            next_agent_runtime_expiry = state
+                .expire_agent_runtime_state(now)
+                .ok()
+                .flatten()
+                .map_or(regular, |due| due.min(regular));
         }
     };
     let exited_unix_ms = unix_time_ms();
@@ -1908,7 +1914,7 @@ impl<'a> WindowsInput<'a> {
             // with a dialog. Once it publishes, deferred_enter rechecks the
             // complete frame, dialog and settled label. Qwen can redraw
             // the spinner every 80 ms without changing the editor.
-            let read = if prepared.awaiting_editor() {
+            let read = if prepared.awaiting_editor() || prepared.needs_sender_editor(&host) {
                 if self.output_pending.load(Ordering::Acquire) {
                     ProgramStatusRead::Unsettled
                 } else {
@@ -2025,12 +2031,16 @@ impl WindowsServerState {
         Ok(Some(transaction.outcome))
     }
 
-    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
-    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
-        let (runtime_state, resubmit_due) = {
+    /// The Host's time-based steps and any earlier wake for a program at rest.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<Option<Instant>> {
+        let (runtime_state, resubmit_due, rest_deadline) = {
             let mut host = lock(&self.host)?;
             let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
-            (runtime_state, host.claim_resubmit(&self.fence, now)?)
+            // Output not read yet can hold a dialog, which must not get the
+            // Host's own Enter. The next tick asks again.
+            let resubmit_due = !self.output_pending.load(Ordering::Acquire)
+                && host.claim_resubmit(&self.fence, now)?;
+            (runtime_state, resubmit_due, host.program_rest_deadline(now))
         };
         if resubmit_due {
             resubmit::start_writer(self);
@@ -2039,7 +2049,7 @@ impl WindowsServerState {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();
         }
-        Ok(())
+        Ok(rest_deadline)
     }
 
     fn broadcast_control(&self, body: FrameBody) {
@@ -2107,8 +2117,7 @@ impl WindowsServerState {
         };
         match subscriber.sender.try_send(record) {
             Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(_))
-            | Err(mpsc::TrySendError::Disconnected(_)) => {
+            Err(mpsc::TrySendError::Full(_)) | Err(mpsc::TrySendError::Disconnected(_)) => {
                 subscriber.interrupt.interrupt();
                 Err("Windows Hmux subscriber output backlog is full".into())
             }
@@ -2139,9 +2148,7 @@ impl WindowsServerState {
                         .fresh_prompt_write(&self.host, &self.fence, target)
                 })
             }
-            StructuredUpstream::ViewportIntent { .. } | StructuredUpstream::Unauthorized(_) => {
-                None
-            }
+            StructuredUpstream::ViewportIntent { .. } | StructuredUpstream::Unauthorized(_) => None,
         };
         let input_admission = match &upstream {
             StructuredUpstream::Input {
@@ -2149,13 +2156,8 @@ impl WindowsServerState {
                 record,
                 admission,
                 ..
-            } => Some(self.validated_input_admission(
-                *record_id,
-                record,
-                admission.clone(),
-            )?),
-            StructuredUpstream::ViewportIntent { .. }
-            | StructuredUpstream::Unauthorized(_) => None,
+            } => Some(self.validated_input_admission(*record_id, record, admission.clone())?),
+            StructuredUpstream::ViewportIntent { .. } | StructuredUpstream::Unauthorized(_) => None,
         };
         let agent_prompt_wait = input_admission
             .as_ref()
@@ -2478,10 +2480,9 @@ impl WindowsServerState {
                         ResizeRefusalReason::InvalidTerminalDimensions,
                     )
                 }
-                Err(OperationReceiptReason::HostExiting) => windows_terminal::resize_refused(
-                    record_id,
-                    ResizeRefusalReason::HostExiting,
-                ),
+                Err(OperationReceiptReason::HostExiting) => {
+                    windows_terminal::resize_refused(record_id, ResizeRefusalReason::HostExiting)
+                }
                 Err(_) => windows_terminal::resize_failed(
                     record_id,
                     ResizeFailureReason::PlatformResizeFailed,
@@ -2674,11 +2675,7 @@ impl WindowsServerState {
         Ok(())
     }
 
-    fn detach_terminal_surface(
-        &self,
-        client_id: u64,
-        surface: Arc<Mutex<WindowsTerminalSurface>>,
-    ) {
+    fn detach_terminal_surface(&self, client_id: u64, surface: Arc<Mutex<WindowsTerminalSurface>>) {
         let Ok(_publication) = self.structured_publication.lock() else {
             return;
         };
@@ -2727,18 +2724,19 @@ fn accept_loop(
     token: String,
 ) {
     while !state.stopping.load(Ordering::Acquire) {
-        let accepted = match listener.accept_before(Some(Instant::now() + Duration::from_millis(250))) {
-            Ok(accepted) => accepted,
-            Err(TransportError::FirstByteTimeout) => continue,
-            Err(TransportError::Interrupted) => break,
-            Err(_) if state.stopping.load(Ordering::Acquire) => break,
-            Err(error) => {
-                log_connection_failure("accept", &error);
-                // A failure that lasts must not fill the log.
-                thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-        };
+        let accepted =
+            match listener.accept_before(Some(Instant::now() + Duration::from_millis(250))) {
+                Ok(accepted) => accepted,
+                Err(TransportError::FirstByteTimeout) => continue,
+                Err(TransportError::Interrupted) => break,
+                Err(_) if state.stopping.load(Ordering::Acquire) => break,
+                Err(error) => {
+                    log_connection_failure("accept", &error);
+                    // A failure that lasts must not fill the log.
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            };
         let codec = FrameCodec::new(FrameLimits::default());
         let (first, attestable) = match accepted.read_first_frame_before(
             &codec,
@@ -2894,6 +2892,10 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .any(|capability| capability == MANAGED_PROVIDER_STOP_CAPABILITY);
+    let limit_menu_dismiss_requested = hello
+        .requested_capabilities
+        .iter()
+        .any(|capability| capability == LIMIT_MENU_DISMISS_CAPABILITY);
     let agent_state_report_requested = hello
         .requested_capabilities
         .iter()
@@ -2961,6 +2963,7 @@ fn serve_client(
     } else {
         if managed
             && (managed_stop_requested
+                || limit_menu_dismiss_requested
                 || agent_state_report_requested
                 || managed_agent_prompt)
         {
@@ -3020,22 +3023,24 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|capability| capability == SHARED_TERMINAL_INPUT_CAPABILITY);
-    let agent_state_report_progress = selected_capabilities.iter().any(|v| v == hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY);
-    let agent_state_report_background_work = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY
-    });
-    let agent_state_report_startup_gate = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY
-    });
-    let agent_state_report_approval_request = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY
-    });
-    let agent_state_report_question_request = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY
-    });
-    let agent_state_report_turn_failure = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY
-    });
+    let agent_state_report_progress = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY);
+    let agent_state_report_background_work = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY);
+    let agent_state_report_startup_gate = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY);
+    let agent_state_report_approval_request = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY);
+    let agent_state_report_question_request = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY);
+    let agent_state_report_turn_failure = selected_capabilities
+        .iter()
+        .any(|v| v == hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY);
     let agent_state_report_startup_gate_resolved = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
     });
@@ -3054,6 +3059,14 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|capability| capability == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY);
+    let limit_menu_dismiss = hello.requested_mode == AttachMode::Observer
+        && managed
+        && selected_capabilities
+            .iter()
+            .any(|capability| capability == LIMIT_MENU_DISMISS_CAPABILITY);
+    if !limit_menu_dismiss {
+        selected_capabilities.retain(|capability| capability != LIMIT_MENU_DISMISS_CAPABILITY);
+    }
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && selected_capabilities
             .iter()
@@ -3078,15 +3091,18 @@ fn serve_client(
             capability == FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
         });
     let provider_conversation_identity_only_report = agent_state_report
-        && selected_capabilities.iter().any(|capability| {
-            capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
-        });
+        && selected_capabilities
+            .iter()
+            .any(|capability| capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
     let provider_conversation_continuation = agent_state_report
         && selected_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let selected =
-        |capability: &str| selected_capabilities.iter().any(|value| value == capability);
+    let selected = |capability: &str| {
+        selected_capabilities
+            .iter()
+            .any(|value| value == capability)
+    };
     let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
     let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
     let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
@@ -3172,7 +3188,9 @@ fn serve_client(
             for body in attach_seed(
                 &host,
                 &state.fence,
-                reconnect.then_some(hello.reconnect_cursor.as_ref()).flatten(),
+                reconnect
+                    .then_some(hello.reconnect_cursor.as_ref())
+                    .flatten(),
                 profile,
             )? {
                 sender.send(WindowsOutboundRecord::Control(Box::new(body)))?;
@@ -3345,6 +3363,55 @@ fn serve_client(
                         break;
                     }
                 }
+                FrameBody::DismissLimitMenu(request) => {
+                    let receipt = if !limit_menu_dismiss {
+                        DismissLimitMenuReceipt {
+                            request_id: request.request_id,
+                            state: DismissLimitMenuState::Refused,
+                            reason: Some(DismissLimitMenuRefusal::AuthorizationDenied),
+                        }
+                    } else if state.stopping.load(Ordering::Acquire) {
+                        DismissLimitMenuReceipt {
+                            request_id: request.request_id,
+                            state: DismissLimitMenuState::Refused,
+                            reason: Some(DismissLimitMenuRefusal::HostExiting),
+                        }
+                    } else {
+                        let escape = crate::input_transaction::dismiss_limit_menu_escape_intent();
+                        let mut publication = Some(lock(&state.structured_publication)?);
+                        let host = lock(&state.host)?;
+                        if state.stopping.load(Ordering::Acquire) {
+                            DismissLimitMenuReceipt {
+                                request_id: request.request_id,
+                                state: DismissLimitMenuState::Refused,
+                                reason: Some(DismissLimitMenuRefusal::HostExiting),
+                            }
+                        } else {
+                            let (_host, applied) = state.apply_pty_input_transaction(
+                                host,
+                                &mut publication,
+                                crate::input_transaction::PtyInput::Structured(&escape),
+                                ControllerInputEffect::ControlOnly,
+                                crate::input_transaction::InputAdmission::DismissLimitMenu,
+                                Some(hmux_host::local_protocol::InputActor::Automated),
+                            )?;
+                            let outcome = match applied {
+                                Ok(transaction) => transaction.outcome,
+                                Err(failure) => failure.outcome(),
+                            };
+                            crate::input_transaction::dismiss_limit_menu_receipt(
+                                request.request_id,
+                                outcome,
+                            )
+                        }
+                    };
+                    state.enqueue(
+                        client_id,
+                        WindowsOutboundRecord::Control(Box::new(
+                            FrameBody::DismissLimitMenuReceipt(receipt),
+                        )),
+                    )?;
+                }
                 FrameBody::AgentStateReport(report) => {
                     let _publication = lock(&state.structured_publication)?;
                     let mut host = lock(&state.host)?;
@@ -3361,8 +3428,7 @@ fn serve_client(
                             conversation_identity: provider_conversation_identity,
                             fenced_conversation_identity:
                                 fenced_provider_conversation_identity_report,
-                            identity_only_conversation:
-                                provider_conversation_identity_only_report,
+                            identity_only_conversation: provider_conversation_identity_only_report,
                             conversation_continuation: provider_conversation_continuation,
                             background_work: agent_state_report_background_work,
                             startup_gate: agent_state_report_startup_gate,
@@ -3378,13 +3444,16 @@ fn serve_client(
                         state.broadcast_control(body);
                     }
                     if let Some(degraded) =
-                        application.observed_conversation.as_ref().and_then(|observed| {
-                            managed_conversation_writer::record(
-                                &state.discovery_root,
-                                &state.common,
-                                observed,
-                            )
-                        })
+                        application
+                            .observed_conversation
+                            .as_ref()
+                            .and_then(|observed| {
+                                managed_conversation_writer::record(
+                                    &state.discovery_root,
+                                    &state.common,
+                                    observed,
+                                )
+                            })
                     {
                         eprintln!("hmux-runtime: {degraded}");
                     }
@@ -3446,7 +3515,10 @@ fn apply_input(
     }
     // The detail is the bounded failure class behind a `ResourceLimit`
     // refusal, as in the Unix classic receipt.
-    type Refusal = (crate::input_transaction::InputTransactionOutcome, Option<String>);
+    type Refusal = (
+        crate::input_transaction::InputTransactionOutcome,
+        Option<String>,
+    );
     let result = (|| -> std::result::Result<_, Refusal> {
         let host = lock(&state.host).map_err(|_| {
             (
@@ -3567,8 +3639,7 @@ fn apply_resize(
         request_id: resize.request_id,
         controller_generation: resize.controller_generation,
         rows: (receipt_state == ResizeReceiptState::AppliedToTerminal).then_some(resize.rows),
-        columns: (receipt_state == ResizeReceiptState::AppliedToTerminal)
-            .then_some(resize.columns),
+        columns: (receipt_state == ResizeReceiptState::AppliedToTerminal).then_some(resize.columns),
         state: receipt_state,
         reason,
     }
@@ -3591,10 +3662,9 @@ fn attach_seed(
         return Ok(Vec::new());
     }
     match host.replay_after(fence, cursor) {
-        Ok(ReplayResult::Deltas(deltas)) => Ok(deltas
-            .into_iter()
-            .map(FrameBody::OutputDelta)
-            .collect()),
+        Ok(ReplayResult::Deltas(deltas)) => {
+            Ok(deltas.into_iter().map(FrameBody::OutputDelta).collect())
+        }
         Ok(ReplayResult::Gap(gap)) => Ok(vec![
             FrameBody::ReplayGap(gap),
             FrameBody::ScreenSnapshot(host.current_snapshot(profile)?),
@@ -3617,19 +3687,27 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         };
         state.output_pending.store(true, Ordering::Release);
         let _publication = lock(&state.structured_publication)?;
-        let ingested = lock(&state.host)?.ingest_output(&state.fence, &buffer[..read])?;
+        let (mut ingested, agent) = {
+            let mut host = lock(&state.host)?;
+            let ingested = host.ingest_output(&state.fence, &buffer[..read])?;
+            (ingested, host.current_agent_provider())
+        };
         state.output_pending.store(false, Ordering::Release);
         state.broadcast_classic_output(FrameBody::OutputDelta(ingested.delta));
         // A republished agent state observes this delta, so it follows it.
+        let runtime_state_changed = ingested.agent_runtime_state.is_some();
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
         state.publish_structured_viewports_locked(false)?;
+        if agent == Some(hmux_host::local_protocol::AgentProvider::Gemini) {
+            ingested.pty_replies = console_replies(&ingested.pty_replies);
+        }
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
         }
         // A brief waiting for the program's dialog to close looks again.
-        if ingested.program_records_changed {
+        if ingested.program_records_changed || runtime_state_changed {
             state.agent_prompt_admission.notify();
         }
     }
@@ -3650,10 +3728,7 @@ fn send_body(
     Ok(())
 }
 
-fn send_terminal_state_batch(
-    writer: &SharedFrameWriter,
-    records: &[Vec<u8>],
-) -> Result<()> {
+fn send_terminal_state_batch(writer: &SharedFrameWriter, records: &[Vec<u8>]) -> Result<()> {
     let mut writer = lock(writer)?;
     for record in records {
         if record.len() > terminal_state_protocol::MAX_ENVELOPE_BYTES {

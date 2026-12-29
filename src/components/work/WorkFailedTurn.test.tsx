@@ -10,7 +10,7 @@ import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import { AccountSwitchFailure, sharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -42,7 +42,7 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
-	movesTerminals: vi.fn(async (_profileId: string) => true),
+	movesAgent: vi.fn(async (_profileId: string, _target: string, _terminal: boolean) => true),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
 	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
@@ -54,7 +54,7 @@ vi.mock("@/lib/toast", async (original) => ({
 }));
 vi.mock("@/lib/agents/providerMove", async (original) => ({
 	...(await original<typeof import("@/lib/agents/providerMove")>()),
-	backendMovesTerminals: calls.movesTerminals,
+	backendMovesAgent: calls.movesAgent,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", async () => {
@@ -220,6 +220,20 @@ it("sends the message again after a lost connection, as the pane does", async ()
 	expect(resend).toHaveBeenCalledOnce();
 });
 
+it("says why the turn can't be tried again once the message it held was deleted, as the pane does (#5119)", () => {
+	const { page } = lostConnection(chatComposerSessionFixture("claude"));
+	const [cause, ended] = page.rows;
+	// The backend gives the message's own row as the fact, and keeps no
+	// message of the turn to send again.
+	const body = { type: "provider_evidence" as const, namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "message-1", message: true } };
+	const gone = { ...cause!, item: { ...cause!.item, itemId: "gone", body } };
+	failed("provider_error", {
+		page: { ...page, latestFailure: { ...page.latestFailure, userInput: null }, rows: [gone, cause!, ended!] },
+	});
+	expect(screen.getByText(t("agents.chat.turnFailure.heldDeleted"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+});
+
 it("keeps its buttons while the agent's work shows beside, without the way to that work", () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 	const ways = [t("agents.chat.recovery.signInTo", { account: "Team" }), t("agents.chat.recovery.chooseAccount")];
@@ -256,11 +270,25 @@ it.each([
 	// It says so, and offers no second change.
 	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeNull();
 	expect(useWorkSideStore.getState().byRow.get("row")).toBeUndefined();
 	// The pane answers the same failure no second time.
 	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result.kind).toBe("pending");
 	await act(async () => finish({ kind: "completed", conversationId: "thread", runtime: { continuesTurnStoppedBy: "usage_limit" } } as never));
 	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result).toEqual({ kind: "completed", continues: true });
+});
+
+it("offers choosing any other account beside the recommended switch before any retry failure (#5178)", async () => {
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_010);
+	await screen.findByRole("button", { name: toSpare });
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
+	]);
+	await press(t("agents.chat.recovery.chooseAccount"));
+	expect(calls.move).not.toHaveBeenCalled();
+	expect(useWorkSideStore.getState().byRow.get("row")).toMatchObject({ open: true, tab: "about" });
 });
 
 it("switches an agent on a server to an account of that server", async () => {
@@ -487,10 +515,10 @@ it("tells an agent in a terminal to go on, once, and says why that did not go (#
 	expect(calls.tell).toHaveBeenCalledExactlyOnceWith(
 		expect.anything(), { profile: "local", agentId: "chatty" }, t("agents.chat.recovery.goOnMessage"),
 	);
-	expect(screen.getByText(noticeText({ reason: "unavailable" }, undefined))).toBeTruthy();
+	expect(screen.getByText(noticeText({ reason: "unavailable" }))).toBeTruthy();
 	calls.tell.mockResolvedValueOnce({ taken: true });
 	await press(goOn);
-	expect(screen.queryByText(noticeText({ reason: "unavailable" }, undefined))).toBeNull();
+	expect(screen.queryByText(noticeText({ reason: "unavailable" }))).toBeNull();
 	expect(screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled).toBe(true);
 	await press(goOn);
 	expect(calls.tell).toHaveBeenCalledTimes(2);
@@ -577,6 +605,7 @@ it.each([
 	expect(await screen.findByText(opusLimit)).toBeTruthy();
 	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
 		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
 		t("agents.chat.recovery.chooseModel"),
 		...(beside ? [] : [t("work.conversation.showWork")]),
 	]);
@@ -756,6 +785,18 @@ it("offers Codex too while the agent waits for the reset, and keeps its line wit
 	expect(screen.getByText("the line")).toBeTruthy();
 });
 
+it("says that Codex takes over once the unsent text is gone, in place of the button (#2857)", async () => {
+	const waits = t("agents.chat.recovery.goOnWithAfterInput", { provider: "Codex" });
+	codexHasRoom();
+	failedInTerminal("usage_limit", true, 13_107);
+	await screen.findByRole("button", { name: toCodex });
+	act(() => useAgentAttention.setState({ movesHeldForText: { chatty: true } }));
+	expect(screen.getByText(waits)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
+	act(() => useAgentAttention.setState({ movesHeldForText: {} }));
+	expect(screen.queryByText(waits)).toBeNull();
+});
+
 it("says what keeps the agent on Claude, once, and offers the press again (#2857)", async () => {
 	const refusal = new DureBackendRequestError("agent_runtime_source_busy", "busy", { kind: "operation", disposition: "retry_same" });
 	calls.move.mockRejectedValue(new AccountSwitchFailure("account_move_unsent_text", "Unsent text.", refusal));
@@ -767,11 +808,36 @@ it("says what keeps the agent on Claude, once, and offers the press again (#2857
 	expect(screen.getByRole("button", { name: toCodex })).toBeTruthy();
 });
 
+it("names the next login once the first one's folder is taken, also after a switch that only asked (#2857)", async () => {
+	const spare = t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Codex spare" });
+	calls.move
+		.mockRejectedValueOnce(new AccountSwitchFailure("account_switch_folder_in_use", "Codex work's folder is taken."))
+		.mockRejectedValueOnce(sharingNotAgreed());
+	codexHasRoom();
+	useStore.setState({
+		accounts: [
+			...useStore.getState().accounts,
+			{ id: "acc-codex-spare", provider: "codex", name: "Codex spare", dir: "/accounts/codex-spare" },
+			{ id: "acc-spare", provider: "claude", name: "Spare", dir: "/accounts/claude-spare" },
+		],
+	});
+	usage = [...usage, read("acc-codex-spare", 50), read("acc-spare", 100)];
+	failedInTerminal("usage_limit", true, 13_110);
+	await screen.findByRole("button", { name: toCodex });
+	await press(toCodex);
+	await screen.findByRole("button", { name: spare });
+	const { result } = renderHook(() => useWorkAccountSwitch(terminal));
+	await act(async () => result.current.switcher?.onSwitch("acc-spare"));
+	expect(calls.move).toHaveBeenCalledTimes(2);
+	expect(screen.getByRole("button", { name: spare })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
+});
+
 it.each([
 	{ why: "an older backend", failedAtMs: 13_103, moves: false, mode: "auto_edit" as const },
 	{ why: "an agent in Plan", failedAtMs: 13_104, moves: true, mode: "plan" as const },
 ])("offers no other provider for $why (#2857)", async ({ failedAtMs, moves, mode }) => {
-	calls.movesTerminals.mockResolvedValueOnce(moves);
+	calls.movesAgent.mockResolvedValueOnce(moves);
 	codexHasRoom();
 	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: mode }));
 	failedInTerminal("usage_limit", true, failedAtMs);
@@ -1236,7 +1302,7 @@ it("offers no model where the login's other group is used up too (#4621)", async
 it("says so where the model changed and the agent wasn't told, on the card or once it is gone (#4621)", async () => {
 	const notice = { reason: "unavailable" as const };
 	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" });
-	const reason = noticeText(notice, undefined);
+	const reason = noticeText(notice);
 	calls.tell.mockResolvedValue({ taken: false, notice });
 	groupLimit(2);
 	// A stop of its own: the fixture's was already told to go on.
@@ -1551,7 +1617,11 @@ it("keeps the sentence about the model beside the reset the provider reported (#
 	backendLists(at + 30 * HOUR_MS);
 	expect(screen.getByText(resetsText(at + 30 * HOUR_MS))).toBeTruthy();
 	expect(screen.getByText(opusLimit)).toBeTruthy();
-	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([toSpare, t("agents.chat.recovery.chooseModel")]);
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
+		t("agents.chat.recovery.chooseModel"),
+	]);
 });
 
 it("says the reset the provider reported where no reading knows one (#4740)", async () => {
@@ -1792,4 +1862,25 @@ it("says to write such a message again where the page doesn't hold it", () => {
 	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
 	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
 	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+});
+
+it("goes on with Claude Code in one press from a Codex terminal, where the backend takes that way (#2857)", async () => {
+	const onCodex: Agent = { ...terminal, provider: "codex", credentialId: "acc-codex" };
+	const toClaude = t("agents.chat.recovery.goOnWith", { provider: "Claude Code" });
+	const claudeHasRoom = () => {
+		codexHasRoom();
+		usage = [read("acc-team", 10), read("acc-codex", 100)];
+	};
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
+	claudeHasRoom();
+	calls.movesAgent.mockResolvedValueOnce(false);
+	failedInTerminal("usage_limit", true, 90_001, onCodex);
+	await waitFor(() => expect(calls.movesAgent).toHaveBeenLastCalledWith(expect.anything(), "claude", true));
+	await act(async () => {});
+	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
+	cleanup();
+	failedInTerminal("usage_limit", true, 90_002, onCodex);
+	await screen.findByRole("button", { name: toClaude });
+	await press(toClaude);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-team", { targetProviderId: "claude" });
 });

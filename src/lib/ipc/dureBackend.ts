@@ -1,6 +1,7 @@
 import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
@@ -48,6 +49,8 @@ const REFUSED_HERE: ReadonlySet<string> = new Set([
 ]);
 
 export interface DureBackendIdentity {
+	/** The live response, independent of the capabilities saved with a profile. */
+	commandApproval?: boolean;
 	id: string;
 	generation: string;
 }
@@ -133,6 +136,7 @@ export function parseDureBackendEnvelope(
 	return {
 		backend: {
 			id: envelope.backendId,
+			...(typeof envelope.commandApproval === "boolean" && { commandApproval: envelope.commandApproval }),
 			generation: envelope.backendGeneration,
 		},
 		routeAuthority,
@@ -359,8 +363,18 @@ const PROJECT_ROOT_REFUSAL_KEYS: Readonly<Record<string, string>> = {
  * (mirroring `cli/lib/project-root-refusal.mjs`), or undefined for any other
  * code. */
 export function projectRootRefusalMessage(code: string): string | undefined {
+	if (code === "backend_project_root_writable_by_others" && detectDesktopPlatform() === "windows") {
+		return t("ipc.dureBackend.sharedProjectAdvice");
+	}
 	const key = PROJECT_ROOT_REFUSAL_KEYS[code];
 	return key ? t(key) : undefined;
+}
+
+export const answerSharedProject = (folder: string, identity: string, allow: boolean) =>
+	invoke<void>("shared_project_answer", { folder, identity, allow });
+
+export async function forgetSharedProject(folder: string) {
+	if (detectDesktopPlatform() === "windows") await invoke("shared_project_forget", { folder });
 }
 
 export function dureBackendInvokeFailure(

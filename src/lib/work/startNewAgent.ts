@@ -13,7 +13,7 @@ import {
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
 import { goOnHere, refusedThere } from "./goOnHere";
-import { unknownPlace } from "./startPlaceNotice";
+import { cloudTaskLimit, unknownPlace } from "./startPlaceNotice";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -80,7 +80,7 @@ const savedFiles = new Map<
 	ReturnType<typeof createPromptAttachmentSave>
 >();
 
-async function prepare(
+export async function prepareNewAgentStart(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
 	if (request.cloud && !cloudWriter(request.provider))
@@ -274,17 +274,22 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 					!(await refusedThere(attempt, status).catch(() => undefined));
 				return completeStart(request, attempt.prepared, status, unknown);
 			}
-			const here = await goOnHere(attempt, status, prepare).catch((cause: unknown) => {
+			const here = await goOnHere(attempt, status, prepareNewAgentStart).catch((cause: unknown) => {
 				throw agentRunTransportError(cause);
 			});
-			if (here) return sendOnHere(here);
+			if (here) return sendOnHere(here, attempt, status);
+			const recovery = asRecord(asRecord(status.result.receipt)?.recovery);
+			if (attempt.afterRefusal && attempt.prepared.chosenPlace?.kind === "cloud" &&
+				(recovery?.stage ?? asRecord(recovery?.inputs)?.stage) === "structured_prompt_delivery" &&
+				recovery?.kind !== "continue")
+				return completeStart(request, attempt.prepared, status, true);
 			if (removedRun(status)) return unlock(attempt, new Error(whyEnded(status)));
 		}
 	} else {
 		if (request.checkOnly)
 			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
-			const prepared = await placeStart(request, await prepare(request));
+			const prepared = await placeStart(request, await prepareNewAgentStart(request));
 			const { chosenPlace } = prepared;
 			attempt = {
 				schemaVersion: 1,
@@ -339,9 +344,9 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 				await keepNewAgentAttempt(retained);
 				const status = await statusOf(retained);
 				if (missingReceipt(status)) {
-					const message =
-						cloud &&
-						cloudProvider(request.provider)?.failure(cause.code);
+					const message = cloud && (cause.code === "cloud_task_limit"
+						? cloudTaskLimit(cause.details?.alternative, useStore.getState().accounts)
+						: cloudProvider(request.provider)?.failure(cause.code));
 					return unlock(
 						retained,
 						message ? new Error(message) : agentRunTransportError(cause),
@@ -355,13 +360,18 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 		});
 	const settled = await folderAnswered(attempt, call);
 	// Without an answer Dure doesn't know that the cloud refused it.
-	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
-	if (here) return sendOnHere(here);
+	const here = await goOnHere(attempt, settled, prepareNewAgentStart).catch(() => undefined);
+	if (here) return sendOnHere(here, attempt, settled);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
 	return completeStart(request, attempt.prepared, settled, attempt.prepared.chosenPlace?.kind === "cloud");
 }
 
-function sendOnHere(here: { next: NewAgentAttempt } | { said: string }): Promise<StartedNewAgent> {
+function sendOnHere(
+	here: NonNullable<Awaited<ReturnType<typeof goOnHere>>>,
+	attempt: NewAgentAttempt,
+	answer: DureBackendResponse,
+): Promise<StartedNewAgent> {
+	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false);
 	if ("said" in here) throw new Error(here.said);
 	return sendKept(here.next.request, here.next);
 }

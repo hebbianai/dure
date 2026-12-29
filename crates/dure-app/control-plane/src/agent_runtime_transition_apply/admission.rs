@@ -429,6 +429,10 @@ async fn load_or_admit(
         }
         // A move to another provider (#2857).
         let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
+        if activation != TargetActivation::Deferred {
+            crate::agent_spawn_preview::require_active_provider(provider.as_str())?;
+        }
         if cloud && target_provider.is_some() {
             return Err(cloud_move_refusal());
         }
@@ -506,8 +510,18 @@ async fn load_or_admit(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
         let profile = &target_execution_profile;
+        let switching_account =
+            target_provider.is_some() || target_execution_profile != source.execution_profile;
+        if switching_account || (cloud && source_already_stopped) {
+            crate::project_accounts::check_agent_account_switch(
+                state,
+                &source.agent_id,
+                provider,
+                profile,
+            )
+            .await?;
+        }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
         if state
@@ -998,6 +1012,14 @@ async fn load_or_admit(
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
+        // Hibernation stops the source and records its conversation. A
+        // closed provider has no launch plan to check until a wake is asked for.
+        if activation == TargetActivation::Deferred
+            && dure_provider_adapter::provider_shutdown_message(target_provider_id.as_str())
+                .is_some()
+        {
+            return Ok(None);
+        }
         if cloud {
             crate::managed_structured_runtime::cloud::preflight_resume(
                 state,
@@ -1082,6 +1104,17 @@ async fn load_or_admit(
         })));
     }
 
+    // Last, so that the person is asked only about a move that can follow.
+    if let Some(provider) = &target_provider {
+        Box::pin(crate::folder_questions::moves::admit(
+            state,
+            &source,
+            provider,
+            &operation_id,
+            body,
+        ))
+        .await?;
+    }
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(
         replacing
@@ -1116,43 +1149,55 @@ async fn load_or_admit(
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
+    let start_folder = Box::pin(async {
+        match runtime_workspace(state, &intent.source).await {
+            Ok((_, root)) => crate::conversation_folder::for_restart(state, &intent, &root).await,
+            Err(_) => None,
+        }
+    })
+    .await;
     if let Some(current) = replacing {
-        return replacement::supersede(state, &current, intent, prepared, at_rest.mark()).await;
+        return replacement::supersede(
+            state,
+            &current,
+            intent,
+            prepared,
+            at_rest.mark(),
+            start_folder.as_deref(),
+        )
+        .await;
     }
-    let admitted = match activation {
+    let (deferred, ends_at_rest, failure) = match activation {
         TargetActivation::Immediate | TargetActivation::Recovery | TargetActivation::AtRest => {
-            match at_rest.mark() {
-                Some(end) => {
-                    dure_app::AgentRuntimeAtRestStore::admit_agent_runtime_transition_ending_at_rest(
-                        &*state.store,
-                        &intent,
-                        end,
-                    )
-                    .await
-                }
-                None => state.store.admit_agent_runtime_transition(&intent).await,
-            }
+            (None, at_rest.mark(), None)
         }
-        TargetActivation::Deferred => {
-            state
-                .store
-                .admit_agent_rest(&intent, rests_after_failure)
-                .await
-        }
-        TargetActivation::OnNextStart => {
-            state
-                .store
-                .admit_deferred_agent_runtime_transition(&intent)
-                .await
-        }
-        TargetActivation::WakeAfterStop { .. } | TargetActivation::WakeEnded => {
-            state
-                .store
-                .admit_agent_runtime_transition_waking_after_stop(&intent)
-                .await
-        }
-    }
-    .map_err(store_error)?;
+        TargetActivation::Deferred => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting),
+            None,
+            rests_after_failure,
+        ),
+        TargetActivation::OnNextStart => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting),
+            None,
+            None,
+        ),
+        TargetActivation::WakeAfterStop { .. } | TargetActivation::WakeEnded => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+            None,
+            None,
+        ),
+    };
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition_with_start_folder(
+            &intent,
+            deferred,
+            ends_at_rest,
+            failure,
+            start_folder.as_deref(),
+        )
+        .await
+        .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
@@ -1546,7 +1591,7 @@ pub(super) async fn preflight_transition_target(
             }
             native::preflight_target(
                 state,
-                source,
+                target_provider,
                 effective_launch,
                 effective_permission,
                 provider_conversation_ref.as_option(),

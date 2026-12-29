@@ -139,23 +139,36 @@ impl ManagedProviderExecutable {
         let executable = self.current()?;
         let mut command = vec![launcher.to_string_lossy().into_owned()];
         match self.kind {
-            ManagedProviderKind::Codex => command.extend([
-                "codex-connection-driver".into(),
-                "--endpoint".into(),
-                files.endpoint.to_string_lossy().into_owned(),
-                "--upstream".into(),
-                files.upstream.to_string_lossy().into_owned(),
-                "--".into(),
-                executable.to_string_lossy().into_owned(),
-                "app-server".into(),
-                "--listen".into(),
-                format!("unix://{}", files.upstream.to_string_lossy()),
-            ]),
+            ManagedProviderKind::Codex => {
+                command.extend([
+                    "codex-connection-driver".into(),
+                    "--endpoint".into(),
+                    files.endpoint.to_string_lossy().into_owned(),
+                ]);
+                #[cfg(unix)]
+                command.extend([
+                    "--upstream".into(),
+                    files.upstream.to_string_lossy().into_owned(),
+                ]);
+                command.extend([
+                    "--".into(),
+                    executable.to_string_lossy().into_owned(),
+                    "app-server".into(),
+                ]);
+                // On Windows the driver chooses where its Codex listens.
+                #[cfg(unix)]
+                command.extend([
+                    "--listen".into(),
+                    format!("unix://{}", files.upstream.to_string_lossy()),
+                ]);
+            }
             ManagedProviderKind::Pi => {
                 let session = crate::pi_session_client::SessionId::for_binding(binding)
                     .map_err(|_| invalid())?;
                 command.extend([
                     "pi-connection-driver".into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
@@ -193,6 +206,8 @@ impl ManagedProviderExecutable {
                 command.extend([
                     "--secret".into(),
                     "OPENCODE_SERVER_PASSWORD".into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
@@ -207,6 +222,8 @@ impl ManagedProviderExecutable {
                     "acp-connection-driver".into(),
                     "--account".into(),
                     self.kind.id().into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
@@ -238,7 +255,7 @@ pub(super) fn native_codex(wrapper: &Path) -> Option<PathBuf> {
         .join("vendor")
         .join(target)
         .join("bin")
-        .join("codex");
+        .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
     exact_executable(&candidate).ok()
 }
 
@@ -248,6 +265,8 @@ fn native_codex_package() -> Option<(&'static str, &'static str)> {
         ("macos", "x86_64") => Some(("codex-darwin-x64", "x86_64-apple-darwin")),
         ("linux", "aarch64") => Some(("codex-linux-arm64", "aarch64-unknown-linux-musl")),
         ("linux", "x86_64") => Some(("codex-linux-x64", "x86_64-unknown-linux-musl")),
+        ("windows", "aarch64") => Some(("codex-win32-arm64", "aarch64-pc-windows-msvc")),
+        ("windows", "x86_64") => Some(("codex-win32-x64", "x86_64-pc-windows-msvc")),
         _ => None,
     }
 }

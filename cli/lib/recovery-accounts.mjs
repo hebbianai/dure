@@ -2,9 +2,10 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, const
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { holderLabel, namedAgent } from "./run-reference.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
   formatLoginExpiryRow,
@@ -16,6 +17,7 @@ import {
   signedOutFromCheckError,
 } from "./contracts/signed-out-detail.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
+import { ageAgo } from "./phrases.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
 // The backend observes each registered login on its own host: the usage the
@@ -31,7 +33,7 @@ export const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.
 /** A backend that signs providers in on its own host with dure accounts add. */
 export const SIGN_IN_CAPABILITY = "provider_credential_profile.sign_in.v1";
 /** The providers such a backend signs in. */
-export const SIGN_IN_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].backendSignIn);
+export const SIGN_IN_PROVIDERS = ACTIVE_PROVIDER_IDS.filter((providerId) => PROVIDERS[providerId].backendSignIn);
 
 /** `words` as one English list: "a", "a or b", "a, b or c". */
 export function wordList(words, conjunction) {
@@ -385,8 +387,12 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       ...(result.agents && { agents: ids.flatMap((id) => {
         const agents = result.agents[id];
         if (!Array.isArray(agents)) return [];
-        return agents.filter((agent) => isDureDomainIdV1(agent?.agentId)).map(({ agentId, name }) =>
-          ({ agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId }));
+        return agents.flatMap((agent) => {
+          const named = namedAgent(agent);
+          if (!named) return [];
+          const supersededBy = namedAgent(agent.supersededBy);
+          return supersededBy ? [{ ...named, supersededBy }] : [named];
+        });
       }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
@@ -541,7 +547,7 @@ function shellPath(path, homeDirectory) {
 
 /** The provider's own sign-in, pointed at each signed-out profile directory. */
 function signInLines({ providerId, accounts, environment, homeDirectory }) {
-  const provider = Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined;
+  const provider = ACTIVE_PROVIDER_IDS.includes(providerId) ? PROVIDERS[providerId] : undefined;
   const signedOut = accounts.filter(({ signedIn, profileName }) => signedIn === false && profileName);
   if (!signedOut.length || !provider?.configEnv || !provider.loginCmd) return [];
   const accountsRoot = join(appRootDirectory(environment, homeDirectory), "accounts");
@@ -554,6 +560,21 @@ function signInLines({ providerId, accounts, environment, homeDirectory }) {
 function policyState(policy) {
   if (!policy) return "not configured";
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
+}
+
+function agentSummary({ name, supersededBy, running, latestTurnAgeMs, model }) {
+  if (supersededBy) return `${name} (superseded by ${holderLabel(supersededBy)})`;
+  if (running === undefined) return name;
+  const state = running === null ? "unknown" : running ? "running" : "not running";
+  const when = latestTurnAgeMs === null ? "last turn unknown" : ageAgo(latestTurnAgeMs);
+  return `${name} (${state}, ${when}${model ? `, ${model}` : ""})`;
+}
+
+function agentNote(agents) {
+  const shown = agents.slice(0, 3).map(agentSummary).join(", ");
+  const rest = agents.slice(3);
+  const running = rest.filter((agent) => agent.running).length;
+  return `Agents: ${shown}` + (rest.length ? ` and ${rest.length} more` : "") + (running ? ` (${running} running)` : "");
 }
 
 /** A row per login, with its notes, as dure accounts list shows them. */
@@ -576,8 +597,7 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
     const notes = [
       ...(signedOutNote ? [signedOutNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
-      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map((agent) => agent.name).join(", ")}` +
-        (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),
+      ...(account.agents?.length ? [agentNote(account.agents)] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));
@@ -636,7 +656,7 @@ function addLine(providerIds, backendId, signsIn) {
   const register = (provider) => `dure accounts register ${provider} --dir NAME --backend ${backendId}`;
   if (providerIds.length === 1 || !signsIn) {
     const provider = providerIds.length === 1 ? providerIds[0] : "PROVIDER";
-    return signsIn && PROVIDERS[provider]?.backendSignIn
+    return signsIn && SIGN_IN_PROVIDERS.includes(provider)
       ? `Sign ${provider} in on this backend's host: dure accounts add ${provider} --backend ${backendId} (see dure accounts help)`
       : `Add a login signed in on this backend's host: ${register(provider)} (see dure accounts help)`;
   }

@@ -745,6 +745,7 @@ mod launch_prompt_tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         }
     }
 
@@ -1055,7 +1056,7 @@ mod permission_tests {
             provider_arguments: Vec::new(),
             provider_resume: None,
             initial_prompt: None,
-            working_directory: "/tmp/workspace".into(),
+            working_directory: crate::fixture_programs::absolute("/tmp/workspace"),
             prelaunch_command: prelaunch_command
                 .map(|command| dure_app::WorkflowSessionPrelaunchCommandV1::new(command).unwrap()),
             first_run_prompts: Vec::new(),
@@ -1210,6 +1211,19 @@ mod permission_tests {
         };
 
         let mut request = launch_request(Some("printf setup"));
+        if cfg!(windows) {
+            // A setup runs there in Dure's launcher.
+            let mut launcher =
+                dure_provider_adapter::managed_environment::windows_managed_launch_prefix(
+                    r"C:\Dure\dure-control-plane.exe",
+                    "stable",
+                    None,
+                );
+            let program = std::mem::replace(&mut request.provider_executable, launcher.remove(0));
+            launcher.push(program);
+            launcher.append(&mut request.provider_arguments);
+            request.provider_arguments = launcher;
+        }
         request.initial_prompt = Some("initial task".into());
         request.provider_resume = WorkflowSessionResumePlanV1::from_arguments(
             Some(vec![
@@ -1223,7 +1237,7 @@ mod permission_tests {
         );
         let environment = ProviderStateEnvironment::new(BTreeMap::from([(
             "CODEX_HOME".into(),
-            "/fixture/selected-profile".into(),
+            crate::fixture_programs::absolute("/fixture/selected-profile"),
         )]))
         .unwrap();
         let managed = managed_create_request(&request, environment.clone(), None).unwrap();
@@ -1312,7 +1326,7 @@ mod permission_tests {
         request.provider_id = dure_app::ProviderIdV1::new("claude").unwrap();
         let environment = ProviderStateEnvironment::new(BTreeMap::from([(
             "CLAUDE_CONFIG_DIR".into(),
-            "/tmp/claude-profile".into(),
+            crate::fixture_programs::absolute("/tmp/claude-profile"),
         )]))
         .unwrap();
 
@@ -1365,6 +1379,7 @@ mod permission_tests {
         assert_eq!(managed.presentation_predecessor(), Some(&predecessor));
     }
 
+    #[cfg(unix)]
     #[test]
     fn setup_runs_before_the_provider_in_the_same_managed_session() {
         assert_eq!(
@@ -1385,6 +1400,31 @@ mod permission_tests {
     }
 
     #[test]
+    fn dures_launcher_on_windows_runs_the_setup_itself() {
+        use dure_provider_adapter::managed_environment::{
+            WindowsLaunch, windows_managed_launch_prefix,
+        };
+
+        let setup = "npm ci\nprintf '%s' \"$HOME\"";
+        let mut request = launch_request(Some(setup));
+        let mut command = windows_managed_launch_prefix(
+            r"C:\Dure\dure-control-plane.exe",
+            "stable",
+            Some(r"C:\Dure\bin"),
+        );
+        request.provider_executable = command.remove(0);
+        command.push(r"C:\tools\codex.exe".into());
+        request.provider_arguments = command;
+        request.initial_prompt = Some("continue here".into());
+        let command = managed_launch_command(&request, None).unwrap();
+        let launch = WindowsLaunch::from_command(&command[0], &command[1..]).unwrap();
+        assert_eq!(launch.setup, Some(setup));
+        assert_eq!(launch.command_directory, Some(r"C:\Dure\bin"));
+        assert_eq!(launch.program, r"C:\tools\codex.exe");
+        assert_eq!(launch.arguments, ["--", "continue here"]);
+    }
+
+    #[test]
     fn a_launch_without_setup_executes_the_provider_directly() {
         assert_eq!(
             managed_launch_command(&launch_request(None), None).unwrap(),
@@ -1394,7 +1434,8 @@ mod permission_tests {
 
     #[test]
     fn launch_prompt_is_the_final_provider_argument_with_or_without_setup() {
-        for setup in [None, Some("pnpm install")] {
+        // On Windows a setup needs Dure's launcher, which the test above has.
+        for setup in [None, cfg!(unix).then_some("pnpm install")] {
             let mut request = launch_request(setup);
             request.provider_arguments = vec!["resume".into(), "conversation-1".into()];
             request.initial_prompt = Some("continue here".into());
@@ -1493,10 +1534,16 @@ mod permission_tests {
             MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
         };
         let prompt = "--literal $HOME\nsecond line";
-        for setup in [None, Some("true")] {
+        // On Windows a setup needs Dure's launcher.
+        let setups: &[_] = if cfg!(windows) {
+            &[None]
+        } else {
+            &[None, Some("true")]
+        };
+        for &setup in setups {
             let mut request = launch_request(setup);
             request.provider_id = dure_app::ProviderIdV1::new("goose").unwrap();
-            request.provider_executable = "/fixture/goose".into();
+            request.provider_executable = crate::fixture_programs::absolute("/fixture/goose");
             request.provider_arguments = ["run", "--interactive", "--text=", "--model", "fixture"]
                 .map(String::from)
                 .into();
@@ -1521,15 +1568,32 @@ mod permission_tests {
                         None,
                         Some(&info),
                     )
-                    .unwrap()
                 };
-                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY);
+                if dure_provider_adapter::provider_shutdown_message(request.provider_id.as_str())
+                    .is_some()
+                {
+                    for capability in [
+                        MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                        MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+                    ] {
+                        assert_eq!(
+                            prepare(capability).err().unwrap().code,
+                            "initial_prompt_launch_unsupported"
+                        );
+                    }
+                    continue;
+                }
+                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY).unwrap();
                 assert!(legacy.private_input().is_none());
                 assert!(legacy.command().contains(&format!("--text={prompt}")));
-                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY);
+                // Hmux takes no private input on Windows, and never lists it there.
+                if cfg!(windows) {
+                    continue;
+                }
+                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY).unwrap();
                 assert_eq!(file.private_input().unwrap().as_bytes(), prompt.as_bytes());
                 let mut expected = vec![
-                    "/fixture/goose",
+                    request.provider_executable.as_str(),
                     "run",
                     "--interactive",
                     "--instructions",
@@ -1636,6 +1700,8 @@ mod permission_tests {
         assert_eq!(fs::read_to_string(capture).unwrap(), expected);
     }
 
+    // On Windows Dure's launcher runs the setup (`tests/managed_launch.rs`).
+    #[cfg(unix)]
     #[test]
     fn setup_failure_prevents_provider_launch_and_success_preserves_output_order() {
         let mut successful = launch_request(Some("printf 'setup\\n'"));
@@ -1694,6 +1760,44 @@ impl WorkflowPromptDeliverer for HmuxWorkflowPromptDeliverer {
             })
             .await
             .map_err(|_| prompt_failure("workflow_prompt_delivery_worker_failed", true))?
+        })
+    }
+
+    fn dismiss_limit_menu(
+        &self,
+        session: WorkflowSessionGenerationV1,
+    ) -> dure_app::WorkflowLimitMenuDismissFutureV1 {
+        let discovery_root = self.discovery_root.clone();
+        Box::pin(async move {
+            let fence = workflow_session_fence(&session).map_err(|error| error.code)?;
+            tokio::task::spawn_blocking(move || {
+                let catalog = LocalSessionCatalog::new(&discovery_root);
+                match hmux_client::dismiss_local_limit_menu(
+                    &catalog,
+                    &fence,
+                    Duration::from_secs(5),
+                    Duration::from_secs(2),
+                ) {
+                    Ok(hmux_client::LimitMenuDismissOutcome::Closed) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Closed)
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::EscapeWritten) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::EscapeWritten)
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::Refused(reason)) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Refused {
+                            person_active: reason
+                                == hmux_client::DismissLimitMenuRefusal::PersonActive,
+                        })
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::Unsupported) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Unsupported)
+                    }
+                    Err(error) => Err(error.code().to_owned()),
+                }
+            })
+            .await
+            .map_err(|_| "workflow_limit_menu_dismiss_worker_failed".to_owned())?
         })
     }
 }
@@ -2224,15 +2328,14 @@ mod prompt_delivery_integration_tests {
     #[tokio::test]
     #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
     async fn launch_prompt_watch_reads_the_providers_own_host_reports() {
-        let runtime = PathBuf::from(
+        let runtime = dunce::canonicalize(PathBuf::from(
             std::env::var_os("DURE_QA_HMUX_RUNTIME")
                 .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
-        )
-        .canonicalize()
+        ))
         .unwrap();
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
-        let cwd = state.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(state.path()).unwrap();
         let provider = state.path().join("codex");
         write_fixture_executable(&provider, b"#!/bin/sh\nexec sleep 60\n");
         let created = ManagedSessionCreator::new(&runtime)
@@ -2407,11 +2510,10 @@ mod prompt_delivery_integration_tests {
     async fn a_held_first_prompt_is_followed_to_its_end_on_its_real_host() {
         use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
 
-        let runtime = PathBuf::from(
+        let runtime = dunce::canonicalize(PathBuf::from(
             std::env::var_os("DURE_QA_HMUX_RUNTIME")
                 .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
-        )
-        .canonicalize()
+        ))
         .unwrap();
         for (name, reports_ready, expected) in [
             ("written", true, FirstPrompt::Written),
@@ -2419,7 +2521,7 @@ mod prompt_delivery_integration_tests {
         ] {
             let state = tempfile::tempdir().unwrap();
             let discovery_root = state.path().join("discovery");
-            let cwd = state.path().canonicalize().unwrap();
+            let cwd = dunce::canonicalize(state.path()).unwrap();
             let provider = state.path().join("claude");
             // It ends once told to, or by itself after a minute.
             write_fixture_executable(
@@ -2537,16 +2639,15 @@ mod prompt_delivery_integration_tests {
     #[tokio::test]
     #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
     async fn production_codex_prompt_bootstraps_without_a_provider_event() {
-        let runtime = PathBuf::from(
+        let runtime = dunce::canonicalize(PathBuf::from(
             std::env::var_os("DURE_QA_HMUX_RUNTIME")
                 .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
-        )
-        .canonicalize()
+        ))
         .unwrap();
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let received_prompt = state.path().join("received-prompt");
-        let cwd = state.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(state.path()).unwrap();
         let provider = state.path().join("codex");
         write_fixture_executable(
             &provider,

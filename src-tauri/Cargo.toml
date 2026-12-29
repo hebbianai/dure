@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.3.95"
+version = "0.3.98"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -272,6 +272,19 @@ opt-level = 2
 # Unoptimized hashing was about two thirds of the plugin permission tests' time
 # (#1598).
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Match crates/dure-app and hmux: `opt-level = "s"` with Cargo's default
+# `codegen-units = 16` and thin local LTO cuts release codegen time by ~22-25%
+# and shrinks shipped binaries by ~4-6% compared to `-O3` (#2866, #4117).
+[profile.release]
+opt-level = "s"
+
+# Keep terminal state decoding and SHA-256 hashing at full speed.
+[profile.release.package.terminal-state-protocol]
+opt-level = 3
+
+[profile.release.package.sha2]
 opt-level = 3
 
 [patch.crates-io]

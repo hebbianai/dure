@@ -247,16 +247,22 @@ fn carry_session_settings(
 /// made `source`, or the latest before it, back through the changes that
 /// carried their model and effort over from the records, as one that
 /// changes only the permission mode does. The conversation runs that
-/// selection since, whatever its records from before say. `None` where no
-/// change did, or where the walk reaches an operation the journal doesn't
-/// hold, such as a rehost. Each step goes one revision back, so it ends.
+/// selection since, whatever its records from before say. An initial launch
+/// naming a model or effort counts too. Returns `None` if the walk reaches
+/// an operation absent from the transition journal, such as a native rehost.
+/// Each step goes one revision back, so the walk ends.
 pub(super) async fn relaunched_at_ms(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
 ) -> Option<u64> {
     let mut selection = source.clone();
     loop {
-        let operation = selection.selected_by_operation_id.as_ref()?;
+        let Some(operation) = selection.selected_by_operation_id.as_ref() else {
+            if selection.model.is_none() && selection.effort.is_none() {
+                return None;
+            }
+            return u64::try_from(selection.updated_at_ms).ok();
+        };
         let change = state
             .store
             .agent_runtime_transition(operation)

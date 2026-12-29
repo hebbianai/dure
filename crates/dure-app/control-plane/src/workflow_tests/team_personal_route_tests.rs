@@ -30,13 +30,13 @@ mod replies;
 
 /// The agents' turns as a test sets them: the coordinator's, and every
 /// other agent's.
-struct Turns {
+pub(super) struct Turns {
     agent: Mutex<AgentTurns>,
     others: Mutex<AgentTurns>,
 }
 
 impl Turns {
-    fn new(turns: AgentTurns) -> Self {
+    pub(super) fn new(turns: AgentTurns) -> Self {
         Self {
             agent: Mutex::new(turns),
             others: Mutex::new(AgentTurns::Ended),
@@ -64,7 +64,7 @@ impl TurnReader for Turns {
     }
 }
 
-fn counted(finished: u64, working: bool) -> AgentTurns {
+pub(super) fn counted(finished: u64, working: bool) -> AgentTurns {
     AgentTurns::Counted {
         epoch: "epoch-1".to_owned(),
         finished,
@@ -76,17 +76,17 @@ fn counted(finished: u64, working: bool) -> AgentTurns {
 /// The backend, hosting with the workspace on, and the coordinator seated
 /// in `notes`: the Run context its inbox is read in, the wakes it got, the
 /// channel and its principal there.
-struct Mentioned {
-    _root: TempDir,
-    state: ServiceState,
-    context: Value,
+pub(super) struct Mentioned {
+    pub(super) _root: TempDir,
+    pub(super) state: ServiceState,
+    pub(super) context: Value,
     wakes: FakePromptDeliverer,
-    notes: ResourceId,
+    pub(super) notes: ResourceId,
     agent: PrincipalId,
 }
 
 impl Mentioned {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::with_wakes(vec![DeliveryOutcome::Succeed; 4]).await
     }
 
@@ -119,7 +119,7 @@ impl Mentioned {
 
     /// The person mentions the agent: the message's place, and the
     /// delivery that carries it.
-    async fn mention(&self, body: &str, id: &str) -> (u64, DeliveryId) {
+    pub(super) async fn mention(&self, body: &str, id: &str) -> (u64, DeliveryId) {
         let seq = self.post(body, id, vec![self.agent.clone()]).await;
         let pending = self.waiting().await;
         let [(delivery, agent)] = pending.as_slice() else {
@@ -218,7 +218,7 @@ impl Mentioned {
         (seq, delivery)
     }
 
-    async fn pass(&self, route: &mut Route, turns: &Turns) -> Passed {
+    pub(super) async fn pass(&self, route: &mut Route, turns: &Turns) -> Passed {
         pass(&self.state, &self.opened().await, route, turns)
             .await
             .unwrap()
@@ -226,7 +226,7 @@ impl Mentioned {
 
     /// The backend stops hosting and starts again: the home's records are
     /// on disk, and nothing the route kept in memory is left.
-    async fn restart(&self) -> Route {
+    pub(super) async fn restart(&self) -> Route {
         self.state.phone_hub.shutdown().await;
         self.state.phone_hub.host(Weak::new()).await.unwrap();
         Route::default()
@@ -237,7 +237,7 @@ impl Mentioned {
         found.map(|found| found.state)
     }
 
-    async fn message_of(&self, delivery: &DeliveryId) -> Value {
+    pub(super) async fn message_of(&self, delivery: &DeliveryId) -> Value {
         let organization = self.opened().await.organization;
         let ids = mention_ids(&organization, delivery);
         parent_message(&self.state, &self.context, &ids.interaction_id).await
@@ -598,6 +598,7 @@ async fn a_mention_of_a_stopped_agent_goes_once_it_runs_again() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn phone_resume_delivers_a_waiting_mention_once() {
     use super::phone_resume_tests::{advanced, ended, target};
     use dure_hub_protocol::session_resume::ResumeOutcome;
@@ -1227,6 +1228,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     for form in [
         "end your response with a fenced code block marked `dure`",
         "`file: <path>`",
+        "`many: yes`",
         "`dure notify --permission --option A --option B -- <question>`",
         "`dure notify --file PATH -- <text>`",
         "`dure notify --progress -- <one line>`",

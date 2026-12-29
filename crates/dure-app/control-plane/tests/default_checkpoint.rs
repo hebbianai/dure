@@ -1,18 +1,30 @@
+#[path = "support/blocking_stream.rs"]
+pub mod blocking_stream;
+
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 #[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
+pub mod fixture_executable;
 use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
+use recovery_output::{is_recovering_output, output_past_slow_start, output_with_recovery, until};
+#[cfg(unix)]
 use recovery_output::{
-    is_recovering_output, output_past_slow_start, output_with_recovery, output_with_recovery_from,
-    until, waits_for_a_silent_owner, waits_for_an_older_backend,
+    output_with_recovery_from, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "default_checkpoint/app_restart.rs"]
 mod app_restart;
+// Windows starts at schema 5. Earlier generations served a socket file.
+#[cfg(unix)]
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+#[cfg(unix)]
+#[path = "default_checkpoint/cloud_task_limit.rs"]
+mod cloud_task_limit;
 // Consent is given at a terminal on Linux; elsewhere the system's own prompt
 // asks the person, which a test never shows.
 #[cfg(target_os = "linux")]
@@ -21,6 +33,7 @@ mod client_link_ssh;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/environment_doctor.rs"]
 mod environment_doctor;
+#[cfg(unix)]
 #[path = "default_checkpoint/finished_replacement.rs"]
 mod finished_replacement;
 #[cfg(target_os = "linux")]
@@ -31,16 +44,21 @@ mod host_hub_ssh;
 mod killed_backend;
 #[path = "default_checkpoint/launch_features.rs"]
 mod launch_features;
+#[cfg(unix)]
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[cfg(unix)]
 #[path = "default_checkpoint/lock_holders.rs"]
 mod lock_holders;
+#[cfg(unix)]
 #[path = "default_checkpoint/previous_backend.rs"]
 mod previous_backend;
+#[cfg(unix)]
 #[path = "default_checkpoint/provider_sign_in.rs"]
 mod provider_sign_in;
 #[path = "default_checkpoint/remounted_installation.rs"]
 mod remounted_installation;
+#[cfg(unix)]
 #[path = "default_checkpoint/replacement_failure.rs"]
 mod replacement_failure;
 #[path = "default_checkpoint/schedule_tests.rs"]
@@ -50,26 +68,32 @@ mod selected_account;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/server_conversations_ssh.rs"]
 mod server_conversations_ssh;
+#[cfg(unix)]
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
 #[cfg(target_os = "linux")]
-#[path = "../../backend-client/tests/support/sshd.rs"]
-mod sshd;
+use dure_backend_client::test_support::sshd;
 #[path = "default_checkpoint/start_failure.rs"]
 mod start_failure;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/two_hosts_ssh.rs"]
 mod two_hosts_ssh;
+#[cfg(unix)]
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
+use blocking_stream::BlockingStream;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -78,13 +102,18 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use sqlx::{Connection, SqliteConnection};
 
 use dure_app::{
-    AgentIdV1, AgentRecordV1, DomainStore, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
-    PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
-    ProviderRuntimeIntegrationV1, ProviderRuntimeIntegrationsV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentIdV1, AgentRecordV1, DomainStore, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
+    WorkspaceRecordV1,
+};
+use dure_app::{
+    PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
+    ProviderIdV1, ProviderRuntimeIntegrationV1, ProviderRuntimeIntegrationsV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_control_plane::{
@@ -117,6 +146,7 @@ fn process_fixture_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(unix)]
 fn start_backend_fixture(
     root: &Path,
     generation: &str,
@@ -134,6 +164,7 @@ fn start_backend_fixture(
     )
 }
 
+#[cfg(unix)]
 fn start_backend_fixture_with_shutdown_fault(
     root: &Path,
     generation: &str,
@@ -143,8 +174,7 @@ fn start_backend_fixture_with_shutdown_fault(
     drop_first_shutdown_response: bool,
 ) -> thread::JoinHandle<()> {
     let backend_root = root.join("backend");
-    fs::create_dir(&backend_root).unwrap();
-    fs::set_permissions(&backend_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&backend_root).unwrap();
     let socket_path = backend_root.join("control-plane.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -236,6 +266,7 @@ fn start_backend_fixture_with_shutdown_fault(
     })
 }
 
+#[cfg(unix)]
 fn start_old_backend(root: &Path, generation: &str, hmux: &Path) -> thread::JoinHandle<()> {
     start_backend_fixture(
         root,
@@ -250,12 +281,14 @@ fn start_old_backend(root: &Path, generation: &str, hmux: &Path) -> thread::Join
     )
 }
 
+#[cfg(unix)]
 fn legacy_generation_socket_path(root: &Path, generation: &str) -> PathBuf {
     let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
     root.join("backend")
         .join(format!("cp.{}.sock", &digest[..32]))
 }
 
+#[cfg(unix)]
 fn start_schema_four_backend(
     root: &Path,
     generation: &str,
@@ -317,10 +350,10 @@ fn start_schema_four_backend(
 
 /// The descriptor of a schema-four backend of `build_id` at `generation`,
 /// with nothing listening at its socket path, which it returns.
+#[cfg(unix)]
 fn write_schema_four_descriptor(root: &Path, generation: &str, build_id: &str) -> PathBuf {
     let backend_root = root.join("backend");
-    fs::create_dir(&backend_root).unwrap();
-    fs::set_permissions(&backend_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&backend_root).unwrap();
     let socket_path = legacy_generation_socket_path(root, generation);
     let executable_identity = |path: PathBuf, digest: char| {
         json!({
@@ -369,12 +402,10 @@ fn write_schema_four_descriptor(root: &Path, generation: &str, build_id: &str) -
 }
 
 fn repository_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap()
+    dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap()
 }
 
+#[cfg(unix)]
 fn repository_build_identity_manifest() -> Value {
     serde_json::from_slice(
         &fs::read(repository_root().join("cli/lib/control-plane-build-identity.json")).unwrap(),
@@ -383,14 +414,7 @@ fn repository_build_identity_manifest() -> Value {
 }
 
 fn write_owner_file(path: &Path, source: &[u8]) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    file.write_all(source).unwrap();
-    file.sync_all().unwrap();
+    fixture_files::write_private(path, source);
 }
 
 fn write_provider_runtime_integration_fixture(root: &Path) {
@@ -428,7 +452,7 @@ fn write_provider_runtime_integration_fixture(root: &Path) {
     fs::create_dir(&providers).unwrap();
     for provider in ["codex", "claude"] {
         write_fixture_executable(
-            providers.join(provider),
+            providers.join(format!("{provider}{}", std::env::consts::EXE_SUFFIX)),
             b"#!/bin/sh\necho 'fixture provider must not run' >&2\nexit 97\n",
         );
     }
@@ -440,6 +464,7 @@ const FIXTURE_PROVIDER_DIRECTORY: &str = "providers";
 /// host's login profile would otherwise decide which providers a fixture can
 /// resolve. This login shell keeps the inherited PATH and puts the fixture's
 /// own provider directory first.
+#[cfg(unix)]
 fn login_shell(root: &Path) -> PathBuf {
     let shell = root.join("login-shell");
     if !shell.exists() {
@@ -456,6 +481,7 @@ fn login_shell(root: &Path) -> PathBuf {
     shell
 }
 
+#[cfg(unix)]
 fn write_local_backend_profile(root: &Path, generation: &str, capabilities: &[&str]) {
     write_local_backend_profile_at(
         root,
@@ -465,6 +491,7 @@ fn write_local_backend_profile(root: &Path, generation: &str, capabilities: &[&s
     );
 }
 
+#[cfg(unix)]
 fn write_local_backend_profile_at(
     root: &Path,
     generation: &str,
@@ -535,13 +562,17 @@ fn installed_cli(root: &Path) -> PathBuf {
         &repository_root().join("cli/lib"),
         &install_root.join("lib"),
     );
-    let control_plane = install_root.join("dure-control-plane");
+    let control_plane = install_root.join(format!(
+        "dure-control-plane{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     copy_fixture_executable(env!("CARGO_BIN_EXE_dure-control-plane"), &control_plane);
     cli
 }
 
 /// Only this home's installed copy uses the shorter wait. Check the original
 /// declaration so a change to the CLI's deadlines can't silently skip it.
+#[cfg(unix)]
 fn shorten_cli_wait(root: &Path, module: &str, declaration: &str, ms: u64) {
     let path = installed_cli(root)
         .parent()
@@ -558,6 +589,7 @@ fn shorten_cli_wait(root: &Path, module: &str, declaration: &str, ms: u64) {
     .unwrap();
 }
 
+#[cfg(unix)]
 fn shorten_takeover_wait(root: &Path) {
     // Leave time for a full service answer while the successor starts waiting.
     shorten_cli_wait(
@@ -590,6 +622,7 @@ fn rewrite_cli_build_identity(
     identity
 }
 
+#[cfg(unix)]
 fn freeze_legacy_replacement_client(root: &Path, legacy_build_id: &str) -> PathBuf {
     let cli = installed_cli(root);
     let lib = cli.parent().unwrap().join("lib");
@@ -622,11 +655,8 @@ fn freeze_legacy_replacement_client(root: &Path, legacy_build_id: &str) -> PathB
 
 #[test]
 fn cli_projection_loads_its_adjacent_build_identity_manifest() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-cli-build-identity-projection-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-cli-build-identity-projection-");
+
     let root = temporary.path();
     let cli = installed_cli(root);
     let legacy_build_id = "dure-control-plane/v27-schedule-authority";
@@ -641,9 +671,9 @@ fn cli_projection_loads_its_adjacent_build_identity_manifest() {
         .args([
             "--input-type=module",
             "--eval",
-            "const contract = await import(process.argv[1]); process.stdout.write(contract.CONTROL_PLANE_BUILD_ID);",
+            "import {pathToFileURL} from 'node:url'; const contract = await import(pathToFileURL(process.argv[1])); process.stdout.write(contract.CONTROL_PLANE_BUILD_ID);",
         ])
-        .arg(format!("file://{}", contract.display()))
+        .arg(&contract)
         .output()
         .unwrap();
 
@@ -670,9 +700,9 @@ fn cli_projection_loads_its_adjacent_build_identity_manifest() {
         .args([
             "--input-type=module",
             "--eval",
-            "await import(process.argv[1]);",
+            "import {pathToFileURL} from 'node:url'; await import(pathToFileURL(process.argv[1]));",
         ])
-        .arg(format!("file://{}", contract.display()))
+        .arg(&contract)
         .output()
         .unwrap();
     assert!(!rejected.status.success());
@@ -681,11 +711,8 @@ fn cli_projection_loads_its_adjacent_build_identity_manifest() {
 #[test]
 fn backend_reconcile_bootstraps_from_a_long_dure_home() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix(&"d".repeat(160))
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir(&"d".repeat(160));
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -711,7 +738,12 @@ fn backend_reconcile_bootstraps_from_a_long_dure_home() {
         descriptor.database_path,
         root.join("backend/application-state.sqlite3")
     );
+    #[cfg(unix)]
     assert!(descriptor.socket_path.as_os_str().as_bytes().len() < 100);
+    #[cfg(windows)]
+    assert!(dure_backend_client::local_stream::is_pipe_of_a_backend(
+        &descriptor.socket_path
+    ));
     assert_ne!(
         descriptor.socket_path.parent(),
         Some(root.join("backend").as_path())
@@ -730,18 +762,26 @@ fn cli_command_with_discovery(
     discovery_root: &Path,
     arguments: &[&str],
 ) -> Command {
-    fs::create_dir_all(discovery_root).unwrap();
-    fs::set_permissions(discovery_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(discovery_root).unwrap();
     let mut command = Command::new("node");
+    #[cfg(unix)]
+    command.env("SHELL", login_shell(root));
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(root.join(FIXTURE_PROVIDER_DIRECTORY))
+            .chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(paths).unwrap());
+    }
     command
         .arg(installed_cli(root))
         .args(arguments)
         .current_dir(repository_root())
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .env("DURE_HOME", root)
         .env("NODE_ENV", "test")
         .env("DURE_TEST_CODEX_SYSTEM_DIR", root.join("etc/codex"))
-        .env("SHELL", login_shell(root))
         .env("DURE_APP_CHANNEL", "stable")
         .env_remove("DURE_BACKEND_PROFILE")
         .env_remove("DURE_CONTROL_PLANE_BIN")
@@ -750,6 +790,13 @@ fn cli_command_with_discovery(
         .env("HMUX_DISCOVERY_ROOT", discovery_root)
         .env_remove("HMUX_SESSION_ID")
         .env_remove("DURE_CHECKPOINT_BINDING_GENERATION");
+    // An installation has its own Node beside the control plane, and the CLI
+    // reaches the pipe through that program. This Node is the machine's.
+    #[cfg(windows)]
+    command.env(
+        "DURE_CONTROL_PLANE_BIN",
+        root.join("installed-cli").join("dure-control-plane.exe"),
+    );
     command
 }
 
@@ -800,7 +847,7 @@ fn backend_request(
     body: Value,
 ) -> Value {
     assert!(root.join("backend/control-plane.json").starts_with(root));
-    let mut stream = UnixStream::connect(&descriptor.socket_path).unwrap();
+    let mut stream = BlockingStream::connect(&descriptor.socket_path).unwrap();
     stream
         .write_all(
             format!(
@@ -832,7 +879,7 @@ fn backend_request(
 }
 
 fn backend_ping_available(descriptor: &Descriptor) -> bool {
-    let Ok(mut stream) = UnixStream::connect(&descriptor.socket_path) else {
+    let Ok(mut stream) = BlockingStream::connect(&descriptor.socket_path) else {
         return false;
     };
     let request = json!({
@@ -872,7 +919,7 @@ fn backend_request_without_response(
     required_capabilities: &[&str],
     body: Value,
 ) {
-    let mut stream = UnixStream::connect(&descriptor.socket_path).unwrap();
+    let mut stream = BlockingStream::connect(&descriptor.socket_path).unwrap();
     stream
         .write_all(
             format!(
@@ -968,7 +1015,12 @@ fn descriptor_hmux_identity(descriptor: &Value) -> Value {
 fn wait_owned_service_exit(descriptor: &Descriptor) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
+        #[cfg(unix)]
+        // SAFETY: Signal zero only queries the recorded process.
         let alive = unsafe { libc::kill(descriptor.process_id, 0) } == 0;
+        #[cfg(windows)]
+        let alive =
+            !hebbian_process_sampler::process_has_ended(descriptor.process_id.try_into().unwrap());
         if !alive {
             break;
         }
@@ -1000,21 +1052,24 @@ fn locked_service_generations(root: &Path) -> Vec<String> {
         else {
             continue;
         };
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(entry.path())
-            .unwrap();
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            unsafe {
-                libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
+        let lock = dure_private_files::open_without_following(
+            &entry.path(),
+            OpenOptions::new().read(true).write(true),
+        )
+        .unwrap();
+        match fs2::FileExt::try_lock_exclusive(&lock) {
+            // Closing the file isn't enough: a process another thread starts
+            // right now holds a copy of it for a moment.
+            Ok(()) => fs2::FileExt::unlock(&lock).unwrap(),
+            Err(error) => {
+                assert_eq!(
+                    error.raw_os_error(),
+                    fs2::lock_contended_error().raw_os_error(),
+                    "{name}: {error}"
+                );
+                locked.push(generation.to_string());
             }
-            continue;
         }
-        let error = std::io::Error::last_os_error();
-        assert_eq!(error.kind(), ErrorKind::WouldBlock, "{name}: {error}");
-        locked.push(generation.to_string());
     }
     locked.sort();
     locked
@@ -1040,7 +1095,11 @@ fn assert_service_locks_stably_released(root: &Path) {
                 .iter()
                 .map(|generation| {
                     let lock = root.join(format!("backend/service.{generation}.lock"));
-                    lock_holders::describe_holders(&lock)
+                    #[cfg(unix)]
+                    let holders = lock_holders::describe_holders(&lock);
+                    #[cfg(windows)]
+                    let holders = lock.display().to_string();
+                    holders
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -1049,12 +1108,14 @@ fn assert_service_locks_stably_released(root: &Path) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_service_lock_that_stays_held_names_the_process_that_holds_it() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     fs::create_dir(root.join("backend")).unwrap();
     let lock = fs::File::create(root.join("backend/service.held.lock")).unwrap();
+    // SAFETY: lock owns the open descriptor for the duration of the call.
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
     // It inherits the lock as its input, and keeps it once this test's own
     // copy is closed.
@@ -1123,6 +1184,7 @@ fn owned_service_command(
     // its own root, never the person's running it.
     command
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .args(["serve", "--home"])
         .arg(root)
         .args(["--launch-executable", executable.to_str().unwrap()])
@@ -1133,6 +1195,10 @@ fn owned_service_command(
         .arg("--hmux-discovery-root")
         .arg(root.join("hmux-discovery"))
         .args(["--expected-generation", generation]);
+    // On Windows a backend leaves its caller's job by starting itself again.
+    // This says it has, so the process a test starts is the one that serves.
+    #[cfg(windows)]
+    command.env("HMUX_USER_SCOPE_RERUN", "");
     if let Some(source) = activation_source_generation {
         command.args(["--activation-source-generation", source]);
     }
@@ -1289,10 +1355,8 @@ fn start_owned_service(root: &Path, hmux: &Path, generation: &str) -> Child {
         .unwrap();
     let lock_deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            unsafe {
-                libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
-            }
+        if fs2::FileExt::try_lock_exclusive(&lock).is_ok() {
+            fs2::FileExt::unlock(&lock).unwrap();
             break;
         }
         assert!(
@@ -1313,7 +1377,7 @@ fn start_owned_service(root: &Path, hmux: &Path, generation: &str) -> Child {
         false,
     );
     let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 30 } else { 10 });
     loop {
         if let Ok(source) = fs::read(root.join("backend/control-plane.json")) {
             if let Ok(descriptor) = serde_json::from_slice::<Descriptor>(&source) {
@@ -1325,7 +1389,11 @@ fn start_owned_service(root: &Path, hmux: &Path, generation: &str) -> Child {
         if let Some(status) = child.try_wait().unwrap() {
             panic!("fixture service exited before ready: {status}");
         }
-        assert!(Instant::now() < deadline, "fixture service did not start");
+        assert!(
+            Instant::now() < deadline,
+            "fixture service did not start: {}",
+            fs::read_to_string(root.join("backend/logs/backend.log")).unwrap_or_default()
+        );
         thread::sleep(Duration::from_millis(20));
     }
     child
@@ -1486,7 +1554,7 @@ fn project_catalog_fixture_repository(root: &Path) -> PathBuf {
     fs::write(fixture_project.join("README.md"), "fixture\n").unwrap();
     run_fixture_git(&fixture_project, &["add", "README.md"]);
     run_fixture_git(&fixture_project, &["commit", "-m", "fixture"]);
-    fixture_project.canonicalize().unwrap()
+    dunce::canonicalize(&fixture_project).unwrap()
 }
 
 fn run_fixture_git(repository: &Path, arguments: &[&str]) {
@@ -1509,11 +1577,8 @@ fn run_fixture_git(repository: &Path, arguments: &[&str]) {
 #[test]
 fn standalone_control_plane_serves_sessions_projects_and_spawn_plans_without_app_daemon() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-standalone-sessions-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-standalone-sessions-");
+
     let root = temporary.path();
     write_provider_runtime_integration_fixture(root);
     let hmux = write_session_query_fixture(root);
@@ -1548,8 +1613,7 @@ fn standalone_control_plane_serves_sessions_projects_and_spawn_plans_without_app
     );
     let catalog_path = root.join("backend-projects.json");
     let catalog_source = fs::read(&catalog_path).unwrap();
-    let catalog_metadata = fs::metadata(&catalog_path).unwrap();
-    assert_eq!(catalog_metadata.mode() & 0o077, 0);
+    dure_private_files::assert_owner_regular_file(&catalog_path).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&catalog_source).unwrap()["schemaVersion"],
         2
@@ -1580,7 +1644,7 @@ fn standalone_control_plane_serves_sessions_projects_and_spawn_plans_without_app
     let response_loss_project = root.join("response-loss-project");
     fs::create_dir(&response_loss_project).unwrap();
     fs::create_dir(response_loss_project.join(".git")).unwrap();
-    let response_loss_project = response_loss_project.canonicalize().unwrap();
+    let response_loss_project = dunce::canonicalize(&response_loss_project).unwrap();
     let response_loss_root = response_loss_project.to_string_lossy().into_owned();
     let descriptor = read_descriptor(root);
     let defaults_put = backend_request(
@@ -1718,8 +1782,8 @@ fn standalone_control_plane_serves_sessions_projects_and_spawn_plans_without_app
         fs::create_dir(repository).unwrap();
         fs::create_dir(repository.join(".git")).unwrap();
     }
-    let race_a = race_a.canonicalize().unwrap();
-    let race_b = race_b.canonicalize().unwrap();
+    let race_a = dunce::canonicalize(&race_a).unwrap();
+    let race_b = dunce::canonicalize(&race_b).unwrap();
     let race_results = thread::scope(|scope| {
         let first = scope.spawn(|| {
             backend_request(
@@ -2292,11 +2356,8 @@ fn standalone_control_plane_serves_sessions_projects_and_spawn_plans_without_app
 #[test]
 fn backend_session_list_uses_the_bounded_hmux_catalog_before_capture() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-bounded-session-catalog-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-bounded-session-catalog-");
+
     let root = temporary.path();
     let hmux = write_oversized_session_query_fixture(root);
 
@@ -2506,11 +2567,8 @@ fn binding_ensure_preserves_an_existing_agent_workspace_identity() {
         .enable_all()
         .build()
         .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-existing-agent-binding-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-existing-agent-binding-");
+
     let root = temporary.path();
     let hmux = write_runtime_fixture(root, "terminal-fixture", "healthy");
     let bootstrapped = output_with_recovery(&mut cli_command(
@@ -2602,11 +2660,8 @@ fn binding_ensure_preserves_an_existing_agent_workspace_identity() {
 #[test]
 fn duplicate_bootstrap_converges_on_one_owner_only_service() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-duplicate-bootstrap-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-duplicate-bootstrap-");
+
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -2656,6 +2711,7 @@ fn duplicate_bootstrap_converges_on_one_owner_only_service() {
     let pointer = fs::read(root.join("backend/control-plane.json")).unwrap();
     let mut stale_bootstrap = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -2721,11 +2777,8 @@ impl InterruptedActivationReceiptFixture {
 }
 
 fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivationReceiptFixture {
-    let temporary = tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir(prefix);
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -2738,7 +2791,10 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
     let source = read_descriptor(root);
 
     let attempts = root.join("activation-attempts");
-    let wrapper = root.join("activation-receipt-wrapper");
+    let wrapper = root.join(format!(
+        "activation-receipt-wrapper{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     write_fixture_executable(
         &wrapper,
         format!(
@@ -2817,7 +2873,18 @@ fn a_new_backend_that_ended_right_after_the_switch_is_started_again_and_finishes
     let fixture = interrupted_activation_receipt_fixture("dure-stopped-activation-target-");
     let root = fixture.root();
     let stopped_target_pid = fixture.target.process_id;
+    // SAFETY: This is the target just started in this fixture’s private home.
+    #[cfg(unix)]
     assert_eq!(unsafe { libc::kill(stopped_target_pid, libc::SIGTERM) }, 0);
+    #[cfg(windows)]
+    assert!(
+        Command::new("taskkill.exe")
+            .args(["/F", "/PID", &stopped_target_pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     wait_owned_service_exit(&fixture.target);
 
     let resumed = output_with_recovery(&mut {
@@ -2853,11 +2920,8 @@ fn a_new_backend_that_ended_right_after_the_switch_is_started_again_and_finishes
 #[test]
 fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-descriptor-transition-race-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-descriptor-transition-race-");
+
     let root = temporary.path();
     let hmux = write_runtime_fixture(root, "transition-race", "healthy");
     let executable = Path::new(env!("CARGO_BIN_EXE_dure-control-plane"));
@@ -2883,8 +2947,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
             .unwrap(),
     );
     let intent_directory = root.join("backend/replacement-intents");
-    fs::create_dir(&intent_directory).unwrap();
-    fs::set_permissions(&intent_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&intent_directory).unwrap();
     let intent_path = intent_directory.join(format!("{}.json", source.generation));
     write_owner_file(&intent_path, b"{}\n");
     let target_generation = "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -2972,10 +3035,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         .write(true)
         .open(root.join("backend/descriptor.transition.lock"))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(transition_lock.as_raw_fd(), libc::LOCK_EX) },
-        0
-    );
+    fs2::FileExt::lock_exclusive(&transition_lock).unwrap();
     write_owner_file(&first_release, b"release\n");
     wait_for_fixture_marker(
         &first_publishing,
@@ -2988,10 +3048,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         assert_eq!(fs::read(&source_path).unwrap(), source_bytes);
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        unsafe { libc::flock(transition_lock.as_raw_fd(), libc::LOCK_UN) },
-        0
-    );
+    fs2::FileExt::unlock(&transition_lock).unwrap();
     drop(transition_lock);
     let published_deadline = Instant::now() + Duration::from_secs(10);
     let published_source = loop {
@@ -3036,10 +3093,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         .write(true)
         .open(root.join("backend/descriptor.transition.lock"))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(transition_lock.as_raw_fd(), libc::LOCK_EX) },
-        0
-    );
+    fs2::FileExt::lock_exclusive(&transition_lock).unwrap();
     let mut activation = Command::new(executable)
         .args(["activate-staged", "--home"])
         .arg(root)
@@ -3055,10 +3109,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         assert_eq!(fs::read(&source_path).unwrap(), published_source_bytes);
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        unsafe { libc::flock(transition_lock.as_raw_fd(), libc::LOCK_UN) },
-        0
-    );
+    fs2::FileExt::unlock(&transition_lock).unwrap();
     drop(transition_lock);
     let activation = activation.wait_with_output().unwrap();
     assert!(
@@ -3127,11 +3178,8 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
 #[test]
 fn ambient_discovery_change_requires_explicit_activation() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-discovery-root-takeover-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-discovery-root-takeover-");
+
     let root = temporary.path();
     let hmux = write_runtime_fixture(root, "terminal-fixture", "healthy");
     let qa_root = root.join("qa-discovery");
@@ -3152,15 +3200,15 @@ fn ambient_discovery_change_requires_explicit_activation() {
     let qa_descriptor = read_descriptor(root);
     assert_eq!(
         qa_descriptor.hmux_discovery_root.as_deref(),
-        Some(qa_root.canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(&qa_root).unwrap().as_path())
     );
     assert_eq!(
         qa_descriptor.hmux_executable_path.as_deref(),
-        Some(hmux.canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(&hmux).unwrap().as_path())
     );
     assert_eq!(
         qa_descriptor.hmux_runtime_executable_path.as_deref(),
-        Some(hmux.canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(&hmux).unwrap().as_path())
     );
 
     let second = output_with_recovery(&mut cli_command_with_discovery(
@@ -3199,7 +3247,7 @@ fn ambient_discovery_change_requires_explicit_activation() {
     assert_ne!(user_descriptor.process_id, qa_descriptor.process_id);
     assert_eq!(
         user_descriptor.hmux_discovery_root.as_deref(),
-        Some(user_root.canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(&user_root).unwrap().as_path())
     );
 
     let user_hmux = root.join("hmux-user-fixture");
@@ -3221,7 +3269,7 @@ fn ambient_discovery_change_requires_explicit_activation() {
     assert_eq!(reused_descriptor.generation, user_descriptor.generation);
     assert_eq!(
         reused_descriptor.hmux_executable_path.as_deref(),
-        Some(hmux.canonicalize().unwrap().as_path())
+        Some(dunce::canonicalize(&hmux).unwrap().as_path())
     );
 
     let repeated = cli_command_with_discovery(
@@ -3242,11 +3290,8 @@ fn ambient_discovery_change_requires_explicit_activation() {
 #[test]
 fn the_backend_reports_the_dure_release_it_ships_in() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-backend-release-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-backend-release-");
+
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -3286,11 +3331,8 @@ fn the_backend_reports_the_dure_release_it_ships_in() {
 #[test]
 fn slow_clients_are_bounded_without_shedding_accepted_connections() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-slow-client-bound-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-slow-client-bound-");
+
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -3303,7 +3345,7 @@ fn slow_clients_are_bounded_without_shedding_accepted_connections() {
     let descriptor = read_descriptor(root);
 
     let clients = (0..80)
-        .map(|_| UnixStream::connect(&descriptor.socket_path).unwrap())
+        .map(|_| BlockingStream::connect(&descriptor.socket_path).unwrap())
         .collect::<Vec<_>>();
     thread::sleep(Duration::from_millis(200));
 
@@ -3325,11 +3367,8 @@ fn slow_clients_are_bounded_without_shedding_accepted_connections() {
 #[test]
 fn persistent_observers_leave_capacity_for_framed_requests() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-observer-capacity-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-persistent-observer-capacity-");
+
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -3344,7 +3383,7 @@ fn persistent_observers_leave_capacity_for_framed_requests() {
     let mut observers = (0..64)
         .map(|index| {
             let mut connection =
-                BufReader::new(UnixStream::connect(&descriptor.socket_path).unwrap());
+                BufReader::new(BlockingStream::connect(&descriptor.socket_path).unwrap());
             let request = json!({
                 "schemaVersion": 1,
                 "apiVersion": "dure.backend-transport/v1",
@@ -3414,11 +3453,8 @@ fn persistent_observers_leave_capacity_for_framed_requests() {
 #[test]
 fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-framing-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-persistent-framing-");
+
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -3430,7 +3466,7 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
     assert!(started.status.success());
     let descriptor = read_descriptor(root);
 
-    let mut connection = BufReader::new(UnixStream::connect(&descriptor.socket_path).unwrap());
+    let mut connection = BufReader::new(BlockingStream::connect(&descriptor.socket_path).unwrap());
     for request_id in ["persistent-ping-1", "persistent-ping-2"] {
         let request = json!({
             "schemaVersion": 1,
@@ -3526,21 +3562,25 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
 
     // A generation that no longer runs there was replaced: its own status
     // tells the client to pin the backend again. Every other refusal is 1.
-    let wrong_generation = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
-        .args(["gateway", "--socket-hex", &encoded_socket])
-        .args(["--expected-generation", "local-v1-other-generation"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        wrong_generation.status.code(),
-        Some(dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
-    );
-    assert!(wrong_generation.stdout.is_empty());
-    let wrong_generation_error = String::from_utf8_lossy(&wrong_generation.stderr);
-    assert!(
-        wrong_generation_error.contains("gateway backend generation does not match"),
-        "unexpected gateway error: {wrong_generation_error}"
-    );
+    // On Windows a replaced backend is no pipe any more.
+    #[cfg(unix)]
+    {
+        let wrong_generation = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+            .args(["gateway", "--socket-hex", &encoded_socket])
+            .args(["--expected-generation", "local-v1-other-generation"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            wrong_generation.status.code(),
+            Some(dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
+        );
+        assert!(wrong_generation.stdout.is_empty());
+        let wrong_generation_error = String::from_utf8_lossy(&wrong_generation.stderr);
+        assert!(
+            wrong_generation_error.contains("gateway backend generation does not match"),
+            "unexpected gateway error: {wrong_generation_error}"
+        );
+    }
 
     // The generation that runs there, at another socket, was not replaced.
     let other_socket = socket_hex(&descriptor.socket_path.with_file_name("cp.other.sock"));
@@ -3551,6 +3591,12 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         .unwrap();
     assert_eq!(wrong_socket.status.code(), Some(1));
     assert!(wrong_socket.stdout.is_empty());
+    #[cfg(windows)]
+    assert!(
+        String::from_utf8_lossy(&wrong_socket.stderr)
+            .contains("gateway endpoint identity is invalid")
+    );
+    #[cfg(unix)]
     assert!(
         String::from_utf8_lossy(&wrong_socket.stderr)
             .contains("gateway backend socket does not match")
@@ -3569,28 +3615,31 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         "unexpected gateway error: {rejected_error}"
     );
 
-    fs::set_permissions(&descriptor.socket_path, fs::Permissions::from_mode(0o666)).unwrap();
-    let unsafe_socket = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
-        .args(["gateway", "--socket-hex", &encoded_socket])
-        .args(["--expected-generation", &descriptor.generation])
-        .output()
-        .unwrap();
-    assert_eq!(unsafe_socket.status.code(), Some(1));
-    assert!(unsafe_socket.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&unsafe_socket.stderr).contains("owner-only"));
-    fs::set_permissions(&descriptor.socket_path, fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&descriptor.socket_path, fs::Permissions::from_mode(0o666)).unwrap();
+        let unsafe_socket = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+            .args(["gateway", "--socket-hex", &encoded_socket])
+            .args(["--expected-generation", &descriptor.generation])
+            .output()
+            .unwrap();
+        assert_eq!(unsafe_socket.status.code(), Some(1));
+        assert!(unsafe_socket.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&unsafe_socket.stderr).contains("owner-only"));
+        fs::set_permissions(&descriptor.socket_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let backend_directory = descriptor.socket_path.parent().unwrap();
-    fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o777)).unwrap();
-    let unsafe_directory = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
-        .args(["gateway", "--socket-hex", &encoded_socket])
-        .args(["--expected-generation", &descriptor.generation])
-        .output()
-        .unwrap();
-    assert_eq!(unsafe_directory.status.code(), Some(1));
-    assert!(unsafe_directory.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&unsafe_directory.stderr).contains("owner-only"));
-    fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let backend_directory = descriptor.socket_path.parent().unwrap();
+        fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o777)).unwrap();
+        let unsafe_directory = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+            .args(["gateway", "--socket-hex", &encoded_socket])
+            .args(["--expected-generation", &descriptor.generation])
+            .output()
+            .unwrap();
+        assert_eq!(unsafe_directory.status.code(), Some(1));
+        assert!(unsafe_directory.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&unsafe_directory.stderr).contains("owner-only"));
+        fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 
     // A gateway ends with its backend, whether or not its client still holds
     // its input open: one that stayed would keep its release in use (#2245).
@@ -3642,21 +3691,13 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
 #[test]
 fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     let _fixture = process_fixture_lock();
-    let descriptor_fixture = tempfile::Builder::new()
-        .prefix("dure-descriptor-symlink-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(descriptor_fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let descriptor_fixture = crate::fixture_files::private_tempdir("dure-descriptor-symlink-");
+
     let descriptor_root = descriptor_fixture.path();
-    fs::create_dir(descriptor_root.join("backend")).unwrap();
-    fs::set_permissions(
-        descriptor_root.join("backend"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    dure_private_files::create_private_directory(&descriptor_root.join("backend")).unwrap();
     let descriptor_target = descriptor_root.join("descriptor-target");
     write_owner_file(&descriptor_target, b"{}\n");
-    symlink(
+    fixture_files::link_file(
         &descriptor_target,
         descriptor_root.join("backend/control-plane.json"),
     )
@@ -3670,21 +3711,23 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     let descriptor_report: Value = serde_json::from_slice(&descriptor_rejected.stdout).unwrap();
     assert_eq!(
         descriptor_report["error"]["code"],
-        "local_backend_descriptor_unavailable"
+        // Windows opens no file "unless it is a link", so there the link is
+        // refused by what it is.
+        if cfg!(windows) {
+            "local_backend_descriptor_unsafe"
+        } else {
+            "local_backend_descriptor_unavailable"
+        }
     );
 
-    let lock_fixture = tempfile::Builder::new()
-        .prefix("dure-lock-symlink-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(lock_fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_fixture = crate::fixture_files::private_tempdir("dure-lock-symlink-");
+
     let lock_root = lock_fixture.path();
-    fs::create_dir(lock_root.join("backend")).unwrap();
-    fs::set_permissions(lock_root.join("backend"), fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&lock_root.join("backend")).unwrap();
     let lock_target = lock_root.join("lock-target");
     write_owner_file(&lock_target, b"unchanged");
     let locked_generation = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    symlink(
+    fixture_files::link_file(
         &lock_target,
         lock_root
             .join("backend")
@@ -3693,9 +3736,10 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     .unwrap();
     let lock_hmux = lock_root.join("hmux-fixture");
     write_fixture_executable(&lock_hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(lock_root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&lock_root.join("hmux-discovery")).unwrap();
     let service = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .env("HOME", lock_root)
+        .env("USERPROFILE", lock_root)
         .args(["serve", "--home"])
         .arg(lock_root)
         .arg("--hmux-bin")
@@ -3715,15 +3759,12 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
 #[test]
 fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-restart-hmux-fence-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-restart-hmux-fence-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let boot = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -3744,6 +3785,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -3764,15 +3806,12 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
 #[test]
 fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_is_installed() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-control-plane-executable-upgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-control-plane-executable-upgrade-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
 
     let boot = output_with_recovery(&mut cli_command(
         root,
@@ -3797,6 +3836,7 @@ fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_
         .args(["profiles", "list", "--json"])
         .current_dir(repository_root())
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .env("DURE_HOME", root)
         .env("DURE_APP_CHANNEL", "stable")
         .env_remove("DURE_BACKEND_PROFILE")
@@ -3806,6 +3846,12 @@ fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_
         .env("HMUX_DISCOVERY_ROOT", root.join("hmux-discovery"))
         .env_remove("HMUX_SESSION_ID")
         .env_remove("DURE_CHECKPOINT_BINDING_GENERATION");
+    // As in `cli_command_with_discovery`: this Node is the machine's.
+    #[cfg(windows)]
+    replacement_command.env(
+        "DURE_CONTROL_PLANE_BIN",
+        replacement_install.join("dure-control-plane.exe"),
+    );
     let reused = output_with_recovery(&mut replacement_command);
     assert!(
         reused.status.success(),
@@ -3826,12 +3872,13 @@ fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_
     assert_ne!(
         source_executable,
         Value::String(
-            replacement_install
-                .join("dure-control-plane")
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
+            dunce::canonicalize(replacement_install.join(format!(
+                "dure-control-plane{}",
+                std::env::consts::EXE_SUFFIX
+            )))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
         )
     );
 
@@ -3863,6 +3910,7 @@ fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_
     stop_owned_service(root, &restarted);
 }
 
+#[cfg(unix)]
 #[test]
 fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
     let _fixture = process_fixture_lock();
@@ -3888,11 +3936,8 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
         ),
     ];
     for (case, build_id, capabilities) in cases {
-        let temporary = tempfile::Builder::new()
-            .prefix(&format!("dure-{case}-"))
-            .tempdir_in("/tmp")
-            .unwrap();
-        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let temporary = crate::fixture_files::private_tempdir(&format!("dure-{case}-"));
+
         let root = temporary.path();
         let generation = "local-v1-11111111111111111111111111111111";
         let old = start_backend_fixture(root, generation, build_id, capabilities.clone(), None);
@@ -3966,19 +4011,17 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-old-backend-upgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-old-backend-upgrade-");
+
     let root = temporary.path();
     let generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let old = start_old_backend(root, generation, &hmux);
     let remote = json!({
         "id": "remote-build",
@@ -4092,19 +4135,17 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
     stop_owned_service(root, &repeated_descriptor);
 }
 
+#[cfg(unix)]
 #[test]
 fn mismatched_control_plane_build_fails_before_replacement_is_journaled() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-mismatched-control-plane-build-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-mismatched-control-plane-build-");
+
     let root = temporary.path();
     let source_generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
         "agent_runtime.inspect",
@@ -4174,14 +4215,12 @@ fn mismatched_control_plane_build_fails_before_replacement_is_journaled() {
     assert!(!intent.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-interrupted-backend-upgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-interrupted-backend-upgrade-");
+
     let root = temporary.path();
     write_provider_runtime_integration_fixture(root);
     let source_generation = "local-v1-11111111111111111111111111111111";
@@ -4360,14 +4399,12 @@ exec '{}' "$@"
     stop_owned_service(root, &replacement);
 }
 
+#[cfg(unix)]
 #[test]
 fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-live-backend-upgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-live-backend-upgrade-");
+
     let root = temporary.path();
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
@@ -4377,7 +4414,7 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
         source_generation,
@@ -4457,14 +4494,12 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn incompatible_database_is_rejected_before_replacement_state_or_process_mutation() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-incompatible-backend-upgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-incompatible-backend-upgrade-");
+
     let root = temporary.path();
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
@@ -4474,7 +4509,7 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
         generation,
@@ -4525,14 +4560,12 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
     assert!(!intent.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-uncertain-backend-shutdown-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-uncertain-backend-shutdown-");
+
     let root = temporary.path();
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
@@ -4542,7 +4575,7 @@ fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture_with_shutdown_fault(
         root,
         source_generation,
@@ -4590,14 +4623,13 @@ fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     stop_owned_service(root, &target);
 }
 
+// That CLI is older than Dure on Windows.
+#[cfg(unix)]
 #[test]
 fn older_cli_cannot_journal_or_shutdown_a_newer_descriptor_generation() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-older-cli-downgrade-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-older-cli-downgrade-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4650,11 +4682,8 @@ fn older_cli_cannot_journal_or_shutdown_a_newer_descriptor_generation() {
 #[test]
 fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-shutdown-direction-fence-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-shutdown-direction-fence-");
+
     let root = temporary.path();
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4690,8 +4719,7 @@ fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
         }),
     );
     let intent_directory = root.join("backend/replacement-intents");
-    fs::create_dir(&intent_directory).unwrap();
-    fs::set_permissions(&intent_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&intent_directory).unwrap();
     let intent_path = intent_directory.join(format!("{}.json", descriptor.generation));
     let write_intent = |intent_target: &Value| {
         write_owner_file(
@@ -4809,11 +4837,8 @@ fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
 #[test]
 fn dure_storage_reports_build_output_through_the_standalone_control_plane() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-storage-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-storage-");
+
     let root = temporary.path();
     write_provider_runtime_integration_fixture(root);
     let hmux = write_session_query_fixture(root);

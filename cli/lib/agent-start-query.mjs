@@ -1,3 +1,4 @@
+import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
@@ -24,8 +25,28 @@ export function cloudTask(task, push) {
   return push ? `${task}\n\n${PUSH_WORDS[[...push][0]]}` : task;
 }
 
+/** Provider Auto stays gated behind #4605 until signed-in measurements land. */
+export function queuedAutoProviderProblem(providerId) {
+  if (providerId === "auto") {
+    return "Pass an explicit --provider with --when-room (for example, --provider claude or --provider codex).";
+  }
+}
+
 export function cloudRunProblem(providerId, opts) {
   if (opts.here && (opts.cloud || opts.cloudIfPossible)) return "Pass --here or a cloud option, not both.";
+  if (opts.whenRoom && (opts.cloud || opts.cloudIfPossible)) {
+    return "Pass --when-room for work on a computer, not with --cloud or --cloud-if-possible.";
+  }
+  if (opts.whenRoom && opts.issue !== undefined) {
+    return "Pass --issue without --when-room; issue assignment requires a started agent.";
+  }
+  if (opts.whenRoom && opts.handOff) {
+    return "Pass --hand-off without --when-room; hand-off starts immediately.";
+  }
+  if (opts.whenRoom) {
+    const autoProblem = queuedAutoProviderProblem(providerId);
+    if (autoProblem) return autoProblem;
+  }
   if (opts.cloudIfPossible) {
     if (opts.cloud) return "Pass --cloud or --cloud-if-possible, not both.";
     if (opts.listEnvironments || opts.environmentId !== undefined || opts.push) {
@@ -60,8 +81,25 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-const AGENT_ORIGIN = "agent_spawn.started_by_agent.v1";
+export const AGENT_ORIGIN = "agent_spawn.started_by_agent.v1";
 export const acceptsAgentOrigin = (profile) => profile?.expected?.capabilities?.includes(AGENT_ORIGIN) === true;
+
+/** Fence both preview and launch against a different backend answering
+ * than the one which advertised the approval switches. */
+export function launchSupport(profile, starts, request, choice, unattended, startedByAgent, handOff) {
+  const { providerId, worktree, executionProfile } = request;
+  // Hand-off restores provider rules without the caller typing an override.
+  const permissionOverride = handOff ? undefined : request.permissionOverride;
+  const refusal = approvalRefusal(profile, providerId, permissionOverride);
+  if (refusal) return { unsupported: { code: refusal.code, details: {
+    message: refusal.message, disposition: "terminal", profileId: profile.id,
+  } } };
+  const support = starts ? startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent)
+    : { required: ["agent_spawn.preview.v2"] };
+  const capability = approvalCapability(providerId, permissionOverride);
+  if (capability) support.required?.push(capability);
+  return support;
+}
 
 export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent) {
   const required = worktree.kind === "cloud"
@@ -106,9 +144,10 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended, required }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended, required = [] }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
-    promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
+    promptDigest: _digest, includePresentationProject: _presentation,
+    includeStartFolder: _startFolder, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
     ...(unattended ? { unattended } : {}),

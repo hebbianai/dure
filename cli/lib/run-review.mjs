@@ -1,16 +1,12 @@
+import { formatCommandRows, rowsNamed } from "./command-help.mjs";
+import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported, backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
 
 const capability = "agent_runtime.pr_review.v1";
 const update = "This Dure backend can't ask another agent yet. Update it.";
-export const REVIEW_USAGE = `  dure runs review AGENT NUMBER --reader READER [--backend ID] [--json]
-  dure runs answer ID yes [--backend ID] [--json]
-  dure runs answer ID not-yet "REASON" [--backend ID] [--json]`;
-export const REVIEW_HELP = `Review succeeds only for the approved commit and base branch. While waiting, use --reader to change readers.
-Only the named reader can answer or change its answer from its own local Chat or terminal.
-For a reason starting with "-", use -- as in dure runs answer ID not-yet -- "-missing file".
-This helps agents that follow the rules, but an agent with your GitHub login can merge outside Dure.`;
+const REVIEW_USAGE = formatCommandRows(rowsNamed(RUNS_COMMANDS, "review", "answer"));
 
 export function invalidReviewOptions(action, values) {
   if (action !== "review" && action !== "answer") return values.reader !== undefined;
@@ -75,8 +71,11 @@ export function formatReview({ review, error }) {
   if (error) return error.message ?? "Dure could not read the review.";
   const { number, head, reader, state, previous, reason } = review;
   if (state === "yes") return head;
-  if (state === "not-yet") return `Not yet from ${reader}: ${reason}`;
+  const by = (answeredBy) => answeredBy === "person";
+  if (state === "not-yet") return `Not yet from ${by(review.answeredBy) ? "the person" : reader}: ${reason}`;
   if (review.retried) return `${reader} may have missed the question for PR #${number}. Dure is asking again. You can choose another reader.`;
-  if (previous) return `${reader}'s yes was for ${previous.slice(0, 7)}. PR #${number} now waits for its yes on ${head.slice(0, 7)}.`;
+  if (previous) return by(review.previousAnsweredBy)
+    ? `The person's yes was for ${previous.slice(0, 7)}. PR #${number} now waits for ${reader}'s yes on ${head.slice(0, 7)}.`
+    : `${reader}'s yes was for ${previous.slice(0, 7)}. PR #${number} now waits for its yes on ${head.slice(0, 7)}.`;
   return `PR #${number} waits for ${reader}'s yes on ${head.slice(0, 7)}. Don't merge yet.`;
 }

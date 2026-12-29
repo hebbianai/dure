@@ -17,7 +17,7 @@ use std::time::Duration;
 pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
 
 /// What a login must have left for a task nobody sent there by name.
-const ROOM_PERCENT: f64 = 15.0;
+pub(crate) const ROOM_PERCENT: f64 = 15.0;
 /// The task is better off here than waiting longer for an answer.
 pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
 
@@ -60,7 +60,7 @@ enum Destination {
         /// This start went there and the cloud surely took nothing of it, so
         /// its task may go on here. An older client starts it again as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
-        refused: Option<Refused>,
+        refused: Option<Box<Refused>>,
     },
     Here {
         why: Why,
@@ -71,6 +71,8 @@ enum Destination {
 #[serde(rename_all = "camelCase")]
 struct Refused {
     code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternative: Option<String>,
     /// The login it was refused for.
     execution_profile: AgentExecutionProfileV1,
     /// The agent that never got its task, and the start that made it.
@@ -114,6 +116,9 @@ enum Why {
     Account { id: String },
     /// Something is missing that the start itself would be refused for.
     Setup { code: String },
+    /// This project's allowed account set forbids the account (or leaves no
+    /// allowed login for the cloud).
+    ProjectAccounts,
     /// No login that can run the project there has room.
     Room,
 }
@@ -157,14 +162,25 @@ async fn choose(
         .await
         .map_err(crate::agent_spawn_support::store_error)?
     {
-        let refused = (state.store.refused_cloud_start(&planned).await)
-            .map_err(crate::agent_spawn_support::store_error)?
-            .map(|code| Refused {
-                code,
-                execution_profile: planned.plan.request.execution_profile.clone(),
-                agent_id: planned.plan.agent_id.clone(),
-                operation_id: planned.operation_id.clone(),
-            });
+        let refusal = (state.store.refused_cloud_start(&planned).await)
+            .map_err(crate::agent_spawn_support::store_error)?;
+        let original = &planned.plan.request;
+        let alternative = if refusal.as_deref() == Some("cloud_task_limit") {
+            state
+                .credential_profiles
+                .cloud_task_advice(&original.provider_id, &original.execution_profile)
+                .await
+                .0
+        } else {
+            None
+        };
+        let refused = refusal.map(|code| Refused {
+            code,
+            alternative,
+            execution_profile: original.execution_profile.clone(),
+            agent_id: planned.plan.agent_id.clone(),
+            operation_id: planned.operation_id.clone(),
+        });
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
@@ -175,7 +191,7 @@ async fn choose(
                 left_percent: None,
                 resets_at_ms: None,
                 set_for: None,
-                refused,
+                refused: refused.map(Box::new),
             }),
             _ if request.only_if_chosen => Err(Why::NotChosen),
             _ => Err(Why::Planned),
@@ -243,19 +259,54 @@ async fn check(
         return setup(error.code);
     }
     let project = resolved.project.projection().id.clone();
+    let start_intent = start_as(state, request, &project).await?;
+    let crate::project_accounts::StartAccountSet {
+        set: project_set,
+        cross_project_helper,
+    } = crate::project_accounts::effective_set_for_start(
+        state,
+        &start_intent.project_id,
+        start_intent.parent_agent.as_ref(),
+        start_intent.parent.as_ref(),
+    )
+    .await?;
     let codex = provider.as_str() == "codex";
     if !codex && let Err(error) = claude::checkout(&root).await {
         return setup(error.code);
     }
     let now = crate::now_ms().map_err(|_| invalid())?;
+    let login_allowed = crate::project_accounts::check_account_start(
+        state,
+        &project_set,
+        provider,
+        login,
+        now,
+        cross_project_helper,
+    )
+    .await;
+    if let Err(ref error) = login_allowed
+        && request.account_fixed
+    {
+        return Err(error.clone());
+    }
     let own = observe(state, provider, login, now).await;
     let unused = codex
         && proven_environment(state, provider, login, &project)
             .await
             .is_none();
-    let mut why = if unused {
+    let mut why = if login_allowed.is_err() {
+        Some(Why::ProjectAccounts)
+    } else if unused {
         Some(Why::Unused)
-    } else if !has_room(own.as_ref()) {
+    } else if !has_room(own.as_ref())
+        || (codex
+            && !request.account_fixed
+            && state
+                .store
+                .codex_cloud_task_limited(login, now)
+                .await
+                .unwrap_or(true))
+    {
         Some(Why::Room)
     } else {
         (unasked && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
@@ -275,13 +326,13 @@ async fn check(
     }
     let mut taken = (None, own);
     if !request.account_fixed {
-        let may_leave = (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
+        let may_leave = login_allowed.is_err()
+            || (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
         let stays = why.is_none();
         if may_leave
-            && let start = start_as(state, request, &project).await?
             && let Some(other) = crate::agent_spawn_preview::for_cloud(
                 state,
-                &start,
+                &start_intent,
                 now,
                 &root,
                 stays,
@@ -300,7 +351,7 @@ async fn check(
     if let Some(why) = why {
         let elsewhere = why == Why::Unused && !request.account_fixed;
         let blocked = match elsewhere {
-            true => blocked_account(state, provider, &project, now).await,
+            true => blocked_account(state, provider, &project, &project_set, now).await,
             false => None,
         };
         return Ok(Err(blocked.unwrap_or(why)));
@@ -354,6 +405,7 @@ async fn blocked_account(
     state: &ServiceState,
     provider: &ProviderIdV1,
     project: &str,
+    project_set: &dure_app::EffectiveAccountSetV1,
     now: i64,
 ) -> Option<Why> {
     let policy = state
@@ -361,8 +413,16 @@ async fn blocked_account(
         .provider_recovery_policy(provider)
         .await
         .ok()??;
+    let accounts = if project_set.is_restricted() {
+        crate::project_accounts::build_effective_policy(state, project_set, &policy, now)
+            .await
+            .ok()?
+            .accounts
+    } else {
+        policy.accounts
+    };
     let mut blocked = None;
-    for account in policy.accounts.iter().filter(|_| policy.enabled) {
+    for account in accounts.iter().filter(|_| policy.enabled) {
         let login = account.execution_profile();
         if proven_environment(state, provider, &login, project)
             .await
@@ -370,7 +430,13 @@ async fn blocked_account(
         {
             continue;
         }
-        if has_room(observe(state, provider, &login, now).await.as_ref()) {
+        if has_room(observe(state, provider, &login, now).await.as_ref())
+            && !state
+                .store
+                .codex_cloud_task_limited(&login, now)
+                .await
+                .unwrap_or(true)
+        {
             let id = login.reference_id()?.to_owned();
             return Some(Why::Account { id });
         }
@@ -439,7 +505,7 @@ fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
 }
 
 /// Whether a recent reading says how much of the plan is used.
-fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+pub(crate) fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
     login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
         (usage.five_hour.is_some() || usage.weekly.is_some())
             && (usage.captured_at_ms)

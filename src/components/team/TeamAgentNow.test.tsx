@@ -9,7 +9,7 @@ import { stopWords } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type {
 	TeamAgent,
@@ -197,7 +197,12 @@ describe("TeamAgentNow", () => {
 		);
 		const approvalBtn = showWork() as HTMLElement;
 		expect(approvalBtn.getAttribute("data-tone")).toBe("attention");
-		expect(approvalBtn.className).toContain("border-status-warn");
+		expect(approvalBtn.className).toContain("border-glass-hairline");
+		expect(approvalBtn.className).toContain("bg-glass-chrome");
+		expect(approvalBtn.className).not.toContain("border-status-warn");
+		expect(approvalBtn.className).not.toContain("bg-status-warn");
+		expect(approvalBtn.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-warn");
+		expect(approvalBtn.querySelector(".bg-status-warn\\/15")).toBeNull();
 		fireEvent.click(approvalBtn);
 		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
@@ -230,7 +235,13 @@ describe("TeamAgentNow", () => {
 		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
-		expect(errorBar?.className).toContain("border-status-error");
+		expect(errorBar?.className).toContain("border-glass-hairline");
+		expect(errorBar?.className).toContain("bg-glass-chrome");
+		expect(errorBar?.className).not.toContain("border-status-error");
+		expect(errorBar?.className).not.toContain("bg-status-error");
+		expect(errorBar?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-error");
+		expect(errorBar?.querySelector("[role=status]")?.className).toContain("text-foreground");
+		expect(errorBar?.querySelector("[role=status]")?.className).not.toContain("text-status-error");
 	});
 
 	it("says when an agent stopped at its limit continues by itself, with nothing to press, and names the limit and the time of a turn nothing continues (#4550)", () => {
@@ -505,5 +516,140 @@ describe("TeamAgentNow", () => {
 		act();
 		expect(signIn.open).toHaveBeenCalledOnce();
 		expect(openWork).toHaveBeenCalledOnce();
+	});
+
+	it("shows live waiting, working, failed, and exited states for an unlisted Chat agent (#5195)", () => {
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		const view = render(<TeamAgentNow listed={listed} profile="local" />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBe(t("agents.status.approvalRequired"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
+							lifecycle: "running",
+							activity: "working",
+							attention: "none",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toContain(t("common.working"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "error",
+							attentionId: "fail-1",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toContain(t("agents.chat.lifecycle.turn_failed"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
+							lifecycle: "exited",
+							activity: "waiting",
+							attention: "none",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toBe(t("work.conversations.notRunning"));
+		view.unmount();
+
+		// A departed partner (`here === false`) ignores stale backend chat activity.
+		const gone = render(<TeamAgentNow listed={listed} profile="local" departed />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBeNull();
+		gone.unmount();
+	});
+
+	it("isolates a same-id unlisted Chat agent on another backend from a listed local agent (#5195)", () => {
+		runsHere("exited");
+		useStore.setState({
+			structuredAgentRuntimeTiers: {
+				"ssh-box": {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-remote",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-remote",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		const view = render(<TeamAgentNow listed={listed} profile="ssh-box" />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBe(t("agents.status.approvalRequired"));
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		view.unmount();
+	});
+
+	it("shows a quiet heavy-command turn wait line with elapsed minutes and program name (#4860)", () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			runsHere("working");
+			useAgentAttention.setState({
+				heavyTurnWaits: {
+					"agent-helper": { program: "cargo", ahead: 1, sinceMs: Date.now() - 2 * 60_000 },
+				},
+			});
+			shows();
+			expect(line()).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
+			expect(document.querySelector("[data-slot=work-heavy-turn-wait]")).toBeTruthy();
+		} finally {
+			useAgentAttention.setState({ heavyTurnWaits: {} });
+			setLang(previous);
+		}
 	});
 });

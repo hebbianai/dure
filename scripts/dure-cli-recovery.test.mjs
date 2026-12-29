@@ -129,6 +129,17 @@ test("a put names the accounts to go on with only when asked, and none takes the
     [undefined, ["account_recovery.v1"]],
   ]);
   assert.throws(() => parseRecoveryCommand([...put, "--go-on-with", "{}"]));
+
+  // Terminals are allowed on their own, never by the Chats' option.
+  requests.length = 0;
+  for (const named of [["--terminals-go-on-with", JSON.stringify(goOnWith)], ["--go-on-with", "[]", "--terminals-go-on-with", "[]"]]) {
+    assert.equal(await runRecoveryCommand([...put, ...named], f.options), true);
+  }
+  assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.goOnWith, body.terminalsGoOnWith, requiredCapabilities]), [
+    [undefined, goOnWith, ["account_recovery.v1", "account_recovery.terminals_go_on_with.v1"]],
+    [[], [], [...capability, "account_recovery.terminals_go_on_with.v1"]],
+  ]);
+  assert.throws(() => parseRecoveryCommand([...put, "--terminals-go-on-with", "{}"]));
 });
 
 test("a lost mutation response exposes the same retry identity and does not retry or change accounts", async () => {

@@ -22,9 +22,7 @@ async fn register_preview_project(state: &ServiceState) -> TempDir {
         &state.projects_catalog_path,
         PROJECT.into(),
         "Parent claim fixture".into(),
-        repository
-            .path()
-            .canonicalize()
+        dunce::canonicalize(repository.path())
             .unwrap()
             .to_str()
             .unwrap()
@@ -53,7 +51,9 @@ async fn preview(state: &ServiceState, key: &str, parent: Value) -> Result<Value
     for (field, value) in parent.as_object().unwrap() {
         request[field] = value.clone();
     }
-    preview_agent_spawn(state, &authority, &request).await
+    preview_agent_spawn(state, &authority, &request)
+        .await
+        .map_err(|error| error.message)
 }
 
 /// The parent fields a previewed Run recorded.

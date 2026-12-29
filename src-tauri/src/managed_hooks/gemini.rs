@@ -31,7 +31,7 @@ mod tests {
         let probe = root.join("provider probe");
         write_fixture_executable(
             &probe,
-            b"#!/bin/sh\nprintf '%s\\0' \"$GEMINI_CLI_SYSTEM_DEFAULTS_PATH\" \"$DURE_GEMINI_HOOK_PATH\" \"$@\"\n",
+            b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 0.74.0; exit; fi\nprintf '%s\\0' \"$GEMINI_CLI_SYSTEM_DEFAULTS_PATH\" \"$DURE_GEMINI_HOOK_PATH\" \"$@\"\n",
         );
         let original = vec![
             "--resume".into(),
@@ -72,7 +72,43 @@ mod tests {
             std::fs::canonicalize(&arguments[1]).unwrap(),
             std::fs::canonicalize(root.join("managed-gemini-hook.mjs")).unwrap(),
         );
-        assert!(root.join("home/.gemini/extensions/dure-lifecycle-v1/hooks/hooks.json").is_file());
+        assert!(root
+            .join("home/.gemini/extensions/dure-lifecycle-v1/hooks/hooks.json")
+            .is_file());
         assert_eq!(std::fs::read(defaults).unwrap(), source);
+    }
+
+    #[test]
+    fn gemini_starts_without_node_or_when_extension_preparation_fails() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        publish(root, Path::new("/fixture/runtime")).unwrap();
+        let launcher = root.join("managed-gemini-launch.sh");
+        rewrite_fixture_executable(&launcher);
+        let provider = root.join("gemini");
+        write_fixture_executable(
+            &provider,
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 0.60.0; exit; fi
+printf '%s' "${DURE_GEMINI_HOOK_PATH-unset}|${DURE_GEMINI_HOOK_V2_PATH-unset}|$1"
+"#,
+        );
+        for no_node in [true, false] {
+            let mut command = std::process::Command::new(&launcher);
+            if no_node {
+                command.env("PATH", root);
+            }
+            let output = command
+                .arg(&provider)
+                .arg("start")
+                .env("GEMINI_CLI_HOME", "invalid-relative-home")
+                .env("DURE_GEMINI_HOOK_PATH", "outer")
+                .env("DURE_GEMINI_HOOK_V2_PATH", "outer")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"unset|unset|start");
+        }
     }
 }

@@ -4,7 +4,7 @@
 // start that follows is an ordinary one with --cloud or without it (#4429).
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { startPlace } from "./agent-start-query.mjs";
-import { cloudStep } from "./cloud-steps.mjs";
+import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE, chosenPlace } from "./contracts/start-place.mjs";
@@ -62,6 +62,7 @@ function whyHere(why, { providerId, executionProfile, backend }) {
     case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't choose it by itself. To use it there: ` +
       dureCommandLine(["run", "--cloud", "--account", why.id]);
     case "room": return `no ${providerId === "codex" ? "Codex" : "Claude"} account that can run this project in the cloud has room.`;
+    case "project_accounts": return "this project's allowed account set doesn't allow a cloud account for this task.";
     case "unmeasured": return `Dure can't tell how much of its plan ${account(executionProfile)} has left, and a task you don't send to the cloud yourself never uses paid usage.`;
     case "not_chosen": return "its repository doesn't use the cloud by itself any more.";
     case "unused": return `${cloud} isn't set up for this project and account yet, as far as Dure knows. Start one task there with ` +
@@ -78,7 +79,8 @@ function whyHere(why, { providerId, executionProfile, backend }) {
 
 const account = (executionProfile) => executionProfile?.reference_id === undefined ? "its account" : `account “${executionProfile.reference_id}”`;
 
-function refusal({ code, executionProfile }, cloud, backend) {
+export function refusal({ code, executionProfile, alternative }, cloud, backend) {
+  if (code === "cloud_task_limit") return taskLimit(alternative);
   if (code === "cloud_usage_limit") return `${cloud} refused the task, because ${account(executionProfile)} reached its limit.`;
   if (code === "cloud_rate_limit") return `${cloud} refused the task, because it is limiting ${account(executionProfile)} for now.`;
   const step = cloudStep(code, executionProfile, backend?.profile?.id);
@@ -153,9 +155,9 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   const place = startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
   const accountFixed = opts.account !== undefined || opts.noRecovery === true;
   // A check that fails is no reason not to start: the task runs here.
-  ask = () => requestBackend(backend.profile, {
+  ask = (key = idempotencyKey) => requestBackend(backend.profile, {
     operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE, ...(onlyIfChosen ? [CLOUD_CHOICE] : [])],
-    body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed,
+    body: { schemaVersion: 1, idempotencyKey: key, providerId, executionProfile, accountFixed,
       // A caller on another computer is no parent this backend can look up.
       ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
       ...(onlyIfChosen ? { onlyIfChosen } : {}),

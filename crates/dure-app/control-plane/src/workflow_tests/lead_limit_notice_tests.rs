@@ -112,10 +112,7 @@ async fn register_spare(
     let accounts = state.home.join("accounts");
     let folder = format!("{provider}-spare");
     let directory = accounts.join(&folder);
-    fs::create_dir_all(&directory).unwrap();
-    for path in [accounts, directory] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&directory).unwrap();
     let profile = state
         .credential_profiles
         .register(
@@ -163,6 +160,7 @@ async fn enable(state: &ServiceState, account: dure_app::ProviderRecoveryAccount
                 continue_after_reset: true,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             1,
         )
@@ -202,6 +200,7 @@ async fn a_full_backup_protects_nobody_even_with_continuation_after_reset() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn each_live_lead_hears_only_its_own_live_children_on_the_login() {
     let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 5]).await;
     let first = BusyLead::start(&state, &["alpha-worker", "finished-worker"]).await;
@@ -304,17 +303,13 @@ async fn a_session_parent_gets_one_inbox_wake_and_a_private_receipt() {
         .unwrap();
     report_child(&state, &authority, "ready", "working", ("none", None), "0");
     let path = state.home.join("lead-limit-notices.json");
-    fs::write(&path, "{damaged").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&path, "{damaged");
     let now = now_ms().unwrap() / 1000;
     reading(&state, now, 90.0, now + 3600, 30.0);
     lead_notices::check(&state, now * 1000).await;
     lead_notices::check(&state, now * 1000).await;
     assert_eq!(prompts.requests().len(), 1);
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    crate::fixture_files::assert_private_file(&path);
     let ids: BTreeMap<String, i64> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(ids.len(), 1);
     assert!(
@@ -330,7 +325,9 @@ async fn a_claude_backup_without_a_stored_login_does_not_silence_the_warning() {
     let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let (mut lead, provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude", "/bin/sh", false,
+        "claude",
+        crate::fixture_programs::shell().to_str().unwrap(),
+        false,
     ));
     let (run, _repository) = spawn_child_linked_to(
         &state,

@@ -6,6 +6,7 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import {
+	ChatTurnFailureActions,
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 	TurnFailureDetailLine,
@@ -207,6 +208,74 @@ describe("a failed turn's actions", () => {
 		expect(recovery.switchAccount?.run).toHaveBeenCalledOnce();
 		// A usage limit is not a sign-in problem.
 		expect(button(recovery.signIn!.label)).toBeNull();
+	});
+
+	it("offer choosing any account alongside a recommended switch on a quiet neutral box (#5178)", () => {
+		const switchRun = vi.fn();
+		const chooseAccount = vi.fn();
+		const manageAccounts = vi.fn();
+		const value = failedSession(failedTurns({ reason: "usage_limit" }));
+		const view = render(
+			<AgentChatSurface
+				session={value}
+				recovery={{
+					switchAccount: { targetName: "work", run: switchRun },
+					chooseAccount,
+					manageAccounts,
+				}}
+			/>,
+		);
+		const box = document.querySelector("[data-slot=chat-failed-turn] [data-tone=attention]");
+		expect(box).toBeTruthy();
+		expect(box?.className).toContain("border-glass-hairline");
+		expect(box?.className).toContain("bg-glass-chrome");
+		expect(box?.className).not.toContain("border-status-warn");
+		expect(box?.className).not.toContain("bg-status-warn");
+		expect(box?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-warn");
+		const headline = box?.querySelector("[role=status]");
+		expect(headline?.className).toContain("text-foreground");
+		expect(headline?.className).not.toContain("text-status-warn");
+
+		const buttons = [...document.querySelectorAll("[data-turn-failure-actions] button")];
+		expect(buttons.map((action) => action.textContent)).toEqual([
+			t("agents.chat.recovery.switchTo", { name: "work" }),
+			t("agents.chat.recovery.chooseAccount"),
+		]);
+		fireEvent.click(buttons[0]!);
+		expect(switchRun).toHaveBeenCalledOnce();
+		fireEvent.click(buttons[1]!);
+		expect(chooseAccount).toHaveBeenCalledOnce();
+		expect(manageAccounts).not.toHaveBeenCalled();
+
+		// Once an account switch already answers the failure, both buttons clear.
+		view.rerender(
+			<AgentChatSurface
+				session={value}
+				recovery={{
+					switchAccount: { targetName: "work", run: switchRun },
+					chooseAccount,
+					manageAccounts,
+					answered: true,
+				}}
+			/>,
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+
+		// A real failure keeps the same neutral box with danger only on its icon.
+		view.rerender(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "provider_error" }))}
+			/>,
+		);
+		const dangerBox = document.querySelector("[data-slot=chat-failed-turn] [data-tone=danger]");
+		expect(dangerBox).toBeTruthy();
+		expect(dangerBox?.className).toContain("border-glass-hairline");
+		expect(dangerBox?.className).toContain("bg-glass-chrome");
+		expect(dangerBox?.className).not.toContain("border-status-error");
+		expect(dangerBox?.className).not.toContain("bg-status-error");
+		expect(dangerBox?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-error");
+		expect(dangerBox?.querySelector("[role=status]")?.className).toContain("text-foreground");
+		expect(dangerBox?.querySelector("[role=status]")?.className).not.toContain("text-status-error");
 	});
 
 	it("are offered by the latest failure only, and not while a turn runs", () => {
@@ -628,6 +697,16 @@ describe("a failed turn's actions", () => {
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
 		);
 
+		// Another login than the refused one is named before the press.
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", account: "Spare", moving: false, run },
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		expect(button(t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Spare" }))).toBeTruthy();
+
 		// Where the offer no longer holds, the reason stays on the line.
 		view.rerender(
 			surface({
@@ -661,7 +740,8 @@ describe("a failed turn's actions", () => {
 		);
 
 		// One Dure couldn't learn of in time is offered again: after its
-		// sentence, which says to check first, and last on the line (#2662).
+		// sentence, which says to check first (#2662), and where it stood, so
+		// that no button moves under a press (#2857).
 		const unsure =
 			"Dure couldn't tell in time whether the switch to “Work” went ahead. Check the account it runs on before choosing again.";
 		view.rerender(
@@ -676,10 +756,9 @@ describe("a failed turn's actions", () => {
 		const goOnAgain = button(
 			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
 		);
-		expect(
-			button(t("agents.chat.recovery.manageAccounts"))?.nextElementSibling,
-		).toBe(goOnAgain);
-		expect(goOnAgain?.nextElementSibling).toBeNull();
+		const manageAgain = button(t("agents.chat.recovery.manageAccounts"));
+		expect(goOnAgain?.nextElementSibling).toBe(manageAgain);
+		expect(manageAgain?.nextElementSibling).toBeNull();
 		expect(unsureLine?.textContent?.split(unsure)).toHaveLength(2);
 		expect(unsureLine?.textContent).not.toContain(
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
@@ -749,6 +828,47 @@ describe("a failed turn's actions", () => {
 		);
 		expect(document.querySelector("[data-slot=chat-failed-turn] [data-tone=attention]")).toBeTruthy();
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
+	});
+
+	it("say why the turn can't be tried again once the message it held was deleted (#5119)", () => {
+		const rows = failedTurns({ reason: "provider_error", cause: overloaded });
+		const message = rows.find(({ item }) => item.body.type === "message")!.item;
+		// The backend gives the message's own row as the fact, and keeps no
+		// message of the turn to send again.
+		message.body = {
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "deleted",
+			value: { clientMessageId: message.clientMessageId, message: true },
+		};
+		const value = failedSession(rows);
+		value.page = { ...value.page!, latestFailure: { ...value.page!.latestFailure!, userInput: null } };
+		render(<AgentChatSurface session={value} />);
+		const box = document.querySelector("[data-agent-failed-turn]");
+		const why = t("agents.chat.turnFailure.heldDeleted");
+		expect(box?.contains(screen.getByText(why))).toBe(true);
+		expect(button(t("common.retry"))).toBeNull();
+		expect(box?.contains(button(t("agents.chat.recovery.goOn")))).toBe(true);
+		cleanup();
+		// A turn whose message stands offers the button, and no such line.
+		render(<AgentChatSurface session={failedSession(failedTurns({ reason: "provider_error", cause: overloaded }))} />);
+		expect(button(t("common.retry"))).toBeTruthy();
+		expect(screen.queryByText(why)).toBeNull();
+	});
+
+	it("say so in the box of that turn alone, and not once the failure was answered (#5119)", () => {
+		const why = t("agents.chat.turnFailure.heldDeleted");
+		const box = (clientMessageId: string, recovery?: ChatTurnFailureRecovery) => (
+			<ChatTurnFailureSurfaceProvider heldDeleted="message-2" recovery={recovery}>
+				<ChatTurnFailureActions failure={{ recoveries: [] }} clientMessageId={clientMessageId} />
+			</ChatTurnFailureSurfaceProvider>
+		);
+		const view = render(box("message-2"));
+		expect(screen.getByText(why)).toBeTruthy();
+		view.rerender(box("message-1"));
+		expect(screen.queryByText(why)).toBeNull();
+		view.rerender(box("message-2", { answered: true }));
+		expect(screen.queryByText(why)).toBeNull();
 	});
 
 	it("offer Go on at a limit where the agent has no account to switch, unless it goes on by itself", () => {

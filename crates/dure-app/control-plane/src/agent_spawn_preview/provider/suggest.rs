@@ -17,21 +17,24 @@ const CAPABILITY: &str = "agent_spawn.suggest_provider.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Settings {
-    schema_version: u16,
-    pub(super) model: Option<AgentSpawnModelSelectionV1>,
-    pub(super) effort: Option<AgentSpawnEffortSelectionV1>,
-    pub(super) interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
-    pub(super) send_delivery: Option<AgentSpawnSendDeliveryV1>,
-    pub(super) permission_override: Option<ProviderLaunchPermissionOverrideV1>,
+pub(crate) struct Settings {
+    pub(crate) schema_version: u16,
     #[serde(default)]
-    pub(super) has_setup_command: bool,
+    pub(crate) project_id: Option<dure_app::ProjectIdV1>,
+    pub(crate) model: Option<AgentSpawnModelSelectionV1>,
+    pub(crate) effort: Option<AgentSpawnEffortSelectionV1>,
+    pub(crate) interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
+    pub(crate) send_delivery: Option<AgentSpawnSendDeliveryV1>,
+    pub(crate) permission_override: Option<ProviderLaunchPermissionOverrideV1>,
+    #[serde(default)]
+    pub(crate) has_setup_command: bool,
 }
 
 impl From<&AgentSpawnPreviewIntentV1> for Settings {
     fn from(request: &AgentSpawnPreviewIntentV1) -> Self {
         Self {
             schema_version: 1,
+            project_id: Some(request.project_id.clone()),
             model: request.model.clone(),
             effort: request.effort.clone(),
             send_delivery: request.send_delivery,
@@ -131,10 +134,15 @@ pub(crate) async fn read(state: &ServiceState, request: &BackendRequest) -> Answ
     settings
         .permission_override
         .get_or_insert(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+    let project_set = match &settings.project_id {
+        Some(project_id) => crate::project_accounts::effective_set_for_project(state, project_id)?,
+        None => dure_app::EffectiveAccountSetV1::Unrestricted,
+    };
     state
         .provider_suggestions
         .ask(settings, |settings, deadline| async move {
-            let (choice, notice) = super::select(state, settings, None, deadline).await?;
+            let (choice, notice) =
+                super::select(state, settings, None, &project_set, deadline).await?;
             let mut result = json!({"schemaVersion":1,"providerId":choice.provider_id,
             "executionProfile":choice.execution_profile,"providerNotice":notice});
             if let Some(model) = choice.settings.model {

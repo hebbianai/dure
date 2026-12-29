@@ -9,6 +9,7 @@
  */
 
 import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
@@ -16,11 +17,11 @@ import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
 import { createAgentChatView } from "./agentChatView";
 import { cloudAnswers } from "./cloudChanges";
-import type { hubSessionOrigin } from "./allSessions";
-import { recoveryText } from "./agentRowText";
+import { currentRowKey, type hubSessionOrigin } from "./allSessions";
+import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { goesOn } from "./goesOn";
-import { faultWait } from "./homeProjection";
+import { faultWait, homeRows } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
@@ -28,7 +29,7 @@ import type { CopyText } from "./chatCodeBlock";
 import { closedLine, createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
 import { resumeAction, type ResumeNavigation } from "./sessionResume";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
 import type { PlaceReach } from "./personalInbox";
@@ -158,14 +159,12 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   };
 }
 
-/** The header's line for an agent on `place`, led by the usage limit that
- * stopped it until that resets (#2170). */
+/** A confirmed stop leads the place. A future reset already names the limit. */
 export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
-  const limit =
-    presentation && isFailedDisplayState(presentedDisplayState(presentation))
-      ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
-      : undefined;
-  return limit ? `${limit} · ${place}` : place;
+  if (!presentation || !isFailedDisplayState(presentedDisplayState(presentation)) || presentation.continuesAtMs) return place;
+  const stop = recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
+    ?? failureRowText(listedTurnFailure(presentation.turnFailure), presentation.atLimit === true);
+  return `${stop} · ${place}`;
 }
 
 /** What home lists of a screen's computer. */
@@ -195,7 +194,7 @@ function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
 }
 
 /** The chat a chat-only screen shows, made for its row. */
-function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
+function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): ChatOnlyController {
   if ("talk" in screen) return talkOf(screen.talk, deps);
   const { source, session } = screen;
   const offers = session;
@@ -215,6 +214,12 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
         : undefined;
     let shown = false;
     const view = createAgentChatView({
+      load: { hubId: source.id, target, fresh: async () => {
+        await deps.resume?.refresh();
+        const hub = hubNow(screen, deps);
+        return hub?.reachable ? hub.sessions : undefined;
+      } },
+      holdBack: deps.holdBack,
       agentName: session.session_name?.trim(),
       works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
@@ -226,6 +231,19 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      switchAccount: () => {
+        const asks = deps.asks;
+        if (!asks?.switchAccount) return undefined;
+        const listing = asks.listing();
+        const key = currentRowKey(listing, source, session.session_id);
+        const view = homeRows(listing).rows.find(({ row }) => row.key === key);
+        return view?.row.source.reachable ? asks.switchAccount({ view, status: { kind: "error" } }) : undefined;
+      },
+      turnFailure: () => {
+        const now = presentationNow(screen, deps);
+        return now?.displayState === "error" && hubNow(screen, deps)?.reachable !== false
+          ? listedTurnFailure(now.turnFailure) : undefined;
+      },
       limitResetsAtMs: () => {
         const now = presentationNow(screen, deps);
         return now && isFailedDisplayState(presentedDisplayState(now)) ? now.limitResetsAtMs : undefined;
@@ -240,10 +258,10 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
         const wait = here ? faultWait(now, nowMs) : undefined;
         return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
       },
-      ...(chatForReading(session)
-        ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
+      ...(shutdown || chatForReading(session)
+        ? { closed: closedLine({ shutdown, activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
-      watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
+      watch: offers.chat_watch === true ? (notice, load) => ipc.hubAgentChatWatch(source.id, target, notice, load) : undefined,
     });
     return {
       ...view,
@@ -263,6 +281,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
     holdBack: deps.holdBack,
+    shutdown,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     write: restingSinceMs === undefined || !offers.presentation?.agentId ? undefined : () => restingWrite(screen, deps),
@@ -356,13 +375,16 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
     render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
-      const forReading = !("talk" in screen) && chatForReading(screen.session);
-      // One that was started again takes messages. The other way round, the
-      // computer refuses them, and what the person typed stays.
-      if (kept?.key !== key || (kept.forReading && !forReading)) {
+      const session = "talk" in screen ? undefined : screen.session;
+      const shutdown = session && sessionRestingSince(session) !== undefined
+        ? providerShutdown(session.provider_id, currentLanguage()) : undefined;
+      const forReading = !!shutdown || (!!session && chatForReading(session));
+      // Keep an open draft through an unconfirmed cloud turn. A provider
+      // shutdown closes the composer as soon as the agent rests.
+      if (kept?.key !== key || (kept.forReading && !forReading) || (shutdown && !kept.forReading)) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        const chat = leaving.get(key) ?? chatOf(screen, deps);
+        const chat = leaving.get(key) ?? chatOf(screen, deps, shutdown && t("agents.startFailure.providerShutdown", shutdown));
         kept = { key, hubId: source.id, chat, page: createAgentChatPage((container) => chat.mount(container)), forReading };
         leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);

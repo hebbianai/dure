@@ -7,7 +7,7 @@ const space = vi.hoisted(() => ({
 	says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
 	turn: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
 }));
-vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says, usePersonalSpace: () => undefined }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says }));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { turn: space.turn } }));
 
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -25,15 +25,10 @@ afterEach(() => {
 
 /** The Channels tab as it is while team chat is off: the workspaces this
  * device keeps, and nothing read of them. */
-function show(name?: string, { personal = false } = {}) {
+function show(name?: string) {
 	const snapshot: TeamChannelsSnapshot = {
 		viewer: "prn-mina",
-		organizations: [
-			...(personal
-				? [{ id: "org_mine", name: "Mina", personal: true, granted: ["organization.read", "conversation.create"] }]
-				: []),
-			{ id: "org_harbor_7f3a", ...(name ? { name } : {}), granted: [] },
-		],
+		organizations: [{ id: "org_harbor_7f3a", ...(name ? { name } : {}), granted: [] }],
 		organizationMembers: new Map(),
 		directory: new Map(),
 		conversations: new Map(),
@@ -73,12 +68,5 @@ describe("the Channels tab while team chat is off", () => {
 		});
 		expect(space.turn).toHaveBeenCalledWith(true);
 		expect(screen.getByText(t("team.notice.hostingSwitch"))).toBeTruthy();
-	});
-
-	it("leaves the person's personal workspace as it is: it needs none of team chat", () => {
-		show("Harbor", { personal: true });
-		expect(screen.queryByText(t("team.space.off"))).toBeNull();
-		expect(screen.getByText(t("team.sidebar.channels"))).toBeTruthy();
-		expect(screen.getByRole("heading", { name: t("team.personal.start.title") })).toBeTruthy();
 	});
 });

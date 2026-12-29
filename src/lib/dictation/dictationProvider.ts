@@ -6,6 +6,7 @@ import {
 	dictationStatus,
 	type DictationStatusWire,
 	type DictationTranscriptWire,
+	type FasterModelWire,
 } from "@/lib/ipc/dictation";
 
 export type DictationStatus = DictationStatusWire;
@@ -23,6 +24,8 @@ export interface DictationProvider {
 	/** Starts fetching what `status` reports as missing and resolves at
 	 * once; `status` says how far it is. */
 	prepare(): Promise<void>;
+	/** Selects or starts downloading the offered model for future recordings. */
+	chooseFasterModel?(turn: number, model: FasterModelWire): Promise<void>;
 	/** Opens the microphone, for a recording the others name by the same
 	 * number. A cancel ends it also while this has not resolved. */
 	start(turn: number): Promise<void>;
@@ -36,6 +39,7 @@ export const nativeDictation: DictationProvider = {
 	available: () => "__TAURI_INTERNALS__" in globalThis,
 	status: dictationStatus,
 	prepare: dictationModelDownload,
+	chooseFasterModel: (turn, model) => dictationModelDownload(model.installed ? undefined : model.id, turn),
 	start: dictationStart,
 	cancel: dictationCancel,
 	finish: dictationFinish,

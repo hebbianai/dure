@@ -65,6 +65,9 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * (#3532), or the start for their answer about its folder (#3460). Never
 	 * one whose folder they declined (`folderDeclined`). */
 	startWaits?: boolean;
+	/** An unlisted chat agent whose backend activity reports an approval,
+	 * question, sign-in, or error that only the person can resolve. */
+	unlistedNeedsPerson?: true;
 	/** A child that needs a sign-in or folder answer before it can run. */
 	child?: { agentId: string; name: string; profile: string; lead?: string };
 	/** When its newest word came. */
@@ -143,6 +146,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	/** The starts the desktop read itself, by row key. The phone's
 	 * conversations name theirs (`failedStart`); this names a declined one. */
 	starts?: ReadonlyMap<string, { readonly folderDeclined?: true; readonly startFailedAtMs?: number }>,
+	/** Unlisted direct conversations whose backend chat activity waits on a person, by row key. */
+	unlistedWaits?: ReadonlySet<string>,
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -170,7 +175,15 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 		const named: D = declined && startFailedAtMs !== undefined
 			? { ...direct, failedStart: { stage: "folder_not_trusted", startFailedAtMs } }
 			: direct;
-		rows.push(row<A, D>(key, undefined, named, failedStarts?.has(key) && !folderDeclined(named)));
+		rows.push(
+			row<A, D>(
+				key,
+				undefined,
+				named,
+				failedStarts?.has(key) && !folderDeclined(named),
+				unlistedWaits?.has(key) === true,
+			),
+		);
 		known.add(key);
 	}
 	for (const [key, { child, sinceMs }] of failedStarts ?? []) {
@@ -291,8 +304,9 @@ function row<A extends ListAgent, D extends ListDirect>(
 	agent: A | undefined,
 	direct: D | undefined,
 	startWaits = false,
+	unlistedWaits = false,
 ): WorkConversationRow<A, D> {
-	const waits = startWaits || agent?.needsPerson === true
+	const waits = startWaits || unlistedWaits || agent?.needsPerson === true
 		|| (direct !== undefined && waitsForPerson(direct)) || unconfirmedWaits(agent, direct);
 	const atMs = direct?.newest.atMs;
 	return {
@@ -301,6 +315,7 @@ function row<A extends ListAgent, D extends ListDirect>(
 		...(direct ? { direct } : {}),
 		waits,
 		...(startWaits ? { startWaits } : {}),
+		...(unlistedWaits ? { unlistedNeedsPerson: true as const } : {}),
 		...(atMs === undefined ? {} : { atMs }),
 	};
 }

@@ -24,6 +24,7 @@ import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/pre
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { TEAM_GITHUB_REFRESH_MS, workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -445,6 +446,69 @@ describe("WorkSideTeam", () => {
 			expect(workTeamGithubCache.peekPullRequest(workerA.worktreePath, workerA.branch)).toMatchObject({ checks });
 			expect(screen.getByRole("button", { name: "PR #12" })).toBeTruthy();
 			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+		});
+
+		it.each([
+			["waiting", "Waits for Finch on 7ac412e"],
+			["yes", "Yes from Finch on 7ac412e"],
+			["not-yet", "Not yet from Finch: the migration drops old payments."],
+		] as const)("shows a %s review even after checks pass", async (state, words) => {
+			const head = "7ac412e".padEnd(40, "a");
+			const reason = state === "not-yet" ? "the migration drops old payments." : "";
+			const result = listed(workerA, "passed");
+			Object.assign(result.result.runs[0].pullRequests[0], { review: { state, reader: "Finch", head, reason } });
+			mocks.readRun.mockResolvedValue(result);
+			mocks.agentPullRequest.mockResolvedValue({ kind: "open", review: {
+				...review, checks: { total: 1, passed: 1, failed: 0, pending: 0 },
+			} });
+			await show();
+			const line = screen.getByText(words);
+			expect(line.classList.contains("text-status-warn")).toBe(state === "not-yet");
+			expect(mocks.readRun).toHaveBeenCalledOnce();
+			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+		});
+
+		it("groups a worker waiting for a reader under Waits for you until the question goes", async () => {
+			useAgentAttention.setState({ displayStates: { [workerA.id]: "working" } });
+			await show();
+			expect(screen.queryByText("Waits for you")).toBeNull();
+			act(() => useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, authorId: workerA.id }] }));
+			const section = screen.getByText("Waits for you").closest("section")!;
+			expect(within(section).getByText("PR #12 checks failed")).toBeTruthy();
+			act(() => useAgentAttention.setState({ waitingReviews: [] }));
+			expect(screen.queryByText("Waits for you")).toBeNull();
+		});
+
+		it.each([
+			["en", "yes", "Yes from you on 6ae32d9"],
+			["ko", "yes", "내가 6ae32d9를 승인했습니다"],
+			["en", "not-yet", "Not yet from you: "],
+			["ko", "not-yet", "내가 아직 승인하지 않았습니다: "],
+		] as const)("attributes a person's %s %s to the person", async (lang, state, words) => {
+			setLang(lang);
+			const reason = state === "not-yet" ? "  Keep {reader}\n$&  " : "";
+			const result = listed(workerA, "passed");
+			Object.assign(result.result.runs[0].pullRequests[0], {
+				review: { state, reader: "Finch", answeredBy: "person", head: "6ae32d9".padEnd(40, "0"), reason },
+			});
+			mocks.readRun.mockResolvedValue(result);
+			await show();
+			expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === words + reason)).toBeTruthy();
+		});
+
+		it("wraps the entire reader name and verbatim reason in Korean", async () => {
+			setLang("ko");
+			const reader = "Finch".repeat(35);
+			const reason = `  ${"migration".repeat(250)}\n{reader} $&  `;
+			const result = listed(workerA);
+			Object.assign(result.result.runs[0].pullRequests[0], {
+				review: { state: "not-yet", reader, reason, head: "b".repeat(64) },
+			});
+			mocks.readRun.mockResolvedValue(result);
+			await show();
+			const line = screen.getByText((_, node) => node?.textContent === `${reader}가 아직 승인하지 않았습니다: ${reason}` && node.classList.contains("text-status-warn"));
+			expect(line.className).toContain("overflow-wrap:anywhere");
+			expect(line.className).not.toMatch(/truncate|clamp/);
 		});
 
 		it("drops a stored failure when this repository stops being observed", async () => {

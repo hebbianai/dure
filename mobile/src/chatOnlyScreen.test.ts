@@ -62,6 +62,50 @@ describe("the conversation on screen", () => {
 		made.sends = false;
 	});
 
+	it("keeps a resting Codebuff transcript readable without a wake hint or Write action", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
+		const session = { ...hub.sessions.find((row) => row.presentation?.restingSinceMs)!, provider_id: "codebuff", last_conversation: true };
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(), write: vi.fn(),
+			asks: { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+		});
+		try {
+			const page = screens.render({ source, session }, vi.fn());
+			expect(screens.restingWrite({ source, session })).toBeUndefined();
+			expect(page.querySelector(".chat__closed button")).toBeNull();
+			expect(page.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+			expect(page.textContent).not.toContain(t("chat.restingWake"));
+		} finally {
+			screens.dispose();
+		}
+	});
+
+	it("keeps a resting Codebuff chat read-only but lets a running agent take messages", () => {
+		const [hub] = workFixture(false).hubs;
+		const screens = open();
+		const show = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			const session = { ...hub!.sessions[0]!, provider_id: "codebuff", ready: true, lifecycle: "ready", agent_chat: true, presentation };
+			const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+			return screens.render({ source, session }, vi.fn());
+		};
+		try {
+			const sleeping = show({ displayState: "exited", restingSinceMs: 1 });
+			expect(sleeping.querySelector(".chat__composer")).toBeNull();
+			expect(sleeping.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+			const running = show({ displayState: "working" });
+			expect(running.querySelector(".chat__composer")).not.toBeNull();
+			expect(running.querySelector(".chat__closed")).toBeNull();
+			const rested = show({ displayState: "exited", restingSinceMs: 2 });
+			expect(rested.querySelector(".chat__composer")).toBeNull();
+			expect(rested.querySelector(".chat__closed")?.textContent).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+		} finally {
+			screens.dispose();
+		}
+	});
+
 	it("offers writing on a transcript opened offline only while its computer is available", () => {
 		const listing = workFixture(false, Date.now(), RESTING);
 		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
@@ -87,6 +131,79 @@ describe("the conversation on screen", () => {
 		screens.listed();
 		expect(button()).toBeNull();
 		screens.dispose();
+	});
+
+	it("uses the listing on the current failed turn when the timeline lacks the reason", async () => {
+		const [hub] = workFixture(false).hubs;
+		const session = {
+			...hub!.sessions[0]!, session_class: "chat_owned", agent_chat: true,
+			presentation: { displayState: "error" as const, turnFailure: { reason: "authentication_failed" } },
+		};
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+			outcome: "timeline", timeline: {
+				provider_id: "claude", history_complete: true, latest: 2, pending: [], queued: [],
+				items: [1, 2].map((sequence) => ({ kind: "status" as const, sequence, state: "turn_failed" })),
+				latest_failure: { sequence: 2 },
+			},
+		});
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		try {
+			document.body.append(page);
+			screens.sync({ source, session });
+			await vi.waitFor(() => expect([...page.querySelectorAll(".agent-chat__failure-sentence")].map((line) => line.textContent))
+				.toEqual(["Turn failed", t("agents.chat.turnFailure.authenticationFailed")]));
+		} finally {
+			screens.dispose();
+			read.mockRestore();
+			page.remove();
+		}
+	});
+
+	it("opens the current chat's account switch from a timeline failure on an older computer", async () => {
+		const listing = workFixture(false);
+		const [hub] = listing.hubs;
+		const session = { ...hub.sessions[0], session_id: "chat-account", session_class: "chat_owned",
+			agent_chat: true, presentation: { displayState: "error" as const } };
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+			outcome: "timeline", timeline: {
+				provider_id: "claude", history_complete: true, latest: 1, latest_failure: { sequence: 1 }, pending: [], queued: [],
+				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: "authentication_failed" }],
+			},
+		});
+		const change = vi.fn();
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+		let reachable = true;
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+			asks: {
+				listing: () => ({ ...listing, hubs: [{ ...hub, reachable, sessions: [...hub.sessions, session] }] }),
+				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
+				switchAccount: ({ view }) => () => change(view.row.sessionId),
+			},
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		try {
+			document.body.append(page);
+			screens.sync({ source, session });
+			await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
+			const button = () => page.querySelector<HTMLButtonElement>(".agent-chat__failure button");
+			expect(button()?.textContent).toBe(t("account.action"));
+			button()?.click();
+			expect(change).toHaveBeenCalledExactlyOnceWith("chat-account");
+			reachable = false;
+			screens.listed();
+			expect(button()).toBeNull();
+		} finally {
+			screens.dispose();
+			read.mockRestore();
+			page.remove();
+		}
 	});
 
 	it("follows the listing for the limit that stopped a Chat agent (#4588)", async () => {
