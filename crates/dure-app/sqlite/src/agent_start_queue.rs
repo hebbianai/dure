@@ -156,7 +156,7 @@ impl SqliteDomainStore {
         .map_err(|e| map_sqlx("list_queued_agent_starts", e))?;
         rows.into_iter()
             .map(|row| match from_row_entry(row)? {
-                QueuedStartEntryV1::Ready(item) if item.request.issue.is_some() => Ok(item),
+                QueuedStartEntryV1::Ready(item) if item.request.issue.is_some() => Ok(*item),
                 _ => Err(storage(
                     "list_queued_agent_starts",
                     "unreadable queued start",
