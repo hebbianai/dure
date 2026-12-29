@@ -72,6 +72,7 @@ impl LaunchStep {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StarterNotInstalled => "starter_not_installed",
+            // Not a refusal: starter_bundle_invalid
             Self::StarterBundleInvalid => "starter_bundle_invalid",
             Self::OrderBuild => "order_build",
             Self::OrderEncode => "order_encode",

@@ -1092,6 +1092,7 @@ log_codes! {
     /// come before falling back to running in place (#4060).
     StarterStep {
         StarterNotInstalled => "starter_not_installed",
+        // Not a refusal: starter_bundle_invalid
         StarterBundleInvalid => "starter_bundle_invalid",
         OrderBuild => "order_build",
         OrderEncode => "order_encode",

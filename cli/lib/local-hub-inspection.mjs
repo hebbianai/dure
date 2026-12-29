@@ -24,10 +24,13 @@ export async function inspectLocalHub(args, fail) {
       (descriptorPid !== null && processExists(descriptorPid) ? descriptorPid : null);
     return {
       hub,
-      backendProcessId,
+      backendIdentity: {
+        backendProcessId,
+        backendRunning: hub.state === "not_running" ? false : undefined,
+      },
       refusals: await inspectLocalRefusals({ storePath: descriptorDatabasePath(dirname(backendRoot)), since }),
     };
   } catch {
-    return { hub: { state: "unavailable" }, backendProcessId: null, refusals: null };
+    return { hub: { state: "unavailable" }, backendIdentity: {}, refusals: null };
   }
 }

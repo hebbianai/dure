@@ -660,12 +660,11 @@ async function cmdDiagnostics(opts) {
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = await inspectHmuxCompatibility();
-  const { hub, refusals, backendProcessId = null } = await inspectLocalHub(opts.rest, fail);
+  const { hub, refusals, backendIdentity } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
+    ...backendIdentity,
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
-    backendProcessId,
-    backendRunning: hub?.state === "not_running" ? false : undefined,
     sessionProcessId: process.pid,
     responsibleProcessId: readResponsibleProcessId(process.pid),
     controlDirectory: APP_CONTROL_DIR,
