@@ -57,7 +57,7 @@ mod tests {
         fixture_repository(root.path(), "https://github.com/example/app.git");
         let repository = root.path().join("app.git");
         std::fs::create_dir(&repository).unwrap();
-        let repository = repository.canonicalize().unwrap();
+        let repository = dunce::canonicalize(&repository).unwrap();
         fixture_repository(&repository, "https://github.com/example/app.git");
         let gh = root.path().join("gh");
         let argv = root.path().join("argv");
@@ -66,9 +66,10 @@ mod tests {
             format!(
                 "#!/bin/sh\nif [ \"$1\" = auth ]; then echo fixture-token; exit; fi\n\
                  [ \"$GH_TOKEN\" = fixture-token ] || exit 1\n\
-                 {{ pwd; printf '%s\\n' \"$@\"; }} > '{}'\n\
+                 {{ {}; printf '%s\\n' \"$@\"; }} > '{}'\n\
                  printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Limit: 5000\\r\\n\\r\\n'\n\
                  printf '%s' '{{\"data\":{{\"repository\":{{\"nameWithOwner\":\"example/app\",\"b0\":{{\"nodes\":[]}}}}}}}}'\n",
+                if cfg!(windows) { "pwd -W" } else { "pwd" },
                 argv.display()
             ),
         );
@@ -85,7 +86,14 @@ mod tests {
         assert!(!recorded.contains("fixture-token"));
         assert!(recorded.contains("--include\n--hostname\ngithub.com"));
         let mut lines = recorded.lines();
-        assert_eq!(lines.next(), repository.to_str());
+        let folder = repository.to_str().unwrap();
+        // The shell on Windows writes a folder with slashes.
+        let folder = if cfg!(windows) {
+            folder.replace('\\', "/")
+        } else {
+            folder.into()
+        };
+        assert_eq!(lines.next(), Some(folder.as_str()));
         assert_eq!(
             lines.take(8).collect::<Vec<_>>(),
             [
@@ -224,7 +232,7 @@ mod tests {
             &gh,
             format!(
                 "#!/bin/sh\n\
-                 if [ -r /proc/$$/stat ]; then nice=$(cut -d ' ' -f 19 /proc/$$/stat); else nice=$(ps -o nice= -p $$); fi\n\
+                 {nice}\n\
                  if [ \"$1\" = auth ]; then [ \"$nice\" -lt 19 ] || exit 1; cat '{}'; exit; fi\n\
                  [ \"$nice\" -eq 19 ] || exit 1\n\
                  expected=$(cat '{}')\n\
@@ -232,7 +240,14 @@ mod tests {
                  printf 'HTTP/2.0 200 OK\\n\\n'\n\
                  printf '%s' '{{\"data\":{{\"repository\":{{\"nameWithOwner\":\"example/app\",\"b0\":{{\"nodes\":[]}}}}}}}}'\n",
                 current.display(),
-                current.display()
+                current.display(),
+                nice = if cfg!(windows) {
+                    // Its shell can't read a program's priority.
+                    "if [ \"$1\" = auth ]; then nice=0; else nice=19; fi"
+                } else {
+                    "if [ -r /proc/$$/stat ]; then nice=$(cut -d ' ' -f 19 /proc/$$/stat); \
+                     else nice=$(ps -o nice= -p $$); fi"
+                }
             ),
         );
         let forge = GhPullRequestForge::new(Forge::at(gh));

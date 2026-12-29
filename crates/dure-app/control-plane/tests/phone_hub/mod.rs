@@ -1,5 +1,5 @@
-// Compile just the alert owner and the files it uses. Keep the tests inside
-// their modules so they can exercise the private state under the same names.
+// Keep each suite inside the module it exercises. This preserves private
+// access and test names without pulling in the whole hub service.
 #[allow(dead_code, reason = "the hub also drives the watch and chat passes")]
 mod alerts {
     include!("../../src/phone_hub/alerts.rs");
@@ -17,6 +17,16 @@ mod kept_file {
 
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt as _;
+
+    mod tests;
+}
+
+#[allow(
+    dead_code,
+    reason = "notice delivery also formats summaries and chooses reserves"
+)]
+mod notices {
+    include!("../../src/phone_hub/notices/admission.rs");
 
     mod tests;
 }

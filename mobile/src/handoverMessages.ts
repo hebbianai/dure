@@ -1,3 +1,4 @@
+import { deletedMessages } from "./agentChat";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { type ChatTranscript, userMatches } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
@@ -16,8 +17,9 @@ export interface TerminalDraft {
  * only until that row arrives. The queue may cut the words short. */
 export function missingReceipts(texts: readonly string[], timeline?: AgentChatTimeline) {
   const previews = timeline?.queued.map((entry) => entry.preview) ?? [];
+  const deleted = deletedMessages(timeline?.items ?? []);
   for (const item of timeline?.items ?? []) {
-    if (item.kind === "message" && item.held) previews.push(item.text);
+    if (item.kind === "message" && (item.held || deleted.has(item.client_message_id ?? ""))) previews.push(item.text);
   }
   return texts.filter((text) => {
     const index = previews.findIndex((preview) => text.startsWith(preview.replace(/…$/, "")));

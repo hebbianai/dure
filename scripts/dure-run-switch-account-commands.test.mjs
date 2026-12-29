@@ -35,6 +35,7 @@ it("prints --anyway exactly once in every state that offers another switch", () 
 });
 
 it("explains Claude extra usage and the immediate check for stopped agents", () => {
-  expect(RUNS_HELP).toContain("Claude's general limits alone never block a switch because extra usage may cover them.");
-  expect(RUNS_HELP).toContain("A stopped agent switches immediately and is checked even with --when-idle.");
+  const help = RUNS_HELP.replace(/\s+/g, " ");
+  expect(help).toContain("Claude's general limits alone never block a switch because extra usage may cover them.");
+  expect(help).toContain("A stopped agent switches immediately and is checked even with --when-idle.");
 });

@@ -43,6 +43,7 @@ import {
   agentChatResponding,
   applyTimelineAnswer,
   canSwitchAccount,
+  deletedMessages,
   lastTurnFailure,
   standingFailure,
   mergeOlder,
@@ -293,7 +294,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     const shown = shownItems(timeline?.items ?? []);
     const missing = missingReceipts(held, timeline);
-    const inPlace = shown.filter((item) => item.kind === "message" && item.held).length;
+    const deleted = deletedMessages(timeline?.items ?? []);
+    const inPlace = shown.filter((item) => item.kind === "message" && item.held && !deleted.has(item.client_message_id ?? "")).length;
     const caption = load.waiting(inPlace + (timeline?.queued.length ?? 0) + missing.length);
     const failures = timeline ? turnFailures(timeline, listed) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
@@ -331,6 +333,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             failure: failed && look(failed, sequence, quiet),
             presses: goesOnPresses,
             unconfirmed: line,
+            deleted: item.kind === "message" && deleted.has(item.client_message_id ?? ""),
             again: id && (line || failed?.unconfirmed) && offers?.has(id)
               ? { disabled: sending !== undefined, why: problems.get(id), send: () => void sendAgain(id) }
               : undefined,
@@ -416,8 +419,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-    } else if (!held.length && !timeline.latest_failure && timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
-      // Hooks that don't run are no conversation yet.
+    } else if (
+      !held.length &&
+      !timeline.latest_failure &&
+      timeline.items.every((item) => item.kind === "skipped_hooks" || item.kind === "message_deleted") &&
+      sending === undefined
+    ) {
+      // Hooks that don't run are no conversation yet, and neither is a row
+      // that says a message was deleted without that message.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);

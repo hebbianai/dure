@@ -12,12 +12,9 @@ import { workspaceOffers } from "./workspace-features.mjs";
  *  (`MESSAGES_REPLACE` in crates/dure-app/team/src/host/feature.rs). */
 const REPLACE_FEATURE = "messages.replace.v1";
 
-export const REPLACES_HELP = `--replaces SEQ says that the files are a newer version of the ones you sent in
-message SEQ: dure notify --replaces SEQ --file PATH -- "what changed". The
-person sees the newest version, with the earlier ones folded under it. The
-receipt names the number of each message that carries files. The new version
-takes the place of the newest one, whichever version you name, and it alerts
-only when the person wrote after the version it replaces.`;
+export const REPLACES_HELP = `  --replaces SEQ   Attach a revision using the receipt number of any version.
+                   It replaces the newest, folds earlier versions and alerts
+                   only if the person wrote after the version it replaces.`;
 
 const NOT_WITH = ["option", "many", "field", "permission", "otherwise", "by", "in", "decisions-read", "progress"];
 

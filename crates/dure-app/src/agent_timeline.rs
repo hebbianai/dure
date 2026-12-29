@@ -446,6 +446,9 @@ pub use turn_failure_cause::{
     AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
 
+mod deleted_message;
+pub use deleted_message::{AgentDeletedMessageV1, AgentDeletedMessageWasV1};
+
 mod turn_stop_asked;
 pub use turn_stop_asked::{
     AGENT_DURE_EVIDENCE_NAMESPACE_V1, AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1,

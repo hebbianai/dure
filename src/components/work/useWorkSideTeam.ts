@@ -13,7 +13,7 @@ import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
-import { readTeamAgentRun } from "@/lib/ipc/dureRunLaunch";
+import { type PullRequestReview, readTeamAgentRun } from "@/lib/ipc/dureRunLaunch";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
@@ -236,9 +236,12 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, [allClaims, agentFacts]);
 
 	const [refreshTick, setRefreshTick] = useState(0);
-	const [failedChecks, setFailedChecks] = useState<ReadonlySet<string>>(new Set());
+	const [runFacts, setRunFacts] = useState<{
+		failedChecks: ReadonlySet<string>;
+		reviews: ReadonlyMap<string, PullRequestReview>;
+	}>();
 	// Joining or leaving a job reuses this interval's answers, including pending reads.
-	const checkReads = useMemo(() => new Map<string, Promise<boolean>>(), [refreshTick]);
+	const runReads = useMemo(() => new Map<string, ReturnType<typeof readTeamAgentRun>>(), [refreshTick]);
 
 	// Poll at most every 5 minutes while the Team tab is mounted and visible;
 	// nothing runs when the tab is hidden or unmounted.
@@ -266,32 +269,30 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		const limit = createKeyedConcurrencyLimit(2);
 		const failed = new Set<string>();
 		const cleared = new Set<string>();
+		const reviews = new Map<string, PullRequestReview>();
 		void Promise.all(targets.branches.map(async ({ repoPath, branch, profile, id, repository }) => {
 			const pr = await workTeamGithubCache.ensurePullRequest(repoPath, branch);
 			if (!current || pr?.state !== "open" || !pr.url) return;
 			const { url } = pr;
-			if (pr.checks?.failed === 0) {
-				cleared.add(url);
-				return;
-			}
+			if (pr.checks?.failed === 0) cleared.add(url);
 			const key = JSON.stringify([profile, id, repository, url]);
-			let read = checkReads.get(key);
+			let read = runReads.get(key);
 			if (!read) {
-				read = limit(profile, async () => {
-					const run = await readTeamAgentRun(id, profile, repository).catch(() => undefined);
-					return run?.failedChecks?.includes(url) ?? false;
-				});
-				checkReads.set(key, read);
+				read = limit(profile, () => readTeamAgentRun(id, profile, repository).catch(() => undefined));
+				runReads.set(key, read);
 			}
-			if (await read) failed.add(url);
+			const run = await read;
+			if (run?.failedChecks?.includes(url)) failed.add(url);
+			const review = run?.reviews?.get(url);
+			if (review) reviews.set(url, review);
 		})).then(() => {
 			for (const url of cleared) failed.delete(url);
-			if (current) setFailedChecks(failed);
+			if (current) setRunFacts({ failedChecks: failed, reviews });
 		});
 		return () => {
 			current = false;
 		};
-	}, [githubTargetsKey, checkReads]);
+	}, [githubTargetsKey, runReads]);
 
 	const githubVersion = useSyncExternalStore(
 		workTeamGithubCache.subscribe,
@@ -305,7 +306,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return buildWorkTeamJobs({
 			agents: agentFacts,
 			claims: allClaims,
-			failedChecks,
+			...runFacts,
 			github: {
 				issue: (repoPath, number) =>
 					workTeamGithubCache.peekIssue(repoPath, number),
@@ -314,5 +315,5 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			},
 			nowMs: Date.now(),
 		});
-	}, [agentFacts, allClaims, githubVersion, dayStart, failedChecks]);
+	}, [agentFacts, allClaims, githubVersion, dayStart, runFacts]);
 }

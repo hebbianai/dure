@@ -253,6 +253,9 @@ struct ClientInner {
     pending: Mutex<PendingRequests>,
     terminal: watch::Sender<Option<ClaudeDch1Error>>,
     writer: Mutex<WriterState>,
+    /// Dropped with the last client, which ends `read_loop`. A named pipe
+    /// closes only once its reading half is gone too.
+    _reading: oneshot::Sender<()>,
 }
 
 type PendingRequests = BTreeMap<u64, oneshot::Sender<Result<Value, ClaudeDch1Error>>>;
@@ -316,6 +319,7 @@ impl ClaudeDch1Client {
         let (reader, writer) = stream.into_split();
         let (events, event_receiver) = broadcast::channel(EVENT_CAPACITY);
         let (terminal, terminal_receiver) = watch::channel(None);
+        let (reading, client_gone) = oneshot::channel();
         let inner = Arc::new(ClientInner {
             compactions: watch::Sender::new(BTreeMap::new()),
             events,
@@ -326,8 +330,9 @@ impl ClaudeDch1Client {
                 request_sequence: 0,
                 writer,
             }),
+            _reading: reading,
         });
-        tokio::spawn(read_loop(reader, Arc::downgrade(&inner)));
+        tokio::spawn(read_loop(reader, Arc::downgrade(&inner), client_gone));
         let client = Self { inner };
         (client, event_receiver, terminal_receiver)
     }
@@ -400,8 +405,15 @@ impl ClaudeDch1Client {
     }
 }
 
-async fn read_loop(mut reader: LocalReadHalf, inner: Weak<ClientInner>) {
-    let result = read_frames(&mut reader, &inner).await;
+async fn read_loop(
+    mut reader: LocalReadHalf,
+    inner: Weak<ClientInner>,
+    client_gone: oneshot::Receiver<()>,
+) {
+    let result = tokio::select! {
+        result = read_frames(&mut reader, &inner) => result,
+        _ = client_gone => return,
+    };
     let Some(inner) = inner.upgrade() else {
         return;
     };
