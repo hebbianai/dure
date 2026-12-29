@@ -179,13 +179,11 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
         ProviderIdV1::new("claude").unwrap(),
         None,
     );
-    let told = inputs
-        .iter()
-        .filter(|input| input.notice.as_ref() == Some(&handover))
-        .count();
-    assert_eq!(told, 1, "{inputs:?}");
-    assert_eq!(inputs[0].notice, Some(handover), "{inputs:?}");
-    let waiting = inputs.last().unwrap();
+    // Codex never read the handover of the move to it: this one says it all.
+    let [told, waiting] = inputs.as_slice() else {
+        panic!("{inputs:?}");
+    };
+    assert_eq!(told.notice, Some(handover));
     assert_eq!(waiting.client_message_id.as_str(), "person-1");
     assert_eq!(waiting.preview, "Then add the totals.");
 }
