@@ -192,7 +192,12 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 		// Renders server-1's unfinished bar (not suppressed by local namesake's
 		// "working" displayState and not showing local's "3 changed files").
 		const status = screen.getByRole("status");
-		expect(status.textContent).toContain("Ended without a result");
-		expect(status.textContent).not.toContain("3 changed files");
+		expect(status.textContent).toContain(t("work.unfinished.ended.title"));
+		expect(status.textContent).toContain(
+			t("work.unfinished.cause.noCompletedTurn"),
+		);
+		expect(status.textContent).not.toContain(
+			t("work.unfinished.worktree.uncommittedFiles", { count: 3 }),
+		);
 	});
 });

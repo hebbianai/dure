@@ -47,7 +47,7 @@ vi.mock("@/lib/toast", () => ({
 	showErrorToast: (...args: unknown[]) => showErrorToastMock(...args),
 }));
 
-const nativeRehostApplyingMock = vi.fn(() => false);
+const nativeRehostApplyingMock = vi.fn((..._args: unknown[]) => false);
 vi.mock("@/lib/agents/terminalLaunchPresentation", () => ({
 	useNativeRehostApplying: (...args: unknown[]) =>
 		nativeRehostApplyingMock(...args),
