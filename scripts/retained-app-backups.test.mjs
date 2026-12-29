@@ -514,6 +514,11 @@ describe("runtime identity diagnostics", () => {
 
     const processes = [
       { pid: 100, parentPid: 1, command: `${installed}/Contents/MacOS/dure` },
+      { pid: 150, parentPid: 1, command: `${starter}/Contents/MacOS/Dure io.hebbian.ade.session-starter.beef` },
+      { pid: 151, parentPid: 150, command: "/Users/fixture/.local/share/hebbian-ide-cli/versions/v1/bin/dure-control-plane serve --home /Users/fixture/.dure" },
+      { pid: 149, parentPid: 1, command: "/Users/fixture/.local/share/hebbian-ide-cli/versions/v1/bin/dure-control-plane serve --home /Users/fixture/.dure" },
+      { pid: 152, parentPid: 151, command: "/Users/fixture/.local/share/hebbian-ide-cli/versions/v1/bin/dure-control-plane codex-native-driver --runtime /tmp" },
+      { pid: 153, parentPid: 1, command: "/bin/sh -c /Users/fixture/bin/dure-control-plane serve --home /tmp" },
       { pid: 200, parentPid: 1, command: `${starter}/Contents/MacOS/Dure io.hebbian.ade.session-starter.0123` },
       { pid: 201, parentPid: 200, command: "/Users/fixture/.local/share/hebbian-ide-cli/versions/v1/bin/hmux-runtime internal-hmux-host" },
       { pid: 202, parentPid: 201, command: "/bin/zsh" },
@@ -525,6 +530,7 @@ describe("runtime identity diagnostics", () => {
     const identity = inspectRuntimeIdentity({
       home,
       appProcessId: 100,
+      backendProcessId: 151,
       sessionProcessId: 202,
       responsibleProcessId: 200,
       processes,
@@ -532,6 +538,42 @@ describe("runtime identity diagnostics", () => {
       installedAppBundle: installed,
     });
     expect(identity.otherBundles).toEqual([]);
+    expect(identity.backend).toEqual({
+      processId: 151,
+      launchMode: "launchd_starter",
+      starterProcessId: 150,
+      starterBundlePath: starter,
+    });
+    // Without backendProcessId, a starter-owned backend is preferred over a waiting first serve.
+    expect(
+      inspectRuntimeIdentity({
+        home,
+        appProcessId: 100,
+        sessionProcessId: 202,
+        responsibleProcessId: 200,
+        processes,
+        platform: "darwin",
+        installedAppBundle: installed,
+      }).backend,
+    ).toEqual(identity.backend);
+    // An explicit direct backend PID reports direct mode without picking another serve.
+    expect(
+      inspectRuntimeIdentity({
+        home,
+        appProcessId: 100,
+        backendProcessId: 149,
+        sessionProcessId: 202,
+        responsibleProcessId: 200,
+        processes,
+        platform: "darwin",
+        installedAppBundle: installed,
+      }).backend,
+    ).toEqual({
+      processId: 149,
+      launchMode: "direct",
+      starterProcessId: null,
+      starterBundlePath: null,
+    });
     expect(identity.session).toMatchObject({
       processId: 200,
       role: "session_starter",
@@ -566,6 +608,7 @@ describe("runtime identity diagnostics", () => {
       runtimeIdentity: identity,
     });
     const text = formatDiagnosticReport(report);
+    expect(text).toContain("  backend_launch: launchd_starter (pid 151, starter pid 150)");
     expect(text).toContain("  session_launch: launchd_starter");
     expect(text).toContain("    - host pid 201: launchd_starter (starter pid 200)");
     expect(text).toContain("    - host pid 301: direct");

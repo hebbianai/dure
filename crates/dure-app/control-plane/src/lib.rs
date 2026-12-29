@@ -96,6 +96,7 @@ pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
 pub mod macos_starter_cleanup;
+pub mod macos_starter_launch;
 pub mod claude_timeline_bridge {
     mod turn_settings;
     include!("claude_timeline_bridge.rs");

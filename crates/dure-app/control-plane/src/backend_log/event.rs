@@ -1088,6 +1088,27 @@ impl From<WriteStep> for SettingsStep {
 }
 
 log_codes! {
+    /// How far moving the local backend under Dure's macOS session starter had
+    /// come before falling back to running in place (#4060).
+    StarterStep {
+        StarterNotInstalled => "starter_not_installed",
+        StarterBundleInvalid => "starter_bundle_invalid",
+        OrderBuild => "order_build",
+        OrderEncode => "order_encode",
+        DeskOpen => "desk_open",
+        PlistRender => "plist_render",
+        Pipe => "pipe",
+        StdioDevNull => "stdio_devnull",
+        StdioStderr => "stdio_stderr",
+        PlistCreate => "plist_create",
+        LaunchctlBootstrap => "launchctl_bootstrap",
+        DeskGive => "desk_give",
+        DeskHear => "desk_hear",
+        NotStarted => "not_started",
+        EndedBeforeStarted => "ended_before_started",
+        CommitWrite => "commit_write",
+    }
+
     /// A step of a backend's start, in the order they come.
     StartStep {
         /// Opening this log and that of slow statements.
@@ -1371,6 +1392,10 @@ log_events! {
     /// The backend runs in the systemd scope it was started from, and the
     /// system may end it together with what else runs there.
     shares_its_callers_scope(errno: Option<SystemCode>);
+
+    /// The backend could not move under Dure's macOS session starter and runs
+    /// in its caller's process tree instead (#4060).
+    ran_without_starter(step: StarterStep, code: Option<SystemCode>, elapsed: Duration);
 
     /// This backend can't host the phones yet. Tried again.
     phones_not_hosted(step: HostingStep, errno: Option<SystemCode>);

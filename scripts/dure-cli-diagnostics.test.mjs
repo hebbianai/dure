@@ -1006,6 +1006,8 @@ const starter = ${JSON.stringify(starter)};
 cp.spawnSync = (command, args, options) => {
   if (command === "/bin/ps") return { status: 0, stderr: "", stdout:
     process.pid + " 8101 node dure.mjs\\n" +
+    "8050 1 " + starter + "/Contents/MacOS/Dure io.hebbian.ade.session-starter.abcd\\n" +
+    "8051 8050 /fixture/cli/bin/dure-control-plane serve --home /fixture/.dure\\n" +
     "8100 1 " + starter + "/Contents/MacOS/Dure io.hebbian.ade.session-starter.0123\\n" +
     "8101 8100 /fixture/hmux/bin/hmux-runtime internal-hmux-host\\n" +
     "8200 1 /fixture/hmux/bin/hmux-runtime internal-hmux-host\\n"
@@ -1042,6 +1044,12 @@ fi
     expect(report.runtimeIdentity).toMatchObject({
       state: "available",
       otherBundles: [],
+      backend: {
+        processId: 8051,
+        launchMode: "launchd_starter",
+        starterProcessId: 8050,
+        starterBundlePath: starter,
+      },
       session: {
         processId: 8100,
         role: "session_starter",
@@ -1071,6 +1079,7 @@ fi
     expect(text.stdout).toContain(
       `  session_bundle: ${starter} (0.0.1) [session_starter] via session_starter pid 8100 (responsible_process)`,
     );
+    expect(text.stdout).toContain("  backend_launch: launchd_starter (pid 8051, starter pid 8050)");
     expect(text.stdout).toContain("  session_launch: launchd_starter");
     expect(text.stdout).toContain("    - host pid 8101: launchd_starter (starter pid 8100)");
     expect(text.stdout).toContain("    - host pid 8200: direct");

@@ -339,6 +339,20 @@ fn parse_args() -> Command {
                 error.raw_os_error().map(backend_log::event::SystemCode),
             ));
         }
+        #[cfg(target_os = "macos")]
+        // Move `serve` under Dure's unchanging signed session starter on macOS
+        // so the backend, its Chats, and sessions started while Dure is closed
+        // keep Dure's permissions across app restarts (#4060).
+        // SAFETY: arguments are parsed before the runtime starts any thread.
+        if let Some(fallback) =
+            unsafe { dure_control_plane::macos_starter_launch::rerun_via_starter() }
+        {
+            backend_log::record_once_open(backend_log::event::ran_without_starter(
+                fallback.step,
+                fallback.code,
+                fallback.elapsed,
+            ));
+        }
         let launch = HubLaunch::observed(std::env::var(LAUNCH_REASON_ENVIRONMENT).ok().as_deref());
         // SAFETY: arguments are parsed before the runtime starts any thread.
         // The reason describes this launch only; processes the hub starts must

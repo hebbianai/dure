@@ -295,6 +295,9 @@ const DURE_APP_HMUX_PREFIXES = [
 ];
 // The desktop and the phone link the same ones.
 const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
+// On macOS, both hmux-runtime and dure-control-plane link the session starter
+// client, while mobile never links it (#4060).
+const HMUX_SESSION_STARTER_PREFIX = "hmux/crates/hmux-session-starter/";
 
 // The crate `pnpm hmux:mobile` lints with `--all-targets`.
 const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
@@ -601,11 +604,15 @@ function scopesForKnownPath(path) {
       if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
-    if (path === PROMPT_FORMATTER || DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    if (
+      path === PROMPT_FORMATTER ||
+      path.startsWith(HMUX_SESSION_STARTER_PREFIX) ||
+      DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))
+    ) {
       scopes.push("app-core");
     }
     if (path.startsWith(HMUX_PAIRING_HOST_PREFIX)) scopes.push("mobile-rust");
-    if (isHmuxLocalRuntimeOnlyPath(path)) {
+    if (isHmuxLocalRuntimeOnlyPath(path) || path.startsWith(HMUX_SESSION_STARTER_PREFIX)) {
       scopes.push("desktop");
     } else if (HMUX_DESKTOP_AND_MOBILE_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("desktop", "hmux-mobile-compat", "mobile-rust");
