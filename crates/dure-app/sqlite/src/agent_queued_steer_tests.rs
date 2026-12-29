@@ -727,7 +727,7 @@ async fn replace_runtime(store: &SqliteDomainStore, _from: u32, to: u32, at_ms: 
             interaction_session_id: session,
             expected_binding_revision: current.binding_revision,
             source: current.runtime,
-            source_execution_profile: current.execution_profile,
+            source_execution_profile: current.execution_profile.clone(),
             target: runtime(to),
             target_execution_profile: current.execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
