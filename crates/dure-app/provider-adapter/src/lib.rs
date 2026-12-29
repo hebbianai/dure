@@ -299,14 +299,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "gemini",
         executable: "gemini",
         startup_arguments: &[],
-        // The backend that runs Gemini chooses its argv. Remove the Windows
-        // exception once its Host can type into Gemini's editor. Elsewhere
-        // defer resumed prompts: 0.74.1 can submit before loading history.
-        prompt_delivery: PromptDelivery::Named(if cfg!(windows) {
-            LaunchFlag::Always("--prompt-interactive")
-        } else {
-            LaunchFlag::FreshOnly("--prompt-interactive")
-        }),
+        // The Host types a resumed start's prompt: 0.74.1 can submit one from
+        // its arguments before it has loaded the history.
+        prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt-interactive")),
         default_arguments: &[],
         auto_edit_arguments: Some(&["--approval-mode=auto_edit"]),
         plan_arguments: None,
@@ -472,7 +467,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "cline",
         executable: "cline",
         startup_arguments: &["--tui"],
-        prompt_delivery: PromptDelivery::FramedPositional,
+        // Cline 3.0.77 clears its positional prompt when --id selects a chat.
+        prompt_delivery: PromptDelivery::FreshFramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,

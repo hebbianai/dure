@@ -3,7 +3,8 @@
 use dure_app::{
     AgentIdV1, AgentRecoveryStore, AgentRuntimeTransitionStore, DomainStore, DomainStoreErrorV1,
     ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryPolicyV1,
+    ProviderRecoveryStore, ProviderRecoveryUsageV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,6 +107,26 @@ struct Observe {
     observations: Vec<ProviderRecoveryUsageV1>,
 }
 
+/// What an answer says beside the policy, whose shape older clients check:
+/// the accounts of other providers that Chats and terminals go on with. Since
+/// when terminals do is the store's alone.
+fn beside_policy(
+    policy: &mut ProviderRecoveryPolicyV1,
+) -> (
+    Vec<ProviderRecoveryAccountV1>,
+    Vec<ProviderRecoveryAccountV1>,
+) {
+    policy.terminals_go_on_since_ms = None;
+    (
+        std::mem::take(&mut policy.go_on_with),
+        std::mem::take(&mut policy.terminals_go_on_with),
+    )
+}
+
+/// Why an Agent's move to another provider waits, among the `held` reasons:
+/// its person typed text in the terminal and has not sent it (#2857).
+const HELD_FOR_UNSENT_TEXT: &str = "unsent_text";
+
 fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
     match error {
         DomainStoreErrorV1::IdentityConflict { .. }
@@ -176,12 +197,8 @@ pub(crate) async fn invoke(
                 .provider_recovery_policy(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            // Beside the policy, whose shape older clients check: they read
-            // it as before.
-            let go_on_with = policy
-                .as_mut()
-                .map(|policy| std::mem::take(&mut policy.go_on_with))
-                .unwrap_or_default();
+            let (go_on_with, terminals_go_on_with) =
+                policy.as_mut().map(beside_policy).unwrap_or_default();
             let profiles = state
                 .store
                 .provider_credential_profiles(&request.provider_id)
@@ -248,6 +265,7 @@ pub(crate) async fn invoke(
                 "schemaVersion": 1,
                 "policy": policy,
                 "goOnWith": go_on_with,
+                "terminalsGoOnWith": terminals_go_on_with,
                 "profiles": profiles,
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
@@ -265,6 +283,8 @@ pub(crate) async fn invoke(
                 {
                     result["defaultFirstSetupOpen"] = json!(open);
                 }
+                let superseded =
+                    crate::host_pass::superseded(state, &request.provider_id, None).await;
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
                 let mut cloud_agent_ids = Vec::new();
                 for (account, agent_id, name, cloud) in state
@@ -274,10 +294,11 @@ pub(crate) async fn invoke(
                     .map_err(store_error)?
                 {
                     let name = crate::account_usage::by_agent::agent_name(&agent_id, &name);
-                    agents
-                        .entry(account)
-                        .or_default()
-                        .push(json!({"agentId":agent_id, "name":name}));
+                    let mut agent = json!({"agentId":agent_id, "name":name});
+                    if let Some(holder) = superseded.get(&agent_id) {
+                        agent["supersededBy"] = json!(holder);
+                    }
+                    agents.entry(account).or_default().push(agent);
                     if cloud {
                         cloud_agent_ids.push(agent_id);
                     }
@@ -302,7 +323,7 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(store_error)?;
             state.goal_wakeup.notify_one();
-            let go_on_with = std::mem::take(&mut policy.go_on_with);
+            let (go_on_with, terminals_go_on_with) = beside_policy(&mut policy);
             let registered = state
                 .store
                 .provider_credential_profiles(&request.provider_id)
@@ -325,8 +346,12 @@ pub(crate) async fn invoke(
                     )
                 })
                 .collect();
-            let mut result =
-                json!({ "schemaVersion": 1, "policy": policy, "goOnWith": go_on_with });
+            let mut result = json!({
+                "schemaVersion": 1,
+                "policy": policy,
+                "goOnWith": go_on_with,
+                "terminalsGoOnWith": terminals_go_on_with,
+            });
             if !policy.groups.is_empty() {
                 // Always include `warnings` when groups are present so the CLI
                 // trusts the backend's alias-aware check instead of running a
@@ -437,6 +462,12 @@ pub(crate) async fn invoke(
             }
             if let Some(held) = held {
                 result["held"] = json!(held);
+            } else if state
+                .native_limits
+                .held_for_text()
+                .contains(&request.agent_id)
+            {
+                result["held"] = json!(HELD_FOR_UNSENT_TEXT);
             }
             if let Some(held_detail) = held_detail {
                 result["heldDetail"] = json!(held_detail);
@@ -535,7 +566,7 @@ pub(crate) async fn invoke(
             // list beside the waits, since a wait entry's keys are exact.
             let wait_attempts: std::collections::HashSet<&str> =
                 waits.iter().map(|wait| wait.attempt_id.as_str()).collect();
-            let held: Vec<_> = if wait_attempts.is_empty() {
+            let mut held: Vec<_> = if wait_attempts.is_empty() {
                 Vec::new()
             } else {
                 state
@@ -548,6 +579,15 @@ pub(crate) async fn invoke(
                     .map(|hold| json!({ "agentId": hold.agent_id, "held": hold.reason }))
                     .collect()
             };
+            // One that waits for its reset by now waits for nothing else.
+            held.extend(
+                state
+                    .native_limits
+                    .held_for_text()
+                    .into_iter()
+                    .filter(|agent_id| waits.iter().all(|wait| wait.agent_id != *agent_id))
+                    .map(|agent_id| json!({ "agentId": agent_id, "held": HELD_FOR_UNSENT_TEXT })),
+            );
             // Every Agent a person kept on its account, waiting or not, so a
             // client shows the pin without asking for each Agent.
             let pinned = state
@@ -629,6 +669,10 @@ pub(crate) async fn invoke(
                 .collect();
             if !waited_limits.is_empty() {
                 response["waitedLimits"] = json!(waited_limits);
+            }
+            let limit_menus = state.native_limits.limit_menus(observed_at_ms);
+            if !limit_menus.is_empty() {
+                response["limitMenus"] = json!(limit_menus);
             }
             Ok(response)
         }

@@ -1,5 +1,6 @@
 import { AtSign, FileText, Paperclip, Reply, X } from "lucide-react";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
+import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { useWorkFileMentions } from "@/components/work/useWorkFileMentions";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
@@ -88,13 +89,14 @@ interface ComposerProps {
 
 /** The same box holds the first draft before it has a conversation to post to. */
 export function MessageComposer({
-	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start",
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start", focusOnSubmit,
 }: ComposerProps & {
 	here: DraftPlace;
 	layout?: ChatColumnLayout;
 	channel?: ReturnType<typeof useComposerConversation>;
 	controls: ReturnType<typeof composerControls>;
 	send: () => Promise<unknown>;
+	focusOnSubmit?: boolean;
 }) {
 	const { snapshot, actions, conversation, threadRoot, organization, place, replies } = channel ?? {};
 	const { body: draft, chosen, files, answers, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
@@ -211,6 +213,7 @@ export function MessageComposer({
 		if (sending) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
+		if (focusOnSubmit) inputRef.current?.focus({ preventScroll: true });
 		await send();
 	};
 	// Why a file was not taken, where it was brought.
@@ -226,6 +229,7 @@ export function MessageComposer({
 		onReadyToSubmit: () => void submit(),
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
 	});
+	const pictureOf = useDraftAttachmentPictures(files);
 	// The person goes on in the field, as after a drop on it.
 	useAreaFileDrops(
 		controls.write && place !== "closed"
@@ -433,7 +437,11 @@ export function MessageComposer({
 							</IconButton>
 						</div>
 					)}
-					<ChatComposerAttachments attachments={files} onRemove={attachments.remove} />
+					<ChatComposerAttachments
+						attachments={files}
+						onRemove={attachments.remove}
+						pictureOf={pictureOf}
+					/>
 				</>
 			}
 			input={{

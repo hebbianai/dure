@@ -25,8 +25,6 @@ mod forget;
 pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
-#[path = "provider_credential_profile_servers.rs"]
-pub(crate) mod servers;
 
 pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
 
@@ -1148,6 +1146,57 @@ pub struct ProviderCredentialProfileRegistry<S> {
     listed_sign_ins: ListedSignIns,
     pub(crate) lookup: dure_provider_profile::login_evidence::Memory,
     sign_ins: ProviderSignIns,
+}
+
+impl ProviderCredentialProfileRegistry<dure_app_sqlite::SqliteDomainStore> {
+    /// Suggestions are for the person. Automatic placement also requires
+    /// recovery permission and a proven environment for this project.
+    pub(crate) async fn cloud_task_advice(
+        &self,
+        provider: &ProviderIdV1,
+        source: &AgentExecutionProfileV1,
+    ) -> (Option<String>, String) {
+        let mut message = crate::managed_structured_runtime::cloud::TASK_LIMIT.to_owned();
+        let Ok(now) = crate::now_ms() else {
+            return (None, message);
+        };
+        let registered = self
+            .store
+            .provider_credential_profiles(provider)
+            .await
+            .unwrap_or_default();
+        let mut room = BTreeMap::new();
+        for profile in &registered {
+            if profile.is_login(source) || room.contains_key(&profile.credential_generation) {
+                continue;
+            }
+            let login = profile.execution_profile();
+            let reading = self.observe_login(provider, &registered, &login, now).await;
+            if crate::agent_start::measured(reading.as_ref(), now)
+                && reading.is_some_and(|r| {
+                    r.signed_in != Some(false)
+                        && !r.pay_by_use
+                        && r.has_included_room(crate::agent_start::ROOM_PERCENT)
+                })
+                && !self
+                    .store
+                    .codex_cloud_task_limited(&login, now)
+                    .await
+                    .unwrap_or(true)
+            {
+                room.insert(
+                    profile.credential_generation.clone(),
+                    profile.reference_id.clone(),
+                );
+            }
+        }
+        let mut names: Vec<_> = room.into_values().collect();
+        names.sort();
+        if !names.is_empty() {
+            message.push_str(&format!(" Logins with room include {}.", names.join(", ")));
+        }
+        (names.into_iter().next(), message)
+    }
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>

@@ -4,6 +4,7 @@ import { parseMetadata } from "./dure-cli-channel-launcher.mjs";
 import { promoteDureCli, reconcileDureCliLauncher } from "./dure-cli-promotion.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import { assertNotRetainedAppBackup, reconcileRetainedAppBackups } from "./retained-app-backups.mjs";
+import { installWindowsCliPath } from "./windows-cli-path.mjs";
 
 function bootstrap() {
   const sourceVersionDirectory = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -34,6 +35,7 @@ function bootstrap() {
     commandDirectory: join(home, ".local", "bin"),
   });
   const retainedAppBackups = reconcileRetainedAppBackups({ home });
+  installWindowsCliPath({ home, channel });
   process.stdout.write(`${JSON.stringify({ ...receipt, retainedAppBackups })}\n`);
 }
 

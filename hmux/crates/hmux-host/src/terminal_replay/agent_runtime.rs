@@ -1,5 +1,5 @@
 use super::left_message::PasteEditor;
-use super::line_reading::{LineAnchor, PromptFrame};
+use super::line_reading::{Editor, LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
 use super::{
@@ -672,6 +672,9 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
+        // A launch may report work before process inspection names it.
+        // A submit can reach us before the next tick folds that work.
+        let continuing = controller_submit && self.program_work_rest(now).is_some();
         let counts_held_turn = self.exit_counts_held_turn(&observation);
         let projection = self.fold_agent_runtime_observation(
             observation,
@@ -686,6 +689,7 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
+        self.line_view.startup.started |= acknowledges_input && working_observation;
         let released =
             acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
@@ -693,6 +697,8 @@ impl TerminalReplay {
         // after the fallible fold so revision exhaustion cannot erase pending
         // input after bytes already crossed the PTY boundary.
         if controller_submit {
+            self.program_status.controller_submitted(continuing);
+            self.rest_beside_turn = None;
             self.pending_controller_input = PendingControllerInput::None;
             // A controller-owned successor is newer than an uncommitted
             // provider completion even when `working` is a projection no-op.
@@ -708,19 +714,28 @@ impl TerminalReplay {
         // deadline; later accepted state supersedes it. Semantic sessions do
         // not enter this path for controller submits.
         self.working_deadline = if working_observation {
-            let expires_at = now
-                .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
-                .unwrap_or(now);
-            self.agent_runtime_state
-                .as_ref()
-                .map(|current| WorkingDeadline {
-                    expires_at,
-                    state_revision: current.revision,
-                })
+            self.default_working_deadline(now)
         } else {
             None
         };
+        if observation.source == AgentRuntimeStateSource::ProcessLifecycle
+            && observation.lifecycle == AgentRuntimeLifecycle::Running
+        {
+            return Ok(self.follow_program_work(now)?.or(projection));
+        }
         Ok(projection)
+    }
+
+    pub(super) fn default_working_deadline(&self, now: Instant) -> Option<WorkingDeadline> {
+        let expires_at = now
+            .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
+            .unwrap_or(now);
+        self.agent_runtime_state
+            .as_ref()
+            .map(|current| WorkingDeadline {
+                expires_at,
+                state_revision: current.revision,
+            })
     }
 
     /// Records that a controller operation may have reached the PTY. This
@@ -975,6 +990,7 @@ impl TerminalReplay {
             && current.held_prompts == held_prompts
             && current.fresh_prompt == fresh_prompt
             && !self.compaction_changed()
+            && !self.limit_menu_changed()
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -1200,15 +1216,19 @@ impl TerminalReplay {
         match scope {
             // --ignore-draft may join a draft only where the same write's
             // Enter submits both. Gemini and OpenClaude need the paste alone
-            // for recovery. Qwen accepts short messages, while a collapsed
+            // for recovery. Hermes needs its paste token and Goose needs a
+            // live readline prompt. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
             DraftGuardScope::OverDraft
-                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
+                if matches!(
+                    self.paste_editor(),
+                    None | Some(PasteEditor::Qwen | PasteEditor::Startup(_))
+                ) =>
             {
                 self.keys_held_for_person_at(now)
             }
             DraftGuardScope::Whole | DraftGuardScope::OverDraft => {
-                self.input_reserved_for_person_at(now)
+                self.sender_editor_pending() || self.input_reserved_for_person_at(now)
             }
             // The key is for the last message itself, so it doesn't wait until
             // the program has taken that.
@@ -1296,6 +1316,11 @@ impl TerminalReplay {
     /// the Host write its own Enter for a sender once any key reached the line
     /// after theirs (`brief_submit`, `left_message`).
     pub fn record_controller_key_input(&mut self) {
+        self.record_controller_key_input_at(Instant::now());
+    }
+
+    pub fn record_controller_key_input_at(&mut self, now: Instant) {
+        self.note_limit_menu_person_key(now);
         self.forget_brief_submit();
         self.leave_sent_message_to_person();
         self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
@@ -1347,7 +1372,7 @@ impl TerminalReplay {
     /// key goes to the dialog the Host sees: the read settled, or the program
     /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
     /// answer and for the person's own keys (`read_without_settling`).
-    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+    pub(super) fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
         read == ProgramStatusRead::Settled
             || self
                 .last_output_at
@@ -1446,6 +1471,9 @@ impl TerminalReplay {
     /// limit's wait. Never idle: semantic idle age and hibernation stay
     /// quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        if self.program_reports_work() {
+            return false;
+        }
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
@@ -1455,6 +1483,7 @@ impl TerminalReplay {
                         || (state.attention == AgentRuntimeAttention::None
                             && self.awaited_fresh_prompts == 0
                             && self.held_fresh_prompt.is_none()
+                            && !self.may_have_left_work
                             && self.program_state() == Some(ProgramStatusState::Idle)
                             && self.rests_before_its_first_report())
                 }))
@@ -1601,7 +1630,10 @@ impl TerminalReplay {
     /// How long the agent has been idle, while it is known to be: a turn that
     /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() || self.may_have_left_work {
+        if !self.is_semantically_quiescent()
+            || self.may_have_left_work
+            || self.program_reports_work()
+        {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;
@@ -1676,6 +1708,16 @@ impl TerminalReplay {
                     self.spend_fresh_prompt();
                 }
             }
+        }
+        if matches!(
+            submitted,
+            SubmittedInput::Prompt | SubmittedInput::QueuedPrompt
+        ) && (!matches!(
+            write,
+            SubmitWrite::OrdinaryEnter | SubmitWrite::AdmittedEnter
+        ) || self.has_unsubmitted_controller_draft())
+        {
+            self.note_startup_submit();
         }
         let pressed_at = self.enter_reached_line(write);
         self.record_turn_origin_submit(write, submitted, person_override);
@@ -1883,6 +1925,14 @@ impl TerminalReplay {
     }
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
+        // A program status change or a return to the same empty prompt
+        // cannot account for an unseen paste. A report settling its own
+        // submit can, even after the sender hold expired.
+        if acknowledgement == InputAcknowledgement::ProviderReport
+            && self.pending_controller_input.unacknowledged_submit() == Some(SubmittedInput::Prompt)
+        {
+            self.unseen_paste.take_if(|paste| paste.submitted);
+        }
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
         self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);
@@ -1943,6 +1993,9 @@ impl TerminalReplay {
     /// A launcher starts before its child can take input. Check the editor
     /// both while waiting and immediately before writing the first byte.
     pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        if let Some(editor) = PasteEditor::for_provider(agent).filter(|e| e.requires_editor()) {
+            return matches!(editor.read(self), Some(Editor::Empty));
+        }
         !self.synchronized_update.is_open()
             && self.terminal.cursor_visible()
             && match agent {
@@ -1966,6 +2019,9 @@ impl TerminalReplay {
                 || self.synchronized_update.is_open()
                 || self.line_view.gemini_brief_pending;
         }
+        if self.sender_editor_pending() {
+            return true;
+        }
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
@@ -1973,6 +2029,11 @@ impl TerminalReplay {
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
+        if let Some(agent) = self.starting_editor()
+            && !self.synchronized_update.is_open()
+        {
+            self.observe_startup_frame(agent, now);
+        }
         if self.is_gemini() {
             if self.synchronized_update.is_open()
                 || (self.provider_start == ProviderStart::Ready && self.fresh_agent_prompt_consumed)

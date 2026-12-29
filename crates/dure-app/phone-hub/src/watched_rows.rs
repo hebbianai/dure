@@ -44,7 +44,7 @@ use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
-    SessionRecoveryFault,
+    SessionRecoveryFault, SessionTurnFailure,
 };
 use dure_hub_protocol::push::PushId;
 use dure_hub_protocol::question::SessionQuestion;
@@ -168,7 +168,9 @@ impl Rest {
     pub(crate) fn present(self, shown: &mut SessionPresentation) {
         shown.resting_since_ms = Some(self.since_ms);
         shown.display_state = Some(self.display_state().to_owned());
+        shown.turn_failure = None;
         shown.at_limit = (self.after_failure && self.at_limit).then_some(true);
+        shown.heavy_turn_wait = None;
         if self.after_failure {
             shown.settled_at_ms = None;
             shown.stopped_at_ms = None;
@@ -217,6 +219,8 @@ pub struct Recovery {
     pub resting_sessions: HashMap<SessionKey, Rest>,
     /// The Agents whose open request is still their lead's to answer (#4149).
     pub wait_for_leads: HashSet<String>,
+    /// The Agents waiting in line for a heavy command turn (`dure turn`, #4860).
+    pub heavy_turn_waits: HashMap<String, dure_hub_protocol::catalog::HeavyTurnWait>,
 }
 
 /// A wait to go on after a passing fault.
@@ -234,6 +238,19 @@ impl Recovery {
     fn waits_for_lead(&self, agent_id: &str, reading: &Reading) -> Option<bool> {
         (attention::lead_can_resolve(reading) && self.wait_for_leads.contains(agent_id))
             .then_some(true)
+    }
+
+    fn heavy_turn_wait(
+        &self,
+        agent_id: &str,
+        state: row_state::RowState,
+    ) -> Option<dure_hub_protocol::catalog::HeavyTurnWait> {
+        matches!(
+            state,
+            row_state::RowState::Working | row_state::RowState::Waiting
+        )
+        .then(|| self.heavy_turn_waits.get(agent_id).cloned())
+        .flatten()
     }
 }
 
@@ -301,6 +318,7 @@ struct Held {
 #[derive(Clone, Debug)]
 struct ChatRow {
     reading: Reading,
+    turn_failure: Option<SessionTurnFailure>,
     /// When its row was last active, by its timeline's committed rows
     /// (`row_state::chat_activity_at`).
     activity_at_ms: Option<u64>,
@@ -594,6 +612,7 @@ impl WatchedRows {
             agent_id.to_owned(),
             ChatRow {
                 reading,
+                turn_failure: activity.turn_failure.clone(),
                 activity_at_ms: activity_at_ms.max(before),
                 order,
             },
@@ -695,20 +714,21 @@ impl WatchedRows {
                 }
             }
             if screen.holds(&row.agent_id) {
-                // Until the desktop's activity feed carries typed turn failures
-                // (#4720), a screen-held local Chat row stopped at a limit
-                // publishes `display_state: "error"` without `at_limit`. Fill
-                // `at_limit` from this backend's own chat reading (#4724).
+                // Fill only facts an older screen omitted about this local Chat's error.
                 if row.runs_on.is_none()
                     && let Some(presentation) = &mut row.presentation
                     && presentation.display_state.as_deref() == Some("error")
-                    && presentation.at_limit.is_none()
-                    && held
-                        .chats
-                        .get(&row.agent_id)
-                        .is_some_and(|chat| row_state::shows(&chat.reading, None, None).at_limit)
+                    && let Some(chat) = held.chats.get(&row.agent_id)
                 {
-                    presentation.at_limit = Some(true);
+                    let shows = row_state::shows(&chat.reading, None, None);
+                    if presentation.at_limit.is_none() && shows.at_limit {
+                        presentation.at_limit = Some(true);
+                    }
+                    if presentation.turn_failure.is_none()
+                        && shows.display_state == row_state::RowState::Error
+                    {
+                        presentation.turn_failure.clone_from(&chat.turn_failure);
+                    }
                 }
                 continue;
             }
@@ -720,6 +740,12 @@ impl WatchedRows {
                 // One that rests after a failure still says so (`Rest`).
                 if presentation.resting_since_ms.is_none() {
                     presentation.display_state = Some(shows.display_state.as_str().to_owned());
+                    presentation.turn_failure = if shows.display_state == row_state::RowState::Error
+                    {
+                        chat.turn_failure.clone()
+                    } else {
+                        None
+                    };
                     presentation.at_limit = shows.at_limit.then_some(true);
                 }
                 presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
@@ -738,6 +764,15 @@ impl WatchedRows {
                     None => recovery.continues_at_ms.get(&row.agent_id).copied(),
                 };
                 presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+                presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                    && presentation.compacting_since_ms.is_none()
+                    && presentation.continues_at_ms.is_none()
+                    && presentation.recovery_fault.is_none()
+                {
+                    recovery.heavy_turn_wait(&row.agent_id, shows.display_state)
+                } else {
+                    None
+                };
                 if fault_wait.is_none()
                     && presentation.continues_at_ms.is_some()
                     && let Some((reason, account)) = recovery.held.get(&row.agent_id)
@@ -889,6 +924,17 @@ impl WatchedRows {
             );
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
+            presentation.turn_failure = watched
+                .reading
+                .turn_failure
+                .filter(|_| {
+                    shows.display_state == row_state::RowState::Error
+                        && watched.reading.attention == AgentRuntimeAttention::Error
+                })
+                .map(|reason| SessionTurnFailure {
+                    reason: reason.as_str().to_owned(),
+                    ..SessionTurnFailure::default()
+                });
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.at_limit = shows.at_limit.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
@@ -906,6 +952,15 @@ impl WatchedRows {
                 None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
             };
             presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+            presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                && presentation.compacting_since_ms.is_none()
+                && presentation.continues_at_ms.is_none()
+                && presentation.recovery_fault.is_none()
+            {
+                recovery.heavy_turn_wait(&watched.agent_id, shows.display_state)
+            } else {
+                None
+            };
             if fault_wait.is_none()
                 && presentation.continues_at_ms.is_some()
                 && let Some((reason, account)) = recovery.held.get(&watched.agent_id)

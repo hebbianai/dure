@@ -211,7 +211,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<AgentRuntimeStateProjection> {
         let observed = self.agent_runtime_state.as_ref()?;
-        if self.withholds_launch_state(observed) {
+        if self.withholds_launch_state(observed, now) {
             return None;
         }
         let previous = self.published_agent_runtime_state.as_ref();
@@ -249,6 +249,7 @@ impl TerminalReplay {
         }
         published.compacting_since_unix_ms = self.compacting_since();
         published.attention_since_unix_ms = self.attention_since(&published);
+        published.limit_menu_since_unix_ms = self.published_limit_menu_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
     }
@@ -259,11 +260,13 @@ impl TerminalReplay {
     /// unreported startup dialog (such as Codex's model migration menu) still
     /// publishes its `input_required` wait so the person knows why the agent
     /// is blocked; `ProcessLifecycle` never satisfies semantic quiescence.
-    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection) -> bool {
+    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> bool {
         self.launch_requires_editor
             && self.published_agent_runtime_state.is_none()
             && !self.startup_dialog_open()
             && observed.lifecycle == AgentRuntimeLifecycle::Running
+            && !(observed.activity == AgentRuntimeActivity::Working
+                && self.program_work_rest(now).is_some())
             && !matches!(
                 observed.source,
                 AgentRuntimeStateSource::ProviderEvent
@@ -378,7 +381,7 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
-        if self.withholds_launch_state(observed) {
+        if self.withholds_launch_state(observed, now) {
             return false;
         }
         let published = self.published_agent_runtime_state.as_ref();
@@ -455,6 +458,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         }
     }
 

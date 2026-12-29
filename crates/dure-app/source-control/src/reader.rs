@@ -397,7 +397,7 @@ mod tests {
 
     fn repository() -> (tempfile::TempDir, std::path::PathBuf) {
         let root = tempfile::tempdir().expect("temp dir");
-        let repository = root.path().canonicalize().expect("canonical");
+        let repository = dunce::canonicalize(root.path()).expect("canonical");
         fixture_git(&repository, &["init", "--initial-branch=main"]);
         fixture_git(
             &repository,

@@ -20,11 +20,13 @@ interface Agent {
 	readonly minutes: number;
 	readonly state: string;
 	readonly workingMinutes?: number;
+	readonly heavyTurnWait?: { readonly program?: string; readonly ahead: number; readonly minutes: number };
 	readonly unconfirmed?: boolean;
 	readonly settled?: "terminal" | "chat" | "cloud";
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
+	readonly turnFailure?: NonNullable<HubProbeSession["presentation"]>["turnFailure"];
 	/** Its usage limit stopped it, with or without a reset time (#4724). */
 	readonly atLimit?: true;
 	/** Its usage limit stopped it, and resets in this many minutes. */
@@ -291,8 +293,18 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
+			...(agent.turnFailure && { turnFailure: agent.turnFailure }),
 			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
+			...(agent.heavyTurnWait
+				? {
+						heavyTurnWait: {
+							...(agent.heavyTurnWait.program ? { program: agent.heavyTurnWait.program } : {}),
+							ahead: agent.heavyTurnWait.ahead,
+							sinceMs: now - agent.heavyTurnWait.minutes * MINUTE,
+						},
+					}
+				: {}),
 			...(agent.unconfirmed ? { progressUnconfirmed: true } : {}),
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
@@ -390,8 +402,10 @@ export const RECOVERY_GROUP: Readonly<Record<string, Partial<Agent>>> = {
  * time, at a limit with a reset time under a long name, one its computer
  * continues, and one it moves. */
 export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
-	"login-fix": { state: "error" },
-	"release-notes": { state: "error", atLimit: true },
+	"login-fix": { state: "error", turnFailure: { reason: "authentication_failed" } },
+	"search-index": { state: "error", turnFailure: { reason: "provider_error", status: 503 } },
+	"token-tests": { state: "error", turnFailure: { reason: "context_window_exceeded" } },
+	"release-notes": { state: "error", atLimit: true, turnFailure: { reason: "rate_limit" } },
 	"docs-lead": { state: "error", atLimit: true, resetsIn: 95, name: "release-review-and-publishing-assistant" },
 	"help-ko": { state: "waiting", continuesIn: 70 },
 	"certificate-check": { state: "connecting", switching: true },
@@ -423,6 +437,30 @@ export const RESTING: Readonly<Record<string, Partial<Agent>>> = {
 	},
 	"search-index": { state: "exited", ended: true, minutes: 27 * 60, restedFor: 3 * 60 },
 	"certificate-check": { state: "exited", ended: true, minutes: 24 * 60, restedFor: 0.5 },
+};
+
+/** Agents waiting in line for heavy commands (`dure turn`, #4860). */
+export const HEAVY_TURN: Readonly<Record<string, Partial<Agent>>> = {
+	"billing-lead": {
+		state: "working",
+		workingMinutes: 4,
+		heavyTurnWait: { program: "cargo", ahead: 1, minutes: 2 },
+	},
+	"atlas-lead": {
+		state: "working",
+		workingMinutes: 8,
+		heavyTurnWait: { program: "pnpm", ahead: 2, minutes: 5 },
+		said: {
+			en: "Running the full build next.",
+			ko: "전체 빌드를 이어서 실행할게요.",
+		},
+	},
+	"docs-lead": {
+		state: "waiting",
+		heavyTurnWait: { ahead: 3, minutes: 1 },
+	},
+	"image-resize": { state: "working", approval: undefined },
+	"store-migration": { state: "working", approval: undefined },
 };
 
 /** Agents of which nobody knows whether they have the person's message

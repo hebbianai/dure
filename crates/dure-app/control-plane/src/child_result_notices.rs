@@ -19,9 +19,9 @@
 //! from the queue counts as heard and is not sent again: a person dropped
 //! it, or the conversation it waited in was left behind. Each notice has an
 //! ID of its own that no later notice takes, so one notice's fate is never
-//! read as another's. A crash, or a turn that takes the waiting notice just
-//! as a newer one is steered, can leave the parent one notice twice, but
-//! never loses one.
+//! read as another's. A crash, a turn that takes the waiting notice just as a
+//! newer one is steered, or a Stop where the agent keeps what it hadn't read,
+//! as agy does, can leave the parent one notice twice, but never loses one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,7 +149,8 @@ pub(crate) async fn serve(
     }
     if operation == crate::agent_conversation_api::READ_OPERATION
         && let Ok(read) = &mut result
-        && let Err(error) = crate::agent_conversation_api::project_hints(state, read).await
+        && let Err(error) =
+            crate::agent_conversation_api::project_hints(state, read, form.selection).await
     {
         return Some(Err(error));
     }

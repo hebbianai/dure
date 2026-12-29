@@ -13,7 +13,6 @@ import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredA
 import type { ChatPaneComposerLaunch } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
-import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import {
@@ -149,10 +148,9 @@ function StructuredAgentViewContent({
 	const send = (
 		command: StructuredAgentPaneCommand,
 		scope: "account" | "conversation",
-		through = (go: () => Promise<unknown>) => go(),
 	) => {
 		setLocalFailure(undefined);
-		void through(() => run(command)).catch((error: unknown) =>
+		void run(command).catch((error: unknown) =>
 			setLocalFailure({
 				scope,
 				message: error instanceof Error ? error.message : String(error),
@@ -164,14 +162,6 @@ function StructuredAgentViewContent({
 		agentCredentialReferenceId(agent),
 	);
 	const { backend } = accountChoices;
-	const servers = useAccountServersOffer({
-		agentId: agent.id,
-		provider: agent.provider,
-		accounts: accountChoices.choices,
-		currentId: agentCredentialReferenceId(agent) ?? null,
-		enabled: !backend && project?.kind === "local",
-		open: accountMenuOpen,
-	});
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
@@ -264,6 +254,10 @@ function StructuredAgentViewContent({
 							},
 						}
 					: {}),
+				...(supportsStructuredChat(agent.provider) &&
+				supportsAccounts(agent.provider)
+					? { chooseAccount: () => setAccountMenuOpen(true) }
+					: {}),
 				manageAccounts: () => setAccountsOpen(true),
 				...(presentation.recovery.answered ? { answered: true } : {}),
 				...(presentation.recovery.limit
@@ -325,6 +319,7 @@ function StructuredAgentViewContent({
 					supportsAccounts(agent.provider) &&
 					toolbarControls.visible("account", {
 						mustShow:
+							accountMenuOpen ||
 							!!accountFailure ||
 							!!presentation.runtimeRepair?.steps.includes("choose_account"),
 					}) &&
@@ -342,7 +337,6 @@ function StructuredAgentViewContent({
 							accountsFailure={backend?.failed ? backend : undefined}
 							accountsChecking={!!backend?.observing}
 							signIn={signIn.actions}
-							servers={servers.offer}
 							followsGlobal={false}
 							failure={accountFailure}
 							waitingAccountId={presentation.waitingAccountId}
@@ -357,11 +351,7 @@ function StructuredAgentViewContent({
 							disabled={presentation.accountMovesLocked || locked}
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}
 							onSwitch={(accountId) =>
-								send({ kind: "switch_account", accountId }, "account", (go) =>
-									accountChoices.choiceOf(accountId)?.blocked
-										? go()
-										: servers.switchTo(accountId, go),
-								)
+								send({ kind: "switch_account", accountId }, "account")
 							}
 							onApplyNow={() => {}}
 							onCancel={() => {}}

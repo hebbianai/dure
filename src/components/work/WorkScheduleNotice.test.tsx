@@ -85,6 +85,20 @@ it("dismisses this move without sending and never offers it on a different sessi
 	expect(sendNativeAgentPrompt).not.toHaveBeenCalled();
 });
 
+it("says a move to another provider in one line, until it is closed (#2857)", () => {
+	const agent = moved("moved");
+	const { [agent.sessionId]: { local } } = useStore.getState().sessionScheduleNotices;
+	useStore.setState({ sessionScheduleNotices: { [agent.sessionId]: { local: {
+		ownerKey: local.ownerKey, routeAuthority: local.routeAuthority, selectionRevision: 4,
+		state: "moved", revision: 0, from: "claude", to: "codex", stoppedBy: "usage_limit", executionProfile: { kind: "provider_default" },
+	} } } });
+	render(<WorkScheduleNotice agent={agent} name="Deployer" />);
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.notice.providerMove.limit", { provider: "Codex" }));
+	expect(screen.queryByRole("button", { name: t("work.scheduleNotice.retry") })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
 it("says that an agent on another provider wasn't told what to go on with (#2857)", () => {
 	render(<WorkScheduleNotice agent={moved("handover", { handover: true })} name="Deployer" />);
 	expect(screen.getByRole("status").textContent).toContain(t("work.scheduleNotice.handoverFailed", { name: "Deployer" }));

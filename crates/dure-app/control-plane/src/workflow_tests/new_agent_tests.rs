@@ -49,7 +49,7 @@ async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer)
     backend_launching(vec![LaunchOutcome::Succeed]).await
 }
 
-pub(super) async fn backend_launching(
+pub(crate) async fn backend_launching(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = fixture(outcomes).await;

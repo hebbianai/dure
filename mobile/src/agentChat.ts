@@ -114,7 +114,8 @@ export function mergeNewest(
  * chat shares with them: which message a summary stands in for
  * (`summarizedPrompt`), what a failed turn's provider reported
  * (`turnFailureCause`), and that a message's delivery could not be confirmed
- * (`isDeliveryUnconfirmedRow`). None for an item none of them reads.
+ * (`isDeliveryUnconfirmedRow`), also once that message was deleted
+ * (`saidUnconfirmedOfDeleted`). None for an item none of them reads.
  */
 function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
   const row = (prompt: string | null | undefined, body: AgentTimelineItemBodyV1): TurnFailureCauseRow => ({
@@ -146,9 +147,25 @@ function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
           requiredRuntimeVersion: item.required_runtime_version ?? null,
         },
       });
+    case "message_deleted":
+      return row(item.client_message_id, {
+        type: "provider_evidence",
+        namespace: "dure.delivery",
+        kind: "deleted",
+        value: { clientMessageId: item.client_message_id, ...(item.unconfirmed && { unconfirmed: true }) },
+      });
     default:
       return undefined;
   }
+}
+
+/** The messages whose sender deleted them (#5097), by client message ID: a row
+ * says so where the delete happened, and one right after the message itself
+ * where the computer sends that without its words. It reads every page the
+ * chat holds, so a message that was read with its words before reads as
+ * deleted too. */
+export function deletedMessages(items: readonly AgentChatItem[]): ReadonlySet<string> {
+  return new Set(items.flatMap((item) => (item.kind === "message_deleted" ? [item.client_message_id] : [])));
 }
 
 /** A failed turn as the chat reads it: its status row, how it reads, and
@@ -244,7 +261,7 @@ function errorsBefore(items: readonly AgentChatItem[], index: number) {
  * sentence, then the provider's words. One whose computer said why reads as
  * the desktop words that reason (`presentTurnFailure`), with what its
  * provider reported under the turn's prompt (`turnFailureCause`). One whose
- * computer did not say why, as an older computer, reads "The turn failed.",
+ * computer did not say why, as an older computer, reads "Turn failed",
  * with the error rows right before it as its words: it names no prompt.
  * `rows` are `items` as `timelineRow` reads them.
  */
@@ -303,7 +320,9 @@ function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly Agen
  * that nobody knows whether the agent has the turn's message. Of the
  * hooks a provider skips, only what is true now (`withCurrentSkippedHooks`).
  * That a message's delivery could not be confirmed is said under that message,
- * and is a row of its own only while the message is not among the rows.
+ * and is a row of its own only while the message is not among the rows, and
+ * never of a message that was deleted since. That a message was deleted is
+ * said in its place (`deletedMessages`), and is no row.
  * It reads every page the chat holds, so the rows of one rule may arrive in
  * different answers.
  */
@@ -313,11 +332,15 @@ export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatI
   const folded = foldedItems(items, rows);
   const shown = items.filter((item, index) => {
     const row = rows[index];
-    return !folded.has(item) && !(row && stands(row.item));
+    return item.kind !== "message_deleted" && !folded.has(item) && !(row && stands(row.item));
   });
   const messages = new Set(shown.flatMap((item) => (item.kind === "message" ? (item.client_message_id ?? []) : [])));
+  const deleted = deletedMessages(items);
   return withoutUnpushedLines(
-    withCurrentSkippedHooks(shown.filter((item) => !messages.has(unconfirmedMessage(item) ?? ""))),
+    withCurrentSkippedHooks(shown.filter((item) => {
+      const about = unconfirmedMessage(item) ?? "";
+      return !messages.has(about) && !deleted.has(about);
+    })),
   );
 }
 
@@ -346,7 +369,9 @@ export function finalAnswer({ items, turn }: Pick<AgentChatTimeline, "items" | "
 }
 
 /** What the phone does about a failed turn, with what it needs to. */
-export type AgentChatRecovery = { readonly kind: "retry"; readonly text: string };
+export type AgentChatRecovery =
+  | { readonly kind: "retry"; readonly text: string }
+  | { readonly kind: "switch_account" };
 
 /** A failed turn as the chat draws it, by the desktop's presentation. */
 export interface AgentChatTurnFailure {
@@ -365,7 +390,7 @@ export interface AgentChatTurnFailure {
 
 /** What a failed turn the conversation stands at says, as an i18n key. One whose
  * message nobody confirmed asks the person to check the conversation. */
-export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure): string {
+export function standingFailureCopy({ copy, unconfirmed }: Pick<AgentChatTurnFailure, "copy" | "unconfirmed">): string {
   return unconfirmed ? "ipc.agentConversation.deliveryUnconfirmed" : copy;
 }
 
@@ -373,24 +398,40 @@ export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure)
  * needs of it. The others need the computer: signing in, the model picker,
  * its update. */
 const PHONE_RECOVERIES: {
-  readonly [Kind in TurnFailureRecovery]?: (failure: AgentChatLatestFailure) => AgentChatRecovery | undefined;
+  readonly [Kind in TurnFailureRecovery]?: (failure?: AgentChatLatestFailure) => AgentChatRecovery | undefined;
 } = {
-  retry: ({ user_input }) => (user_input?.trim() ? { kind: "retry", text: user_input } : undefined),
+  retry: (failure) => failure?.user_input?.trim() ? { kind: "retry", text: failure.user_input } : undefined,
+  switch_account: () => ({ kind: "switch_account" }),
 };
+
+function phoneRecoveries(failure: TurnFailurePresentation, latest?: AgentChatLatestFailure) {
+  return failure.recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? []);
+}
+
+/** Both a catalog observation and a loaded turn can offer another account. */
+export function canSwitchAccount(failure?: AgentChatTurnFailure | TurnFailurePresentation): boolean {
+  return failure?.recoveries.some((action) =>
+    (typeof action === "string" ? action : action.kind) === "switch_account") ?? false;
+}
 
 /**
  * Each failed turn as the chat draws it, by its status row's sequence. Only
  * the conversation's latest failure offers what to do, while no turn runs, and
  * never for a message that may have reached the agent (`unconfirmedMessages`).
  */
-export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, AgentChatTurnFailure> {
-  const latest = timeline.turn ? undefined : (timeline.latest_failure ?? undefined);
+export function turnFailures(timeline: AgentChatTimeline, listed?: TurnFailurePresentation): ReadonlyMap<number, AgentChatTurnFailure> {
+  const standing = timeline.queued.length === 0 ? standingFailure(timeline) : undefined;
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
-      const { copy, detail, atLimit, unconfirmed: unknown, passing, recoveries } = presentation;
-      const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
-        ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
+      // Only the current failure can borrow a missing reason. Retrying still
+      // requires the timeline's own cause and the original message.
+      const fallback = listed && standing === sequence && presentation.copy === "agentChat.status.turnFailed";
+      const active = fallback ? listed : presentation;
+      const { copy, atLimit, unconfirmed: unknown, passing } = active;
+      const { detail } = presentation;
+      const offered = standing === sequence && !unconfirmed.has(prompt ?? "")
+        ? phoneRecoveries(active, fallback ? undefined : timeline.latest_failure ?? undefined)
         : [];
       return [sequence, { copy, detail, ...(atLimit && { atLimit }), ...(unknown && { unconfirmed: unknown }), ...(passing && { passing }), recoveries: offered }];
     }),
@@ -421,15 +462,18 @@ export interface AgentChatLastFailure extends AgentChatTurnFailure {
  * row for a turn that went well. One whose row the page lacks reads as a
  * failure nobody knows the reason of.
  */
-export function lastTurnFailure(timeline: AgentChatTimeline): AgentChatLastFailure | undefined {
+export function lastTurnFailure(timeline: AgentChatTimeline, listed?: TurnFailurePresentation): AgentChatLastFailure | undefined {
   if (timeline.turn || timeline.queued.length > 0) return undefined;
   const last = [...timeline.items].reverse().find((item) => item.kind === "status" || item.kind === "message");
   const sequence =
     timeline.latest_failure?.sequence ??
     (last?.kind === "status" && last.state === "turn_failed" ? last.sequence : undefined);
   if (sequence === undefined) return undefined;
-  const failure = turnFailures(timeline).get(sequence);
-  return { sequence, ...(failure ?? { ...presentTurnFailure("provider_error"), recoveries: [] }) };
+  const failure = turnFailures(timeline, listed).get(sequence);
+  if (failure) return { sequence, ...failure };
+  return listed
+    ? { sequence, ...listed, recoveries: phoneRecoveries(listed) }
+    : { sequence, copy: "agentChat.status.turnFailed", detail: null, recoveries: [] };
 }
 
 /** An older page put in front of what the chat shows. */
@@ -502,8 +546,15 @@ export function agentChatResponding(timeline: AgentChatTimeline): boolean {
 /** The phone gets exits but not session_ready. Only an exit at the latest
  * timeline position is known not to have been superseded. */
 export function agentChatProviderExited(timeline: AgentChatTimeline): boolean {
-  const last = timeline.items[timeline.items.length - 1];
-  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" && last.sequence === timeline.latest;
+  const { items } = timeline;
+  const newest = items[items.length - 1];
+  // A message deleted after the exit adds a row behind it (#5097), which
+  // says nothing of the session.
+  let at = items.length - 1;
+  while (items[at]?.kind === "message_deleted") at -= 1;
+  const last = items[at];
+  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" &&
+    (newest?.kind === "status" || newest?.kind === "message_deleted") && newest.sequence === timeline.latest;
 }
 
 /** The agent is busy or waiting for the person: ask more often. */

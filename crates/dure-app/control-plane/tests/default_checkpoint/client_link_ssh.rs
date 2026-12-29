@@ -21,7 +21,7 @@
 //! child, is tested in-process), and the computer reads it over SSH and
 //! delivers it to the agent that started the Run.
 
-use super::sshd::{Machine, current_username, keygen};
+use super::sshd::{Machine, current_username};
 use super::*;
 
 use dure_app::AgentRuntimeTransitionStore as _;
@@ -527,21 +527,10 @@ impl Drop for StopOnFailure {
 /// The remote machine: a private `sshd` whose `ForceCommand` runs this
 /// build's `gateway`, and the computer's key for it.
 pub(super) fn remote_machine(lab: &Path) -> Machine {
-    keygen(&lab.join("client_key"));
-    fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
-    let gateway = lab.join("gateway");
-    write_fixture_executable(
-        &gateway,
-        format!(
-            "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
-            env!("CARGO_BIN_EXE_dure-control-plane")
-        )
-        .as_bytes(),
-    );
-    Machine::start(
+    dure_backend_client::test_support::remote_machine(
         lab,
-        "remote",
-        &format!("ForceCommand {}\n", gateway.display()),
+        env!("CARGO_BIN_EXE_dure-control-plane"),
+        false,
     )
 }
 

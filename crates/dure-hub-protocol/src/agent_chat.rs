@@ -4,9 +4,9 @@
 //!
 //! A chat-owned (structured) agent has no terminal: the desktop's backend owns
 //! its provider process and keeps its conversation as a timeline
-//! (`agent_conversation.*`). This document carries the phone's four questions
-//! about one such agent — read the timeline, send a message, interrupt the
-//! running turn, answer a pending request — and the desktop's answers. The
+//! (`agent_conversation.*`). The phone can ask for context counts, read the
+//! timeline, send a message, interrupt the running turn or answer a pending
+//! request. Only reading the timeline counts as viewing Chat. The
 //! desktop hub asks its backend exactly what the desktop's own chat asks, so
 //! neither the timeline nor the turn rules gain a second owner.
 //!
@@ -25,7 +25,8 @@
 //! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
 //! phone can say why the turn failed, and which hooks the provider doesn't run
 //! because nobody has approved them ([`AgentChatItem::SkippedHooks`]), by
-//! event and kind of source and never by path or command.
+//! event and kind of source and never by path or command. Context usage
+//! crosses as two counts only ([`AgentChatContextUsage`]).
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
@@ -438,6 +439,22 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen_by: Option<AgentChatBranchSeenBy>,
     },
+    /// The person deleted the message `client_message_id`
+    /// (`dure_app::AgentDeletedMessageV1`). The row draws nothing of its own:
+    /// the phone says in that message's place that it was deleted, also
+    /// where it read the message's words before. The message itself crosses
+    /// to every phone as the person's, with an empty `text`, and this row
+    /// right after it with the same `sequence`. Sent only to a phone that
+    /// says it draws it
+    /// ([`crate::hello::HubHello::shows_deleted_messages`]).
+    MessageDeleted {
+        sequence: u64,
+        client_message_id: String,
+        /// The row stands where Dure had said that nobody knows whether the
+        /// agent has the message: a turn that failed for that still says so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
+    },
     /// A kind of row a later build sends.
     #[serde(other)]
     Unknown,
@@ -497,7 +514,8 @@ impl AgentChatItem {
             | Self::TurnFailureCause { sequence, .. }
             | Self::ConversationSummary { sequence, .. }
             | Self::SkippedHooks { sequence, .. }
-            | Self::CloudChanges { sequence, .. } => Some(*sequence),
+            | Self::CloudChanges { sequence, .. }
+            | Self::MessageDeleted { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -733,6 +751,46 @@ pub struct AgentChatQueued {
     pub notice: Option<AgentChatItemNotice>,
 }
 
+/// The provider's last reading of this conversation's context window.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatContextUsage {
+    pub used_tokens: u64,
+    pub capacity_tokens: u64,
+}
+
+// A malformed advisory field must not make the timeline unreadable.
+fn lenient_context<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentChatContextUsage>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// A successful Details reply carries only the provider and its counts.
+/// A refusal never includes backend text.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum AgentChatContext {
+    Reading {
+        provider_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_context"
+        )]
+        context_usage: Option<AgentChatContextUsage>,
+    },
+    Refused {
+        code: AgentChatRefusal,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubAgentChatContextResult {
+    pub hub_agent_chat_version: u16,
+    #[serde(flatten)]
+    pub context: AgentChatContext,
+}
+
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
@@ -741,6 +799,13 @@ pub struct AgentChatTimeline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_session_id: Option<String>,
     pub provider_id: String,
+    /// Only on a fresh tail. Absent from older computers.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_context"
+    )]
+    pub context_usage: Option<AgentChatContextUsage>,
     /// Oldest first.
     #[serde(default)]
     pub items: Vec<AgentChatItem>,
@@ -822,7 +887,8 @@ pub struct HubAgentChatTimelineResult {
 
 impl HubAgentChatTimelineResult {
     /// The newest items of `timeline` that fit one frame. Items left out make
-    /// `older` point at the oldest item kept.
+    /// `older` point at the oldest item kept. The items of one row, which
+    /// share a `sequence`, are kept or left out together.
     #[must_use]
     pub fn timeline(timeline: AgentChatTimeline) -> Self {
         Self::timeline_within(timeline, MAX_AGENT_CHAT_TIMELINE_BYTES)
@@ -866,6 +932,17 @@ impl HubAgentChatTimelineResult {
             }
             used += size;
             first_kept = index;
+        }
+        // A row can cross as several items with one `sequence`: a deleted
+        // message and the row that says so. The next page asks only for rows
+        // before `older`, so half of such a row would never arrive.
+        while first_kept > 0
+            && items
+                .get(first_kept)
+                .and_then(AgentChatItem::sequence)
+                .is_some_and(|kept| items[first_kept - 1].sequence() == Some(kept))
+        {
+            first_kept += 1;
         }
         if first_kept > 0 {
             items.drain(..first_kept);
@@ -1100,6 +1177,7 @@ fn bound_item(item: &mut AgentChatItem) {
         }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
+        | AgentChatItem::MessageDeleted { .. }
         | AgentChatItem::Unknown => {}
     }
 }
@@ -1107,6 +1185,24 @@ fn bound_item(item: &mut AgentChatItem) {
 fn bounded_detail(mut detail: String) -> String {
     truncate_on_char_boundary(&mut detail, MAX_AGENT_CHAT_LABEL_BYTES);
     detail
+}
+
+const MAX_CONTEXT_BYTES: usize = 4096;
+
+/// Encode the small reply to Details.
+///
+/// # Errors
+/// When the answer cannot fit in one frame.
+pub fn encode_context(result: &HubAgentChatContextResult) -> Result<Vec<u8>, FrameError> {
+    frame::encode(result, MAX_CONTEXT_BYTES)
+}
+
+/// Read the answer to Details without accepting a different Chat version.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document is unreadable.
+pub fn read_context<R: Read>(reader: &mut R) -> Result<HubAgentChatContextResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_CONTEXT_BYTES)
 }
 
 /// Hub side: one timeline answer as a frame.
@@ -1180,10 +1276,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn details_round_trips_only_the_provider_and_optional_counts_or_a_refusal() {
+        for payload in [
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"codex"}),
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"claude",
+                "context_usage":{"used_tokens":12,"capacity_tokens":20}}),
+            serde_json::json!({"hub_agent_chat_version":1,"code":"agent_not_found"}),
+        ] {
+            let result = serde_json::from_value(payload.clone()).unwrap();
+            let frame = encode_context(&result).unwrap();
+            assert_eq!(
+                serde_json::json!(read_context(&mut frame.as_slice()).unwrap()),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn context_usage_is_optional_and_bad_counts_do_not_cost_the_chat() {
+        let mut page = serde_json::json!({"provider_id":"codex","latest":7});
+        let read = |input: &serde_json::Value| {
+            let decoded: AgentChatTimeline = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(decoded.latest, 7);
+            serde_json::json!(decoded)["context_usage"].clone()
+        };
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":"bad","capacity_tokens":20});
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":12,"capacity_tokens":20});
+        assert_eq!(read(&page), page["context_usage"]);
+    }
+
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
             interaction_session_id: None,
             provider_id: "claude".to_string(),
+            context_usage: None,
             items,
             older: None,
             history_complete: true,
@@ -1464,6 +1593,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_deleted_message_crosses_by_its_id() {
+        let deleted = |unconfirmed| AgentChatItem::MessageDeleted {
+            sequence: 9,
+            client_message_id: "message-1".into(),
+            unconfirmed,
+        };
+        let wire = serde_json::json!({"kind": "message_deleted", "sequence": 9,
+            "client_message_id": "message-1"});
+        assert_eq!(serde_json::to_value(deleted(false)).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            deleted(false)
+        );
+        assert_eq!(deleted(false).sequence(), Some(9));
+        let under = serde_json::json!({"kind": "message_deleted", "sequence": 9,
+            "client_message_id": "message-1", "unconfirmed": true});
+        assert_eq!(serde_json::to_value(deleted(true)).expect("encodes"), under);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(under).expect("reads"),
+            deleted(true)
+        );
+    }
+
     /// A phone that predates it reads the kind as `Unknown`, as below.
     #[test]
     fn a_connector_to_reconnect_crosses_with_its_page() {
@@ -1534,6 +1687,59 @@ mod tests {
         assert!(!shown.history_complete);
         let encoded = serde_json::to_vec(&HubAgentChatTimelineResult::timeline(shown)).unwrap();
         assert!(encoded.len() <= 50_000);
+    }
+
+    /// A deleted message crosses as two items with one `sequence`: the
+    /// message without its words, and the row that says so. A page is never
+    /// cut between them: the next page asks for rows before `older`, so the
+    /// message would never arrive.
+    #[test]
+    fn a_timeline_that_does_not_fit_keeps_the_items_of_one_row_together() {
+        let long = "x".repeat(10_000);
+        let items = vec![
+            message(1, &long),
+            message(2, ""),
+            AgentChatItem::MessageDeleted {
+                sequence: 2,
+                client_message_id: "steered".to_string(),
+                unconfirmed: false,
+            },
+            message(3, &long),
+        ];
+        let kept = |max_bytes: usize| {
+            let shown =
+                HubAgentChatTimelineResult::timeline_within(timeline(items.clone()), max_bytes)
+                    .timeline
+                    .expect("a timeline");
+            let sequences: Vec<u64> = shown
+                .items
+                .iter()
+                .filter_map(AgentChatItem::sequence)
+                .collect();
+            (sequences, shown.older)
+        };
+        // The smallest frame that holds the newest message.
+        let (mut low, mut high) = (0_usize, 50_000_usize);
+        while low < high {
+            let middle = (low + high) / 2;
+            if kept(middle).0.is_empty() {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        // Each byte more brings the row before it whole, or not at all.
+        let mut seen: Vec<Vec<u64>> = Vec::new();
+        for max_bytes in low..low + 600 {
+            let (sequences, older) = kept(max_bytes);
+            if sequences == [3] {
+                assert_eq!(older, Some(3));
+            }
+            if seen.last() != Some(&sequences) {
+                seen.push(sequences);
+            }
+        }
+        assert_eq!(seen, [vec![3], vec![2, 2, 3]]);
     }
 
     /// A summary carries only what it knows; one whose provider said

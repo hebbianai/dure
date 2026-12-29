@@ -69,6 +69,7 @@ describe("the line about where Dure started an agent", () => {
 	it("says why the cloud refused a task that goes on here", () => {
 		const refused = (code: string, elsewhere?: string) =>
 			startNote({ placeNotice: { place: { kind: "here", why: { reason: "refused", code } }, provider: "codex", elsewhere } }, false, false)?.text;
+		expect(refused("cloud_task_limit", "Work")).toBe(here("work.cloud.taskLimit"));
 		expect(refused("cloud_usage_limit", "Work")).toBe(here("work.place.why.refusedLimit", { cloud, account: "Work" }));
 		expect(refused("cloud_usage_limit")).toBe(here("work.place.why.refusedLimitOwn", { cloud }));
 		expect(refused("cloud_rate_limit", "Work")).toBe(here("work.place.why.refusedRate", { cloud, account: "Work" }));
@@ -79,6 +80,9 @@ describe("the line about where Dure started an agent", () => {
 	it("says when nobody knows whether the cloud has the task", () => {
 		expect(unknownPlace("codex", "cloud_turn_failed")).toBe(t("work.place.unanswered", { cloud }));
 		expect(unknownPlace("codex", "agent_spawn_structured_prompt_failed")).toBe(t("work.place.unknown", { cloud }));
+		expect(unknownPlace("codex", "cloud_task_limit")).toBe(
+			sentences([t("work.cloud.taskLimit"), t("work.place.unknown", { cloud })]),
+		);
 		expect(unknownPlace("codex", "cloud_usage_limit")).toBe(
 			sentences([t("agents.chat.turnFailure.usageLimit"), t("work.place.unknown", { cloud })]),
 		);

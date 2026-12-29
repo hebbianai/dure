@@ -41,6 +41,7 @@ import type {
   SshHostAdded,
 } from "../ipc";
 import type { AgentPromptAnswer } from "../agentPromptCommands";
+import type { AgentChatContextAnswer } from "../chatContextCommands";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
 import type { NewAnswer } from "../newAgent";
@@ -76,6 +77,7 @@ type Handler = (args: Args) => unknown;
 const DEMO_SETTINGS = {
   notifications_muted: { field: "notificationsMuted", value: "muted" },
   recovery_pinned: { field: "recoveryPinned", value: "pinned" },
+  follow_pull_request: { field: "followPullRequest", value: "following" },
 } as const satisfies {
   readonly [Kind in HubAgentSettingKind]: { readonly field: keyof DemoSession; readonly value: string };
 };
@@ -570,6 +572,10 @@ const handlers: Record<string, Handler> = {
   },
   // The demo computers list no chat-owned agents, so the phone never opens
   // one; asked anyway, the computer answers as one without such an agent.
+  hub_agent_chat_context: (args): AgentChatContextAnswer => {
+    hubState(str(args, "id"));
+    return { code: "agent_not_found" };
+  },
   hub_agent_chat_timeline: (args): AgentChatTimelineAnswer => {
     hubState(str(args, "id"));
     return { outcome: "refused", code: "agent_not_found", detail: "The demo has no chat-owned agents." };

@@ -67,6 +67,9 @@ try:
             data = os.read(0, 65536)
             if not data:
                 break
+            # Witness even a partial write the provider might silently discard.
+            if (root / "watch-input").exists():
+                (root / "input-received").touch()
             if (root / "hold-input").exists():
                 holding = True
                 buffer.extend(data)

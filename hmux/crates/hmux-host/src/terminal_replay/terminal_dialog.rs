@@ -1,4 +1,8 @@
-//! A dialog the running program reports open that nothing else reports.
+//! A dialog the running program reports or draws that nothing else reports.
+//!
+//! A launched CLI can take its first brief on the command line. Its live
+//! controls can stand in for absent reports and status. These raise the
+//! same terminal wait and reserve the keys. They never authorize an answer.
 //!
 //! A program that speaks the Program Status Protocol reports `blocked` while
 //! a dialog of its own waits on the person, including dialogs its provider
@@ -38,11 +42,13 @@
 //! holds senders' writes until it closes (`terminal_dialog_open`), and lets
 //! keys that choose or answer it clear without sticking as a draft.
 use super::TerminalReplay;
-use super::agent_runtime::InputAcknowledgement;
+use super::agent_runtime::{InputAcknowledgement, ProgramStatusRead};
 use super::approval_dialog::text_of;
-use super::line_reading::drawn_rule;
+use super::cli_editors::CliEditor;
+use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
-    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    DismissLimitMenuRefusal, ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -52,6 +58,20 @@ use std::time::{Duration, Instant};
 /// such an approval does not first read as a plain input wait. A provider
 /// slower than the grace still replaces the wait once it reports.
 pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
+
+/// How long after a person typed into the running program's usage-limit menu
+/// the Host refuses to press Escape to close it, leaving the menu to them.
+pub const LIMIT_MENU_PERSON_QUIET: Duration = Duration::from_secs(60);
+
+/// How long after writing a dismiss Escape the Host refuses another, giving
+/// the program time to redraw and close the menu without a double Escape.
+const LIMIT_MENU_DISMISS_COOLDOWN: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DrawnDialog {
+    since: Instant,
+    repaint: Option<Instant>,
+}
 
 /// The confirmation a provider shows once it signed in (Claude Code's
 /// "Login successful. Press Enter to continue"), which its program status
@@ -105,38 +125,220 @@ impl TerminalReplay {
     /// and a draft-guarded write wait. Ordinary input still reaches it, and
     /// what the person's keys do to their line is read as without the menu.
     pub(super) fn dialog_holds_keys(&self) -> bool {
-        self.terminal_dialog_open() || self.menu_open()
+        self.terminal_dialog_open() || self.menu_open() || self.editor_choice()
     }
 
-    /// Whether the running program shows a menu below its prompt: the row it
-    /// draws under one (`menu_row`) is on the screen, and no rule of a prompt
-    /// is below that row.
-    pub(super) fn menu_open(&self) -> bool {
+    /// The rows below the prompt's bottom rule (or all visible rows when a
+    /// short pane scrolled the prompt rule out of view) when the running
+    /// program shows a menu (`menu_row`), ordered top-to-bottom, along with
+    /// whether a full-width prompt rule separated the menu from rows above it.
+    fn menu_region_lines(&self) -> Option<(Vec<String>, bool)> {
         let running = self
             .agent_runtime_state
             .as_ref()
             .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running);
-        let Some(menu_row) = self.menu_row().filter(|_| running) else {
-            return false;
-        };
+        let menu_row = self.menu_row().filter(|_| running)?;
         let (rows, _) = self.terminal.size();
-        (0..rows)
-            .rev()
-            .filter_map(|row| self.terminal.row_cells(row).ok())
-            .take_while(|cells| drawn_rule(cells).is_none())
-            .any(|cells| text_of(&cells).starts_with(menu_row))
+        let mut saw_rule = false;
+        let mut lines = Vec::new();
+        for row in (0..rows).rev() {
+            let Ok(cells) = self.terminal.row_cells(row) else {
+                continue;
+            };
+            if drawn_rule(&cells).is_some() {
+                saw_rule = true;
+                break;
+            }
+            lines.push(text_of(&cells));
+        }
+        lines.reverse();
+        lines
+            .iter()
+            .any(|line| line.starts_with(menu_row))
+            .then_some((lines, saw_rule))
     }
 
-    /// Whether a dialog holds the terminal's keys: one the program reports
-    /// open (OSC 7501 `blocked`), the confirmation a provider shows after its
-    /// sign-in until the person's answer settles, or an unreported startup
-    /// dialog currently shown on screen (`startup_dialog_open`). A sender's
-    /// write waits (`dialog_holds_keys`), and a bare Enter answers it
+    /// Whether the running program shows a menu below its prompt: the row it
+    /// draws under one (`menu_row`) is on the screen, and no rule of a prompt
+    /// is below that row. Keeps holding every sender's write even in a short
+    /// pane with no prompt rule in view or on the alternate screen.
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu_region_lines().is_some()
+    }
+
+    /// Whether the running program shows its usage-limit menu below its
+    /// prompt on the normal screen: a full-width prompt rule appears above
+    /// the menu region, and `limit_menu_heading` appears above `menu_row`
+    /// inside that region.
+    #[must_use]
+    pub fn limit_menu_open(&self) -> bool {
+        if self.terminal.alternate_screen() {
+            return false;
+        }
+        let Some(menu_row) = self.menu_row() else {
+            return false;
+        };
+        let Some(heading) = self.limit_menu_heading() else {
+            return false;
+        };
+        let Some((lines, true)) = self.menu_region_lines() else {
+            return false;
+        };
+        let Some(menu_row_index) = lines.iter().rposition(|line| line.starts_with(menu_row)) else {
+            return false;
+        };
+        lines[..menu_row_index]
+            .iter()
+            .any(|line| line.trim_start().starts_with(heading))
+    }
+
+    /// What `limit_menu_since_unix_ms` to publish on `published`. Keeps the
+    /// timestamp stable while the menu stays open, and keeps the previously
+    /// published value while the program is mid-synchronized-update so a
+    /// partial redraw never flickers the state.
+    pub(super) fn published_limit_menu_since(
+        &self,
+        published: &AgentRuntimeStateProjection,
+    ) -> Option<u64> {
+        if published.lifecycle != AgentRuntimeLifecycle::Running {
+            return None;
+        }
+        let previous = self
+            .published_agent_runtime_state
+            .as_ref()
+            .and_then(|previous| previous.limit_menu_since_unix_ms);
+        if self.synchronized_update.is_open() {
+            return previous;
+        }
+        self.limit_menu_open()
+            .then(|| previous.unwrap_or_else(super::unix_ms_now))
+    }
+
+    /// Whether publishing now would change whether `limit_menu_since_unix_ms`
+    /// is set from what was last published.
+    pub(super) fn limit_menu_changed(&self) -> bool {
+        let Some(published) = self.published_agent_runtime_state.as_ref() else {
+            return false;
+        };
+        self.published_limit_menu_since(published).is_some()
+            != published.limit_menu_since_unix_ms.is_some()
+    }
+
+    /// Notes that a person's key reached the PTY while the usage-limit menu
+    /// was open (including mid-synchronized-update while it stays published),
+    /// starting the quiet window during which the Host will not press Escape
+    /// to close it.
+    pub(super) fn note_limit_menu_person_key(&mut self, now: Instant) {
+        let open = self.limit_menu_open()
+            || (self.synchronized_update.is_open()
+                && self
+                    .published_agent_runtime_state
+                    .as_ref()
+                    .is_some_and(|state| state.limit_menu_since_unix_ms.is_some()));
+        if open {
+            self.last_limit_menu_key_at = Some(now);
+        }
+    }
+
+    /// Whether a managed caller may write a single bare Escape at `now` to
+    /// close the running provider's usage-limit menu. Refuses unless the
+    /// settled screen shows that limit menu (never `/model` or another menu),
+    /// no other dialog holds the keys, no person typed into the limit menu
+    /// within [`LIMIT_MENU_PERSON_QUIET`], and no dismiss Escape was written
+    /// within `LIMIT_MENU_DISMISS_COOLDOWN`.
+    pub fn dismiss_limit_menu_admitted_at(
+        &self,
+        read: ProgramStatusRead,
+        now: Instant,
+    ) -> Result<(), DismissLimitMenuRefusal> {
+        if self.synchronized_update.is_open()
+            || !self.output_applied(read, now)
+            || self.terminal_dialog_open()
+            || !self.limit_menu_open()
+        {
+            return Err(DismissLimitMenuRefusal::NotOpen);
+        }
+        if self
+            .last_limit_menu_key_at
+            .is_some_and(|at| now.saturating_duration_since(at) < LIMIT_MENU_PERSON_QUIET)
+        {
+            return Err(DismissLimitMenuRefusal::PersonActive);
+        }
+        if self
+            .last_limit_menu_dismiss_at
+            .is_some_and(|at| now.saturating_duration_since(at) < LIMIT_MENU_DISMISS_COOLDOWN)
+        {
+            return Err(DismissLimitMenuRefusal::Cooldown);
+        }
+        Ok(())
+    }
+
+    /// Records that a guarded dismiss Escape reached the PTY at `now`.
+    pub fn record_limit_menu_dismiss_written_at(&mut self, now: Instant) {
+        self.last_limit_menu_dismiss_at = Some(now);
+    }
+
+    // Do not publish a transient gap during a synchronized repaint.
+    pub(super) fn follow_drawn_dialog(&mut self, now: Instant) -> bool {
+        let was_open = self.drawn_dialog.is_some();
+        if self.synchronized_update.is_open() {
+            return false;
+        }
+        let editor = self
+            .current_agent_provider()
+            .filter(|&agent| Some(agent) == self.launch_provider)
+            .and_then(CliEditor::for_provider);
+        let editor = editor.filter(|_| self.reads_drawn_dialog());
+        self.expire_dialog_repaint(now);
+        if editor.is_some_and(|editor| editor.shows_dialog(self)) {
+            self.drawn_dialog
+                .get_or_insert(DrawnDialog {
+                    since: now,
+                    repaint: None,
+                })
+                .repaint = None;
+        } else if editor.is_some_and(|editor| editor.repainting_dialog(self))
+            && let Some(dialog) = &mut self.drawn_dialog
+        {
+            // Ink clears and redraws the entire box on each spinner tick.
+            // A partial repaint cannot start a wait or reset its grace.
+            dialog.repaint.get_or_insert(now);
+        } else {
+            self.drawn_dialog = None;
+        }
+        was_open != self.drawn_dialog.is_some()
+    }
+
+    pub(super) fn expire_dialog_repaint(&mut self, now: Instant) {
+        if let Some(start) = self.drawn_dialog.and_then(|d| d.repaint)
+            && now.saturating_duration_since(start) >= LINE_SETTLE
+        {
+            self.drawn_dialog = None;
+        }
+    }
+
+    fn reads_drawn_dialog(&self) -> bool {
+        self.running_agent().is_some()
+            && !self.provider_reports_turns()
+            && self.program_state().is_none()
+    }
+
+    fn drawn_dialog(&self) -> Option<DrawnDialog> {
+        self.drawn_dialog.filter(|_| self.reads_drawn_dialog())
+    }
+
+    /// Whether the program reports (OSC 7501 `blocked`) or draws a dialog
+    /// that holds the terminal's keys, including the confirmation a
+    /// provider shows after its sign-in until the person's answer settles or
+    /// an unreported startup dialog currently shown on screen
+    /// (`startup_dialog_open`). A sender's write waits (`dialog_holds_keys`),
+    /// and a bare Enter answers it
     /// (`submitted_input`).
     #[must_use]
     pub fn terminal_dialog_open(&self) -> bool {
         self.program_reports_blocked()
             || self.sign_in_confirmation_holds_keys()
+            || self.drawn_dialog().is_some()
             || self.startup_dialog_open()
     }
 
@@ -303,7 +505,16 @@ impl TerminalReplay {
     /// When the open dialog's grace started: when the program reported it,
     /// or when a provider attention cleared after that.
     fn dialog_grace_started(&self) -> Option<Instant> {
-        let reported = self.program_status.blocked_since()?;
+        let reported = self.program_status.blocked_since().or_else(|| {
+            let dialog = self.drawn_dialog()?;
+            // Never first raise a wait on an incomplete repaint.
+            if let Some(start) = dialog.repaint
+                && !grace_over(Some(dialog.since), start)
+            {
+                return None;
+            }
+            Some(dialog.since)
+        })?;
         Some(
             self.provider_attention_cleared_at
                 .map_or(reported, |cleared| reported.max(cleared)),
@@ -324,6 +535,9 @@ impl TerminalReplay {
     /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        if let Some(dialog) = &mut self.drawn_dialog {
+            dialog.since = now;
+        }
         self.past_start_question = true;
         self.mark_startup_dialog_answered(now);
         if self.sign_in_confirmation != SignInConfirmation::Closed {

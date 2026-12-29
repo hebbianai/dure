@@ -20,8 +20,10 @@ fn working(ends_turn: fn(&ProgramStatusProjection) -> bool) -> TerminalReplay {
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn,
+        controller_turn: |_, _| None,
         silenced: false,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
         startup_dialog: |_| None,
     });
     begins_turn(&mut replay);
@@ -235,4 +237,709 @@ fn only_a_turn_whose_program_is_known_to_rest_after_it_ends() {
     assert_eq!(settled.activity, AgentRuntimeActivity::Waiting);
     assert!(!settled.background_work);
     assert!(beside_work.semantic_idle_ms_at(now).is_some());
+}
+
+// Replay needs a matching identity and a rest. Only the timing tests
+// below need more than a tick. The provider adapter tests its own policy.
+const PROGRAM: ProgramStatusAdapter = ProgramStatusAdapter {
+    is_open_review: |_| false,
+    ends_turn: at_rest,
+    controller_turn: |app, _| {
+        let provider = match app {
+            "kimi-code" => AgentProvider::Kimi,
+            "omp" => AgentProvider::OhMyPi,
+            id => AgentProvider::from_id(id)?,
+        };
+        Some((provider, TICK))
+    },
+    silenced: false,
+    menu_row: |_| None,
+    limit_menu_heading: |_| None,
+    startup_dialog: |_| None,
+};
+
+fn program_replay() -> TerminalReplay {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.read_program_status_with(PROGRAM);
+    replay
+}
+
+fn controller(provider: AgentProvider) -> TerminalReplay {
+    let mut replay = program_replay();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(provider)))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+}
+
+fn controller_with_delayed_reports() -> TerminalReplay {
+    let mut replay = controller(AgentProvider::Hermes);
+    replay.read_program_status_with(ProgramStatusAdapter {
+        controller_turn: |app, state| {
+            let rest = match state {
+                ProgramStatusState::Done => Duration::from_millis(1500),
+                ProgramStatusState::Idle => Duration::from_millis(2500),
+                ProgramStatusState::Error => Duration::from_secs(120),
+                _ => TICK,
+            };
+            (app == "hermes").then_some((AgentProvider::Hermes, rest))
+        },
+        ..PROGRAM
+    });
+    replay
+}
+
+fn submit(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(activity(replay), AgentRuntimeActivity::Working);
+}
+
+fn report(replay: &mut TerminalReplay, app: &str, state: &str) {
+    report_at(replay, app, state, Instant::now());
+}
+
+fn report_at(replay: &mut TerminalReplay, app: &str, state: &str, now: Instant) {
+    replay
+        .ingest_output_at(
+            format!("\x1b]7501;state={state}:app={app}\x1b\\").as_bytes(),
+            now,
+        )
+        .unwrap();
+}
+
+#[test]
+fn controller_turns_outlast_silence_and_only_done_counts() {
+    use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
+    for (provider, app) in [
+        (Goose, "goose"),
+        (Hermes, "hermes"),
+        (Kimi, "kimi-code"),
+        (OhMyPi, "omp"),
+        (Copilot, "copilot"),
+    ] {
+        let mut replay = controller(provider);
+        // Goose run --interactive --text= answers an empty turn on launch
+        // and on resume. Its done must not finish the next message.
+        report(&mut replay, app, "working");
+        report(&mut replay, app, "done");
+        submit(&mut replay);
+        let now = passes(&mut replay, Instant::now(), REPORT_DELAY);
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+        report_at(&mut replay, app, "working", now);
+        let now = passes(&mut replay, now, Duration::from_secs(45));
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Working, "{app}");
+        report_at(&mut replay, app, "done", now);
+        let settle = Duration::from_millis(if provider == Hermes { 1900 } else { 950 });
+        passes(&mut replay, now, settle);
+        let finished = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            finished.source,
+            AgentRuntimeStateSource::ControllerInput,
+            "{app}"
+        );
+        assert_eq!(finished.activity, AgentRuntimeActivity::Waiting, "{app}");
+        assert_eq!(finished.attention, AgentRuntimeAttention::None, "{app}");
+        assert!(!finished.is_semantically_quiescent(), "{app}");
+        assert!(!replay.is_stop_boundary(), "{app}");
+        assert_eq!(finished.turn_completed_count, 1);
+        assert!(finished.last_turn_by_person);
+
+        submit(&mut replay);
+        report(&mut replay, app, "working");
+        report(&mut replay, app, "idle");
+        let cancel = if provider == Hermes {
+            Duration::from_millis(2600)
+        } else {
+            settle
+        };
+        let now = passes(&mut replay, Instant::now(), cancel);
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            1
+        );
+        assert_eq!(replay.semantic_idle_ms_at(now), None);
+    }
+}
+
+#[test]
+fn a_retry_or_a_brief_rest_between_queued_messages_never_publishes_waiting() {
+    let mut replay = controller_with_delayed_reports();
+    submit(&mut replay);
+    report(&mut replay, "hermes", "working");
+    submit(&mut replay);
+    report(&mut replay, "hermes", "done");
+    let now = passes(&mut replay, Instant::now(), Duration::from_millis(1400));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report_at(&mut replay, "hermes", "working", now);
+    let now = passes(&mut replay, now, Duration::from_secs(35));
+    report_at(&mut replay, "hermes", "error", now);
+    let now = passes(&mut replay, now, Duration::from_secs(10));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    replay
+        .ingest_output_at(
+            b"\x1b]7501;state=working:app=hermes\x1b\\\x1b]7501;state=done:app=hermes\x1b\\",
+            now,
+        )
+        .unwrap();
+    passes(&mut replay, now, Duration::from_millis(1900));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        1
+    );
+    // The next turn counts even without a new submit.
+    let later = now + Duration::from_secs(3);
+    report_at(&mut replay, "hermes", "working", later);
+    report_at(&mut replay, "hermes", "done", later);
+    passes(&mut replay, later, Duration::from_secs(3));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        2
+    );
+}
+
+#[test]
+fn an_error_that_stands_ends_without_a_completion() {
+    let mut replay = controller(AgentProvider::OhMyPi);
+    submit(&mut replay);
+    report(&mut replay, "omp", "working");
+    report(&mut replay, "omp", "error");
+    passes(&mut replay, Instant::now(), Duration::from_secs(125));
+    let failed = replay.agent_runtime_state().unwrap();
+    assert_eq!(failed.source, AgentRuntimeStateSource::ControllerInput);
+    assert_eq!(failed.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(failed.attention, AgentRuntimeAttention::Error);
+    assert!(failed.attention_id.is_some());
+    assert!(!failed.is_settled_turn_failure());
+    assert!(!replay.is_stop_boundary());
+    assert_eq!(failed.turn_completed_count, 0);
+}
+
+#[test]
+fn only_current_root_work_can_extend_a_controller_lease_and_it_is_bounded() {
+    for trace in [
+        b"\x1b]7501;state=working:app=omp\x07".as_slice(),
+        b"\x1b]7501;state=working:app=goose:id=child\x07",
+        b"\x1b]7501;state=working:app=goose\x07\x1b]7501;state=clear\x07",
+        b"\x1b]7501;state=idle:app=goose\x07",
+        b"",
+    ] {
+        let mut replay = controller(AgentProvider::Goose);
+        submit(&mut replay);
+        if !trace.is_empty() {
+            replay.ingest_output(trace).unwrap();
+        }
+        let now = passes(&mut replay, Instant::now(), REPORT_DELAY);
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(30))
+            .unwrap();
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            0
+        );
+    }
+
+    let mut replay = controller(AgentProvider::Goose);
+    submit(&mut replay);
+    report(&mut replay, "goose", "working");
+    replay
+        .expire_agent_runtime_state(Instant::now() + Duration::from_secs(86401))
+        .unwrap();
+    assert!(!replay.is_stop_boundary());
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        0
+    );
+}
+
+#[test]
+fn a_controller_program_cannot_end_a_hook_turn_or_outlive_exit() {
+    let mut replay = controller(AgentProvider::Goose);
+    reports_work(&mut replay);
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "done");
+    passes(&mut replay, Instant::now(), REPORT_DELAY + TICK);
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+
+    let mut replay = controller(AgentProvider::Goose);
+    submit(&mut replay);
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "done");
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap();
+    passes(&mut replay, Instant::now(), REPORT_DELAY);
+    let exited = replay.agent_runtime_state().unwrap();
+    assert_eq!(exited.lifecycle, AgentRuntimeLifecycle::Exited);
+    assert_eq!(exited.turn_completed_count, 0);
+    assert!(exited.program_status.is_none());
+}
+
+/// Both runtimes normally tick at 750 ms. Date the rest from the PTY
+/// read and request the earlier tick when a full poll would overshoot.
+#[test]
+fn a_report_between_ticks_sets_the_next_settlement_deadline() {
+    let mut replay = controller_with_delayed_reports();
+    submit(&mut replay);
+    let start = Instant::now();
+    let tick = Duration::from_millis(750);
+    let work = b"\x1b]7501;state=working:app=hermes\x1b\\";
+    replay.ingest_output_at(work, start).unwrap();
+    replay
+        .ingest_output_at(b"\x1b]7501;state=idle:app=hermes\x1b\\", start + TICK)
+        .unwrap();
+    replay.expire_agent_runtime_state(start + tick * 3).unwrap();
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    replay.ingest_output_at(work, start + tick * 3).unwrap();
+    let done = start + tick * 4 + TICK;
+    replay
+        .ingest_output_at(b"\x1b]7501;state=done:app=hermes\x1b\\", done)
+        .unwrap();
+    let poll = start + tick * 6;
+    replay.expire_agent_runtime_state(poll).unwrap();
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    let due = replay.program_rest_deadline(poll).unwrap();
+    assert_eq!(due, done + Duration::from_millis(1500));
+    replay.expire_agent_runtime_state(due).unwrap();
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+    assert_eq!(replay.program_rest_deadline(due), None);
+}
+
+#[test]
+fn a_cancelled_automated_prompt_does_not_own_the_next_persons_turn() {
+    let mut replay = controller(AgentProvider::Goose);
+    replay
+        .record_controller_submit_with_origin(
+            SubmitWrite::OrdinaryText,
+            ProgramStatusRead::Settled,
+            Some(false),
+        )
+        .unwrap();
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "idle");
+    passes(&mut replay, Instant::now(), Duration::from_millis(300));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+
+    submit(&mut replay);
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "done");
+    passes(&mut replay, Instant::now(), Duration::from_millis(300));
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.turn_completed_count, 1);
+    assert!(state.last_turn_by_person);
+}
+
+#[test]
+fn cancelling_a_first_prompt_cannot_prove_a_fresh_restart_safe() {
+    for (provider, app) in [
+        (AgentProvider::Hermes, "hermes"),
+        (AgentProvider::Goose, "goose"),
+        (AgentProvider::Kimi, "kimi-code"),
+    ] {
+        let mut replay = controller(provider);
+        submit(&mut replay);
+        report(&mut replay, app, "working");
+        report(&mut replay, app, "idle");
+        let now = passes(&mut replay, Instant::now(), Duration::from_secs(3));
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+        assert_eq!(state.source, AgentRuntimeStateSource::ControllerInput);
+        assert_eq!(state.turn_completed_count, 0);
+        assert!(!replay.provider_reports_turns());
+        assert!(!replay.is_stop_boundary());
+        assert_eq!(replay.semantic_idle_ms_at(now), None);
+    }
+}
+
+#[test]
+fn a_late_queued_turn_reports_its_own_work_and_completion_once() {
+    let mut replay = controller(AgentProvider::Hermes);
+    submit(&mut replay);
+    report(&mut replay, "hermes", "working");
+    submit(&mut replay);
+    report(&mut replay, "hermes", "done");
+    let now = passes(&mut replay, Instant::now(), Duration::from_secs(3));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        1
+    );
+    report_at(&mut replay, "hermes", "working", now);
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    assert!(!replay.is_stop_boundary());
+    let now = passes(&mut replay, now, Duration::from_secs(45));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report_at(&mut replay, "hermes", "done", now);
+    let now = passes(&mut replay, now, Duration::from_secs(2));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+    report_at(&mut replay, "hermes", "done", now);
+    passes(&mut replay, now, Duration::from_secs(3));
+    let end = replay.agent_runtime_state().unwrap();
+    assert_eq!(end.turn_completed_count, 2);
+    assert_eq!(end.source, AgentRuntimeStateSource::ControllerInput);
+    assert!(!replay.is_stop_boundary());
+}
+
+#[test]
+fn program_done_leaves_background_commands_protected() {
+    let mut replay = controller(AgentProvider::Copilot);
+    submit(&mut replay);
+    report(&mut replay, "copilot", "working");
+    report(&mut replay, "copilot", "done");
+    let now = passes(&mut replay, Instant::now(), Duration::from_secs(1));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+    assert!(!replay.is_stop_boundary());
+    assert!(!replay.is_scheduled_work_stop_boundary());
+    assert_eq!(replay.semantic_idle_ms_at(now), None);
+    replay
+        .ingest_output_at(
+            b"\x1b]7501;state=working:app=copilot\x07\x1b]7501;state=done:app=copilot\x07",
+            now,
+        )
+        .unwrap();
+    passes(&mut replay, now, Duration::from_secs(1));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        2
+    );
+}
+
+#[test]
+fn a_program_can_recover_from_error_without_a_submit() {
+    for resumes in [true, false] {
+        let mut replay = controller(AgentProvider::OhMyPi);
+        submit(&mut replay);
+        report(&mut replay, "omp", "working");
+        report(&mut replay, "omp", "error");
+        let now = passes(&mut replay, Instant::now(), Duration::from_secs(125));
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::Error
+        );
+        if resumes {
+            report_at(&mut replay, "omp", "working", now);
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, AgentRuntimeActivity::Working);
+            assert_eq!(state.attention, AgentRuntimeAttention::None);
+            assert!(state.attention_id.is_none());
+        }
+        report_at(&mut replay, "omp", "done", now);
+        passes(&mut replay, now, Duration::from_secs(1));
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.attention, AgentRuntimeAttention::None);
+        assert_eq!(state.turn_completed_count, 1);
+        assert!(!replay.is_stop_boundary());
+    }
+}
+
+#[test]
+fn steering_a_launch_brief_keeps_one_completion_and_no_claim_on_the_next_turn() {
+    let mut replay = controller(AgentProvider::Goose);
+    report(&mut replay, "goose", "working");
+    submit(&mut replay);
+    let now = passes(&mut replay, Instant::now(), Duration::from_secs(45));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report_at(&mut replay, "goose", "done", now);
+    let now = passes(&mut replay, now, Duration::from_secs(1));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        1
+    );
+    assert!(replay.agent_runtime_state().unwrap().last_turn_by_person);
+    report_at(&mut replay, "goose", "working", now);
+    report_at(&mut replay, "goose", "done", now);
+    passes(&mut replay, now, Duration::from_secs(1));
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.turn_completed_count, 2);
+    assert!(!state.last_turn_by_person);
+}
+
+#[test]
+fn an_empty_launch_or_resume_skips_only_the_first_turn() {
+    for resume in [false, true] {
+        for brief in [false, true] {
+            let mut replay = controller(AgentProvider::Goose);
+            if !brief {
+                replay.observe_empty_launch_turn(AgentProvider::Goose);
+            }
+            if resume {
+                replay
+                    .observe_provider_conversation_identity(
+                        ProviderConversationIdentityObservation::new(
+                            "goose",
+                            "previous",
+                            ProviderConversationIdentitySource::LaunchRequest,
+                        ),
+                    )
+                    .unwrap();
+            }
+            report(&mut replay, "goose", "working");
+            assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+            report(&mut replay, "goose", "done");
+            passes(&mut replay, Instant::now(), Duration::from_secs(3));
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+            assert_eq!(
+                state.turn_completed_count,
+                u64::from(brief),
+                "resume={resume}, brief={brief}"
+            );
+            assert_eq!(state.source, AgentRuntimeStateSource::ProcessLifecycle);
+            report(&mut replay, "goose", "idle");
+            assert_eq!(replay.is_stop_boundary(), !brief);
+
+            submit(&mut replay);
+            report(&mut replay, "goose", "working");
+            report(&mut replay, "goose", "done");
+            passes(&mut replay, Instant::now(), Duration::from_secs(3));
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.turn_completed_count, u64::from(brief) + 1);
+            assert!(state.last_turn_by_person);
+            report(&mut replay, "goose", "idle");
+            assert!(!replay.is_stop_boundary());
+        }
+    }
+}
+
+#[test]
+fn only_the_first_goose_turn_is_empty_even_if_it_fails_or_is_cancelled() {
+    for end in ["done", "idle", "error"] {
+        let mut replay = controller(AgentProvider::Goose);
+        replay.observe_empty_launch_turn(AgentProvider::Goose);
+        report(&mut replay, "goose", "working");
+        report(&mut replay, "goose", end);
+        let now = passes(&mut replay, Instant::now(), Duration::from_secs(1));
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            0
+        );
+        report_at(&mut replay, "goose", "working", now);
+        report_at(&mut replay, "goose", "done", now);
+        passes(&mut replay, now, Duration::from_secs(1));
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            1,
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn input_during_goose_startup_counts_once_whether_merged_or_taken_next() {
+    for separate in [false, true] {
+        let mut replay = controller(AgentProvider::Goose);
+        replay.observe_empty_launch_turn(AgentProvider::Goose);
+        report(&mut replay, "goose", "working");
+        submit(&mut replay);
+        if separate {
+            // The editor takes the queued message as the empty turn ends.
+            report(&mut replay, "goose", "done");
+            report(&mut replay, "goose", "working");
+        }
+        report(&mut replay, "goose", "done");
+        passes(&mut replay, Instant::now(), Duration::from_secs(1));
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            1
+        );
+    }
+}
+
+#[test]
+fn idle_starts_no_turn_and_a_launch_answer_counts_without_a_host_submit() {
+    use AgentProvider::{Copilot, Hermes, Kimi, OhMyPi};
+    for (provider, app) in [
+        (Hermes, "hermes"),
+        (OhMyPi, "omp"),
+        (Copilot, "copilot"),
+        (Kimi, "kimi-code"),
+    ] {
+        for answer in [false, true] {
+            let mut replay = controller(provider);
+            report(&mut replay, app, "idle");
+            if answer {
+                report(&mut replay, app, "working");
+                report(&mut replay, app, "done");
+            }
+            passes(&mut replay, Instant::now(), Duration::from_secs(3));
+            assert_eq!(
+                replay.agent_runtime_state().unwrap().turn_completed_count,
+                u64::from(answer),
+                "{app} answer={answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slow_start_counts_only_when_the_program_reports_work_and_done() {
+    for write in [SubmitWrite::Admitted, SubmitWrite::OrdinaryEnter] {
+        let mut replay = controller(AgentProvider::Kimi);
+        replay
+            .record_controller_submit(write, ProgramStatusRead::Settled)
+            .unwrap();
+        let now = passes(&mut replay, Instant::now(), Duration::from_secs(31));
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            0
+        );
+        report_at(&mut replay, "kimi-code", "working", now);
+        report_at(&mut replay, "kimi-code", "done", now);
+        passes(&mut replay, now, Duration::from_secs(1));
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            1
+        );
+    }
+}
+
+#[test]
+fn an_explicit_prompt_after_a_failed_turn_owns_its_own_answer() {
+    let mut replay = controller(AgentProvider::Goose);
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "error");
+    passes(&mut replay, Instant::now(), Duration::from_secs(1));
+    submit(&mut replay);
+    report(&mut replay, "goose", "working");
+    report(&mut replay, "goose", "done");
+    passes(&mut replay, Instant::now(), Duration::from_secs(1));
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.turn_completed_count, 1);
+    assert!(state.last_turn_by_person);
+}
+
+#[test]
+fn a_brief_written_by_the_host_owns_one_completion() {
+    let mut replay = controller(AgentProvider::Kimi);
+    replay
+        .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
+        .unwrap();
+    report(&mut replay, "kimi-code", "working");
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report(&mut replay, "kimi-code", "done");
+    let now = passes(&mut replay, Instant::now(), Duration::from_secs(1));
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.source, AgentRuntimeStateSource::ControllerInput);
+    assert_eq!(state.turn_completed_count, 1);
+    assert!(!state.last_turn_by_person);
+    assert!(!replay.is_stop_boundary());
+    report_at(&mut replay, "kimi-code", "idle", now);
+    assert!(!replay.is_stop_boundary());
+}
+
+#[test]
+fn a_managed_launch_shows_initial_work_and_can_stop_once_idle_without_input() {
+    let mut replay = program_replay();
+    replay.observe_direct_agent_launch();
+    replay.observe_empty_launch_turn(AgentProvider::Goose);
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Goose,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    report(&mut replay, "goose", "idle");
+    assert!(replay.agent_runtime_state().is_none());
+    report(&mut replay, "goose", "working");
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report(&mut replay, "goose", "idle");
+    passes(&mut replay, Instant::now(), Duration::from_secs(1));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Waiting);
+    assert!(replay.is_stop_boundary());
+}
+
+#[test]
+fn work_seen_before_identification_skips_only_a_matching_empty_launch() {
+    for (empty, count) in [
+        (None, 1),
+        (Some(AgentProvider::Goose), 0),
+        (Some(AgentProvider::Hermes), 1),
+    ] {
+        let mut replay = program_replay();
+        replay.observe_direct_agent_launch();
+        if let Some(provider) = empty {
+            replay.observe_empty_launch_turn(provider);
+        }
+        report(&mut replay, "goose", "working");
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                AgentProvider::Goose,
+            )))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+        report(&mut replay, "goose", "done");
+        passes(&mut replay, Instant::now(), Duration::from_secs(1));
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.turn_completed_count, count);
+        assert_eq!(state.source, AgentRuntimeStateSource::ProcessLifecycle);
+        assert!(!state.last_turn_by_person);
+        report(&mut replay, "goose", "idle");
+        assert_eq!(replay.is_stop_boundary(), count == 0);
+    }
+}
+
+#[test]
+fn matching_work_vetoes_a_stop_even_beside_a_waiting_provider_report() {
+    let mut replay = controller(AgentProvider::Goose);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(replay.is_stop_boundary());
+    report(&mut replay, "omp", "working");
+    assert!(replay.is_stop_boundary());
+    report(&mut replay, "goose", "working");
+    assert!(!replay.is_stop_boundary());
+    assert_eq!(replay.semantic_idle_ms_at(Instant::now()), None);
+    assert!(replay.provider_reports_turns());
+}
+
+#[test]
+fn a_submit_after_identification_keeps_work_reported_before_the_next_tick() {
+    let mut replay = program_replay();
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    report(&mut replay, "goose", "working");
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::Goose,
+        )))
+        .unwrap();
+    submit(&mut replay);
+    let now = passes(&mut replay, Instant::now(), Duration::from_secs(45));
+    assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+    report_at(&mut replay, "goose", "done", now);
+    passes(&mut replay, now, Duration::from_secs(1));
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().turn_completed_count,
+        1
+    );
 }

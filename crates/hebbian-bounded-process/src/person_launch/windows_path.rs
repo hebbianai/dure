@@ -3,8 +3,14 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+#[cfg(windows)]
+use std::io;
+
+pub(super) mod cli;
 
 const MAX_UNITS: usize = 32_767;
+// Keep the registry type and the unexpanded text together for the second read.
+type Value = (u32, String);
 
 pub(super) fn with_path(
     variables: impl Iterator<Item = (OsString, OsString)>,
@@ -31,6 +37,19 @@ pub(super) fn current(inherited: Option<OsString>) -> Option<OsString> {
 
 #[cfg(windows)]
 fn read(root: windows_sys::Win32::System::Registry::HKEY, key: &str) -> Option<String> {
+    Some(
+        read_value(root, key)
+            .ok()?
+            .map(|(_, text)| text)
+            .unwrap_or_default(),
+    )
+}
+
+#[cfg(windows)]
+fn read_value(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: &str,
+) -> io::Result<Option<Value>> {
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{RRF_NOEXPAND, RRF_RT_ANY, RegGetValueW};
 
@@ -53,9 +72,12 @@ fn read(root: windows_sys::Win32::System::Registry::HKEY, key: &str) -> Option<S
     };
     match status {
         // An account need not have a Path of its own.
-        ERROR_FILE_NOT_FOUND => Some(String::new()),
-        ERROR_SUCCESS if bytes % 2 == 0 => registry_text(kind, &data[..bytes as usize / 2]),
-        _ => None,
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        ERROR_SUCCESS if bytes % 2 == 0 => registry_text(kind, &data[..bytes as usize / 2])
+            .map(|text| Some((kind, text)))
+            .ok_or_else(|| io::ErrorKind::InvalidData.into()),
+        ERROR_SUCCESS => Err(io::ErrorKind::InvalidData.into()),
+        _ => Err(io::Error::from_raw_os_error(status as i32)),
     }
 }
 

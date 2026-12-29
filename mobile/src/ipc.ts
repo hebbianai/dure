@@ -531,7 +531,7 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers, En
   /**
    * The computer tells this row's chat when what it shows changes: a
    * chat-owned agent's conversation (`AgentChatWatchV1`), or a terminal
-   * agent's transcript while it works (`ConversationWatchV1`). Missing from
+   * agent's transcript and load (`ConversationWatchV1`). Missing from
    * older computers.
    */
   chat_watch?: boolean;

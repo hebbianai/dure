@@ -9,7 +9,7 @@ import { stopWords } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type {
 	TeamAgent,
@@ -197,7 +197,12 @@ describe("TeamAgentNow", () => {
 		);
 		const approvalBtn = showWork() as HTMLElement;
 		expect(approvalBtn.getAttribute("data-tone")).toBe("attention");
-		expect(approvalBtn.className).toContain("border-status-warn");
+		expect(approvalBtn.className).toContain("border-glass-hairline");
+		expect(approvalBtn.className).toContain("bg-glass-chrome");
+		expect(approvalBtn.className).not.toContain("border-status-warn");
+		expect(approvalBtn.className).not.toContain("bg-status-warn");
+		expect(approvalBtn.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-warn");
+		expect(approvalBtn.querySelector(".bg-status-warn\\/15")).toBeNull();
 		fireEvent.click(approvalBtn);
 		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
@@ -230,7 +235,13 @@ describe("TeamAgentNow", () => {
 		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
-		expect(errorBar?.className).toContain("border-status-error");
+		expect(errorBar?.className).toContain("border-glass-hairline");
+		expect(errorBar?.className).toContain("bg-glass-chrome");
+		expect(errorBar?.className).not.toContain("border-status-error");
+		expect(errorBar?.className).not.toContain("bg-status-error");
+		expect(errorBar?.querySelector("[data-slot=wait-bar-icon]")?.getAttribute("class")).toContain("text-status-error");
+		expect(errorBar?.querySelector("[role=status]")?.className).toContain("text-foreground");
+		expect(errorBar?.querySelector("[role=status]")?.className).not.toContain("text-status-error");
 	});
 
 	it("says when an agent stopped at its limit continues by itself, with nothing to press, and names the limit and the time of a turn nothing continues (#4550)", () => {
@@ -505,5 +516,24 @@ describe("TeamAgentNow", () => {
 		act();
 		expect(signIn.open).toHaveBeenCalledOnce();
 		expect(openWork).toHaveBeenCalledOnce();
+	});
+
+	it("shows a quiet heavy-command turn wait line with elapsed minutes and program name (#4860)", () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			runsHere("working");
+			useAgentAttention.setState({
+				heavyTurnWaits: {
+					"agent-helper": { program: "cargo", ahead: 1, sinceMs: Date.now() - 2 * 60_000 },
+				},
+			});
+			shows();
+			expect(line()).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
+			expect(document.querySelector("[data-slot=work-heavy-turn-wait]")).toBeTruthy();
+		} finally {
+			useAgentAttention.setState({ heavyTurnWaits: {} });
+			setLang(previous);
+		}
 	});
 });

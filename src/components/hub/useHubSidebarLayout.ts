@@ -33,7 +33,7 @@ import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
-import { agentNow } from "@/lib/work/agentNow";
+import { agentNow, createReportedFailures } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
 import { missedNotice, surelyUntold, useDismissedNotices } from "@/lib/work/scheduleNotice";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
@@ -165,6 +165,7 @@ export function useHubSidebarLayoutForSpaces(
 	// pin where its backend lists them: the phone's rows and switch.
 	const recoveryHeld = useAgentAttention((state) => state.recoveryHeld);
 	const recoveryKept = useAgentAttention((state) => state.recoveryKept);
+	const heavyTurnWaits = useAgentAttention((state) => state.heavyTurnWaits);
 	// How far the person has read each agent's turns, as its backend keeps
 	// it: the phone's Has a result leaves out what was read here.
 	const turns = useAgentAttention((state) => state.turns);
@@ -175,6 +176,10 @@ export function useHubSidebarLayoutForSpaces(
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
 	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const reportedFailures = useMemo(createReportedFailures, []);
+	const failures = useMemo(() => reportedFailures(agents, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}), [reportedFailures, agents, runtimeStates, tiers]);
 	const chatCompactionTimes = useMemo(createChatCompactionTimes, []);
 	const compactingSince = useMemo(
 		() => chatCompactionTimes(agents, tiers),
@@ -248,12 +253,16 @@ export function useHubSidebarLayoutForSpaces(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
 			);
+			if (isFailedDisplayState(displayState)) {
+				return { displayState, now: agentNow(displayState, { error: failures.get(agent.id) }) };
+			}
 			if (displayState !== "working" && displayState !== "waiting") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
 				chatCompactingSinceMs: compactingSince.get(agent.id),
+				heavyTurnWait: heavyTurnWaits[agent.id],
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
 				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
@@ -265,10 +274,12 @@ export function useHubSidebarLayoutForSpaces(
 			activity,
 			restingAfterFailure,
 			runtimeStates,
+			failures,
 			observers,
 			directs,
 			sessionActivity,
 			compactingSince,
+			heavyTurnWaits,
 		],
 	);
 

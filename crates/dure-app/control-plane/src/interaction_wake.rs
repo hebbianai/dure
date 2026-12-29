@@ -5,15 +5,15 @@ use agent_orchestration::contract::{
 use agent_orchestration::domain::{CapabilityRef, SenderSelector, WakeEffectRef, WakeReasonCode};
 use dure_app::{
     AccountRecoveryCauseV1, AgentRuntimeTransitionStore, HeldMessagesSenderV1, HeldMessagesV1,
-    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
-    WorkflowSessionGenerationV1,
+    RuntimeKindIdV1, WorkflowLimitMenuDismissOutcomeV1, WorkflowPromptDeliveryIntentV1,
+    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::{
     QueuedOrchestrationWakeV1, SESSION_REBOUND_WAKE_REASON, WORK_REBOUND_WAKE_REASON,
 };
 use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::time::{Duration, MissedTickBehavior};
 
@@ -372,6 +372,30 @@ pub(crate) async fn prepare_wake_request(
     {
         return Err(SIGNED_OUT_WAKE_REASON);
     }
+    if let Some(observed) = observed
+        .as_ref()
+        .filter(|observed| observed.limit_menu_open())
+    {
+        let now = now_ms().map_err(|_| LIMIT_MENU_WAKE_REASON)?;
+        match crate::limit_menu::status_for_session(state, &runtime_kind_id, session, observed, now)
+            .await
+        {
+            crate::limit_menu::LimitMenuResetReading::Reset => {
+                match state
+                    .workflow_prompt_deliverer
+                    .dismiss_limit_menu(session.clone())
+                    .await
+                {
+                    Ok(WorkflowLimitMenuDismissOutcomeV1::Closed) => {}
+                    _ => return Err(LIMIT_MENU_WAKE_REASON),
+                }
+            }
+            crate::limit_menu::LimitMenuResetReading::Waiting { .. }
+            | crate::limit_menu::LimitMenuResetReading::Unknown => {
+                return Err(LIMIT_MENU_WAKE_REASON);
+            }
+        }
+    }
     let limit_resets_at_ms = match &observed {
         Some(observed) => recorded_limit_reset(state, &runtime_kind_id, session, observed).await,
         None => None,
@@ -514,7 +538,7 @@ pub(crate) async fn held_at_limit(
     let queued = state
         .store
         .queued_orchestration_wakes(
-            &[HELD_AT_LIMIT_WAKE_REASON],
+            &[HELD_AT_LIMIT_WAKE_REASON, LIMIT_MENU_WAKE_REASON],
             i64::MAX,
             now - WAKE_RETRY_WINDOW_MS,
             WAKE_RETRY_LIMIT,
@@ -615,7 +639,8 @@ async fn record_queued_wake(
     reason_code: &str,
     claimed_at_ms: i64,
 ) -> Result<DeliveryReceipt, BackendDispatchError> {
-    let held_at_limit = reason_code == HELD_AT_LIMIT_WAKE_REASON;
+    let held_at_limit =
+        reason_code == HELD_AT_LIMIT_WAKE_REASON || reason_code == LIMIT_MENU_WAKE_REASON;
     let watch_for_ready = IMMEDIATE_FLUSH_WAKE_REASONS.contains(&reason_code);
     let reason_code = WakeReasonCode::new(reason_code)
         .map_err(|_| BackendDispatchError::from("orchestration_wake_receipt_invalid"))?;
@@ -679,6 +704,11 @@ const RUNTIME_CHANGED_WAKE_REASON: &str = "hmux_agent_prompt_runtime_changed";
 /// its terminal since.
 const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 
+/// Antigravity's usage-limit menu is open below its prompt: nothing is typed
+/// into it, and Dure closes it with bare Escape only once Dure's own reading
+/// says the limit has reset and nobody typed into the menu within 60 s (#5049).
+pub(crate) const LIMIT_MENU_WAKE_REASON: &str = "hmux_input_limit_menu";
+
 /// Reasons a wake was queued with nothing written that waiting can end: the
 /// exact Session was not ready for a prompt yet, moved to a new Session
 /// (#2429), or an earlier wake to its inbox was not read yet. Other reasons
@@ -693,6 +723,7 @@ pub(crate) const RETRYABLE_WAKE_REASONS: &[&str] = &[
     RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
+    LIMIT_MENU_WAKE_REASON,
     "workflow_prompt_provider_busy",
     SIGNED_OUT_WAKE_REASON,
 ];
@@ -710,6 +741,7 @@ const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
     RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
+    LIMIT_MENU_WAKE_REASON,
     "workflow_prompt_provider_busy",
     SIGNED_OUT_WAKE_REASON,
 ];
@@ -904,6 +936,7 @@ async fn retry_round(
     due: Vec<&QueuedOrchestrationWakeV1>,
 ) {
     let mut exited = BTreeSet::new();
+    let mut limit_menu_held = BTreeMap::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
         if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
@@ -914,14 +947,41 @@ async fn retry_round(
         if exited.contains(&session) {
             continue;
         }
-        if let Err(error) = retry_queued_wake(state, queued).await
-            && error.code == "orchestration_generation_conflict"
-            && error
-                .details
-                .is_some_and(|details| details["reasonCode"] == "hmux_session_exited")
-        {
-            exited.insert(session);
+        if let Some(authority) = limit_menu_held.get(&session) {
+            if queued
+                .delivery
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|code| code.as_str() == LIMIT_MENU_WAKE_REASON)
+            {
+                let _ = state
+                    .store
+                    .record_held_orchestration_wake(
+                        authority,
+                        queued.delivery.receipt_id.as_str(),
+                        now,
+                    )
+                    .await;
+            }
             continue;
+        }
+        match retry_queued_wake(state, queued).await {
+            Ok(Some(authority)) => {
+                limit_menu_held.insert(session, authority);
+            }
+            Ok(None) => {}
+            Err(error)
+                if error.code == "orchestration_generation_conflict"
+                    && error
+                        .details
+                        .as_ref()
+                        .is_some_and(|details| details["reasonCode"] == "hmux_session_exited") =>
+            {
+                exited.insert(session);
+                continue;
+            }
+            Err(_) => {}
         }
         remaining -= 1;
         if remaining == 0 {
@@ -972,17 +1032,17 @@ fn checking_at_rest(queued: &QueuedOrchestrationWakeV1, now: i64) -> bool {
 async fn retry_queued_wake(
     state: &ServiceState,
     queued: &QueuedOrchestrationWakeV1,
-) -> Result<(), BackendDispatchError> {
+) -> Result<Option<agent_orchestration::domain::AuthorityScope>, BackendDispatchError> {
     // At rest the change its Agent keeps goes first (#3902). A prompt held
     // for the session that change ends follows the Agent to its new one.
     if !crate::agent_runtime_at_rest::before_prompt(state, &queued.session).await {
-        return Ok(());
+        return Ok(None);
     }
     let context = super::exact_orchestration_context(state, &queued.session).await?;
     // A rebound Dispatch addresses a successor endpoint; its own deliveries
     // carry their own wakes.
     if !addressed_to(&queued.delivery, &context) {
-        return Ok(());
+        return Ok(None);
     }
     let wake_capability = context
         .wake_capability
@@ -1012,7 +1072,7 @@ async fn retry_queued_wake(
                 .as_ref()
                 .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
             {
-                return Ok(());
+                return Ok(None);
             }
         }
         work::Order::Resumed {
@@ -1022,7 +1082,7 @@ async fn retry_queued_wake(
     } else {
         work::Order::Normal
     };
-    claim_and_deliver(
+    let delivery = claim_and_deliver(
         state,
         &queued.session,
         &context,
@@ -1030,8 +1090,15 @@ async fn retry_queued_wake(
         wake_capability,
         order,
     )
-    .await
-    .map(drop)
+    .await?;
+    let still_at_limit_menu = delivery.wake.as_ref().is_some_and(|wake| {
+        wake.state == DeliveryWakeState::QueuedUntilNextTurn
+            && wake
+                .reason_code
+                .as_ref()
+                .is_some_and(|code| code.as_str() == LIMIT_MENU_WAKE_REASON)
+    });
+    Ok(still_at_limit_menu.then_some(context.target.authority))
 }
 
 #[cfg(test)]

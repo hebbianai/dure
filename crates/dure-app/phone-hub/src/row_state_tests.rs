@@ -245,6 +245,7 @@ fn provider_limits_set_at_limit_and_unknown_failures_stay_plain_errors() {
         attention_since_ms: None,
         compacting_since_ms: None,
         turn_completed_sequence: "0".into(),
+        turn_failure: None,
         cloud_turn_unconfirmed: false,
         at_limit: true,
     };

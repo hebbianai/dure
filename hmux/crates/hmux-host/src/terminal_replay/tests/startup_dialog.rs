@@ -24,8 +24,10 @@ fn codex_adapter() -> ProgramStatusAdapter {
     ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn: |_| false,
+        controller_turn: |_, _| None,
         silenced: false,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
         startup_dialog: codex_migration_matcher,
     }
 }

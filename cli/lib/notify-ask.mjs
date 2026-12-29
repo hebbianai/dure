@@ -9,20 +9,19 @@
 
 import { TEAM_CAPABILITY, decided } from "./channel-command.mjs";
 
-export const ASK_HELP = `--option LABEL asks the person a question with choices: give it 2 to 6
-times, and the message's words are the question. The person picks one; with
---many, one or more. --field LABEL[=VALUE] asks for fields to fill in instead,
-1 to 4 times, filled in with VALUE where one is given: the label ends at the
-first =. A label is one line of at most 80 characters, a value at most 1 KiB. Only an agent asks, and only through this
-host's Dure backend, which keeps the question with the message. The person
-answers on the question's card, or in their own words, and their answer comes
-to the agent as their message. The receipt names the question's message:
-dure notify --withdraw SEQ withdraws it once it no longer needs an answer.
-At most 20 of an agent's questions wait at a time. --otherwise TEXT says what
-you go on with when no answer came by --by TIME (18:00, or a date and time
-with its zone) or --in DURATION (30m, 2h, 1d), within 7 days: the question
-then passes, and Dure tells you so. The person may still answer it on its
-card later. A question that asks leave takes none.`;
+export const ASK_HELP = `  Only an agent can ask. This host's backend keeps up to 20 pending
+  questions per agent. The message is the question. The person can answer
+  on the card or in their own words. Their answer comes as a message.
+  --option LABEL       Give 2 to 6 choices. The person picks one.
+  --many               Allow one or more choices.
+  --field LABEL[=VALUE]  Ask for 1 to 4 fields instead. The first = starts
+                       the initial value (up to 1 KiB).
+  Labels take one line of up to 80 characters.
+  --withdraw SEQ       Withdraw the question numbered SEQ on its receipt.
+  --otherwise TEXT     Say what you'll do without an answer. Give a deadline
+                       within 7 days with --by TIME (18:00 or a date and
+                       time with zone) or --in DURATION (30m, 2h, 1d).
+  Dure tells you when it passes. The person can still answer later.`;
 
 /** The furthest ahead a question's time may be (`MAX_BY_AHEAD_MS` in crates/dure-app/team/src/ask.rs). */
 const MOST_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;

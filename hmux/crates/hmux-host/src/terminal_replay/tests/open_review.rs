@@ -52,8 +52,10 @@ fn launching() -> TerminalReplay {
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |status| status.message.as_deref() == Some("Approve plan"),
         ends_turn: |_| false,
+        controller_turn: |_, _| None,
         silenced: false,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
         startup_dialog: |_| None,
     });
     replay

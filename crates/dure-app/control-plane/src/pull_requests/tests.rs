@@ -256,6 +256,7 @@ impl Backend {
         exists: &(dyn Fn(&str) -> bool + Sync),
     ) -> Option<i64> {
         let io = PassIo {
+            reviews: None,
             store: &self.store,
             forge: &self.forge,
             observations: &self.observations,
@@ -1197,6 +1198,7 @@ pub(crate) async fn observe_default_branch(observations: &PullRequestObservation
     let mut backend = Backend::new(CountedStore::scratch(&root, &[run]).await);
     *backend.forge.default_branch.lock().unwrap() = Some("main".into());
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &backend.forge,
         observations,
@@ -1252,6 +1254,7 @@ pub(crate) async fn observe_reviews(state: &ServiceState, reviews: Value, pr_sta
         .forge
         .show("agent/untrusted", reviewed(reviews, pr_state));
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &backend.forge,
         observations: state.pull_requests.observations(),
@@ -1493,6 +1496,7 @@ async fn a_local_clock_five_minutes_fast_does_not_hide_new_comments() {
     );
     let forge = GhPullRequestForge::new(Forge::at(gh));
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &forge,
         observations: &backend.observations,
@@ -1693,4 +1697,46 @@ pub(crate) fn review_forge(
         pr.revision = Some(revision);
         forge.show("agent/untrusted", pr);
     }
+}
+
+pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullRequest>) {
+    observe_at(
+        state,
+        pulls,
+        &mut PullRequestObserver::default(),
+        crate::now_ms().unwrap(),
+    )
+    .await;
+}
+
+pub(crate) async fn observe_at(
+    state: &mut ServiceState,
+    pulls: Vec<HeadPullRequest>,
+    observer: &mut PullRequestObserver,
+    at: i64,
+) {
+    let forge = Arc::new(ScriptedForge::default());
+    forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/untrusted".into(), pulls);
+    state.pull_requests.forge = forge.clone();
+    observer.next_ask_ms = Some(0);
+    observer.schedules.clear();
+    observer
+        .wake(
+            &PassIo {
+                reviews: Some(state),
+                store: state.store.as_ref(),
+                forge: forge.as_ref(),
+                observations: state.pull_requests.observations(),
+                exists: &every_worktree_exists,
+            },
+            at,
+        )
+        .await
+        .unwrap();
+    assert_eq!(forge.requests().len(), 1);
+    assert!(forge.queries.lock().unwrap()[0].contains("isDraft baseRefName baseRefOid"));
 }
