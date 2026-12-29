@@ -47,7 +47,7 @@ function untoldText(model: string, notice: TeamNotice, again: boolean): string {
 	return [
 		t("agents.chat.recovery.goOnWithModelUntold", { model }),
 		...(again ? [t("agents.chat.recovery.goOnAgain")] : []),
-		...(noticeKey(notice.reason, notice.profile) === "team.notice.notDone" ? [] : [noticeText(notice, undefined)]),
+		...(noticeKey(notice.reason, notice.profile) === "team.notice.notDone" ? [] : [noticeText(notice)]),
 	].join(" ");
 }
 

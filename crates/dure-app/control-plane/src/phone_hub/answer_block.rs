@@ -11,8 +11,8 @@
 //! ```
 //! ````
 //!
-//! Only this block counts, and only as the last thing in the response: a
-//! numbered list is never taken for a question. A block with anything in it
+//! Only this final block asks a question that waits. An ordinary list can
+//! suggest replies when read ([`dure_team::choices`]). A block with anything in it
 //! that is not known here stays in the text as it was written, so nothing an
 //! agent said is lost and no half of a question is asked. What a question may
 //! hold is the host's to decide, as for any other ([`dure_team::ask`]), and
@@ -134,63 +134,15 @@ pub(super) fn read(response: &str) -> Option<Block<'_>> {
     })
 }
 
-/// The marked block `text` ends with, and what stands before it. Blocks are
-/// followed from the start, so one shown inside another is not taken.
+/// The marked block `text` ends with, and what stands before it.
 fn last_block(text: &str) -> Option<(&str, &str)> {
-    let text = text.trim_end();
-    let mut open: Option<Fence<'_>> = None;
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let next = at + line.len();
-        match (&open, Fence::of(line, at, next)) {
-            (None, found) => open = found,
-            (Some(opened), Some(found)) if found.closes(opened) => {
-                if next == text.len() {
-                    let block = (opened.info == MARK).then(|| &text[opened.next..at]);
-                    return block.map(|block| (text[..opened.at].trim(), block));
-                }
-                open = None;
-            }
-            _ => {}
-        }
-        at = next;
-    }
-    None
-}
-
-/// A line that opens or closes a block.
-struct Fence<'a> {
-    mark: char,
-    length: usize,
-    info: &'a str,
-    /// Where its line starts, and where the next one does.
-    at: usize,
-    next: usize,
-}
-
-impl<'a> Fence<'a> {
-    fn of(line: &'a str, at: usize, next: usize) -> Option<Self> {
-        let shown = line.trim_start_matches(' ');
-        // Four spaces make it an indented block's own text.
-        if line.len() - shown.len() > 3 {
-            return None;
-        }
-        let mark = shown.chars().next().filter(|it| matches!(it, '`' | '~'))?;
-        let info = shown.trim_start_matches(mark);
-        let length = shown.len() - info.len();
-        let info = info.trim();
-        let opens = length >= 3 && !(mark == '`' && info.contains('`'));
-        opens.then_some(Self {
-            mark,
-            length,
-            info,
-            at,
-            next,
-        })
-    }
-
-    fn closes(&self, opened: &Fence<'_>) -> bool {
-        self.mark == opened.mark && self.length >= opened.length && self.info.is_empty()
+    match dure_team::fence::parts(text.trim_end()).last()? {
+        dure_team::fence::Part::Block {
+            before,
+            info: MARK,
+            body,
+        } => Some((before.trim(), body)),
+        _ => None,
     }
 }
 

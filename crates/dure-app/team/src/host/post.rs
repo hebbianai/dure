@@ -135,6 +135,7 @@ impl Draft<'_> {
             ask,
             answers,
             replaces,
+            choices: Vec::new(),
             replaced_by: None,
             device: signed.as_ref().and(self.caller.device.clone()),
             sent_at_ms: signed.as_ref().and(posting.signed).map(|it| it.sent_at_ms),

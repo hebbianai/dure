@@ -13,12 +13,11 @@ use dure_provider_profile::write_project_accounts;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::service_fixture::write_provider_login;
+use crate::service_fixture::{orchestration_backend_request, write_provider_login};
 use crate::workflow_tests::agent_recovery_tests::{
     logins_signed_in, recovery_group_identity::write_codex_account, recovery_pool_fixture,
 };
 use crate::workflow_tests::child_result_delivery_tests::register_child_project;
-use crate::workflow_tests::orchestration_backend_request;
 use crate::{
     BackendFailureDispositionV1, BackendRequest, BackendRequestAuthority, ServiceState, dispatch,
     now_ms,
