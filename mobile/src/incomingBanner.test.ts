@@ -231,14 +231,17 @@ describe("createIncomingBanner", () => {
 		expect(root.querySelector(".incoming")).toBeNull();
 	});
 
-	it.each(["blocked", "input", "error"] as const)("opens a row in state %s without a talk, showing when its wait began", (state) => {
+	it.each([
+		["blocked", "home.needsYou.approval"], ["input", "home.needsYou.input"], ["error", "agents.chat.lifecycle.turn_failed"],
+	] as const)("opens a row in state %s without a talk, showing what it waits for and since when", (state, words) => {
 		const { say, root, openSession } = setup();
 		const item = agent("birch", state);
 		vi.setSystemTime(NOW + 120_000);
 		say([item]);
 		expect(root.querySelector(".incoming__card--waits .incoming__name")?.textContent).toBe("birch");
 		expect(root.querySelector(".incoming__time")?.textContent).toBe(compactTime(NOW, Date.now()));
-		expect(root.querySelector(".incoming__words")).toBeNull();
+		expect(root.querySelector(".incoming__words")?.textContent).toBe(t(words));
+		expect(document.querySelector(".incoming__said")?.textContent).toBe(`birch: ${t(words)}`);
 		root.querySelector<HTMLButtonElement>(".incoming__open")?.click();
 		expect(openSession).toHaveBeenCalledWith(item.view!.row.source);
 	});
@@ -366,7 +369,7 @@ describe("createIncomingBanner", () => {
 		expect(card).not.toBeNull();
 		const region = document.querySelector(".incoming__said")!;
 		const spoken = region.firstChild;
-		expect(region.textContent).toBe(messageFirst ? "birch: birch says 2" : "birch");
+		expect(region.textContent).toBe(messageFirst ? "birch: birch says 2" : `birch: ${t("home.needsYou.approval")}`);
 		vi.setSystemTime(NOW + 120_000);
 		say([{ ...wait, talk: message.talk }]);
 		expect(root.querySelector(".incoming__card--waits")).toBe(card);

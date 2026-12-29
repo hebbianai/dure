@@ -24,9 +24,10 @@ import { type PersonalTalk, talkAgent } from "./personalCommands";
 import { agentPlace } from "./personalPlaces";
 import { providerGlyph } from "./providerGlyph";
 import { compactTime } from "./relativeTime";
+import { drawParts } from "./textParts";
 import { type WorkItem, workItemName, workItemOpens, workItemWords } from "./workList";
 import type { WorkRowsModel } from "./workListView";
-import { requestIdOf, waitShown } from "./workWaits";
+import { requestIdOf, waitParts, waitShown } from "./workWaits";
 import "./incomingBanner.css";
 
 /** How far up a drag puts the card away. */
@@ -210,6 +211,10 @@ function fillIncoming(card: HTMLElement, open: HTMLElement, item: WorkItem, now:
 		const words = element("span", "incoming__words", text);
 		withMessageLang(words, text);
 		body.append(words);
+	} else if (item.card) {
+		const words = element("span", "incoming__words");
+		words.append(...drawParts(waitParts(item.card)));
+		body.append(words);
 	}
 	open.replaceChildren(lead, body, glyph(iconChevronRight, 16));
 }
@@ -356,7 +361,7 @@ export function createIncomingBanner(options: {
 			shown = { item, over };
 			leaving = incomingWaits(item) ? undefined : setTimeout(take, PLAIN_CARD_MS);
 			place(true);
-			const text = workItemWords(item);
+			const text = workItemWords(item) ?? (item.card && waitParts(item.card).map((part) => part.text).join(""));
 			said.textContent = [workItemName(item) ?? t("talk.agent"), text].filter(Boolean).join(": ");
 		},
 		place: () => place(),
