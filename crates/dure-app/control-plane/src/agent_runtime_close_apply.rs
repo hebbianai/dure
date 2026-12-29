@@ -124,8 +124,7 @@ pub(super) async fn drive_locked(
             ));
         }
         AgentRuntimeCloseStateV1::Stopped => {
-            super::agent_runtime_remove_apply::finish_locked(state, close).await?;
-            return Ok(CloseDriveOutcome::Stopped);
+            return finish_stopped(state, close).await;
         }
         AgentRuntimeCloseStateV1::Admitted => {}
     }

@@ -84,7 +84,8 @@ impl WaitingMove {
             return Ok(false);
         }
         let agent_id = &self.body.agent_id;
-        if ended(state, agent_id).await? != self.ended {
+        let observed = crate::agent_runtime_projection::read_locked(state, agent_id).await?;
+        if observed.is_removed() || observed.is_stopped() != self.ended {
             return Ok(false);
         }
         let Some(Recovery { attempt, target }) = &self.recovery else {
@@ -232,6 +233,14 @@ pub(crate) async fn admit(
         keep(state, agent_id, &waiting, place).await?;
     }
     Err(refusal)
+}
+
+/// Whether the Agent's move waits for an answer. The caller holds its lock.
+pub(crate) async fn waits(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+    match waiting(state, agent_id).await? {
+        Some(waiting) => waiting.stands(state).await,
+        None => Ok(false),
+    }
 }
 
 async fn waiting(

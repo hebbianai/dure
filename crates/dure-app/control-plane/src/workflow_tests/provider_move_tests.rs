@@ -1447,7 +1447,8 @@ pub(super) async fn answer(state: &ServiceState, question: &Value, outcome: &str
 /// itself with the answer.
 #[tokio::test]
 async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
-    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
     let state = &fixture.state;
     let unmoved = async || {
         assert_eq!(selected_provider(state).await, "claude");
@@ -1487,6 +1488,10 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
         // A backend that starts anew still asks it.
         crate::folder_questions::forget_ended(state).await.unwrap();
         assert_eq!(folder_questions(state).await, asked);
+        // It stays awake meanwhile, where Trust moves it from.
+        let rest = agent_runtime_transition_apply::deferred::idle::lock_restable_source;
+        let held = rest(state, &agent()).await.map(|_| ());
+        assert_eq!(held, Err("runtime_idle_waits_for_answer".to_owned()));
         if declined {
             assert_eq!(answer(state, &asked[0], "end").await, "ended");
             unmoved().await;
@@ -1590,4 +1595,32 @@ async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
         assert!(folder_questions(&state).await.is_empty(), "{by_itself}");
         assert!(fixture.codex.opens.lock().unwrap().is_empty());
     }
+}
+
+/// An agent that was ended when its person asked can be asked about, until it
+/// is removed.
+#[tokio::test]
+async fn a_removed_agent_takes_its_question_with_it() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    fixture.trust.given.store(false, Ordering::SeqCst);
+    let state = &fixture.state;
+    let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent(),
+    };
+    agent_runtime_close_apply::apply(state, "end", stop.clone())
+        .await
+        .unwrap();
+    let ask = go_on_with_codex(&fixture.codex_login);
+    let refused = agent_runtime_transition_apply::apply(state, "move-to-codex", ask).await;
+    assert_eq!(refused.unwrap_err().code, crate::folder_questions::WAITING);
+    let asked = folder_questions(state).await;
+    assert_eq!(asked.len(), 1);
+    crate::agent_runtime_remove_apply::apply(state, "remove", stop)
+        .await
+        .unwrap();
+    assert!(folder_questions(state).await.is_empty());
+    let late = try_answer(state, &asked[0], "go_on").await;
+    assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
 }
