@@ -317,7 +317,10 @@ impl AdmittedGitCheckoutRemoval {
         >,
     ) -> Result<GitCheckoutRemovalReceiptV1, GitCheckoutInstanceError> {
         let permit = match self.admission {
-            RemovalAdmission::Removed(receipt) => return Ok(receipt),
+            RemovalAdmission::Removed(receipt) => {
+                creation::retire_execution_lease(&self.operation.authority);
+                return Ok(receipt);
+            }
             RemovalAdmission::Permitted(permit) => permit,
         };
         let operation = self.operation;

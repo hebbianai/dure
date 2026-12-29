@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnWorktreePolicyV1, DomainStore, GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1,
-    GitCheckoutRemovalRequestV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnBranchModeV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, DomainStore, GitCheckoutRegistrationV1,
+    GitCheckoutRemovalOutcomeV1, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
+    ProviderIdV1,
 };
 use dure_git_checkout::{
     GitCheckoutInstanceError, GitCheckoutRemovalOperation, capture_git_checkout_registration,
@@ -15,12 +16,21 @@ use dure_git_checkout::{
 
 use super::*;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::workspace_git::{WorkspaceAcquireRequest, restore_owned_checkout};
+use crate::workspace_git::{
+    WorkspaceAcquireRequest, remove_untouched_branch, restore_owned_checkout,
+};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 // A kept checkout is checked again on every cycle, and each check runs Git.
 const CHECKOUT_PAGE: usize = 8;
 const AUTOMATION_BRANCH_PREFIX: &str = "automation-";
+
+pub(super) fn automation_branch(key: &str) -> String {
+    format!(
+        "{AUTOMATION_BRANCH_PREFIX}{:x}",
+        Sha256::digest(key.as_bytes())
+    )
+}
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut timer = tokio::time::interval(SCAN_INTERVAL);
@@ -63,7 +73,7 @@ async fn remove_finished_checkout(
     operation: &OperationIdV1,
     agent_id: &AgentIdV1,
 ) {
-    let Some((_, branch, checkout)) = owned_checkout(state, operation).await else {
+    let Some((spawn, checkout)) = owned_checkout(state, operation).await else {
         return;
     };
     if !checkout.is_dir() {
@@ -79,7 +89,7 @@ async fn remove_finished_checkout(
         return;
     };
     if runtime_is_stopped(state, agent_id).await {
-        remove_checkout_if_disposable(state, operation, checkout, branch).await;
+        remove_checkout_if_disposable(state, &spawn, checkout).await;
     }
 }
 
@@ -96,7 +106,7 @@ async fn runtime_is_stopped(state: &ServiceState, agent_id: &AgentIdV1) -> bool 
 async fn owned_checkout(
     state: &ServiceState,
     operation: &OperationIdV1,
-) -> Option<(AgentSpawnJournalReceiptV1, String, PathBuf)> {
+) -> Option<(AgentSpawnJournalReceiptV1, PathBuf)> {
     let spawn = state.store.agent_spawn_receipt(operation).await.ok()??;
     let AgentSpawnWorktreePolicyV1::Dedicated { branch, .. } = &spawn.plan.request.worktree else {
         return None;
@@ -104,24 +114,32 @@ async fn owned_checkout(
     if !branch.starts_with(AUTOMATION_BRANCH_PREFIX) {
         return None;
     }
-    let branch = branch.clone();
     let workspace = state
         .store
         .workspace(&spawn.plan.workspace_id)
         .await
         .ok()??;
-    Some((spawn, branch, PathBuf::from(workspace.root_path)))
+    Some((spawn, PathBuf::from(workspace.root_path)))
 }
 
 pub(crate) async fn remove_checkout_if_disposable(
     state: &ServiceState,
-    operation: &OperationIdV1,
+    spawn: &AgentSpawnJournalReceiptV1,
     checkout: PathBuf,
-    branch: String,
 ) -> bool {
+    let AgentSpawnWorktreePolicyV1::Dedicated {
+        branch,
+        base_commit_sha,
+        branch_mode,
+        ..
+    } = &spawn.plan.request.worktree
+    else {
+        return false;
+    };
+    let expected = branch.clone();
     let registration = tokio::task::spawn_blocking(
         move || -> Result<Option<GitCheckoutRegistrationV1>, GitCheckoutInstanceError> {
-            if !git_checkout_is_disposable(&checkout, &branch)? {
+            if !git_checkout_is_disposable(&checkout, &expected)? {
                 return Ok(None);
             }
             capture_git_checkout_registration(&checkout)
@@ -144,19 +162,30 @@ pub(crate) async fn remove_checkout_if_disposable(
     {
         return false;
     }
-    let operation = operation.clone();
-    let removed = matches!(
-        tokio::task::spawn_blocking(move || remove_registered(&registration, &operation)).await,
-        Ok(Ok(()))
-    );
+    let operation = spawn.operation_id.clone();
+    let repository = PathBuf::from(&registration.repository_path);
+    let removed =
+        tokio::task::spawn_blocking(move || remove_registered(&registration, &operation)).await;
+    if matches!(removed, Ok(Ok(GitCheckoutRemovalOutcomeV1::Removed)))
+        && *branch_mode == AgentSpawnBranchModeV1::Create
+        && *branch == automation_branch(&spawn.plan.request.idempotency_key)
+    {
+        remove_untouched_branch(
+            &repository,
+            &spawn.plan.workspace_id,
+            branch,
+            base_commit_sha,
+        )
+        .await;
+    }
     state.credential_profiles.prune_worktree_trust().await;
-    removed
+    matches!(removed, Ok(Ok(_)))
 }
 
 fn remove_registered(
     registration: &GitCheckoutRegistrationV1,
     spawn: &OperationIdV1,
-) -> Result<(), GitCheckoutInstanceError> {
+) -> Result<GitCheckoutRemovalOutcomeV1, GitCheckoutInstanceError> {
     let request = GitCheckoutRemovalRequestV1 {
         repository_path: registration.repository_path.clone(),
         instance: registration.instance.clone(),
@@ -176,10 +205,13 @@ fn remove_registered(
         })
     };
     let admitted = removal()?.admit()?;
-    admitted.remove().map(|_| ()).inspect_err(|_| {
-        // Keep the checkout usable: release the permit so a wake is not refused.
-        let _ = removal().and_then(GitCheckoutRemovalOperation::abort);
-    })
+    admitted
+        .remove()
+        .map(|receipt| receipt.outcome)
+        .inspect_err(|_| {
+            // Keep the checkout usable: release the permit so a wake is not refused.
+            let _ = removal().and_then(GitCheckoutRemovalOperation::abort);
+        })
 }
 
 /// Whether this module removed the agent's checkout, which a wake or restart
@@ -188,12 +220,11 @@ pub(crate) async fn checkout_restorable(state: &ServiceState, agent_id: &AgentId
     let Ok(Some(operation)) = state.store.scheduled_spawn_for_agent(agent_id).await else {
         return false;
     };
-    matches!(owned_checkout(state, &operation).await, Some((_, _, checkout)) if !checkout.exists())
+    matches!(owned_checkout(state, &operation).await, Some((_, checkout)) if !checkout.exists())
 }
 
 /// A woken or restarted agent resumes in its original folder, so bring back a
-/// checkout this module removed. Commits and branch are intact because removal
-/// required that.
+/// checkout this module removed, at the retained tip or its original start.
 pub(crate) async fn restore_checkout_for_wake(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -209,7 +240,7 @@ pub(crate) async fn restore_checkout_for_wake(
     else {
         return Ok(());
     };
-    let Some((spawn, _, checkout)) = owned_checkout(state, &operation).await else {
+    let Some((spawn, checkout)) = owned_checkout(state, &operation).await else {
         return Ok(());
     };
     if checkout.exists() {
