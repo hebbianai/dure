@@ -669,8 +669,7 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
             &request,
             preview_agent_spawn(&state, &authority, &request)
                 .await
-                .unwrap_err()
-                .into(),
+                .unwrap_err(),
         )
         .await;
         assert_eq!(blocked.code, "credential_overlay_wrong_type");
