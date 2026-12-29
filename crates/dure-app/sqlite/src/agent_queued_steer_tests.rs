@@ -273,8 +273,9 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
                 .bind(binding.interaction_session_id.as_str())
                 .bind(&binding.runtime.runtime_generation)
                 .bind(&binding.runtime.provider_epoch)
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
-            if sql.contains("?5") {
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE);
+            if sql.contains("?6") {
                 query = query.bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN);
             }
             let plan = query.fetch_all(&store.pool).await.unwrap();
@@ -469,6 +470,7 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         .bind(&binding.runtime.runtime_generation)
         .bind(&binding.runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_all(&store.pool)
         .await
         .unwrap();
@@ -716,9 +718,15 @@ fn sent_report(
     }
 }
 
-async fn replace_runtime(store: &SqliteDomainStore, _from: u32, to: u32, at_ms: i64) {
+async fn replace_runtime(
+    store: &SqliteDomainStore,
+    _from: u32,
+    to: u32,
+    at_ms: i64,
+) -> AgentProviderRuntimeFenceV1 {
     let session = interaction_binding().interaction_session_id;
     let current = store.agent_interaction(&session).await.unwrap().unwrap();
+    let target = runtime(to);
     store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
@@ -726,7 +734,7 @@ async fn replace_runtime(store: &SqliteDomainStore, _from: u32, to: u32, at_ms: 
             expected_binding_revision: current.binding_revision,
             source: current.runtime,
             source_execution_profile: current.execution_profile.clone(),
-            target: runtime(to),
+            target: target.clone(),
             target_execution_profile: current.execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: at_ms,
@@ -734,6 +742,7 @@ async fn replace_runtime(store: &SqliteDomainStore, _from: u32, to: u32, at_ms: 
         })
         .await
         .unwrap();
+    target
 }
 
 /// 130 messages refused by one process (`turn_receipt_capacity_exceeded`),
@@ -1402,9 +1411,11 @@ async fn piled_up_messages_arrive_together_in_one_turn_when_idle() {
     assert!(tail(&store).await.queued_inputs.inputs.is_empty());
 }
 
-/// A mixed batch starting with an unprotected backend message followed by a
-/// protected `Sent` message must be marked unconfirmed (never requeued) on
-/// crash recovery, and late provider acceptance settles all members (#5208).
+/// A mixed batch without an answer settles each member by its sender kind:
+/// `Backend` (child results and inbox messages) requeue once so they arrive
+/// again with the duplicate note, `Sent` (`dure send`) members stay
+/// unconfirmed and are never requeued, and late provider acceptance settles
+/// all members and takes back the `Backend` fallback (#5208).
 #[tokio::test]
 async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all() {
     let root = TempDir::new().unwrap();
@@ -1442,9 +1453,8 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
 
     // Simulate another backend process having crashed while the batch was
     // prepared, then attach recovery runs with `queues_steers = false`
-    // (`continues = true`). Even though primary (#1) is an unprotected Backend
-    // delivery, secondary members (#2..#4) are Sent, so the batch must settle
-    // as unconfirmed and NEVER requeue.
+    // (`continues = true`). Primary (#1, Backend) requeues once; secondaries
+    // (#2..#4, Sent) settle as unconfirmed and are NEVER requeued.
     sqlx::query(
         "UPDATE agent_turn_effects \
          SET provider_receipt_json = json_set(provider_receipt_json, '$.owner', 'crashed-backend') \
@@ -1459,9 +1469,45 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
         .await
         .unwrap();
 
-    // None of the members may be requeued because the batch included Sent input.
-    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
-    for i in 1..=4 {
+    // Only the Backend member (#1) is requeued; none of the Sent members are.
+    let waiting: Vec<String> = tail(&store)
+        .await
+        .queued_inputs
+        .inputs
+        .into_iter()
+        .map(|item| item.client_message_id.to_string())
+        .collect();
+    assert_eq!(waiting, vec!["send-msg-1-queued"]);
+
+    let primary_eff = store
+        .agent_input_effect(
+            &session,
+            &AgentClientMessageIdV1::new("send-msg-1").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(primary_eff.state, AgentTurnEffectStateV1::Failed);
+    assert_eq!(primary_eff.provider_receipt, None);
+
+    let unconfirmed_ids: Vec<String> = tail(&store)
+        .await
+        .rows
+        .into_iter()
+        .filter_map(|row| match row.item.body {
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                row.item.client_message_id.map(|id| id.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unconfirmed_ids,
+        vec!["send-msg-2", "send-msg-3", "send-msg-4"]
+    );
+    for i in 2..=4 {
         let id = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
         let eff = store
             .agent_input_effect(&session, &id)
@@ -1476,7 +1522,9 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
         );
     }
 
-    // Late provider evidence confirms the primary: every batch member becomes accepted.
+    // Late provider evidence confirms the primary: every batch member becomes
+    // accepted, the Backend fallback is taken back, and the Sent unconfirmed
+    // lines are confirmed.
     store
         .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: 1,
@@ -1494,12 +1542,277 @@ async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all()
         })
         .await
         .unwrap();
+    assert!(
+        tail(&store).await.queued_inputs.inputs.is_empty(),
+        "late accept must take back the Backend fallback copy"
+    );
     for i in 1..=4 {
         let id = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
         assert_eq!(
             store.agent_input_taken(&agent, &id).await.unwrap(),
             Some(true),
             "late accept must settle batch member {i}"
+        );
+    }
+    let confirmed_ids: Vec<String> = tail(&store)
+        .await
+        .rows
+        .into_iter()
+        .filter_map(|row| match row.item.body {
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace, kind, ..
+            } if namespace == "dure.delivery" && kind == "confirmed" => {
+                row.item.client_message_id.map(|id| id.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    for i in 2..=4 {
+        let expected = format!("send-msg-{i}");
+        assert!(
+            confirmed_ids.contains(&expected),
+            "expected delivery-confirmed for {expected}, got {confirmed_ids:?}"
+        );
+    }
+}
+
+/// A live mixed batch without an answer sends its Backend members once more
+/// with the possible-duplicate note and never a third time, keeps its `dure
+/// send` members unconfirmed without resending, keeps a person's unconfirmed
+/// message out, and stops a late `-queued` copy for an accepted batch member (#5208).
+#[tokio::test]
+async fn batch_without_answer_retries_backend_once_protects_sent_and_stops_accepted_copy() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("batch-unanswered-rules.sqlite")).await;
+    let binding = interaction_binding();
+    let session = binding.interaction_session_id.clone();
+    let base_ms = 1_798_521_000_000_i64;
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+
+    // Queue 4 messages: #1 & #3 are Backend inbox deliveries, #2 & #4 are `dure send` (Sent).
+    let remote = AgentNoticeV1::remote_message(AgentNoticeSenderV1 {
+        label: "build-bot".into(),
+        remote: None,
+    });
+    for i in 1..=4 {
+        let mut msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        let route = if i % 2 == 1 {
+            msg.input = format!("inbox update #{i:03}");
+            dure_app::AgentQueuedInputRouteV1::Backend(Some(&remote))
+        } else {
+            dure_app::AgentQueuedInputRouteV1::Sent
+        };
+        store.queue_agent_input(&msg, None, route).await.unwrap();
+    }
+
+    // Drain batch steer and complete as unconfirmed (as `SteerPolicy::Drain { sent: true }` does).
+    let claimed = store
+        .claim_queued_agent_steer(&session, &runtime(1), base_ms + 10_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claimed.sent);
+    let completion = AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(1),
+        client_message_id: claimed.effect.intent.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({
+            "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        })),
+        updated_at_ms: base_ms + 10_001,
+    };
+    // Completing twice must remain idempotent even when primary (#1, Backend)
+    // normalized to `steer_unanswered` for its one retry.
+    for _ in 0..2 {
+        store.complete_agent_turn_effect(&completion).await.unwrap();
+    }
+
+    // Only Backend members (#1 and #3) are requeued; Sent members (#2 and #4) are NOT.
+    let waiting: Vec<String> = tail(&store)
+        .await
+        .queued_inputs
+        .inputs
+        .into_iter()
+        .map(|item| item.client_message_id.to_string())
+        .collect();
+    assert_eq!(waiting, vec!["send-msg-1-queued", "send-msg-3-queued"]);
+    for i in [2, 4] {
+        let id = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
+        let eff = store
+            .agent_input_effect(&session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dure_app::agent_input_is_unconfirmed(
+            eff.provider_receipt.as_ref()
+        ));
+        assert!(tail(&store).await.rows.iter().any(|row| {
+            row.item.client_message_id.as_ref() == Some(&id)
+                && matches!(
+                    &row.item.body,
+                    AgentTimelineItemBodyV1::Error { code, .. }
+                        if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                )
+        }));
+    }
+
+    // Same process cannot loop on the requeued Backend messages.
+    assert!(
+        store
+            .claim_queued_agent_steer(&session, &runtime(1), base_ms + 10_002)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // On process 2, the two Backend messages arrive ONCE MORE in a batch with
+    // the possible-duplicate note.
+    let rt2 = replace_runtime(&store, 1, 2, base_ms + 20_000).await;
+    let turn2 = runtime_turn_start(2, "turn-2", "start-2", base_ms + 20_001);
+    store
+        .queue_agent_input(
+            &turn2,
+            None,
+            dure_app::AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_turn(&session, &rt2, base_ms + 20_001)
+        .await
+        .unwrap()
+        .unwrap();
+    let retry_batch = store
+        .claim_queued_agent_steer(&session, &rt2, base_ms + 20_002)
+        .await
+        .unwrap()
+        .expect("Backend copies must arrive once more on process 2");
+    assert!(!retry_batch.sent);
+    let text = &retry_batch.effect.intent.input;
+    assert!(text.contains("inbox update #001"), "{text}");
+    assert!(text.contains("inbox update #003"), "{text}");
+    assert!(!text.contains("report #002"), "{text}");
+    assert!(!text.contains("report #004"), "{text}");
+    assert_eq!(
+        text.matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1).count(),
+        2,
+        "{text}"
+    );
+
+    // If that retry batch ALSO gets no answer, neither Backend message is
+    // sent a THIRD time.
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt2.clone(),
+            client_message_id: retry_batch.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
+            })),
+            updated_at_ms: base_ms + 20_003,
+        })
+        .await
+        .unwrap();
+    assert!(
+        tail(&store).await.queued_inputs.inputs.is_empty(),
+        "second unanswered attempt must not requeue a third time"
+    );
+
+    // A person's unconfirmed message is never sent again.
+    let person_msg = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: rt2.clone(),
+        turn_id: AgentTurnIdV1::new("person-msg-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("person-msg-1").unwrap(),
+        input: "Please deploy now.".into(),
+        requested_at_ms: base_ms + 21_000,
+    };
+    store
+        .queue_agent_input(
+            &person_msg,
+            Some(AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    let person_claim = store
+        .claim_queued_agent_steer(&session, &rt2, base_ms + 21_001)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(person_claim.sent);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt2.clone(),
+            client_message_id: person_msg.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: base_ms + 21_002,
+        })
+        .await
+        .unwrap();
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+
+    // An accepted original stops its second copy, also inside a batch (both
+    // primary and secondary members).
+    let rt3 = replace_runtime(&store, 2, 3, base_ms + 30_000).await;
+    let turn3 = runtime_turn_start(3, "turn-3", "start-3", base_ms + 30_001);
+    store.record_agent_turn_intent(&turn3, None).await.unwrap();
+    for i in 10..=13 {
+        let msg = sent_report(i, 3, base_ms + 30_000 + (i as i64) * 10, "");
+        store
+            .queue_agent_input(&msg, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
+    }
+    let accepted_batch = store
+        .claim_queued_agent_steer(&session, &rt3, base_ms + 30_500)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt3.clone(),
+            client_message_id: accepted_batch.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            updated_at_ms: base_ms + 30_501,
+        })
+        .await
+        .unwrap();
+    for i in [10, 11] {
+        let orig = sent_report(i, 3, base_ms + 30_000 + (i as i64) * 10, "");
+        let copy_id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+            orig.client_message_id.as_str(),
+        ))
+        .unwrap();
+        let copy = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(copy_id.as_str()).unwrap(),
+            client_message_id: copy_id,
+            ..orig
+        };
+        let err = store
+            .queue_agent_input(&copy, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .expect_err("accepted batch member must stop its late -queued copy");
+        assert!(
+            matches!(err, DomainStoreErrorV1::IdentityConflict { .. }),
+            "{err:?}"
         );
     }
 }
@@ -1672,22 +1985,71 @@ async fn inbox_message_interrupted_by_backend_stop_arrives_with_possible_duplica
         .await
         .unwrap();
 
-    let replacement = replace_runtime(&store, 1, 2, 260).await;
-    let delivered = store
-        .prepare_queued_agent_turn(session, &replacement, 270)
+    // Start a running turn on process 2 so the inbox retry drains as a steer,
+    // gets cleanly refused once (testing multi-hop ancestor lookup for the
+    // duplicate note), and then starts on process 3 with the note intact.
+    let rt2 = replace_runtime(&store, 1, 2, 260).await;
+    let turn2 = runtime_turn_start(2, "turn-2", "start-2", 261);
+    store
+        .queue_agent_input(
+            &turn2,
+            None,
+            dure_app::AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_turn(session, &rt2, 261)
         .await
         .unwrap()
-        .expect("recovered inbox message must be delivered after restart");
+        .unwrap();
+    let refused_steer = store
+        .claim_queued_agent_steer(session, &rt2, 262)
+        .await
+        .unwrap()
+        .expect("recovered inbox message must drain on process 2");
+    assert_eq!(
+        refused_steer.effect.intent.client_message_id.as_str(),
+        "inbox-msg-1-queued"
+    );
+    assert!(
+        refused_steer
+            .effect
+            .intent
+            .input
+            .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1),
+        "expected possible-duplicate note, got: {}",
+        refused_steer.effect.intent.input
+    );
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt2.clone(),
+            client_message_id: refused_steer.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
+            updated_at_ms: 263,
+        })
+        .await
+        .unwrap();
+
+    let rt3 = replace_runtime(&store, 2, 3, 270).await;
+    let delivered = store
+        .prepare_queued_agent_turn(session, &rt3, 280)
+        .await
+        .unwrap()
+        .expect("cleanly refused retry must still be delivered on process 3");
     assert_eq!(
         delivered.intent.client_message_id.as_str(),
-        "inbox-msg-1-queued"
+        "inbox-msg-1-queued-queued"
     );
     assert!(
         delivered
             .intent
             .input
             .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1),
-        "expected possible-duplicate note, got: {}",
+        "multi-hop retry must keep possible-duplicate note, got: {}",
         delivered.intent.input
     );
     assert!(delivered.intent.input.contains("Build green."));
@@ -1697,9 +2059,10 @@ async fn inbox_message_interrupted_by_backend_stop_arrives_with_possible_duplica
     }));
 }
 
-/// Legacy queued copies whose original steers got no answer stay in the queue
-/// across recovery and arrive together in a batch with the possible-duplicate
-/// note only on the unanswered entries (#5208).
+/// Legacy queued copies of Dure's own deliveries whose original steers got no
+/// answer stay in the queue across recovery and arrive together with refused
+/// ones in order with the possible-duplicate note, while a `dure send` copy
+/// whose original got no answer stays out (#5208).
 #[tokio::test]
 async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplicate_note() {
     let root = TempDir::new().unwrap();
@@ -1712,21 +2075,30 @@ async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplic
         .await
         .unwrap();
 
-    // 1: cleanly refused steer (no duplicate note)
-    // 2: unanswered steer (`agent_steer_unanswered`, gets duplicate note)
-    // 3: interrupted steer (`NULL` receipt, gets duplicate note)
-    for (index, text, receipt) in [
+    // 1: cleanly refused Backend steer (no duplicate note)
+    // 2: unanswered Backend steer (`steer_unanswered`, gets duplicate note)
+    // 3: interrupted Backend steer (`NULL` receipt, gets duplicate note)
+    // 4: unanswered `dure send` (`Sent`) steer (`steer_unanswered`, stays out!)
+    for (index, text, receipt, is_sent) in [
         (
             1,
             "[dure send · from w1] refused report",
             Some(json!({"errorCode": "turn_not_running"})),
+            false,
         ),
         (
             2,
             "[dure send · from w2] silent report",
             Some(json!({"errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE})),
+            false,
         ),
-        (3, "[dure send · from w3] restart report", None),
+        (3, "[dure send · from w3] restart report", None, false),
+        (
+            4,
+            "[dure send · from w4] sent unanswered report",
+            Some(json!({"errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE})),
+            true,
+        ),
     ] {
         let orig_id = AgentClientMessageIdV1::new(format!("legacy-msg-{index}")).unwrap();
         let steer = AgentStartTurnIntentV1 {
@@ -1760,17 +2132,23 @@ async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplic
             client_message_id: copy_id,
             ..steer
         };
-        let _ = store.enqueue_agent_turn(&copy, None).await;
+        let route = if is_sent {
+            dure_app::AgentQueuedInputRouteV1::Sent
+        } else {
+            dure_app::AgentQueuedInputRouteV1::Backend(None)
+        };
+        let _ = store.queue_agent_input(&copy, None, route).await;
     }
 
     store
         .recover_agent_turn_effects(&binding, 250, false)
         .await
         .unwrap();
-    assert_eq!(tail(&store).await.queued_inputs.inputs.len(), 3);
+    assert_eq!(tail(&store).await.queued_inputs.inputs.len(), 4);
 
-    // On a new process with a running turn, all three batch together and only
-    // the two unanswered copies carry the possible-duplicate note.
+    // On a new process with a running turn, the three Backend copies batch
+    // together in order and only the two unanswered copies carry the note; the
+    // `dure send` unanswered copy stays out of the running turn.
     let replacement = replace_runtime(&store, 1, 2, 260).await;
     let next_turn = AgentStartTurnIntentV1 {
         runtime: replacement.clone(),
@@ -1781,9 +2159,23 @@ async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplic
         ..running.clone()
     };
     store
-        .record_agent_turn_intent(&next_turn, None)
+        .queue_agent_input(
+            &next_turn,
+            None,
+            dure_app::AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
         .await
         .unwrap();
+    let started = store
+        .prepare_queued_agent_turn(session, &replacement, 266)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        started.intent.client_message_id,
+        next_turn.client_message_id
+    );
+
     let drained = store
         .claim_queued_agent_steer(session, &replacement, 270)
         .await
@@ -1794,12 +2186,33 @@ async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplic
     assert!(text.contains("refused report"));
     assert!(text.contains("silent report"));
     assert!(text.contains("restart report"));
+    assert!(
+        !text.contains("sent unanswered report"),
+        "dure send unanswered copy must stay out of running turns:\n{text}"
+    );
     assert_eq!(
         text.matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1).count(),
         2,
-        "only the two unanswered copies should carry the note:\n{text}"
+        "only the two unanswered Backend copies should carry the note:\n{text}"
     );
     let msg1_end = text.find("--- Message 2").unwrap();
     assert!(!text[..msg1_end].contains(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
-    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|item| item.client_message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["legacy-msg-4-queued"]
+    );
+    assert!(
+        store
+            .claim_queued_agent_steer(session, &replacement, 271)
+            .await
+            .unwrap()
+            .is_none(),
+        "dure send unanswered copy must stay out of running turns"
+    );
 }

@@ -521,6 +521,18 @@ pub(crate) async fn ensure_direct_input_order_on(
     Ok(())
 }
 
+pub(crate) async fn original_effect_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+        .and_then(|id| AgentClientMessageIdV1::new(id).ok())
+    else {
+        return Ok(None);
+    };
+    turn_effect_on(connection, &intent.interaction_session_id, &original).await
+}
+
 pub(crate) async fn ensure_not_queued_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -705,7 +717,7 @@ pub(crate) async fn confirm_dispatch_on(
     Ok(input_body(notice, intent.input.clone()))
 }
 
-fn input_body(
+pub(crate) fn input_body(
     notice: Option<dure_app::AgentNoticeV1>,
     markdown: String,
 ) -> AgentTimelineItemBodyV1 {
@@ -715,6 +727,22 @@ fn input_body(
             role: dure_app::AgentTimelineMessageRoleV1::User,
             markdown,
         },
+    }
+}
+
+pub(crate) fn with_possible_duplicate_note_for_body(
+    notice: Option<&dure_app::AgentNoticeV1>,
+    text: &str,
+) -> String {
+    let noted = dure_app::with_possible_duplicate_note(text);
+    if noted != text
+        && input_body(notice.cloned(), noted.clone())
+            .validate()
+            .is_ok()
+    {
+        noted
+    } else {
+        text.to_owned()
     }
 }
 
@@ -1015,6 +1043,35 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     &intent.client_message_id,
                     "this input already has a turn effect",
                 ));
+            }
+            // A provider event may have accepted the original between the
+            // caller's receipt read and this write under its second ID. Only
+            // an accepted original stops the second copy (including when the
+            // original was accepted inside a batch); unconfirmed or unanswered
+            // deliveries from Dure must still retry rather than vanish
+            // silently (#5208). A backend returning a previously queued message
+            // after an unread cut has a queue receipt of its own (#3633).
+            if let Some(original) = original_effect_on(&mut tx, intent).await?
+                && original.state == AgentTurnEffectStateV1::Accepted
+            {
+                let original_queued = receipt_on(
+                    &mut tx,
+                    &intent.interaction_session_id,
+                    &original.intent.client_message_id,
+                )
+                .await?;
+                let same_text = original.intent.input == intent.input
+                    || original_queued
+                        .as_ref()
+                        .is_some_and(|queued| queued.intent.input == intent.input);
+                if same_text
+                    && (matches!(route, AgentQueuedInputRouteV1::Sent) || original_queued.is_none())
+                {
+                    return Err(conflict(
+                        &intent.client_message_id,
+                        "the provider already accepted the original input",
+                    ));
+                }
             }
             let place = if matches!(route, AgentQueuedInputRouteV1::First(_)) {
                 place_before_all_on(&mut tx, &intent.interaction_session_id).await?
@@ -1368,6 +1425,20 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 };
                 if batch.len() >= 2 {
                     let combined_input = crate::agent_queued_steer::render_batch_input(&batch);
+                    let mut sender_flags = Vec::with_capacity(batch.len());
+                    for member in &batch {
+                        let (person, mut client) =
+                            crate::agent_queued_steer::sender_on(&mut tx, &member.queued.intent)
+                                .await?;
+                        if member.notice.is_none() {
+                            client |= crate::agent_queued_steer::given_again_on(
+                                &mut tx,
+                                &member.queued.intent,
+                            )
+                            .await?;
+                        }
+                        sender_flags.push((person, client));
+                    }
                     for member in &batch {
                         record_state_on(
                             &mut tx,
@@ -1392,26 +1463,36 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         quiet,
                     )
                     .await?;
-                    let secondary: Vec<(AgentStartTurnIntentV1, Option<dure_app::AgentNoticeV1>)> =
-                        batch[1..]
-                            .iter()
-                            .map(|member| {
-                                (
-                                    AgentStartTurnIntentV1 {
-                                        runtime: binding.runtime.clone(),
-                                        turn_id: primary_intent.turn_id.clone(),
-                                        requested_at_ms: dispatched_at_ms,
-                                        ..member.queued.intent.clone()
-                                    },
-                                    member.notice.clone(),
-                                )
-                            })
-                            .collect();
+                    let secondary: Vec<(
+                        AgentStartTurnIntentV1,
+                        Option<dure_app::AgentNoticeV1>,
+                        bool,
+                        i64,
+                    )> = batch[1..]
+                        .iter()
+                        .zip(&sender_flags[1..])
+                        .map(|(member, &(person, client))| {
+                            (
+                                AgentStartTurnIntentV1 {
+                                    runtime: binding.runtime.clone(),
+                                    turn_id: primary_intent.turn_id.clone(),
+                                    requested_at_ms: dispatched_at_ms,
+                                    ..member.queued.intent.clone()
+                                },
+                                member.notice.clone(),
+                                person || client,
+                                member.queued.intent.requested_at_ms,
+                            )
+                        })
+                        .collect();
+                    let primary_protected = sender_flags[0].0 || sender_flags[0].1;
                     crate::agent_timeline::record_batch_members_on(
                         &mut tx,
                         &prepared,
                         &primary_member.queued.intent.input,
                         primary_member.notice.as_ref(),
+                        primary_protected,
+                        primary_member.queued.intent.requested_at_ms,
                         &secondary,
                     )
                     .await?;
@@ -1446,7 +1527,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await?
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
-            let delivered_input = if !crate::agent_queued_steer::is_person_input_on(
+            let delivered_input = if !crate::agent_queued_steer::is_protected_input_on(
                 &mut tx,
                 session,
                 &queued.client_message_id,
@@ -1454,7 +1535,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             .await?
                 && crate::agent_queued_steer::original_unanswered_on(&mut tx, &queued).await?
             {
-                dure_app::with_possible_duplicate_note(&queued.input)
+                with_possible_duplicate_note_for_body(taken.as_ref(), &queued.input)
             } else {
                 queued.input.clone()
             };

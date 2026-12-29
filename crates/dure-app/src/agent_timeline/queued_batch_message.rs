@@ -20,18 +20,23 @@ pub const POSSIBLE_DUPLICATE_NOTE_V1: &str =
     "Note: Dure did not confirm the earlier delivery; you may have this already.";
 
 /// Prepends [`POSSIBLE_DUPLICATE_NOTE_V1`] when not already present, unless
-/// doing so would exceed [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`].
+/// doing so would exceed [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`] or
+/// [`MAX_AGENT_TIMELINE_JSON_BYTES_V1`].
 #[must_use]
 pub fn with_possible_duplicate_note(text: &str) -> String {
     if text.starts_with(POSSIBLE_DUPLICATE_NOTE_V1) {
         return text.to_owned();
     }
     let combined = format!("{POSSIBLE_DUPLICATE_NOTE_V1}\n\n{text}");
-    if combined.len() <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1 {
-        combined
-    } else {
-        text.to_owned()
+    if combined.len() > MAX_AGENT_TIMELINE_TEXT_BYTES_V1 {
+        return text.to_owned();
     }
+    let json_fits = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: combined.clone(),
+    })
+    .is_ok_and(|bytes| bytes.len() <= MAX_AGENT_TIMELINE_JSON_BYTES_V1);
+    if json_fits { combined } else { text.to_owned() }
 }
 
 /// One waiting message considered for a queued batch.
@@ -297,6 +302,27 @@ mod tests {
 
         // Even when two messages exceed the cap, the head alone is still admitted.
         assert_eq!(queued_batch_prefix_count(&items, 500), 1);
+    }
+
+    #[test]
+    fn possible_duplicate_note_respects_serialized_timeline_json_byte_limit() {
+        // Near MAX_AGENT_TIMELINE_JSON_BYTES_V1 after JSON escaping (`\x1b` -> `\u001b`),
+        // prepending the note would push the serialized Message body over 128 KiB.
+        let near_json_limit = "\x1b".repeat(21_840);
+        let original_bytes = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: near_json_limit.clone(),
+        })
+        .unwrap()
+        .len();
+        assert!(original_bytes <= MAX_AGENT_TIMELINE_JSON_BYTES_V1);
+        assert!(
+            original_bytes + POSSIBLE_DUPLICATE_NOTE_V1.len() > MAX_AGENT_TIMELINE_JSON_BYTES_V1
+        );
+        assert_eq!(
+            with_possible_duplicate_note(&near_json_limit),
+            near_json_limit
+        );
     }
 
     #[test]

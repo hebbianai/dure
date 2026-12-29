@@ -32,10 +32,11 @@ use crate::error::{corrupt_identifier, map_sqlx, serialization};
 /// second ID for a new turn or a new process instead, so the same process is
 /// never asked in a loop; once another process serves the conversation, it may
 /// join a running turn again (#5208). An unconfirmed (`?4`) fallback stays
-/// excluded, while unanswered non-person deliveries remain eligible on a new
-/// process or turn so they are never lost silently.
+/// excluded for every kind, and an unanswered (`?5`) fallback stays excluded
+/// for a person's message and `dure send`, while Dure's own child results and
+/// inbox messages may join once more on a new process with a duplicate note.
 macro_rules! next_input {
-    ($only:literal) => {
+    ($only:literal, $unanswered:literal) => {
         concat!(
             "FROM agent_queued_turns AS queued \
              WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' ",
@@ -47,7 +48,9 @@ macro_rules! next_input {
                   AND ((failed.state = 'failed' \
                         AND failed.runtime_generation = ?2 \
                         AND failed.provider_epoch = ?3) \
-                    OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?4))"
+                    OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?4 ",
+            $unanswered,
+            "))"
         )
     };
 }
@@ -74,7 +77,7 @@ impl Waiting {
 
     pub(crate) fn next_batch(self) -> String {
         format!(
-            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?5",
+            "SELECT queued.record_json {} ORDER BY queued.queued_sequence LIMIT ?6",
             self.eligible()
         )
     }
@@ -84,17 +87,23 @@ impl Waiting {
             Self::Person => next_input!(
                 "AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
                  WHERE person.interaction_session_id = queued.interaction_session_id \
-                   AND person.client_message_id = queued.client_message_id)"
+                   AND person.client_message_id = queued.client_message_id)",
+                "OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?5"
             ),
             Self::NonPerson => next_input!(
                 "AND NOT EXISTS (SELECT 1 FROM agent_person_inputs AS person \
                  WHERE person.interaction_session_id = queued.interaction_session_id \
-                   AND person.client_message_id = queued.client_message_id)"
+                   AND person.client_message_id = queued.client_message_id)",
+                "OR (json_extract(failed.provider_receipt_json, '$.errorCode') = ?5 \
+                     AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
+                         WHERE sent.interaction_session_id = queued.interaction_session_id \
+                           AND sent.client_message_id = queued.client_message_id))"
             ),
             Self::Sent => next_input!(
                 "AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
                  WHERE sent.interaction_session_id = queued.interaction_session_id \
-                   AND sent.client_message_id = queued.client_message_id)"
+                   AND sent.client_message_id = queued.client_message_id)",
+                "OR json_extract(failed.provider_receipt_json, '$.errorCode') = ?5"
             ),
         }
     }
@@ -111,6 +120,7 @@ pub(crate) async fn next_on(
         .bind(&runtime.runtime_generation)
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_optional(connection)
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))
@@ -128,6 +138,7 @@ async fn next_batch_on(
         .bind(&runtime.runtime_generation)
         .bind(&runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .bind(limit)
         .fetch_all(connection)
         .await
@@ -208,6 +219,24 @@ pub(crate) async fn is_person_input_on(
     .map_err(|error| map_sqlx("read_queued_input_origin", error))
 }
 
+pub(crate) async fn is_protected_input_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
+         OR EXISTS(SELECT 1 FROM agent_sent_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+    )
+    .bind(session.as_str())
+    .bind(id.as_str())
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_input_protected", error))
+}
+
 pub(crate) async fn active_context_input_id_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
@@ -242,7 +271,7 @@ async fn is_refused_fallback_on(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
          WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-           AND state = 'failed' AND provider_receipt_json IS NOT NULL)",
+           AND state = 'failed')",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(original)
@@ -251,31 +280,37 @@ async fn is_refused_fallback_on(
     .map_err(|error| map_sqlx("read_input_refused_fallback", error))
 }
 
-/// Whether `intent` is a queued retry whose original steer ended without
+/// Whether `intent` has any `-queued` ancestor whose steer ended without
 /// provider confirmation (interrupted by a backend stop with `NULL` receipt,
-/// or timed out with `agent_steer_unanswered`), so a non-person delivery
-/// carries a short possible-duplicate note (#5208).
+/// or timed out with `steer_unanswered` / `agent_conversation_turn_unconfirmed`).
+/// Walking all `-queued` ancestors keeps the possible-duplicate note across
+/// later clean refusals and prevents a third unanswered delivery (#5208).
 pub(crate) async fn original_unanswered_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
-    else {
-        return Ok(false);
-    };
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
-         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-           AND state = 'failed' \
-           AND (provider_receipt_json IS NULL \
-                OR json_extract(provider_receipt_json, '$.errorCode') = ?3))",
-    )
-    .bind(intent.interaction_session_id.as_str())
-    .bind(original)
-    .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
-    .fetch_one(connection)
-    .await
-    .map_err(|error| map_sqlx("read_input_unanswered_fallback", error))
+    let mut current = intent.client_message_id.as_str();
+    while let Some(original) = dure_app::refused_steer_original_id(current) {
+        let unanswered: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
+             WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+               AND state = 'failed' \
+               AND (provider_receipt_json IS NULL \
+                    OR json_extract(provider_receipt_json, '$.errorCode') IN (?3, ?4)))",
+        )
+        .bind(intent.interaction_session_id.as_str())
+        .bind(original)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_input_unanswered_fallback", error))?;
+        if unanswered {
+            return Ok(true);
+        }
+        current = original;
+    }
+    Ok(false)
 }
 
 /// Collects a prefix of `records` that can be safely combined into a single
@@ -332,7 +367,9 @@ pub(crate) async fn select_batch_on(
         if is_refused_fallback_on(connection, &queued.intent).await? {
             refused_count += 1;
         }
-        let possible_duplicate = original_unanswered_on(connection, &queued.intent).await?;
+        let protected = is_protected_input_on(connection, session, id).await?;
+        let possible_duplicate =
+            !protected && original_unanswered_on(connection, &queued.intent).await?;
         let sender_label = batch_sender_label(&queued.intent.input, notice.as_ref());
         collected.push(BatchMember {
             queued,
@@ -442,9 +479,10 @@ pub(crate) async fn prepare(
             ..primary_member.queued.intent.clone()
         };
         let effect = record_steer_intent_on(&mut tx, &primary_intent, None).await?;
-        let secondary: Vec<(AgentStartTurnIntentV1, Option<AgentNoticeV1>)> = batch[1..]
+        let secondary: Vec<(AgentStartTurnIntentV1, Option<AgentNoticeV1>, bool, i64)> = batch[1..]
             .iter()
-            .map(|member| {
+            .zip(&sender_flags[1..])
+            .map(|(member, &(person, client))| {
                 (
                     AgentStartTurnIntentV1 {
                         runtime: runtime.clone(),
@@ -453,14 +491,19 @@ pub(crate) async fn prepare(
                         ..member.queued.intent.clone()
                     },
                     member.notice.clone(),
+                    person || client,
+                    member.queued.intent.requested_at_ms,
                 )
             })
             .collect();
+        let primary_protected = sender_flags[0].0 || sender_flags[0].1;
         crate::agent_timeline::record_batch_members_on(
             &mut tx,
             &effect,
             &primary_member.queued.intent.input,
             primary_member.notice.as_ref(),
+            primary_protected,
+            primary_member.queued.intent.requested_at_ms,
             &secondary,
         )
         .await?;
@@ -495,8 +538,11 @@ pub(crate) async fn prepare(
     };
     // Read before the claim, which drops the mark of what a client sent.
     let (person, mut client) = sender_on(&mut tx, &queued.intent).await?;
-    if !person && original_unanswered_on(&mut tx, &intent).await? {
-        intent.input = dure_app::with_possible_duplicate_note(&intent.input);
+    if !person && !client && original_unanswered_on(&mut tx, &intent).await? {
+        intent.input = crate::agent_queue::with_possible_duplicate_note_for_body(
+            notice.as_ref(),
+            &intent.input,
+        );
     }
     // A copy after a cut carries no mark of who sent its original. Marking it
     // while it waits would change its priority, so it is protected from here
@@ -528,7 +574,7 @@ pub(crate) async fn prepare(
 
 /// The person's mark and whether to protect the input like a client send.
 /// v0.3.84 removed the client mark on claim and wrote no owner.
-async fn sender_on(
+pub(crate) async fn sender_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<(bool, bool), DomainStoreErrorV1> {
@@ -631,7 +677,7 @@ impl Candidate {
         let mut ahead = 0;
         for &waiting in self.order {
             let sql = format!(
-                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?5) FROM \
+                "SELECT COUNT(*), MAX(place) FILTER (WHERE client_message_id = ?6) FROM \
                  (SELECT client_message_id, ROW_NUMBER() OVER (ORDER BY queued_sequence) - 1 AS place {})",
                 waiting.eligible()
             );
@@ -640,6 +686,7 @@ impl Candidate {
                 .bind(&self.runtime.runtime_generation)
                 .bind(&self.runtime.provider_epoch)
                 .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
                 .bind(message.as_str())
                 .fetch_one(&mut *connection)
                 .await
@@ -1398,11 +1445,13 @@ async fn drained_on(
     Ok((!started).then_some(queued))
 }
 
-/// Original single-message payload and optional notice carried by a member of
-/// a refused combined batch so requeue restores each member individually.
+/// Original single-message payload, optional notice, and original enqueue time
+/// carried by a member of a refused or unanswered combined batch so requeue
+/// restores each member individually.
 pub(crate) struct RefusedBatchMember<'a> {
     pub(crate) original_input: Option<&'a str>,
     pub(crate) notice: Option<&'a AgentNoticeV1>,
+    pub(crate) requested_at_ms: Option<i64>,
 }
 
 /// Finishes a refused drain in the effect-completion transaction. A crash
@@ -1429,7 +1478,10 @@ pub(crate) async fn requeue_refused_item_on(
     let intent = &effect.intent;
     let requested_at_ms = match drained_on(connection, intent).await? {
         Some(queued) => queued.intent.requested_at_ms,
-        None if background => intent.requested_at_ms,
+        None if background => batch_member
+            .as_ref()
+            .and_then(|member| member.requested_at_ms)
+            .unwrap_or(intent.requested_at_ms),
         None => return Ok(()),
     };
     // It has waited since it was first queued.
