@@ -464,12 +464,6 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
   },
-  "team-channels-personal": {
-    page: "scripts/qa/team-channels-personal.fixture.html",
-    viewport: { width: 1200, height: 760 },
-    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
-    about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
-  },
   "work-backend-start": {
     page: "scripts/qa/work-backend-start.fixture.html",
     viewport: { width: 1200, height: 640 },

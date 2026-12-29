@@ -82,7 +82,8 @@ export function TeamClientSource({
 	const organization = useChannelsView((view) => {
 		const choice = choiceToShow(view, (id, conversation) => {
 			const held = state.workspaces.get(id);
-			return !!held && (conversation === undefined || held.listed.has(conversationOf(conversation).conversation));
+			if (!held || held.workspace.personal) return false;
+			return conversation === undefined || held.listed.has(conversationOf(conversation).conversation);
 		});
 		return choice?.organization ?? view.shown;
 	});
@@ -91,7 +92,7 @@ export function TeamClientSource({
 		[store, client],
 	);
 	const snapshot = useMemo(
-		() => channelsSnapshot(state, organization),
+		() => channelsSnapshot(state, organization, false, "team"),
 		[state, organization],
 	);
 	const source = useMemo(

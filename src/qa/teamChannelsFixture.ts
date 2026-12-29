@@ -1,13 +1,10 @@
-// Fixture data for the Channels view (#1394): one person's view of a
-// personal organization and a team, in three sizes. Development only; the
-// shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
-// team contract can stand in for this file without touching the view.
+// Development fixtures for Channels (#1394) in team workspaces of three
+// sizes. Each uses the same view model as the backend's team client.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { atlasAsks } from "@/qa/teamChannelsAsks";
 import { fixtureTextAttachment } from "@/qa/teamChannelsTexts";
 import { withRestore } from "@/qa/teamRestoreFixture";
-import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
-import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
+import type { Written, WrittenListed } from "@/qa/teamChannelsWritten";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -46,21 +43,17 @@ export type TeamChannelsScenario =
 	| "host-restored-not-owner"
 	| "owner"
 	| "unsent"
-	| "refused"
-	| "personal"
-	| "personal-many"
-	| "personal-channel";
+	| "refused";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
 	start?: { organization: string; conversation?: ConversationKey };
-	app?: TeamChannelsApp;
 }
 
 /** A written fixture with every conversation under its workspace, as the
  * view takes it. */
-function byKey({ snapshot, start, app }: Written): TeamChannelsFixture {
+function byKey({ snapshot, start }: Written): TeamChannelsFixture {
 	const keys = new Map<string, ConversationKey>();
 	for (const [organization, all] of snapshot.conversations) {
 		for (const { conversation } of all) {
@@ -93,7 +86,6 @@ function byKey({ snapshot, start, app }: Written): TeamChannelsFixture {
 			...(refused ? { refused: keyed(refused) } : {}),
 		},
 		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
-		...(app ? { app } : {}),
 	};
 }
 
@@ -352,32 +344,24 @@ function fewFixture(): Written {
 			],
 		}),
 	];
-	const notes = [
-		message("c-notes", 1, VIEWER, at(18, 0, 2), "Ideas for the onboarding flow:\n\n1. Start with one agent\n2. Show the Work view early\n3. Ask before the first push"),
-		message("c-notes", 2, "a-atlas", at(18, 4, 2), "Noted. I'll draft the copy for step 2 when you're ready."),
-	];
 	const members = {
 		"c-design": [...PEOPLE.map((p) => p.id), ...AGENTS.map((a) => a.id)],
 		"c-general": PEOPLE.map((p) => p.id),
 		"c-release": [VIEWER, "p-ray", "a-atlas"],
 		"d-ray": [VIEWER, "p-ray"],
 		"d-atlas": [VIEWER, "a-atlas"],
-		"c-notes": [VIEWER, "a-atlas", "a-quill", "a-probe"],
 	};
 	return {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
 				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
 			organizationMembers: keyed({
-				"o-personal": [VIEWER, ...AGENTS.filter((each) => each.kind === "agent" && each.owner === VIEWER).map((each) => each.id)],
 				"o-studio": [...PEOPLE, ...AGENTS].map((each) => each.id),
 			}),
 			directory: directoryOf([...PEOPLE, ...AGENTS]),
 			conversations: keyed({
-				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 2 })],
 				"o-studio": [
 					listed("c-general", { name: "general", lastSeq: 4, unread: 1 }),
 					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
@@ -392,7 +376,6 @@ function fewFixture(): Written {
 				"c-general": general,
 				"d-ray": dmRay,
 				"d-atlas": dmAtlas,
-				"c-notes": notes,
 			}),
 			milestones: keyed({ "c-design": design.milestones }),
 		},
@@ -504,18 +487,15 @@ function manyFixture(): Written {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
 				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
 				{ id: "o-labs", name: "Partner labs with a long organization name", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
 			organizationMembers: keyed({
-				"o-personal": [VIEWER, "a-atlas", "a-quill", "a-probe"],
 				"o-studio": [...directory.keys()],
 				"o-labs": [VIEWER, "p-ray"],
 			}),
 			directory,
 			conversations: keyed({
-				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 0 })],
 				"o-studio": [...channels, ...dms, ...agentDms],
 				"o-labs": [listed("c-labs", { name: "shared", lastSeq: 9, unread: 9, mentions: 3 })],
 			}),
@@ -532,16 +512,13 @@ function emptyFixture(): Written {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
 				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
 			organizationMembers: keyed({
-				"o-personal": [VIEWER, "a-atlas"],
 				"o-studio": [VIEWER, "p-ray", "a-atlas"],
 			}),
 			directory: directoryOf([PEOPLE[0], PEOPLE[1], AGENTS[0]]),
 			conversations: keyed({
-				"o-personal": [],
 				"o-studio": [listed("c-ideas", { name: "ideas" })],
 			}),
 			members: keyed({ "c-ideas": [VIEWER, "p-ray", "a-atlas"] }),
@@ -598,10 +575,7 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored-not-owner" ||
 		value === "owner" ||
 		value === "unsent" ||
-		value === "refused" ||
-		value === "personal" ||
-		value === "personal-many" ||
-		value === "personal-channel"
+		value === "refused"
 		? value
 		: "few";
 }
@@ -798,15 +772,6 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 	return byKey(written(scenario));
 }
 
-/** The person in their own workspace (#2651), and what the core grants them. */
-/** What the personal workspace's host grants: no files, which it doesn't
- * offer (`PERSONAL_FEATURES`). */
-const PERSONAL = {
-	person: PEOPLE[0],
-	organizationActions: ORGANIZATION_ACTIONS,
-	conversationActions: EVERY_ACTION.filter((action) => !action.startsWith("file.")),
-};
-
 function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
 		case "empty":
@@ -856,11 +821,5 @@ function written(scenario: TeamChannelsScenario): Written {
 			return refusedFixture();
 		case "owner":
 			return ownerFixture();
-		case "personal":
-			return personalFixture(PERSONAL);
-		case "personal-many":
-			return personalFixture(PERSONAL, { many: true });
-		case "personal-channel":
-			return personalChannelFixture(PERSONAL);
 	}
 }
