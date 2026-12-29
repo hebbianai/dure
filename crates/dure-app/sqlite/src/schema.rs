@@ -2263,6 +2263,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pr_review::CREATE_QUESTIONS,
     crate::pr_review::CREATE_MESSAGES,
     crate::pr_review::PENDING,
+    crate::pr_review::ADD_ANSWERED_BY,
     crate::pr_review::CREATE_READERS,
     crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
@@ -4510,6 +4511,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     123,
                     &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
                     "migrate_v122_to_v123",
+                )
+                .await?;
+            }
+            123 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "pull_request_review_messages", "answered_by").await?
+                {
+                    statements.push(crate::pr_review::ADD_ANSWERED_BY);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    123,
+                    124,
+                    &statements,
+                    "migrate_v123_to_v124",
                 )
                 .await?;
             }

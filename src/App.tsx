@@ -20,6 +20,7 @@ import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkImportSessionDialogHost } from "@/components/work/WorkImportSessionDialog";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
+import { installWaitingReviews } from "@/lib/agents/waitingReviews";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
@@ -114,6 +115,7 @@ function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
   // 나중에 생기고, 그 상태의 연결 오류는 원인 불명으로 보인다 (bd 5hc).
   useEffect(() => (isMainWindow() ? startBackendCompatibilityWatch() : undefined), []);
+  useEffect(() => (isMainWindow() ? installWaitingReviews() : undefined), []);
 }
 
 function usePreviousBackend() {
