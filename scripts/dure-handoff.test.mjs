@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
 import { issueOwners, missingTargetHint } from "../cli/lib/handoff.mjs";
 import { prepareIssue } from "../cli/lib/run-issue.mjs";
-import { succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { succeededNativeReceipt, succeededStructuredReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 const backend = { profile: { id: "local", transport: { kind: "local" } } };
 const state = { lifecycle: "running", activity: "waiting", attention: "none" };
@@ -134,6 +134,22 @@ describe("dure run --issue", () => {
     claims.push(held(worker, { issue: "91", repository, paths: ["src/"] }));
     expect(await finish(report, true)).toMatchObject({ recorded: true });
     expect(requestBackend).toHaveBeenCalledTimes(4);
+  });
+
+  it("claims a fresh session even when its first prompt is unconfirmed", async () => {
+    using repository = mkdtempDisposableSync(join(tmpdir(), "handoff-uncertain-"));
+    execFileSync("git", ["init", "-q", repository.path]);
+    const requestBackend = vi.fn(async (_backend, request) => ({ result: request.operation === "work_claim.list"
+      ? { claims: [], complete: true } : { recorded: true } }));
+    const finish = await prepareIssue({ backend, requestBackend, issue: "91", root: repository.path, warn: vi.fn() });
+    const receipt = trustGatedNativeReceipt();
+    await finish({ receipt }, false);
+    await finish({ receipt: { ...succeededStructuredReceipt(), state: receipt.state } }, true);
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(await finish({ receipt }, true)).toEqual({ number: "91", owners: [], recorded: true });
+    expect(requestBackend.mock.calls[2][1]).toMatchObject({
+      operation: "work_claim.put", body: { claim: { issue: "91", sessionId: receipt.plan.launch.sessionId } },
+    });
   });
 
   it("records a successful new start only, never a replay or a failed start", async () => {

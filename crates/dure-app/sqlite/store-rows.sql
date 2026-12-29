@@ -517,6 +517,10 @@ INSERT INTO agent_wake_policies (agent_id, batch_ms)
 VALUES ('agent-1', 600000);
 
 -- step 126 -> 127
+INSERT INTO schedules (schedule_id, schema_version, revision, name, enabled, expression, timezone, run_template_json, created_at_ms, updated_at_ms, removal_pause_revision)
+VALUES ('paused-by-removal', 1, 2, 'Review', 0, '0 9 * * *', 'UTC', '{"projectId":"dure","providerId":"codex","prompt":"Review"}', 1699999980000, 1700000040000, 2);
+
+-- step 127 -> 128
 INSERT INTO agent_notice_parents (agent_id, parent_id, active, last_question)
 VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
 UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';

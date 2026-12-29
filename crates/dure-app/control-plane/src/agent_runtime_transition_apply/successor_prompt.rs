@@ -661,10 +661,15 @@ fn moved_target_notice(
     ended: &str,
     left: &str,
 ) -> SuccessorNotice {
+    // Recovery moves an Agent for a stop alone, and it goes on by itself.
+    let stopped_by = intent
+        .continues_turn_stopped_by
+        .or(by_itself.then_some(AgentTurnFailureReasonV1::UsageLimit));
     let mut rest = format!("{ended}{left}");
     let whole = match intent.target_interaction_profile {
         AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
             agent: intent.source.agent_id.as_str(),
+            rests: stopped_by.is_none(),
         },
         AgentInteractionProfileV1::NativeCli => {
             rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
@@ -689,7 +694,7 @@ fn moved_target_notice(
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
             intent.source.provider_id.clone(),
             intent.target_provider_id().clone(),
-            intent.continues_turn_stopped_by,
+            stopped_by,
         )),
     }
 }
@@ -778,10 +783,10 @@ async fn queue_handover(
         // What ended or still runs since that move is in its text alone. One
         // that doesn't fit stays in the queue, behind this one.
         let text = &unread.intent().input;
-        if intent.input.len() + EARLIER_HANDOVER.len() + text.len()
+        if intent.input.len() + handover::EARLIER.len() + text.len()
             <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1
         {
-            intent.input.push_str(EARLIER_HANDOVER);
+            intent.input.push_str(handover::EARLIER);
             intent.input.push_str(text);
             carried.push(id);
         }
@@ -801,11 +806,6 @@ async fn queue_handover(
     }
     Some(())
 }
-
-/// Comes before the handover of an earlier move that no provider read.
-const EARLIER_HANDOVER: &str = "\n\nThe move before this one had a handover too, which nobody read. It follows \
-    for what it says of the work, of what ended and of what may still run. It is older: where \
-    you run and what to do next is what is said above.\n\n";
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice
 /// when it has one; the backend's log says when it could not.

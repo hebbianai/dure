@@ -447,7 +447,7 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE store_metadata SET schema_version = 126")
+        sqlx::query("UPDATE store_metadata SET schema_version = 127")
             .execute(&store.pool)
             .await
             .unwrap();

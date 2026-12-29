@@ -18,7 +18,8 @@ pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, schedule_progress, turn_notice, window_may_send,
+    declared_form, operation_body_capability, schedule_progress, schedule_removal_pause,
+    turn_notice, window_may_send,
     WindowRefusal,
 };
 pub(crate) use proven_servers::ProvenServer;
@@ -204,12 +205,24 @@ impl<'a> SupportedOperation<'a> {
         if let Some(progress) = schedule_progress(self.name, declared) {
             required.push(progress);
         }
+        if let Some(removal_pause) = schedule_removal_pause(self.name, declared) {
+            required.push(removal_pause);
+        }
         if let Some(notice) = turn_notice(self.name, declared) {
             required.push(notice);
         }
         if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
+        }
+        if self.name == dure_app::AGENT_START_QUEUE_ENQUEUE_OPERATION && !body["issue"].is_null() {
+            // A batched start can have the wake policy as its primary capability.
+            for capability in dure_app::agent_start_queue_capabilities(self.name, body) {
+                if !required.contains(&capability) {
+                    required_capabilities(selected, capability)?;
+                    required.push(capability);
+                }
+            }
         }
         Ok(required)
     }
@@ -1281,6 +1294,41 @@ mod tests {
             required_capabilities(&selected, capability).unwrap(),
             vec![PERSISTENT_CAPABILITY]
         );
+    }
+
+    #[test]
+    fn restoring_an_issue_requires_progress_and_keeps_queue_and_batch_capabilities() {
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let queue = "agent_spawn.queue.v1";
+        let progress = "work_claim.progress.v1";
+        let batch = "agent_runtime.inbox_wake_policy.v1";
+        let enqueue = "agent_spawn.queue.enqueue";
+        selected.profile.expected.capabilities.push(queue.into());
+        let mut body = json!({"start":{"providerId":"codex"}});
+        let plain = SupportedOperation::parse(enqueue, &body).unwrap();
+        assert_eq!(
+            plain.required(&selected, &body).unwrap(),
+            required_capabilities(&selected, queue).unwrap()
+        );
+        body["issue"] = json!("8");
+        assert_eq!(launch_choice_capability("agent_spawn.start", &body), None);
+        let error = plain.required(&selected, &body).unwrap_err();
+        assert_eq!(error.details, Some(json!({"capability":progress})));
+        selected.profile.expected.capabilities.push(progress.into());
+        selected.profile.expected.capabilities.push(batch.into());
+        for batched in [false, true] {
+            if batched {
+                body["start"]["notifyBatchMs"] = json!(600_000);
+            }
+            let operation = SupportedOperation::parse(enqueue, &body).unwrap();
+            let required = operation.required(&selected, &body).unwrap();
+            assert!(required.contains(&queue));
+            assert!(required.contains(&progress));
+            assert_eq!(required.contains(&batch), batched);
+        }
     }
 
     #[test]

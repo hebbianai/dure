@@ -351,6 +351,25 @@ fn a_files_state_is_what_node_says_of_it() {
 }
 
 #[test]
+fn a_backend_that_started_again_under_a_new_name_is_on_the_same_route() {
+    let config = RuntimeConfig::default();
+    let route = |generation: Option<&str>| {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = local_profile(&pipe());
+        if let Some(generation) = generation {
+            profile["expected"]["generation"] = json!(generation);
+        }
+        write_catalog(root.path(), profile);
+        let selected = selected_profile(root.path(), &config, Some("local")).unwrap();
+        route_authority::authority_for(&selected)
+    };
+    let first = route(None);
+    assert!(first.same_route(&route(None)));
+    let other = format!("local-v1-{}", "b".repeat(32));
+    assert!(!first.same_route(&route(Some(&other))));
+}
+
+#[test]
 fn only_a_pipe_a_backend_can_have_is_this_computers() {
     let taken = |endpoint: serde_json::Value| {
         let root = tempfile::tempdir().unwrap();

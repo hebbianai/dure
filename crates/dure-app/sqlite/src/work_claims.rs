@@ -273,6 +273,10 @@ pub(crate) async fn claim_started_issue(
     issue: &dure_app::QueuedIssueV1,
     receipt: &dure_app::AgentSpawnJournalReceiptV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    use dure_app::AgentSpawnJournalStateV1::{PromptDeliveryUncertain, Succeeded};
+    if !matches!(receipt.state, Succeeded | PromptDeliveryUncertain) {
+        return Ok(());
+    }
     let plan = &receipt.plan;
     let session_id = receipt
         .completed

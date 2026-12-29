@@ -64,11 +64,7 @@ pub(super) async fn dispatch(
                 serde_json::from_value(request.body.clone()).map_err(|_| {
                     BackendDispatchError::from("provider_credential_profile_request_invalid")
                 })?;
-            let profile = state
-                .credential_profiles
-                .register(body)
-                .await
-                .map_err(provider_credential_profile_error)?;
+            let profile = state.credential_profiles.register(body).await?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
         provider_account_name::RENAME_OPERATION => {
@@ -83,11 +79,7 @@ pub(super) async fn dispatch(
                 serde_json::from_value(request.body.clone()).map_err(|_| {
                     BackendDispatchError::from("provider_credential_profile_request_invalid")
                 })?;
-            let forgotten = state
-                .credential_profiles
-                .forget(body)
-                .await
-                .map_err(provider_credential_profile_error)?;
+            let forgotten = state.credential_profiles.forget(body).await?;
             Ok(json!({ "schemaVersion": 1, "forgotten": forgotten }))
         }
         // Served with the sign-in, which a backend advertises as
@@ -129,11 +121,7 @@ pub(super) async fn dispatch(
                 .store
                 .put_app_selected_accounts(&selection)
                 .await
-                .map_err(|error| {
-                    provider_credential_profile_error(provider_credential_profile::map_store_error(
-                        error,
-                    ))
-                })?;
+                .map_err(provider_credential_profile::map_store_error)?;
             Ok(json!({ "schemaVersion": 1 }))
         }
         "provider_extension.gemini" => gemini_extension::dispatch(state, &request.body).await,
@@ -149,7 +137,7 @@ pub(super) async fn dispatch(
 fn provider_credential_launch_error(
     failure: provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> BackendDispatchError {
-    let mut error = provider_credential_profile_error(failure.error);
+    let mut error = BackendDispatchError::from(failure.error);
     if let Some(detail) = failure.detail {
         let reason = detail.split(':').next().unwrap_or_default().to_owned();
         error.message = detail;

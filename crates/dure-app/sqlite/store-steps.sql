@@ -2666,10 +2666,9 @@ CREATE TABLE IF NOT EXISTS agent_wake_policies (
 );
 
 -- step 126 -> 127 (oldest reader 53, oldest writer 53)
-CREATE TABLE IF NOT EXISTS agent_wake_policies (
-    agent_id TEXT PRIMARY KEY,
-    batch_ms INTEGER NOT NULL CHECK(batch_ms BETWEEN 30000 AND 7200000)
-);
+ALTER TABLE schedules ADD COLUMN removal_pause_revision INTEGER;
+
+-- step 127 -> 128 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_notice_parents (
     agent_id TEXT NOT NULL,
     parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),

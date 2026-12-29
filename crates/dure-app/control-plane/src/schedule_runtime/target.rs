@@ -34,6 +34,7 @@ pub(super) const AGENT_ENDED: &str = "schedule_agent_ended";
 pub(crate) struct ScheduleForm {
     agent_targets: bool,
     progress: bool,
+    removal_pause: bool,
     cleanup: bool,
 }
 
@@ -43,6 +44,9 @@ impl ScheduleForm {
             cleanup: required_capabilities
                 .iter()
                 .any(|name| name == "schedule.cleanup_v1"),
+            removal_pause: required_capabilities
+                .iter()
+                .any(|name| name == "schedule.removal_pause_v1"),
             progress: required_capabilities
                 .iter()
                 .any(|name| name == "schedule.progress_v1"),
@@ -60,6 +64,9 @@ impl ScheduleForm {
     pub(super) fn schedule(self, mut record: ScheduleRecordV1) -> ScheduleRecordV1 {
         if !self.progress {
             record.auto_pause = None;
+        }
+        if !self.removal_pause {
+            record.paused_by_removal = false;
         }
         record
     }

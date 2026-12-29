@@ -70,7 +70,7 @@
  * - `secret`: an agent's command asks for a password, key or code, which is
  *   given on the computer (#3487); `secret-long`, one with a long name;
  *   `secret-widest`, one whose name is wider than a small phone;
- *   `secret-given`, once it was given. `secret-open`, `secret-refused`,
+ *   `secret-given` and `secret-declined`, after the reply. `secret-open`, `secret-refused`,
  *   `secret-unknown` and `secret-held` use a directly paired holder.
  *
  * `&works` has the agent work now.
@@ -191,11 +191,15 @@ const settledAs = (response: object, words: string, value: object) => {
 	return [...asked, said("me", 1, words, { answers: { seq, value } })];
 };
 /** An agent's command that asks for a secret, as its computer tells a phone. */
-const secret = (state: string) => [
+const secret = (state: "open" | "answered") => [
 	me(52, "Publish the package when the checks pass."),
 	agent(3, "Asks for a password, key or code for one command. Give it in Dure's Work screen on this computer.", {
 		ask: { response: { kind: "secret" }, state },
 	}),
+];
+const secretReply = (given: boolean) => [
+	...secret("answered"),
+	said("me", 1, given ? "npm token: given, once" : "npm token: not given", { answers: { seq, value: { kind: "secret", given } } }),
 ];
 const ASKED: Record<string, () => object[]> = {
 	secret: () => secret("open"),
@@ -212,10 +216,8 @@ const ASKED: Record<string, () => object[]> = {
 	],
 	"secret-long": () => secret("open"),
 	"secret-widest": () => secret("open"),
-	"secret-given": () => {
-		const asked = secret("answered");
-		return [...asked, said("me", 1, "npm token: given, once", { answers: { seq, value: { kind: "secret", given: true } } })];
-	},
+	"secret-given": () => secretReply(true),
+	"secret-declined": () => secretReply(false),
 	choice: () => posing(choices(1)),
 	"choice-several": () => posing(choices(2)),
 	fields: () => posing(form),

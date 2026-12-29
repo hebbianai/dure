@@ -49,7 +49,13 @@ import { BackendsPage } from "./BackendsPage";
 import { useBackendsPageShown } from "./useBackendsPageState";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import {
+	testDureBackendProfile,
+	testDureBackendRouteAuthority,
+} from "@/test/dureBackendRouteFixtures";
+import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { SchedulePutIntent } from "@/lib/ipc/dureSchedule";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
@@ -96,6 +102,26 @@ const ids = vi.hoisted(() => ({
 vi.mock("@/lib/ipc/serverIds", () => ({
 	serverIdNotices: ids.notices,
 	confirmServerId: ids.confirm,
+}));
+const schedules = vi.hoisted(() => ({
+	list: vi.fn(async (): Promise<unknown> => {
+		throw new Error("no backend here");
+	}),
+	put: vi.fn(
+		async (
+			_intent: SchedulePutIntent,
+			_authority: DureBackendRouteAuthorityV1,
+		): Promise<unknown> => {
+			throw new Error("no backend here");
+		},
+	),
+}));
+vi.mock("@/lib/ipc/dureSchedule", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureSchedule")>()),
+	createScheduleClient: vi.fn(() => ({
+		list: schedules.list,
+		put: schedules.put,
+	})),
 }));
 
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
@@ -148,9 +174,12 @@ const row = (profileId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-row="${profileId}"]`);
 
 const originalPrefs = useStore.getState().notifyPrefs;
+const originalUiPrefs = useStore.getState().uiPrefs;
 beforeEach(() => {
 	setLang("en");
 	vi.spyOn(system, "hubDevices").mockResolvedValue([]);
+	schedules.list.mockReset().mockRejectedValue(new Error("no backend here"));
+	schedules.put.mockReset().mockRejectedValue(new Error("no backend here"));
 });
 afterEach(() => {
 	cleanup();
@@ -159,7 +188,7 @@ afterEach(() => {
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
 	useBackendRemovalStore.setState({ runs: {}, notBegun: {}, notForgotten: {} });
-	useStore.setState({ sshHosts: [], notifyPrefs: originalPrefs });
+	useStore.setState({ sshHosts: [], notifyPrefs: originalPrefs, uiPrefs: originalUiPrefs });
 });
 
 /** The copy button of the command that lets the account linger. */
@@ -1028,6 +1057,223 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(line("build-2")?.textContent).toContain(
 			"Messages from this backend are on, through Build box.",
 		);
+	});
+
+	it.each([
+		["pro", 1, "1 schedule from before is paused."],
+		["pro", 3, "3 schedules from before are paused."],
+		["basic", 1, "1 schedule from before is paused."],
+		["basic", 3, "3 schedules from before are paused."],
+		["pro", 0, null],
+		["basic", 0, null],
+	] as const)(
+		"shows a %s state row with one button after the message line for %i removal-paused schedules",
+		async (interfaceMode, count, text) => {
+			useStore.setState({ uiPrefs: { ...originalUiPrefs, interfaceMode } });
+			const authority = testDureBackendRouteAuthority(
+				"backend-build",
+				"g1",
+				"build",
+			);
+			const makePaused = (index: number): AutomationSchedule => ({
+				schemaVersion: 1,
+				scheduleId: `daily-${index}`,
+				revision: 7 + index,
+				name: `Daily ${index}`,
+				enabled: false,
+				pausedByRemoval: true,
+				expression: "0 9 * * *",
+				timezone: "UTC",
+				createdAtMs: 1,
+				updatedAtMs: 2,
+				runTemplate: {
+					projectId: "proj-1",
+					providerId: "claude",
+					prompt: "Run",
+				},
+			});
+			const paused = Array.from({ length: count }, (_, index) =>
+				makePaused(index + 1),
+			);
+			const manualPause: AutomationSchedule = {
+				...makePaused(99),
+				scheduleId: "manual-only",
+				pausedByRemoval: undefined,
+			};
+			messages.read.mockResolvedValue({
+				asks: "presence",
+				keyUsable: true,
+				consents: [],
+				relays: null,
+			});
+			schedules.list.mockResolvedValue({
+				authority,
+				schedules: [...paused, manualPause],
+				complete: true,
+			});
+			await showRead([pinned()], [linked], [build]);
+			await act(async () => {});
+
+			const buildRow = row("build");
+			expect(buildRow).toBeTruthy();
+			const pausedRow = buildRow?.querySelector<HTMLElement>(
+				"[data-backend-paused-schedules]",
+			);
+			if (!text) {
+				expect(pausedRow).toBeNull();
+				return;
+			}
+			expect(pausedRow?.textContent).toContain(text);
+			expect(
+				within(pausedRow!).getByRole("button", {
+					name: "Turn schedules on again",
+				}),
+			).toBeTruthy();
+			expect(buildRow?.textContent).not.toContain("Automations");
+			expect(buildRow?.textContent).not.toContain("dure schedule");
+			// Placed in its own row after the message line, before Remove backend…
+			const messagesEl = buildRow?.querySelector("[data-backend-messages]");
+			const leaveEl = buildRow?.querySelector("[data-leave]");
+			expect(messagesEl).toBeTruthy();
+			expect(leaveEl).toBeTruthy();
+			expect(
+				messagesEl!.compareDocumentPosition(pausedRow!) &
+					Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+			expect(
+				pausedRow!.compareDocumentPosition(leaveEl!) &
+					Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+
+			// Clicking turns on only removal-paused schedules and removes the row.
+			schedules.put.mockImplementation(async (intent) => ({
+				...makePaused(1),
+				scheduleId: intent.scheduleId,
+				revision: intent.expectedRevision + 1,
+				enabled: true,
+				pausedByRemoval: undefined,
+			}));
+			schedules.list.mockResolvedValueOnce({
+				authority,
+				schedules: [manualPause],
+				complete: true,
+			});
+			fireEvent.click(
+				within(pausedRow!).getByRole("button", {
+					name: "Turn schedules on again",
+				}),
+			);
+			await act(async () => {});
+			expect(schedules.put).toHaveBeenCalledTimes(count);
+			for (const [idx, item] of paused.entries()) {
+				expect(schedules.put).toHaveBeenNthCalledWith(
+					idx + 1,
+					expect.objectContaining({
+						scheduleId: item.scheduleId,
+						expectedRevision: item.revision,
+						enabled: true,
+					}),
+					authority,
+				);
+			}
+			expect(
+				row("build")?.querySelector("[data-backend-paused-schedules]"),
+			).toBeNull();
+		},
+	);
+
+	it("keeps remaining paused schedules with an error on partial failure and retries them", async () => {
+		const authority = testDureBackendRouteAuthority(
+			"backend-build",
+			"g1",
+			"build",
+		);
+		const first: AutomationSchedule = {
+			schemaVersion: 1,
+			scheduleId: "daily-1",
+			revision: 4,
+			name: "Daily 1",
+			enabled: false,
+			pausedByRemoval: true,
+			expression: "0 9 * * *",
+			timezone: "UTC",
+			createdAtMs: 1,
+			updatedAtMs: 2,
+			runTemplate: { projectId: "p", providerId: "claude", prompt: "One" },
+		};
+		const second: AutomationSchedule = {
+			...first,
+			scheduleId: "daily-2",
+			revision: 9,
+			name: "Daily 2",
+		};
+		schedules.list
+			.mockResolvedValueOnce({
+				authority,
+				schedules: [first, second],
+				complete: true,
+			})
+			.mockResolvedValueOnce({
+				authority,
+				schedules: [
+					{ ...first, revision: 5, enabled: true, pausedByRemoval: undefined },
+					second,
+				],
+				complete: true,
+			})
+			.mockResolvedValueOnce({
+				authority,
+				schedules: [
+					{ ...first, revision: 5, enabled: true, pausedByRemoval: undefined },
+					{ ...second, revision: 10, enabled: true, pausedByRemoval: undefined },
+				],
+				complete: true,
+			});
+		schedules.put
+			.mockResolvedValueOnce({ ...first, revision: 5, enabled: true })
+			.mockRejectedValueOnce(new Error("temporary"))
+			.mockResolvedValueOnce({ ...second, revision: 10, enabled: true });
+
+		await showRead([pinned()], [linked], [build]);
+		await act(async () => {});
+
+		const pausedRow = () =>
+			row("build")?.querySelector<HTMLElement>(
+				"[data-backend-paused-schedules]",
+			);
+		expect(pausedRow()?.textContent).toContain(
+			"2 schedules from before are paused.",
+		);
+
+		fireEvent.click(
+			within(pausedRow()!).getByRole("button", {
+				name: "Turn schedules on again",
+			}),
+		);
+		await act(async () => {});
+		expect(pausedRow()?.textContent).toContain(
+			"1 schedule from before is paused.",
+		);
+		expect(pausedRow()?.textContent).toContain(
+			"Couldn't turn the schedules on. Try again.",
+		);
+
+		fireEvent.click(
+			within(pausedRow()!).getByRole("button", {
+				name: "Turn schedules on again",
+			}),
+		);
+		await act(async () => {});
+		expect(schedules.put).toHaveBeenCalledTimes(3);
+		expect(schedules.put).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				scheduleId: "daily-2",
+				expectedRevision: 9,
+				enabled: true,
+			}),
+			authority,
+		);
+		expect(pausedRow()).toBeNull();
 	});
 
 	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {
