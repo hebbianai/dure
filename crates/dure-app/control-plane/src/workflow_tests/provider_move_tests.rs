@@ -1574,7 +1574,13 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
 /// asked for the move.
 #[tokio::test]
 async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
-    for (by_itself, exits) in [(false, false), (true, false), (false, true)] {
+    let left = crate::agent_conversation_outcome::LEFT_ENDED;
+    for (by_itself, exits) in [
+        (false, None),
+        (true, None),
+        (false, Some("claude_exited")),
+        (false, Some(left)),
+    ] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         make_fixture_mutation_authority(&mut fixture.state);
         fixture.trust.given.store(false, Ordering::SeqCst);
@@ -1593,12 +1599,17 @@ async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
         }
         let asked = folder_questions(&state).await;
         assert_eq!(asked.len(), 1, "{by_itself}");
-        if exits {
+        if let Some(why) = exits {
             let exited = AgentTimelineItemBodyV1::Lifecycle {
                 state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
-                detail: None,
+                detail: Some(json!({ "reason": why }).to_string()),
             };
             record_in_claude(&state, 1, "exited", exited).await;
+            // It rests, as it did before that backend stopped.
+            if why == left {
+                assert_eq!(folder_questions(&state).await, asked);
+                continue;
+            }
         } else {
             let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
                 schema_version: 1,

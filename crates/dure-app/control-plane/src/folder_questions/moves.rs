@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use dure_app::{
-    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionStore as _, DomainStore as _,
-    HeldAgentStartV1, OperationIdV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionStore as _,
+    DomainStore as _, HeldAgentStartV1, OperationIdV1, ProviderCredentialProfileStore as _,
+    ProviderIdV1, ProviderRecoveryAccountV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +22,6 @@ use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBod
 use crate::agent_spawn_support::store_error;
 use crate::asked_folders::{AskedFolder, MadeWorktree};
 use crate::owner_write_access::SystemAccounts;
-use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const PREFIX: &str = "move-";
@@ -88,14 +88,8 @@ impl WaitingMove {
         }
         let agent_id = &self.body.agent_id;
         // Without its account there is no move left to ask about.
-        if let (Some(provider), Some(login)) =
-            (self.provider(), &self.body.target_execution_profile)
-            && let Err(gone) = state.credential_profiles.resolve(provider, login).await
-        {
-            return match gone {
-                ProviderCredentialProfileErrorV1::StoreFailed => Err(gone.code().into()),
-                _ => Ok(false),
-            };
+        if account(state, self).await?.is_none() {
+            return Ok(false);
         }
         let observed = read_locked(state, agent_id).await?;
         if observed.is_removed() || ended(state, agent_id, observed).await? != self.ended {
@@ -123,18 +117,27 @@ async fn ended(
         let page = outcome::read_tail(&state.store, &binding, outcome::OUTCOME_TAIL_ROWS);
         let page = page.await.map_err(store_error)?;
         return Ok(page.is_some_and(|page| {
-            outcome::ConversationOutcome::from_page(&page)
-                .provider_exit
-                .is_some()
+            // One that ended while no backend ran rests as it did before.
+            let outcome = outcome::ConversationOutcome::from_page(&page);
+            outcome.provider_exit.is_some() && !outcome.left_ended
         }));
     }
     // A Host that can't answer says nothing of its program.
-    match Box::pin(crate::agent_recovery::stable_native(state, agent_id)).await? {
-        Some((_, _, inspection)) => inspection
-            .map(|inspection| inspection.is_exited_exact())
-            .map_err(|failure| failure.code().into()),
-        None => Ok(false),
+    let terminal = Box::pin(crate::agent_recovery::stable_native(state, agent_id)).await?;
+    let Some((_, authority, inspection)) = terminal else {
+        return Ok(false);
+    };
+    if !inspection
+        .map_err(|failure| failure.code())?
+        .is_exited_exact()
+    {
+        return Ok(false);
     }
+    // Its session may go on in another that no one has recorded yet.
+    crate::agent_runtime_native_rehost::request::has_successor(state, &authority)
+        .await
+        .map(|goes_on| !goes_on)
+        .map_err(|error| error.code)
 }
 
 /// The folder to ask about, when the target provider doesn't trust the Agent's.
@@ -357,7 +360,7 @@ pub(super) async fn question(
     let Some(agent) = state.store.agent(agent_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let Ok(account) = account(state, &waiting).await else {
+    let Some(account) = account(state, &waiting).await? else {
         return Ok(None);
     };
     Ok(Some(json!({
@@ -376,20 +379,34 @@ pub(super) async fn question(
     })))
 }
 
-/// The target account's folder, or none for the person's own login.
-async fn account(state: &ServiceState, waiting: &WaitingMove) -> Result<Option<String>, ()> {
-    let provider = waiting.provider().ok_or(())?;
-    let login = waiting.body.target_execution_profile.as_ref().ok_or(())?;
-    let profile = state
-        .credential_profiles
-        .resolve(provider, login)
-        .await
-        .map_err(|_| ())?;
-    let Some(directory) = profile.map(|profile| PathBuf::from(profile.directory())) else {
+/// The target account's folder, or none for the person's own login. No answer
+/// where the account is registered no longer, or is another by now.
+async fn account(
+    state: &ServiceState,
+    waiting: &WaitingMove,
+) -> Result<Option<Option<String>>, String> {
+    let (Some(provider), Some(login)) =
+        (waiting.provider(), &waiting.body.target_execution_profile)
+    else {
         return Ok(None);
     };
-    let name = directory.file_name().and_then(|name| name.to_str());
-    name.map(|name| Some(name.to_owned())).ok_or(())
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation,
+    } = login
+    else {
+        return Ok(Some(None));
+    };
+    let registered = state
+        .store
+        .provider_credential_profile(provider, reference_id)
+        .await
+        .map_err(store_error)?;
+    Ok(registered
+        .filter(|account| {
+            credential_generation.as_ref() == Some(&account.profile.credential_generation)
+        })
+        .map(|account| Some(account.profile_directory_name.as_str().to_owned())))
 }
 
 /// What the person is asked, if Trust can answer it now. The Agent's lock is
@@ -410,7 +427,7 @@ pub(super) async fn asked(
     let Some(provider) = waiting.provider() else {
         return Ok(None);
     };
-    Ok(account(state, &waiting).await.ok().map(|account| Asked {
+    Ok(account(state, &waiting).await?.map(|account| Asked {
         folder: row.folder.clone(),
         provider: provider.as_str().into(),
         account,
