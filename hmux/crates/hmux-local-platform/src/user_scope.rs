@@ -309,12 +309,14 @@ mod platform {
     use windows_sys::Win32::System::Console::GetConsoleProcessList;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentProcess,
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
+        CREATE_NO_WINDOW, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+        NORMAL_PRIORITY_CLASS, SetPriorityClass,
     };
 
     /// Set for the second run, which removes it: a program moves once. It holds
     /// the error for which the second run is still in the job, or nothing.
-    const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
+    pub(super) const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
     /// How long the run that stayed passes on how the other one ended. Whoever
     /// starts a backend waits 15 seconds for its first answer.
     const PASSED_ON: Duration = Duration::from_secs(20);
@@ -323,7 +325,7 @@ mod platform {
         None
     }
 
-    fn in_a_job() -> io::Result<bool> {
+    pub(super) fn in_a_job() -> io::Result<bool> {
         let mut inside = 0;
         // SAFETY: the pseudo handle needs no closing, and `inside` outlives
         // the call.
@@ -333,6 +335,26 @@ mod platform {
             return Err(io::Error::last_os_error());
         }
         Ok(inside != 0)
+    }
+
+    /// Whether this process runs at a lowered scheduling class (such as when
+    /// started from a managed agent session).
+    fn is_lowered_priority() -> bool {
+        // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing.
+        let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        matches!(class, BELOW_NORMAL_PRIORITY_CLASS | IDLE_PRIORITY_CLASS)
+    }
+
+    /// Restores normal scheduling priority when this process inherited a
+    /// lowered class from a managed agent session (#4860).
+    fn restore_normal_priority() {
+        if is_lowered_priority() {
+            // SAFETY: `GetCurrentProcess` returns a pseudo handle; `SetPriorityClass`
+            // changes only this process's priority class.
+            unsafe {
+                SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+            }
+        }
     }
 
     /// Whether this process has a console, with a window or without one. What it
@@ -353,7 +375,12 @@ mod platform {
             )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .creation_flags(flags | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            // Explicitly set NORMAL_PRIORITY_CLASS so a backend breaking away
+            // from a lowered managed-agent Job does not inherit BELOW_NORMAL
+            // (Windows inherits BELOW_NORMAL/IDLE whenever no class flag is given).
+            .creation_flags(
+                flags | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+            )
             .spawn()
     }
 
@@ -371,6 +398,7 @@ mod platform {
         }
         let (in_a_job, has_a_console) = (in_a_job()?, has_a_console());
         if !in_a_job && has_a_console {
+            restore_normal_priority();
             return Ok(());
         }
         // Whoever reads this program's output must not wait for the run that
@@ -380,7 +408,11 @@ mod platform {
         let mut moved = if in_a_job {
             match second_run(None, CREATE_BREAKAWAY_FROM_JOB) {
                 Err(refused) if !has_a_console => second_run(refused.raw_os_error(), 0)?,
-                moved => moved?,
+                Err(refused) => {
+                    restore_normal_priority();
+                    return Err(refused);
+                }
+                Ok(moved) => moved,
             }
         } else {
             second_run(None, 0)?
@@ -544,5 +576,217 @@ mod tests {
             Path::new("/opt/dure/hmux-runtime"),
             &[OsStr::new("internal-hmux-host")],
         ));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::platform::{RERUN_MARK, in_a_job};
+    use super::rerun_in_own_scope;
+    use std::ffi::c_void;
+    use std::fs;
+    use std::io::Read as _;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::process::CommandExt as _;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::ptr::null;
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, GetCurrentProcess, GetPriorityClass,
+        NORMAL_PRIORITY_CLASS,
+    };
+
+    const GO_ENV: &str = "HMUX_USER_SCOPE_PRIORITY_TEST_GO";
+    const REPORT_ENV: &str = "HMUX_USER_SCOPE_PRIORITY_TEST_REPORT";
+    const CHILD_REPORT_ENV: &str = "HMUX_USER_SCOPE_PRIORITY_TEST_CHILD_REPORT";
+
+    struct OwnedJob(HANDLE);
+
+    impl Drop for OwnedJob {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned handle returned by `CreateJobObjectW`.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn lowered_managed_job() -> OwnedJob {
+        // SAFETY: creating an unnamed Job Object with null security attributes.
+        let handle = unsafe { CreateJobObjectW(null(), null()) };
+        assert!(!handle.is_null(), "CreateJobObjectW failed");
+        let job = OwnedJob(handle);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        info.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+        // SAFETY: `info` matches `JobObjectExtendedLimitInformation` and outlives the call.
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast::<c_void>(),
+                u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap(),
+            )
+        };
+        assert_ne!(
+            configured,
+            0,
+            "SetInformationJobObject failed: {}",
+            std::io::Error::last_os_error()
+        );
+        job
+    }
+
+    /// Helper invoked as a child of the broken-away backend to record the
+    /// priority class inherited by processes the backend spawns.
+    #[test]
+    #[ignore = "only another test starts it"]
+    fn priority_child_helper() {
+        let Some(child_report) = std::env::var_os(CHILD_REPORT_ENV) else {
+            return;
+        };
+        // SAFETY: `GetCurrentProcess` returns a pseudo handle.
+        let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        fs::write(&child_report, format!("{class}\n")).unwrap();
+    }
+
+    /// Helper invoked inside a lowered managed-agent Job; calls
+    /// `rerun_in_own_scope` and verifies both the broken-away backend and a
+    /// child it starts run at normal priority.
+    #[test]
+    #[ignore = "only another test starts it"]
+    fn rerun_priority_helper() {
+        let Some(report) = std::env::var_os(REPORT_ENV) else {
+            return;
+        };
+        let go = std::env::var_os(GO_ENV).expect("go path");
+        let child_report = std::env::var_os(CHILD_REPORT_ENV).expect("child report path");
+
+        if std::env::var_os(RERUN_MARK).is_none() {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !Path::new(&go).exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for job assignment"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                in_a_job().unwrap(),
+                "first run must start inside the managed Job"
+            );
+            // SAFETY: `GetCurrentProcess` returns a pseudo handle.
+            assert_eq!(
+                unsafe { GetPriorityClass(GetCurrentProcess()) },
+                BELOW_NORMAL_PRIORITY_CLASS,
+                "first run must start at BELOW_NORMAL_PRIORITY_CLASS inside the managed Job"
+            );
+        }
+
+        // SAFETY: invoked with `--test-threads=1` and a single matched test.
+        unsafe { rerun_in_own_scope() }.unwrap();
+
+        // Only the broken-away second run reaches this point.
+        // SAFETY: `GetCurrentProcess` returns a pseudo handle.
+        let backend_class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        assert_eq!(
+            backend_class, NORMAL_PRIORITY_CLASS,
+            "broken-away backend must run at NORMAL_PRIORITY_CLASS"
+        );
+        let test_module = module_path!().split_once("::").unwrap().1;
+        let child_status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{test_module}::priority_child_helper"),
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env_remove(REPORT_ENV)
+            .env_remove(GO_ENV)
+            .env(CHILD_REPORT_ENV, &child_report)
+            .status()
+            .unwrap();
+        assert!(
+            child_status.success(),
+            "child helper failed: {child_status:?}"
+        );
+        let child_class: u32 = fs::read_to_string(&child_report)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            child_class, NORMAL_PRIORITY_CLASS,
+            "a child started by the backend must inherit NORMAL_PRIORITY_CLASS"
+        );
+        fs::write(
+            &report,
+            format!("backend={backend_class}\nchild={child_class}\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn rerun_from_lowered_job_restores_normal_priority_for_backend_and_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let report = dir.path().join("report.txt");
+        let child_report = dir.path().join("child.txt");
+        let job = lowered_managed_job();
+        let test_module = module_path!().split_once("::").unwrap().1;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{test_module}::rerun_priority_helper"),
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_remove(RERUN_MARK)
+            .env(GO_ENV, &go)
+            .env(REPORT_ENV, &report)
+            .env(CHILD_REPORT_ENV, &child_report)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        // SAFETY: `job.0` and `child.as_raw_handle()` are valid live handles.
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) };
+        assert_ne!(
+            assigned,
+            0,
+            "AssignProcessToJobObject failed: {}",
+            std::io::Error::last_os_error()
+        );
+        fs::write(&go, b"go").unwrap();
+        let status = child.wait().unwrap();
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        assert!(
+            status.success(),
+            "rerun helper failed ({status:?}): {stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&report).unwrap(),
+            format!("backend={NORMAL_PRIORITY_CLASS}\nchild={NORMAL_PRIORITY_CLASS}\n")
+        );
     }
 }

@@ -1,12 +1,18 @@
 /**
- * Which app process started the local backend, on a Mac. macOS lets a session
- * reach the local network only as the app process behind the backend that
- * started it. When that process is gone, new sessions stay cut off until a
- * backend of the running app takes over (#4060).
+ * When an open desktop app should replace the running local backend.
+ *
+ * On a Mac, macOS lets a session reach the local network only as the app
+ * process behind the backend that started it. When that process is gone, new
+ * sessions stay cut off until a backend of the running app takes over (#4060).
+ *
+ * On macOS and Linux, a backend that an agent's CLI started inherits the
+ * managed session's lowered priority; once the desktop app opens, it replaces
+ * that backend with one at normal priority (#4860).
  *
  * The app names itself when it runs this CLI. The note is a file of its own and
  * not a field of the backend's descriptor, so an older Dure never reads it.
  */
+import { getPriority } from "node:os";
 import { join } from "node:path";
 import { pruneOwnerCacheFiles, readOwnerCacheJson, writeOwnerCacheJson } from "./owner-cache-file.mjs";
 import { processId } from "./owner-record.mjs";
@@ -37,14 +43,36 @@ function startOf(pid) {
 
 /** The process ID of the app that runs this CLI; null outside of one. */
 function callingApp(environment, platform) {
-  return platform === "darwin" ? processId(Number(environment[APP_PROCESS_ENVIRONMENT])) : null;
+  return platform === "darwin" || platform === "linux"
+    ? processId(Number(environment[APP_PROCESS_ENVIRONMENT]))
+    : null;
+}
+
+function processPriority(pid) {
+  const numeric = processId(pid);
+  if (numeric === null) return undefined;
+  try {
+    return getPriority(numeric);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `backend` runs at a lowered scheduling priority compared to normal
+ * (and compared to the calling app, so a deliberately reniced app does not
+ * churn its own backend). */
+function backendHasLoweredPriority(backend, app) {
+  const backendPriority = processPriority(backend);
+  if (backendPriority === undefined || backendPriority <= 0) return false;
+  const appPriority = processPriority(app);
+  return appPriority === undefined || backendPriority > Math.max(0, appPriority);
 }
 
 /** Notes that the app behind this CLI started the backend `started` (from
  * `spawnService`), and returns that. It is done at its start: the app may quit,
  * or another CLI may put this backend in place, before it is ready. */
 export function noteAppStart(root, environment, started, platform = process.platform) {
-  const app = callingApp(environment, platform);
+  const app = platform === "darwin" ? callingApp(environment, platform) : null;
   const backend = processId(started.processId);
   if (app === null || backend === null) return started;
   const [backendStartedAt, appStartedAt] = [startOf(backend), startOf(app)];
@@ -62,16 +90,21 @@ export function noteAppStart(root, environment, started, platform = process.plat
   return started;
 }
 
-/** Whether an open app asks, and the app process that started the backend
- * process `backend` is gone. A backend that something else started, such as a
- * CLI in a terminal, has no note and is not one of these. */
+/** Whether an open app asks and the backend process `backend` should be
+ * replaced: on macOS and Linux when the backend runs at a lowered priority, and
+ * on macOS also when the app process that started it is gone. A normal-priority
+ * backend that something else started, such as a CLI in a terminal, has no note
+ * and is not one of these. */
 export function appThatStartedItIsGone(root, backend, environment, platform = process.platform) {
-  if (!environment[APP_IS_OPEN_ENVIRONMENT] || callingApp(environment, platform) === null) return false;
+  const app = callingApp(environment, platform);
+  if (!environment[APP_IS_OPEN_ENVIRONMENT] || app === null) return false;
+  if (backendHasLoweredPriority(backend, app)) return true;
+  if (platform !== "darwin") return false;
   const note = readOwnerCacheJson(notePath(root, backend), MAX_NOTE_BYTES);
-  const app = processId(note?.app);
-  if (note?.schemaVersion !== 1 || app === null || note.backendStartedAt !== startOf(backend)) return false;
+  const notedApp = processId(note?.app);
+  if (note?.schemaVersion !== 1 || notedApp === null || note.backendStartedAt !== startOf(backend)) return false;
   // It was gone already when the backend started.
   if (note.appStartedAt === null) return true;
-  const startedAt = startOf(app);
+  const startedAt = startOf(notedApp);
   return startedAt !== undefined && startedAt !== note.appStartedAt;
 }
