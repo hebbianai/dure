@@ -9,19 +9,11 @@ import {
 	type DureBackendFeedV1,
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
-import {
-	parseTurnFailureReason,
-	type TurnFailureCause,
-	type TurnFailureReason,
-} from "@/lib/agents/chat/turnFailureReason";
+import { activityToken, parseTurnFailureRecord, type ReportedTurnFailure } from "@/lib/agents/chat/turnFailureRecord";
 import { hasOnlyKeys, asRecord as record } from "@/lib/payloadGuards";
 
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
-/** A closed value a `wait` may carry: its kind, code or check. */
-const WAIT_TOKEN = /^[a-z0-9_]{1,128}$/;
-const VERSION = /^[A-Za-z0-9.+-]{1,64}$/;
-
 /** What a prompt that waits on a person waits on (#3475): `kind` is
  * `login` (the session's own login), `resume` or `person`, or a kind this
  * app doesn't know yet; `code` is the runtime's code and `check` the failed
@@ -30,13 +22,6 @@ export interface DureAgentActivityWaitV1 {
 	kind: string;
 	code?: string;
 	check?: string;
-}
-
-/** Why a turn failed: Dure's reason, and what the provider reported of it
- * where the backend knows that. Its words never come this way. */
-interface DureAgentActivityFailureV1 {
-	reason: TurnFailureReason;
-	cause?: TurnFailureCause;
 }
 
 /** One chat Agent's state as its backend reads it from the committed
@@ -62,7 +47,7 @@ export interface DureAgentActivityV1 {
 	wait?: DureAgentActivityWaitV1;
 	/** Why the turn `attentionId` names failed, from a backend that sends the
 	 * feed's failure form. */
-	turnFailure?: DureAgentActivityFailureV1;
+	turnFailure?: ReportedTurnFailure;
 }
 
 export type DureAgentActivityEventV1 =
@@ -79,35 +64,16 @@ function domainId(value: unknown): value is string {
 	return typeof value === "string" && DOMAIN_ID.test(value);
 }
 
-function waitToken(value: unknown): value is string {
-	return typeof value === "string" && WAIT_TOKEN.test(value);
-}
-
 /** A record's `wait`, read leniently: one this app can't read is dropped,
  * never the record, so a newer backend's wait can't break the feed. */
 function parseWait(value: unknown): DureAgentActivityWaitV1 | undefined {
 	const wait = record(value);
-	if (!wait || !waitToken(wait.kind)) return undefined;
+	if (!wait || !activityToken(wait.kind)) return undefined;
 	return {
 		kind: wait.kind,
-		...(waitToken(wait.code) && { code: wait.code }),
-		...(waitToken(wait.check) && { check: wait.check }),
+		...(activityToken(wait.code) && { code: wait.code }),
+		...(activityToken(wait.check) && { check: wait.check }),
 	};
-}
-
-/** A record's `turnFailure`, read as leniently: a reason this app has no
- * words for is a failure whose reason nobody knows. */
-function parseFailure(value: unknown): DureAgentActivityFailureV1 | undefined {
-	const failure = record(value);
-	const reason = typeof failure?.reason === "string" ? parseTurnFailureReason(failure.reason) : undefined;
-	if (!failure || !reason) return undefined;
-	const error = waitToken(failure.error) ? failure.error : null;
-	const status = Number.isSafeInteger(failure.status) ? (failure.status as number) : null;
-	const version = failure.requiredRuntimeVersion;
-	const requiredRuntimeVersion = typeof version === "string" && VERSION.test(version) ? version : null;
-	return error === null && status === null && requiredRuntimeVersion === null
-		? { reason }
-		: { reason, cause: { error, status, words: null, requiredRuntimeVersion } };
 }
 
 function contractError() {
@@ -161,7 +127,7 @@ export function parseDureAgentActivityV1(
 		return undefined;
 	}
 	const wait = parseWait(candidate.wait);
-	const turnFailure = candidate.attention === "error" ? parseFailure(candidate.turnFailure) : undefined;
+	const turnFailure = candidate.attention === "error" ? parseTurnFailureRecord(candidate.turnFailure) : undefined;
 	return {
 		agentId: candidate.agentId,
 		interactionSessionId: candidate.interactionSessionId,

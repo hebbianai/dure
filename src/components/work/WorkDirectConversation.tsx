@@ -52,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useFindWorkConversation, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useWorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -93,7 +93,6 @@ import { conversationKey, conversationOf, type TeamListedConversation, type Team
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
-import { workRowBox } from "@/lib/work/workRowBox";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -127,14 +126,11 @@ function FindConversation({ row, agent: listed, name }: {
 	agent: NonNullable<WorkRow["agent"]>;
 	name: string;
 }) {
-	const agent = listed.app;
-	const { runtime } = useNativeAgentResponseState(agent);
-	const finding = useFindWorkConversation(listed.profile, listed.id);
+	const { finding, box, terminal } = useWorkFirstBox(listed);
 	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
-	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
-		return <AgentWork row={row} agent={agent} name={name} />;
-	}
-	return <ConversationArea row={row} name={name} />;
+	return box === "agentWork"
+		? <AgentWork row={row} agent={listed.app} name={name} />
+		: <ConversationArea row={row} name={name} writeInTerminal={terminal} />;
 }
 
 /** Mounted per Agent so a continuation noticed after this row opened moves
@@ -145,7 +141,7 @@ function WorkConversationFollow({ agent }: { agent: Agent }) {
 }
 
 /** The agent's conversation or first draft, and its work beside it. */
-function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
+function ConversationArea({ row, name, writeInTerminal }: { row: WorkRow; name: string; writeInTerminal?: boolean }) {
 	const agent = row.agent?.app;
 	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, ended, now } =
 		useWorkAttentionRouting(agent);
@@ -330,6 +326,8 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 						reviewAction={review.action}
 						name={name}
 						now={now}
+						writeInTerminal={writeInTerminal}
+						onTerminalSent={terminalShown ? undefined : () => requestInSide({ kind: "terminal", quiet: true })}
 						fileContext={fileContext}
 					/>
 				)}

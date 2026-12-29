@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
@@ -74,12 +75,16 @@ export function parseClaimCommand(command, args) {
         options.paths.push(args[index + 1]);
         index += 1;
       }
-      if (index === start) throw usage(`${argument} needs at least one pattern.`);
+      if (index === start) {
+        const message = `${argument} needs at least one pattern.`;
+        throw args[index + 1] === undefined ? new Error(message) : usage(message);
+      }
       continue;
     }
     if (VALUE_FLAGS.has(argument)) {
       const value = args[index + 1];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined) throw new Error(missingOptionValue(argument, argument === "--worktree" ? "a worktree path" : undefined));
+      if (value.startsWith("--")) {
         throw usage(`${argument} needs a value.`);
       }
       const key = argument.slice(2);

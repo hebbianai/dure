@@ -10,14 +10,11 @@ use hmux_client::{
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Default)]
-pub(super) struct Lifecycle {
-    progress: super::progress::Progress,
+pub(crate) struct Lifecycle {
+    pub(crate) progress: super::progress::Progress,
     descendants: super::descendants::Descendants,
-    own_report: Option<AgentStateReport>,
+    pub(crate) own_report: Option<AgentStateReport>,
     pending: HashMap<(u64, String), Pending>,
     selection: Option<(u64, String)>,
     connection: Option<u64>,
@@ -147,7 +144,7 @@ pub(super) fn identifier(value: &Value) -> Option<&str> {
 }
 
 impl Lifecycle {
-    pub(super) fn admitted(&mut self, report: &AgentStateReport) {
+    pub(crate) fn admitted(&mut self, report: &AgentStateReport) {
         // Work ahead of rest (`host_reports`) settles nothing yet: the rest has
         // to arrive as well.
         if self.hook_review == HookReview::Answered
@@ -192,7 +189,7 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn client(
+    pub(crate) fn client(
         &mut self,
         connection: u64,
         message: &Value,
@@ -268,11 +265,11 @@ impl Lifecycle {
             .is_some_and(|id| id.starts_with("dure/native-state/"))
     }
 
-    pub(super) fn is_selected_connection(&self, connection: u64) -> bool {
+    pub(crate) fn is_selected_connection(&self, connection: u64) -> bool {
         self.connection == Some(connection)
     }
 
-    pub(super) fn disconnected(&mut self, connection: u64) {
+    pub(crate) fn disconnected(&mut self, connection: u64) {
         // A helper disappearing does not prove that its tool stopped. The
         // relay drains the owned upstream response before releasing this work.
         self.pending.retain(|(owner, _), pending| {
@@ -290,13 +287,13 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn has_pending_tools(&self, connection: u64) -> bool {
+    pub(crate) fn has_pending_tools(&self, connection: u64) -> bool {
         self.pending.iter().any(|((owner, _), pending)| {
             *owner == connection && pending.method == "mcpServer/tool/call"
         })
     }
 
-    pub(super) fn tool_call_report(
+    pub(crate) fn tool_call_report(
         &mut self,
         connection: u64,
         message: &Value,
@@ -318,7 +315,7 @@ impl Lifecycle {
         Some(report)
     }
 
-    pub(super) fn reject_unforwarded_tool(&mut self, connection: u64, message: &Value) {
+    pub(crate) fn reject_unforwarded_tool(&mut self, connection: u64, message: &Value) {
         if let Some(id) = message.get("id") {
             let key = (connection, id.to_string());
             if self
@@ -332,7 +329,7 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn reconciliation_request(&mut self, connection: u64) -> Option<Value> {
+    pub(crate) fn reconciliation_request(&mut self, connection: u64) -> Option<Value> {
         if !self.is_selected_connection(connection) {
             return None;
         }
@@ -353,7 +350,7 @@ impl Lifecycle {
         Some(request)
     }
 
-    pub(super) fn provider(
+    pub(crate) fn provider(
         &mut self,
         connection: u64,
         message: &Value,
@@ -442,7 +439,7 @@ impl Lifecycle {
         Ok(Some(report))
     }
 
-    fn protect_report(&self, mut report: AgentStateReport) -> AgentStateReport {
+    pub(crate) fn protect_report(&self, mut report: AgentStateReport) -> AgentStateReport {
         if self.resource_working() || self.pending_turn_start() {
             // Completion belongs to the whole selected subtree. Preserve the
             // parent's ordered result until its last working descendant settles.
@@ -771,7 +768,7 @@ impl Lifecycle {
     /// What only the driver can tell the Host about the question, first and in
     /// recovery. In a conversation it follows, that is for the conversation's
     /// own reports: they know of its turns.
-    pub(super) fn unsettled_hook_review(&self, fence: &SessionFence) -> Option<AgentStateReport> {
+    pub(crate) fn unsettled_hook_review(&self, fence: &SessionFence) -> Option<AgentStateReport> {
         let attention = match self.hook_review {
             HookReview::Asking => AgentRuntimeAttention::InputRequired,
             HookReview::Answered if self.thread.is_none() => AgentRuntimeAttention::None,
@@ -788,7 +785,7 @@ impl Lifecycle {
     /// the first after Codex's question about hooks follows one of work: Codex
     /// has started its conversation, and a launch without a prompt, a resume or
     /// a fork has no turn that would say so.
-    pub(super) fn host_reports(
+    pub(crate) fn host_reports(
         &self,
         report: AgentStateReport,
         fence: &SessionFence,
@@ -805,7 +802,7 @@ impl Lifecycle {
     }
 
     /// Whether the Host may lack the question or its end.
-    pub(super) fn hook_review_is_unsettled(&self) -> bool {
+    pub(crate) fn hook_review_is_unsettled(&self) -> bool {
         matches!(self.hook_review, HookReview::Asking | HookReview::Answered)
     }
 
@@ -850,7 +847,7 @@ impl Lifecycle {
         }
     }
 
-    fn completion_report(&self, fence: &SessionFence) -> Option<AgentStateReport> {
+    pub(crate) fn completion_report(&self, fence: &SessionFence) -> Option<AgentStateReport> {
         let Some(Turn::Successful {
             id: turn,
             completion,

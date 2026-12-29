@@ -246,6 +246,11 @@ function transportErrorMessage(code, details) {
     : typeof details?.context === "string"
       ? `${message}: ${details.context}`
       : message;
+  if (code === "backend_transport_ssh_route_refused") {
+    return `${stated}. Restore the SSH alias and run dure profiles test ID. ` +
+      "If the move was intentional, verify the new host in the app and create a new profile with " +
+      "dure profiles add NEW_ID --host APP_SSH_HOST_ID.";
+  }
   return typeof details?.nextStep === "string" ? `${stated}. ${details.nextStep}` : stated;
 }
 

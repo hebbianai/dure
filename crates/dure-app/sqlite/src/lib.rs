@@ -32,6 +32,7 @@ use dure_app::{
 use sqlx::SqlitePool;
 
 mod agent_bootstrap;
+mod agent_deleted_messages;
 mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_hand_offs;
@@ -374,6 +375,15 @@ impl SqliteDomainStore {
         agent_spawn::launch_features(&self.pool, operation_id).await
     }
 
+    /// The subfolder inside a checkout recorded at preview for Run
+    /// `operation_id`, or `None` when it starts at the workspace root.
+    pub fn agent_spawn_start_folder<'a>(
+        &'a self,
+        operation_id: &'a OperationIdV1,
+    ) -> DomainStoreFuture<'a, Option<String>> {
+        Box::pin(agent_spawn::start_folder(&self.pool, operation_id))
+    }
+
     pub async fn append_agent_spawn_plan_resolving_provider_defaults<F>(
         &self,
         draft: AgentSpawnPlanIntentDraftV1,
@@ -385,15 +395,102 @@ impl SqliteDomainStore {
     where
         F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
     {
+        self.append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+            draft,
+            event_id,
+            recorded_at_ms,
+            started_by_agent,
+            None,
+            admit,
+        )
+        .await
+    }
+
+    pub async fn append_agent_spawn_plan_resolving_provider_defaults_with_start_folder<F>(
+        &self,
+        draft: AgentSpawnPlanIntentDraftV1,
+        event_id: OperationEventIdV1,
+        recorded_at_ms: i64,
+        started_by_agent: bool,
+        start_folder: Option<&str>,
+        admit: F,
+    ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
+    where
+        F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
+    {
         agent_spawn::append_planned_resolving_provider_defaults(
             self,
             draft,
             event_id,
             recorded_at_ms,
             started_by_agent,
+            start_folder,
             admit,
         )
         .await
+    }
+
+    /// The subfolder inside a checkout recorded at admission for transition
+    /// `operation_id`, or `None` when it starts at the workspace root.
+    pub fn agent_runtime_transition_start_folder<'a>(
+        &'a self,
+        operation_id: &'a OperationIdV1,
+    ) -> DomainStoreFuture<'a, Option<String>> {
+        Box::pin(agent_runtime_transition::start_folder(
+            &self.pool,
+            operation_id,
+        ))
+    }
+
+    /// Admits a runtime transition with its frozen `start_folder` in one
+    /// transaction.
+    pub fn admit_agent_runtime_transition_with_start_folder<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentRuntimeTransitionIntentV1,
+        deferred: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        ends_at_rest: Option<&'a dure_app::AgentRuntimeAtRestEndV1>,
+        rests_after_failure: Option<dure_app::AgentRestAfterFailureV1>,
+        start_folder: Option<&'a str>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionRecordV1> {
+        Box::pin(agent_runtime_transition::admit(
+            &self.pool,
+            intent,
+            deferred,
+            ends_at_rest,
+            rests_after_failure,
+            start_folder,
+        ))
+    }
+
+    /// Supersedes a runtime transition with the successor's frozen
+    /// `start_folder` in one transaction.
+    pub fn supersede_agent_runtime_transition_with_start_folder<'a>(
+        &'a self,
+        request: &'a dure_app::AgentRuntimeTransitionSupersedeRequestV1,
+        ends_at_rest: Option<&'a dure_app::AgentRuntimeAtRestEndV1>,
+        start_folder: Option<&'a str>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionEffectAuthorizationV1> {
+        Box::pin(agent_runtime_transition::supersede(
+            &self.pool,
+            request,
+            ends_at_rest,
+            start_folder,
+        ))
+    }
+
+    /// Authorizes waking a dormant transition, clearing its stored
+    /// `start_folder` in the same transaction when `clear_start_folder` is
+    /// true and the wake is newly authorized (never on a replay).
+    pub fn authorize_agent_runtime_transition_wake_checking_start_folder<'a>(
+        &'a self,
+        request: &'a dure_app::AgentRuntimeTransitionWakeRequestV1,
+        clear_start_folder: bool,
+    ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionEffectAuthorizationV1> {
+        Box::pin(agent_runtime_transition::authorize_wake(
+            &self.pool,
+            request,
+            clear_start_folder,
+        ))
     }
 
     pub async fn expire_dispatch_deadlines(
@@ -944,7 +1041,14 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         request: &'a dure_app::AgentTimelineReadRequestV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineReadV1> {
-        Box::pin(agent_timeline::read(&self.pool, request))
+        Box::pin(agent_timeline::read(&self.pool, request, false))
+    }
+
+    fn read_agent_timeline_shown<'a>(
+        &'a self,
+        request: &'a dure_app::AgentTimelineReadRequestV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTimelineReadV1> {
+        Box::pin(agent_timeline::read(&self.pool, request, true))
     }
 }
 

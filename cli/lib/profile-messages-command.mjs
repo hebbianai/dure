@@ -62,6 +62,7 @@ export function parseProfileMessagesArgs(rest) {
   }
   const scopeAt = others.indexOf("--scope");
   const scope = scopeAt < 0 ? "introduced" : others[scopeAt + 1];
+  if (scope === undefined) throw refusal("--scope takes introduced or any.", "profile_messages_usage");
   const words = others.filter((_, index) => scopeAt < 0 || (index !== scopeAt && index !== scopeAt + 1));
   if (!profileId || words.length > 1 || !["on", "off", undefined].includes(words[0]) ||
     !["introduced", "any"].includes(scope) || (scopeAt >= 0 && words[0] !== "on")) {

@@ -9,12 +9,10 @@ import {
 	Zap,
 } from "lucide-react";
 import { useState } from "react";
-import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
 import { SwitchNowLeaves } from "@/components/agents/SwitchNowLeaves";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
-import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
@@ -90,8 +88,6 @@ interface AgentCredentialSwitcherProps {
 		login(account: AccountProfile): void;
 		copy(account: AccountProfile): void;
 	};
-	/** The servers of the account's own that a switch leaves there. */
-	servers?: AccountServersOffer;
 	/** Adds an account to this computer; absent where those aren't offered. */
 	onManageAccounts?: () => void;
 	/** The account on this computer a failed switch was moving to, and its
@@ -137,7 +133,6 @@ export function AgentCredentialSwitcher({
 	onApplyNow,
 	onCancel,
 	hostActions,
-	servers,
 	onManageAccounts,
 	signInTarget,
 	folderConflict,
@@ -375,7 +370,6 @@ export function AgentCredentialSwitcher({
 				)
 			}
 		>
-			{servers && <AccountServersMenu offer={servers} />}
 			{agentId && recoveryMovesAccounts(provider) && (
 				<RecoveryPinMenuItem agentId={agentId} open={open} />
 			)}

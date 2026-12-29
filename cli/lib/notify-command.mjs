@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { missingOptionValue } from "./option-value.mjs";
 import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admission.mjs";
@@ -64,84 +65,58 @@ dure notify --replaces SEQ --file PATH... [--json] [--] <what changed...>
 dure notify --progress [--json] [--] <update...>
 dure notify --withdraw SEQ [--json]
 
-Send the person one short message through this host's Dure backend. The Dure
-app shows it as a desktop notification, and paired phones get it too when
-their notifications are set to All. Inside an agent's pane it is titled with
-that agent and project, and clicking it opens the agent's conversation in
-Work; anywhere else it is titled "Message from a command". On a
-server or SSH host it reaches the person while the Dure app on their computer
-runs an agent through that host's Dure backend, and it reaches their iPhones
-through that computer: an agent's message, and a command's too. The receipt
-and the exit code there speak for the app and for phones paired with that
-host only, and the receipt says so. A phone paired with that host as well
-gets a command's message from the host alone when the host answers their
-computer in time, as "A command sent you a message."
+Send the person one short message through this host's Dure backend. The
+app shows a desktop notification, and paired phones get it too when
+their notifications are set to All. On a
+server or SSH host it reaches the person while their app runs an agent
+through this backend. Their computer can relay agent and command alerts
+to iPhones. The receipt and exit code cover only the app and phones paired
+with this host.
 
-An agent's message is kept: it stays in the agent's conversation with the
-person in Dure until they read it, and they can answer there. It may be up to
-16 KiB; the notification shows its beginning. After this computer's daily
-limit, Dure bundles new messages in a Work summary at most once every 10
-minutes. The receipt gives the summary time. A burst over the pace limit or
-notifications turned off can still leave a message quiet. An agent's first 3 messages
-after the person wrote to it answer them: this computer's limits do not hold
-back their notifications (on a server, the phone part still counts against
-the person's computer's limits). A message from anywhere else is shown and not
-kept. The sender names itself: any process of the same OS user can send as an
-agent, so a message does not prove who sent it.
+An agent's message (up to 16 KiB) stays in its conversation in Work for the
+person to read and answer. Its notification names the agent and project and
+opens that conversation. Outside an agent, "Message from a command" is shown
+only (1 to 280 characters). Any process of the same OS user can claim to be
+an agent. A message doesn't prove who sent it.
 
-The conversation shows an agent's message as Markdown, as Chat does:
-headings, lists, tables, **bold**, \`code\` and links. Begin with a plain
-sentence because the notification shows the beginning as written.
+Writing the message
+  Start with a plain sentence. The alert shows the beginning as written.
+  The conversation shows Markdown. Words join with spaces. Pass multiple
+  lines as one argument, e.g. "$(cat file.md)". Keep line breaks, omit other
+  control characters, invisible characters and characters that reorder text.
+  Options can follow text before --. Put -- before a leading dash. Quote
+  flags inside the message. After --, no separate option may follow the text.
 
 Give a command the person should run in a fenced code block of its own: the
 exact text to paste, without \`$\`. Say why first. Put \`\`\`sh on its own
 line, the command, then \`\`\`: the block gets a copy button. Short references
-stay inline. Pass several lines as one argument, for example "$(cat file.md)".
+stay inline.
 
---file PATH sends a file with an agent's message, up to 10 files of at most
-32 MiB each. This command reads each one and sends it to this host's Dure
-backend, which keeps it with the message; the person opens it there.
-
+Updates and files
+  --progress       Update the pending request's progress line without alerts.
+                   The person still needs an answer. Use plain dure notify
+                   for decisions and blockers.
+  --file PATH      Attach up to 10 files of 32 MiB each to an agent's message.
+                   This host's backend keeps the files for the person to open.
 ${REPLACES_HELP}
 
---progress sends a quiet interim update while answering a pending person
-request: it updates the conversation's progress line in place with no desktop
-or phone alert. It is not your answer, which the person still waits for. Decisions
-and blockers must use plain dure notify (with --option, --field or
---permission) so they surface immediately.
-
+Questions
 ${ASK_HELP}
-
 ${DECISIONS_HELP}
 
-Words are joined with spaces. A message that is not kept is 1 to 280
-characters; line breaks are kept, and other control characters, invisible
-characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour; a computer, for all its senders together, at most 6 at
-once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
-kept for an agent's questions (--option or --field): a message that asks
-nothing leaves them. On a server, a question's phone part counts as any other
-message on the person's computer, which passes its servers' messages on only
-while fewer than 70 of its 100 for the day are used, its own included.
-It passes on at most 35 messages per UTC day from each server. That server's agents
-and commands share the first 25. Only its agents can use the last 10. While
-256 senders have each sent within the hour, a new sender waits. A
-phone takes about 100 messages a day, and 10 at once from one computer, then 1
-a minute. Settings > Notifications > Messages from agents turns them off, on the
-desktop and the phones.
+Receipt
+  0  Kept, shown or queued for a phone. Never resend a kept message, even
+     if alerts are off or a limit made it quiet. After the daily limit,
+     check the receipt for the next Work summary (at most one per 10 minutes).
+  1  None confirmed. Check for disabled alerts, limits, failures or no device.
+     An unconfirmed alert may have shown, so don't send it again.
+  2  Correct the command.
+  3  Read the project decisions before asking.
+  --json  Check status (delivered, kept without a known alert, not_delivered
+          or rate_limited with retryAfterMs), kept (location or null with
+          notKept), desktop.status, phone.status, summary and computerLimit.
 
-Exit 0 when the message was kept for the person, shown, or queued for a phone;
-1 when none of those (notifications off, rate limited, failed, nothing to show
-it, or an app that did not say in time whether it did: "unconfirmed", which
-may have shown it, so don't send it again); 2 for a usage error; 3 when a
-question waits for you to read what the person decided.
---json prints the receipt: status (delivered, kept for kept with no
-notification known of, not_delivered, or rate_limited with retryAfterMs), kept
-(where the message is kept, or null with the reason in notKept), desktop.status
-and phone.status, and summary or computerLimit when a limit of this computer
-held the notification back. Put -- before a message that starts with -.
-Options may follow the message before --. After --, a separate own option
-following message text is refused; put options before -- or quote them inside the message.`;
+Examples and notification limits   dure skills get dure person`;
 
 /** What a command that could not be read prints after its reason: the forms,
  * not the whole help. */
@@ -549,6 +524,11 @@ export async function runNotifyCommand(args, {
   try {
     ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: NOTIFY_OPTIONS }));
   } catch (error) {
+    const last = args.at(-1);
+    if (error.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && options[last] === 1) {
+      stderr(missingOptionValue(last) + "\n");
+      return 2;
+    }
     const to = error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && error.message.startsWith("Unknown option '--to'");
     stderr(to ? `${NO_TO}\n` : `${error.message}\n\n${NOTIFY_FORMS}\n`);
     return 2;

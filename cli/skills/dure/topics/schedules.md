@@ -76,3 +76,16 @@ when it can't. `dure runs keep-awake NAME on` keeps one awake whose own
 program has to keep running; set it `off` when that is over. Once a scheduled
 agent has stopped, its worktree is removed only if it is clean and every
 commit on it is on the default branch; the branch always stays.
+
+## What a new agent needs
+
+A run uses Chat where available. Read it with `dure runs show`. Otherwise
+it needs a terminal. A schedule saved in the app with “New agents open in”
+set to Terminal uses that choice. Both runtimes follow the same rest and
+cleanup rules. For Chat, idle time follows the conversation.
+
+If Claude reports `schedule_claude_project_trust_required`, run again with
+the app open on the backend computer so Dure can ask the person.
+`--no-worktree` needs `schedule.worktree_project_root_v1`. Sending to an
+existing agent needs `schedule.agent_target_v1`. A schedule keeps its
+project, provider, permissions, credentials and workspace policy when edited.

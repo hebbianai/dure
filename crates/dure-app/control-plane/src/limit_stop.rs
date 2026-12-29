@@ -8,10 +8,11 @@
 //! together, for whoever tells a person or an agent about the stop.
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionStore as _, AgentTimelinePageV1, AgentTimelineStore as _,
-    AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1, ProviderRecoveryStore as _,
+    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeRecoveryContinuationV1, AgentRecoveryAttemptV1, AgentRecoveryStore as _,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTimelinePageV1,
+    AgentTimelineStore as _, AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1,
+    ProviderRecoveryStore as _,
 };
 
 use crate::agent_conversation_outcome::read_tail;
@@ -206,7 +207,10 @@ pub(crate) async fn chat_reading(
                 state,
                 &binding.provider_id,
                 failure.created_at_ms,
-                |policy, at| policy.active_at(at) || policy.goes_on_at(at),
+                |policy, at| {
+                    policy.active_at(at)
+                        || policy.goes_on_at(AgentInteractionProfileV1::StructuredProtocol, at)
+                },
             )
             .await?
         }
@@ -338,12 +342,15 @@ pub(crate) async fn terminal_reading(
             attempt.resume_at_ms,
         ),
         None => {
-            let unattempted = unattempted(
-                state,
-                &selection.provider_id,
-                now_ms,
-                dure_app::ProviderRecoveryPolicyV1::active_at,
-            )
+            let since = shown
+                .attention_since_unix_ms()
+                .and_then(|since| i64::try_from(since).ok());
+            let unattempted = unattempted(state, &selection.provider_id, now_ms, |policy, at| {
+                policy.active_at(at)
+                    || since.is_some_and(|since| {
+                        policy.goes_on_at(AgentInteractionProfileV1::NativeCli, since)
+                    })
+            })
             .await?;
             // Recovery active + Claude dialog confirmed without usage reading yet.
             if unattempted == LimitRecovery::Undecided
