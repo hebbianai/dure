@@ -294,4 +294,7 @@ export const automations: Record<string, string> = {
 		"Peça a um agente para remover este agendamento ou criar um para outro agente.",
 	"automations.agentPrompt.notChanged":
 		"Nada mudou: o agente deste agendamento foi encerrado ou removido.",
+	"automations.autoPause.row.projectAccounts": "a conta não faz parte das contas do projeto",
+	"automations.autoPause.projectAccounts": "Pausado após 3 execuções não iniciarem: {account} não é uma das contas de {project}. Escolha outra conta ou adicione {account} ao projeto.",
+	"automations.blocked.projectAccounts": "A conta não faz parte das contas deste projeto",
 };

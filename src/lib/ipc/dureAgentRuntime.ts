@@ -64,6 +64,7 @@ import {
 	dureBackendInvokeFailure,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
@@ -390,6 +391,7 @@ function normalizeTransitionError(error: unknown): unknown {
 interface DureAgentRuntimeTransitionRequestV1
 	extends RuntimeTransitionIntent<AgentExecutionProfileV1> {
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
+	readonly projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 }
 
 export interface DureAgentRuntimeClient
@@ -1124,6 +1126,7 @@ export function createDureAgentRuntimeClient(options?: {
 			targetProviderId,
 			sourceStopPolicy = "preserve",
 			shareConversations,
+			projectAccountsOverride,
 			routeAuthority,
 		}: DureAgentRuntimeTransitionRequestV1,
 		atRest?: { readonly replaces?: string; readonly goesOn?: true },
@@ -1173,6 +1176,7 @@ export function createDureAgentRuntimeClient(options?: {
 				targetExecutionProfile,
 				targetLaunchSelection,
 				targetProviderId,
+				...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 				...(atRest ? { atRest } : {}),
 			}),
 			{ kind: "exact", authority: routeAuthority },

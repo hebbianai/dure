@@ -95,6 +95,53 @@ describe("shared New transport", () => {
 			}),
 		);
 	});
+	it("sends projectId on suggestProvider and falls back without projectId when project_accounts.v1 is missing", async () => {
+		const result = {
+			schemaVersion: 1,
+			providerId: "claude",
+			executionProfile: { kind: "provider_default" },
+		};
+		const invoke = vi
+			.fn()
+			.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+				message: "missing",
+				details: { capability: "project_accounts.v1" },
+			})
+			.mockResolvedValueOnce(response(result));
+		const reply = await createAgentStartClient(invoke).suggestProvider(
+			"auto_edit",
+			authority,
+			"proj-a",
+		);
+		expect(reply.result).toEqual(result);
+		expect(invoke).toHaveBeenCalledTimes(2);
+		expect(invoke).toHaveBeenNthCalledWith(
+			1,
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "agent_spawn.suggest_provider",
+				body: {
+					schemaVersion: 1,
+					permissionOverride: "auto_edit",
+					hasSetupCommand: false,
+					projectId: "proj-a",
+				},
+			}),
+		);
+		expect(invoke).toHaveBeenNthCalledWith(
+			2,
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "agent_spawn.suggest_provider",
+				body: {
+					schemaVersion: 1,
+					permissionOverride: "auto_edit",
+					hasSetupCommand: false,
+				},
+			}),
+		);
+	});
 	it("leaves a timed-out suggestion unanswered without retry or start", async () => {
 		const invoke = vi.fn(async () => {
 			throw new Error("Timed out");

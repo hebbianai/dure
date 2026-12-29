@@ -346,11 +346,22 @@ const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
 	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "usageLimit" }],
 	["question", { run: "automations.blocked.question", last: "question" }],
 	["folder_trust", { run: "automations.blocked.folderTrust", last: "folderTrust" }],
+	["project_accounts", { run: "automations.blocked.projectAccounts", last: "projectAccounts" }],
 	["start_failed", { run: "automations.startFailed", last: "startFailed" }],
 ]);
 
 /** Why Dure paused a schedule, in the editor's full sentences. */
-export function automaticPauseText(reason: string, time: string): string {
+export function automaticPauseText(
+	reason: string,
+	time: string,
+	context?: { readonly account?: string; readonly project?: string },
+): string {
+	if (reason === "project_accounts") {
+		return t("automations.autoPause.projectAccounts", {
+			account: context?.account ?? t("common.default"),
+			project: context?.project ?? t("common.project"),
+		});
+	}
 	const last = BLOCKED.get(reason)?.last;
 	return t("automations.autoPause", {
 		time,

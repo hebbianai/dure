@@ -20,6 +20,8 @@ export interface OpenSettingsTarget {
   readonly provider?: Provider;
   /** App project ID, before its folder is resolved to a Run project. */
   readonly readerProject?: string;
+  /** Backend project ID to scroll/focus in "Accounts for each project". */
+  readonly projectAccountsProject?: string;
 }
 
 /** Asks this window to open Settings on a page, the default one without a

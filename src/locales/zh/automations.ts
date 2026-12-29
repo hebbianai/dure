@@ -258,4 +258,7 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.replace": "请让智能体删除此定时任务，或为另一个智能体创建一个。",
 	"automations.agentPrompt.notChanged":
 		"未作更改：此定时任务的智能体已结束或被移除。",
+	"automations.autoPause.row.projectAccounts": "该账号不在项目的账号列表中",
+	"automations.autoPause.projectAccounts": "因连续 3 次无法启动而暂停：{account} 不在 {project} 的账号列表中。请另选账号，或将 {account} 添加到该项目中。",
+	"automations.blocked.projectAccounts": "该账号不在该项目的账号列表中",
 };

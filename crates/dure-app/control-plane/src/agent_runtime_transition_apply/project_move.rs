@@ -17,6 +17,8 @@ pub(crate) struct PreviewBody {
     agent_id: AgentIdV1,
     project_id: ProjectIdV1,
     idempotency_key: String,
+    #[serde(default)]
+    project_accounts_override: Option<crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +27,8 @@ pub(crate) struct ApplyBody {
     schema_version: u16,
     plan: AgentRuntimeTransitionIntentV1,
     confirm_restart: bool,
+    #[serde(default)]
+    project_accounts_override: Option<crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
 }
 
 #[derive(Deserialize)]
@@ -71,12 +75,13 @@ pub(crate) async fn preview(
         return Err("agent_project_move_request_invalid".into());
     }
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
-    let plan = plan(
+    let (plan, _) = plan(
         state,
         &body.agent_id,
         &body.project_id,
         &body.idempotency_key,
         now_ms().map_err(|_| "agent_project_move_clock_unavailable".to_string())?,
+        body.project_accounts_override.as_ref(),
     )
     .await?;
     Ok(serde_json::json!({"schemaVersion": 1, "plan": plan, "requiresRestartConfirmation": true}))
@@ -119,12 +124,13 @@ pub(crate) async fn apply(
             return Err("agent_project_move_preview_stale".into());
         }
         let movement = body.plan.workspace_move.as_ref().unwrap();
-        let current = plan(
+        let (current, used_override) = plan(
             state,
             &body.plan.source.agent_id,
             &movement.target_project.project_id,
             &body.plan.idempotency_key,
             body.plan.requested_at_ms,
+            body.project_accounts_override.as_ref(),
         )
         .await?;
         if current != body.plan {
@@ -144,6 +150,24 @@ pub(crate) async fn apply(
             )
             .await
             .map_err(crate::BackendDispatchError::from)?;
+        if used_override {
+            let target = dure_provider_profile::ManualMovePermitTargetV1::Project {
+                project_id: movement.target_project.project_id.clone(),
+            };
+            if !crate::project_accounts::verify_manual_move_override(
+                state,
+                &body.plan.source.agent_id,
+                &target,
+                body.project_accounts_override.as_ref(),
+                true,
+            )
+            .await?
+            {
+                return Err(crate::BackendDispatchError::terminal(
+                    dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1,
+                ));
+            }
+        }
         // Retain legacy checkout ownership through the shared lifecycle owner
         // before stopping. A retry resolves the same normalized Agent claim.
         crate::agent_runtime_checkout::ensure(
@@ -202,7 +226,8 @@ async fn plan(
     project_id: &ProjectIdV1,
     key: &str,
     requested_at_ms: i64,
-) -> Result<AgentRuntimeTransitionIntentV1, crate::BackendDispatchError> {
+    manual_override: Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+) -> Result<(AgentRuntimeTransitionIntentV1, bool), crate::BackendDispatchError> {
     if !valid_token(key) {
         return Err("agent_project_move_request_invalid".into());
     }
@@ -300,7 +325,7 @@ async fn plan(
     if source_workspace.project_id == *project_id {
         return Err("agent_project_move_already_in_project".into());
     }
-    crate::project_accounts::check_project_move(
+    let used_override = match crate::project_accounts::check_project_move(
         state,
         agent_id,
         &source_workspace.project_id,
@@ -309,7 +334,35 @@ async fn plan(
         &source.selection.execution_profile,
         requested_at_ms,
     )
-    .await?;
+    .await
+    {
+        Ok(()) => false,
+        Err(err)
+            if matches!(
+                err.code.as_str(),
+                dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1
+                    | dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+            ) =>
+        {
+            let target = dure_provider_profile::ManualMovePermitTargetV1::Project {
+                project_id: project_id.clone(),
+            };
+            if crate::project_accounts::verify_manual_move_override(
+                state,
+                agent_id,
+                &target,
+                manual_override,
+                false,
+            )
+            .await?
+            {
+                true
+            } else {
+                return Err(err);
+            }
+        }
+        Err(err) => return Err(err),
+    };
     let catalog = crate::projects_catalog(state).await?;
     let project = catalog
         .project(project_id.as_str())
@@ -388,7 +441,7 @@ async fn plan(
         &intent.provider_conversation_ref,
     )
     .await?;
-    Ok(intent)
+    Ok((intent, used_override))
 }
 
 /// The provider's own program and the versions of it a Terminal move works

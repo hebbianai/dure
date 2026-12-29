@@ -383,7 +383,7 @@ async fn change_locked(
         &request_replay::fingerprint(&transition_body)?,
         activation,
         body.ended_conversation.as_ref(),
-        &at_rest::AtRest::none(),
+        (&at_rest::AtRest::none(), None, None),
     )
     .await?;
     let AdmissionOutcome::Transition(transition, prepared) = admission else {

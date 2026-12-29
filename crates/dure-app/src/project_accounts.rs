@@ -38,6 +38,10 @@ pub const PROJECT_ACCOUNTS_CAPABILITY_V1: &str = "project_accounts.v1";
 /// Signed remote write operations (`project_accounts.set`,
 /// `project_accounts.clear`) for SSH servers, requiring the desktop app's key.
 pub const PROJECT_ACCOUNTS_SIGNED_CAPABILITY_V1: &str = "project_accounts.signed.v1";
+/// Manual move override proof (`projectAccountsOverride`) allowing a person's
+/// confirmed manual move outside a project's account set (local one-time
+/// main-window permit or remote signed app proof).
+pub const PROJECT_ACCOUNTS_MANUAL_MOVE_CAPABILITY_V1: &str = "project_accounts.manual_move.v1";
 
 /// Retryable refusal when a project's private account-set record exists on
 /// disk but cannot be read or validated. Nothing is stopped, and other

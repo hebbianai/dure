@@ -4,7 +4,11 @@ import {
 	type DureAgentRunPermissionOverrideV1,
 	invalidRunReceipt,
 } from "./dureAgentRun";
-import type { DureBackendInvoke } from "./dureBackend";
+import {
+	type DureBackendInvoke,
+	dureBackendCapabilityMissing,
+} from "./dureBackend";
+import { PROJECT_ACCOUNTS_CAPABILITY } from "./dureProjectAccounts";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
 export interface AgentStartRequestV1 extends Record<string, unknown> {
@@ -41,16 +45,35 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 			});
 		},
 		/** A person's new conversation has no setup command. Only ask for
-		 * a suggestion, without sending a note or reserving a login. */
-		suggestProvider(
+		 * a suggestion, without sending a note or reserving a login. Sends
+		 * `projectId` only when the backend declares `project_accounts.v1`
+		 * (falling back without it on older backends). */
+		async suggestProvider(
 			permissionOverride: DureAgentRunPermissionOverrideV1,
 			authority: DureBackendRouteAuthorityV1,
+			projectId?: string,
 		) {
-			return request(
-				"agent_spawn.suggest_provider",
-				{ schemaVersion: 1, permissionOverride, hasSetupCommand: false },
-				{ kind: "exact", authority },
-			);
+			const base = {
+				schemaVersion: 1,
+				permissionOverride,
+				hasSetupCommand: false,
+			};
+			if (projectId) {
+				try {
+					return await request(
+						"agent_spawn.suggest_provider",
+						{ ...base, projectId },
+						{ kind: "exact", authority },
+					);
+				} catch (error) {
+					if (!dureBackendCapabilityMissing(error, PROJECT_ACCOUNTS_CAPABILITY))
+						throw error;
+				}
+			}
+			return request("agent_spawn.suggest_provider", base, {
+				kind: "exact",
+				authority,
+			});
 		},
 		async suggestName(
 			note: string,

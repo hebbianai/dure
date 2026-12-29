@@ -69,7 +69,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         accounts: [...at("installed", t("settings.agents.installed"), t("common.installed")), t("settings.accounts.title"), ...at("add", t("settings.accounts.add")),
           ...at("actions", t("settings.accounts.rename"), t("settings.accounts.removeAccount")),
           ...at("next", t("settings.nav.keyword.activeAccount"), t("common.systemDefault"), t("agents.account.defaultCli"), t("settings.agents.next"), t("common.login")),
-          ...at("rule", t("settings.recovery.title")), ...at("reset", t("settings.recovery.continueAfterReset")), ...providers.map(provider => ({ label: PROVIDERS[provider].label, provider }))],
+          ...at("rule", t("settings.recovery.title")), ...at("reset", t("settings.recovery.continueAfterReset")), ...at("projectAccounts", t("settings.projectAccounts.title")), ...providers.map(provider => ({ label: PROVIDERS[provider].label, provider }))],
         providers: [...at("details",...labels("providers"), t("common.details"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
           t("common.provider"), t("common.update"), "notify", "CLI", "provider"), ...at("install", t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title"), t("common.install"))],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),

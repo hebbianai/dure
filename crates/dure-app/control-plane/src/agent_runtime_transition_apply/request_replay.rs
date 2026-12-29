@@ -2,13 +2,24 @@ use super::*;
 use dure_app::{AgentRuntimeRequestOutcomeV1, AgentRuntimeRequestReceiptV1};
 
 /// A person's change, as a client asks for it.
+#[cfg(test)]
 pub(crate) async fn apply(
     state: &ServiceState,
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
+    apply_with_override(state, attempt_id, body, None).await
+}
+
+/// A person's change with an optional verified manual-move override proof.
+pub(crate) async fn apply_with_override(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    manual_override: Option<crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    apply_asked_locked(state, attempt_id, body).await
+    apply_asked_locked_with_override(state, attempt_id, body, manual_override.as_ref()).await
 }
 
 /// A person's change, for a caller that holds the Agent's lock.
@@ -17,19 +28,39 @@ pub(crate) async fn apply_asked_locked(
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
+    apply_asked_locked_with_override(state, attempt_id, body, None).await
+}
+
+async fn apply_asked_locked_with_override(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    manual_override: Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let agent_id = body.agent_id.clone();
     let at_rest = at_rest::AtRest::ended_by_a_person(state, &body).await?;
-    let applied = apply_marked(
+    let mut used_override = false;
+    let applied = apply_marked_with_override(
         state,
         attempt_id,
         body,
         admission::TargetActivation::Immediate,
         &at_rest,
+        manual_override,
+        Some(&mut used_override),
     )
     .await?;
     // Another account takes a move's question with it.
     Box::pin(crate::folder_questions::moves::look_again(state, &agent_id)).await;
-    applied.receipt()
+    let receipt = applied.receipt()?;
+    if used_override {
+        use dure_app::AgentRecoveryStore as _;
+        let _ = state
+            .store
+            .put_agent_recovery_pin(&agent_id, true, now_ms().unwrap_or(0))
+            .await;
+    }
+    Ok(receipt)
 }
 
 /// What an apply came to.
@@ -118,6 +149,18 @@ pub(super) async fn apply_marked(
     activation: admission::TargetActivation,
     at_rest: &at_rest::AtRest,
 ) -> Result<Applied, crate::BackendDispatchError> {
+    apply_marked_with_override(state, attempt_id, body, activation, at_rest, None, None).await
+}
+
+async fn apply_marked_with_override(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    activation: admission::TargetActivation,
+    at_rest: &at_rest::AtRest,
+    manual_override: Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+    used_override: Option<&mut bool>,
+) -> Result<Applied, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body
             .expected_source_revision
@@ -180,7 +223,7 @@ pub(super) async fn apply_marked(
             &fingerprint,
             activation,
             None,
-            at_rest,
+            (at_rest, manual_override, used_override),
         )
         .await?
     };

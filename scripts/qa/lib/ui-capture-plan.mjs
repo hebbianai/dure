@@ -93,6 +93,13 @@ const projectReaders = {
   about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
+const projectAccounts = {
+  page: "scripts/qa/project-accounts.fixture.html",
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
+  about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -389,6 +396,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "project-readers-narrow": {
     ...projectReaders,
     viewport: { width: 380, height: 1000 },
+  },
+  "project-accounts": {
+    ...projectAccounts,
+    viewport: { width: 760, height: 860 },
+  },
+  "project-accounts-narrow": {
+    ...projectAccounts,
+    viewport: { width: 380, height: 980 },
   },
   "settings-storage": {
     ...settingsStorage,

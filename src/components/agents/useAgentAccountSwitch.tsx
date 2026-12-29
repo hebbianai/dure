@@ -25,6 +25,7 @@ import {
 	occupiedFolderConflictOffer,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
@@ -52,6 +53,15 @@ import {
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import {
+	authorizeManualMoveOutsideProjectAccounts,
+	isProjectAccountsNoKey,
+	isProjectAccountsNotAllowed,
+	PROVIDER_DEFAULT_ACCOUNT_ID,
+	type ProjectAccountsManualMoveOverrideV1,
+	projectAccountsGoesByOtherApp,
+} from "@/lib/ipc/dureProjectAccounts";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 
@@ -61,6 +71,7 @@ export interface AgentAccountPort {
 		accountId: string | null,
 		options?: {
 			shareConversations?: true;
+			projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 			stopAtRevision?: number;
 			/** End the switch that waits by keeping this, the login the agent
 			 * still runs on (#3836). */
@@ -184,6 +195,14 @@ export function useAgentAccountSwitch({
 		accountId: string | null;
 		revision: number;
 		agreed?: SharingRequest;
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
+	}>(runtimeOwnerKey);
+	const [outsideProject, setOutsideProject] = useRuntimeOwnedValue<{
+		accountId: string | null;
+		agreed?: SharingRequest;
+		stopAtRevision?: number;
+		busy?: boolean;
+		otherApp?: boolean;
 	}>(runtimeOwnerKey);
 
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
@@ -281,6 +300,8 @@ export function useAgentAccountSwitch({
 		accountId: string | null,
 		agreed?: SharingRequest,
 		stopAtRevision?: number,
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
+		retriedWithKey = false,
 	) => {
 		// The account the agent runs on, chosen where the menu offered to stay
 		// on it, ends the switch that waits: it never switches (#3836).
@@ -295,6 +316,7 @@ export function useAgentAccountSwitch({
 		// read while the switch still shows as running.
 		let keepsCurrent: boolean | undefined;
 		setBusyChat(undefined);
+		setOutsideProject(undefined);
 		setAccountFailure(undefined);
 		setOccupiedConflict(undefined);
 		setSharing(
@@ -324,14 +346,17 @@ export function useAgentAccountSwitch({
 							await port.switch(accountId, {
 								stopAtRevision,
 								...(agreed && { shareConversations: true }),
+								...(projectAccountsOverride && { projectAccountsOverride }),
 							});
 							return;
 						}
-						const runSwitch = () =>
-							agreed
-								? port.switch(accountId, { shareConversations: true })
-								: port.switch(accountId);
-						await runSwitch();
+						const options = {
+							...(agreed && { shareConversations: true as const }),
+							...(projectAccountsOverride && { projectAccountsOverride }),
+						};
+						await (Object.keys(options).length > 0
+							? port.switch(accountId, options)
+							: port.switch(accountId));
 						setSharing(undefined);
 					} catch (error) {
 						if (isSwitchUnderWay(error) && stopAtRevision === undefined) {
@@ -357,6 +382,42 @@ export function useAgentAccountSwitch({
 			},
 			onFailure: (error) => {
 				if (
+					isProjectAccountsNotAllowed(error) &&
+					projectAccountsOverride === undefined
+				) {
+					setSharing(undefined);
+					if (!isMainWindow()) {
+						setAccountFailure(t("agents.projectAccounts.mainWindowOnly"));
+						return;
+					}
+					setOutsideProject({ accountId, agreed, stopAtRevision });
+					return;
+				}
+				if (projectAccountsOverride !== undefined) {
+					const profileId =
+						agentRuntimeTransitionBackendProfileId(agent, project) ?? "local";
+					if (
+						profileId !== "local" &&
+						!retriedWithKey &&
+						isProjectAccountsNoKey(error)
+					) {
+						void confirmOutsideProject(
+							{ accountId, agreed, stopAtRevision },
+							{ installKey: true, retriedWithKey: true },
+						);
+						return;
+					}
+					if (projectAccountsGoesByOtherApp(error)) {
+						setOutsideProject({
+							accountId,
+							agreed,
+							stopAtRevision,
+							otherApp: true,
+						});
+						return;
+					}
+				}
+				if (
 					agent.interactionProfile?.kind === "structured_protocol" &&
 					stopAtRevision === undefined &&
 					error instanceof DureAgentRuntimeSourceActiveError &&
@@ -364,7 +425,12 @@ export function useAgentAccountSwitch({
 					error.expectedSourceRevision !== undefined
 				) {
 					setSharing(undefined);
-					setBusyChat({ accountId, revision: error.expectedSourceRevision, agreed });
+					setBusyChat({
+						accountId,
+						revision: error.expectedSourceRevision,
+						agreed,
+						projectAccountsOverride,
+					});
 					return;
 				}
 				// A switch that didn't fail closes the sharing dialog that asked
@@ -391,6 +457,48 @@ export function useAgentAccountSwitch({
 		}).then((outcome) => {
 			if (outcome === "completed") setRemoteRecoveryAccount(undefined);
 		});
+	};
+	const confirmOutsideProject = async (
+		pending: {
+			accountId: string | null;
+			agreed?: SharingRequest;
+			stopAtRevision?: number;
+		},
+		options?: {
+			installKey?: boolean;
+			replace?: boolean;
+			retriedWithKey?: boolean;
+		},
+	) => {
+		setOutsideProject({ ...pending, busy: true });
+		try {
+			const profileId =
+				agentRuntimeTransitionBackendProfileId(agent, project) ?? "local";
+			const override = await authorizeManualMoveOutsideProjectAccounts(
+				profileId,
+				agent.id,
+				{
+					kind: "account",
+					providerId: agent.provider,
+					accountId: pending.accountId ?? PROVIDER_DEFAULT_ACCOUNT_ID,
+				},
+				{ installKey: options?.installKey, replace: options?.replace },
+			);
+			runAccountSwitch(
+				pending.accountId,
+				pending.agreed,
+				pending.stopAtRevision,
+				override,
+				options?.retriedWithKey === true,
+			);
+		} catch (error) {
+			if (projectAccountsGoesByOtherApp(error)) {
+				setOutsideProject({ ...pending, otherApp: true });
+				return;
+			}
+			setOutsideProject(undefined);
+			reportAccountFailure(error, pending.accountId);
+		}
 	};
 	const nameOfAccount = (accountId: string | null) => {
 		const choice = accountChoices.current(accountId);
@@ -464,18 +572,53 @@ export function useAgentAccountSwitch({
 
 	return {
 		choiceOf: accountChoices.choiceOf,
-		confirmation: busyChat && (
+		confirmation: outsideProject ? (
 			<InlineConfirmRow
 				wholeQuestion
-				question={`${t("agents.runtime.discardSourceTitle", {
-					target: nameOfAccount(busyChat.accountId),
-				})} ${t("agents.runtime.discardSourceDescription")}`}
-				confirmLabel={t("agents.runtime.discardSourceAction")}
-				onCancel={() => setBusyChat(undefined)}
+				confirmVariant="default"
+				busy={outsideProject.busy}
+				question={
+					outsideProject.otherApp
+						? t("settings.projectAccounts.otherApp")
+						: t("agents.projectAccounts.switchConfirm", {
+								account: nameOfAccount(outsideProject.accountId),
+								project: project?.name ?? agent.projectId,
+								agent: agentDisplayName(agent),
+							})
+				}
+				confirmLabel={
+					outsideProject.otherApp
+						? t("settings.projectAccounts.replaceAndSave")
+						: t("agents.projectAccounts.switchButton", {
+								account: nameOfAccount(outsideProject.accountId),
+							})
+				}
+				onCancel={() => setOutsideProject(undefined)}
 				onConfirm={() =>
-					runAccountSwitch(busyChat.accountId, busyChat.agreed, busyChat.revision)
+					void confirmOutsideProject(outsideProject, {
+						replace: outsideProject.otherApp === true,
+					})
 				}
 			/>
+		) : (
+			busyChat && (
+				<InlineConfirmRow
+					wholeQuestion
+					question={`${t("agents.runtime.discardSourceTitle", {
+						target: nameOfAccount(busyChat.accountId),
+					})} ${t("agents.runtime.discardSourceDescription")}`}
+					confirmLabel={t("agents.runtime.discardSourceAction")}
+					onCancel={() => setBusyChat(undefined)}
+					onConfirm={() =>
+						runAccountSwitch(
+							busyChat.accountId,
+							busyChat.agreed,
+							busyChat.revision,
+							busyChat.projectAccountsOverride,
+						)
+					}
+				/>
+			)
 		),
 		switcher: supportsAccounts(agent.provider)
 			? {

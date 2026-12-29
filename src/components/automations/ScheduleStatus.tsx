@@ -1,4 +1,7 @@
-import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
+import {
+	useScheduleAgent,
+	useScheduleTemplateLabels,
+} from "@/components/automations/useScheduleAgent";
 import { FilePath } from "@/components/common/FilePath";
 import { Button } from "@/components/ui/button";
 import { accountProviders } from "@/lib/agents/providers";
@@ -18,11 +21,31 @@ export function ScheduleAccounts({
 	reason,
 	profileId,
 	providerId,
+	projectId,
 }: {
 	reason?: string;
 	profileId: string;
 	providerId?: string;
+	projectId?: string;
 }) {
+	if (reason === "project_accounts") {
+		return (
+			<Button
+				size="xs"
+				variant="link"
+				wrap
+				className="h-auto px-0"
+				onClick={() =>
+					openSettingsPage("agents", {
+						server: profileId,
+						...(projectId ? { projectAccountsProject: projectId } : {}),
+					})
+				}
+			>
+				{t("settings.projectAccounts.link")}
+			</Button>
+		);
+	}
 	if (reason !== "sign_in" && reason !== "usage_limit") return null;
 	const provider = accountProviders().find((id) => id === providerId);
 	return (
@@ -37,9 +60,21 @@ export function ScheduleAccounts({
 	);
 }
 
-function PausedByDure({ reason, atMs, row }: { reason: string; atMs: number; row?: boolean }) {
+function PausedByDure({
+	reason,
+	atMs,
+	row,
+	account,
+	project,
+}: {
+	reason: string;
+	atMs: number;
+	row?: boolean;
+	account?: string;
+	project?: string;
+}) {
 	const time = formatRelativeAge(atMs);
-	if (!row) return automaticPauseText(reason, time);
+	if (!row) return automaticPauseText(reason, time, { account, project });
 	const last = lastBlocker(reason);
 	return (
 		<>
@@ -69,10 +104,19 @@ export function ScheduleStatus({
 		schedule.agentPrompt?.agentId,
 		profileId,
 	);
+	const { account: templateAccount, project: templateProject } =
+		useScheduleTemplateLabels(schedule);
 	if (note?.kind === "waits" || (!schedule.enabled && note?.kind === "automatic"))
 		return (
 			<span className="wrap-anywhere whitespace-normal">
-				{note.kind === "automatic" && <PausedByDure {...note} row={row} />}
+				{note.kind === "automatic" && (
+					<PausedByDure
+						{...note}
+						row={row}
+						account={templateAccount}
+						project={templateProject}
+					/>
+				)}
 				{note.folder && (
 					<span className="block">
 						<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}
