@@ -508,8 +508,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                     });
                     let timeline_change = notification
                         .kinds
-                        .iter()
-                        .any(|kind| *kind == AgentConversationNotificationKindV1::Timeline);
+                        .contains(&AgentConversationNotificationKindV1::Timeline);
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
                         Ok(Some(binding)) => {
                             if state_change {
