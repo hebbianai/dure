@@ -23,7 +23,7 @@ import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
-import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
+import { resumeFromWork, workResumeLabel } from "@/components/work/useWorkResume";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -51,6 +51,7 @@ import type {
 import {
 	sessionStartFailureReason,
 	terminalRecoveryFailure,
+	terminalRecoveryFailureMessageId,
 } from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
@@ -222,13 +223,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 		setResuming(true);
 		setActionError(null);
 		try {
-			await resumeEndedAgent(agent);
+			await resumeFromWork(agent);
 			setStoppedLocally(false);
 		} catch (error) {
+			const failure = terminalRecoveryFailure("resume", error);
 			setActionError(
-				// A refused native command throws its text, not an Error.
-				sessionStartFailureReason(terminalRecoveryFailure("resume", error).detail.trim()) ||
-					t("work.side.about.resumeFailed"),
+				failure.busy || failure.heldElsewhere
+					? t(terminalRecoveryFailureMessageId(failure, false))
+					: sessionStartFailureReason(failure.detail.trim()) || t("work.side.about.resumeFailed"),
 			);
 		} finally {
 			setResuming(false);
@@ -418,7 +420,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 									aria-busy={resuming}
 									onClick={() => void onResumeClick()}
 								>
-									{t("common.resumeContinue")}
+									{workResumeLabel(agent)}
 								</Button>
 							) : (
 								<Button

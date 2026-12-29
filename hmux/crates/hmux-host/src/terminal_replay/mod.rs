@@ -39,6 +39,7 @@ mod terminal_core;
 mod terminal_dialog;
 mod terminal_history_transfer;
 mod turn_origin;
+mod turn_rows;
 mod turnless_submit;
 mod unreported_end;
 mod view_projection;
@@ -57,7 +58,7 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
-    ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
+    ControllerDraftEdit, DraftGuardScope, InterruptKey, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{
     ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
@@ -1315,6 +1316,7 @@ impl TerminalReplay {
         self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
+        let started = self.follow_drawn_work(received_at)?;
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if dialog_changed
@@ -1326,7 +1328,8 @@ impl TerminalReplay {
             self.republish_presentation(received_at)?
         } else {
             None
-        };
+        }
+        .or(started);
         let terminal_records = terminal_events
             .into_iter()
             .map(|event| {
@@ -1471,6 +1474,7 @@ impl TerminalReplay {
         }
         if self.current_agent_provider() != observation.agent {
             self.drawn_dialog = None;
+            self.program_status.forget_drawn_work();
             self.line_view.startup = Default::default();
         }
         self.launch_requires_editor = observation.requires_editor;
@@ -1725,6 +1729,9 @@ impl TerminalReplay {
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && (self.sender_editor_pending()
+                || (self.gemini_resume.is_some()
+                    && self.is_gemini()
+                    && self.startup_editor_pending())
                 || (!target.is_fresh()
                     && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))))
         {
@@ -1859,29 +1866,6 @@ impl TerminalReplay {
                 identity.source == ProviderConversationIdentitySource::LaunchRequest
                     && identity.provider_id == AgentProvider::Gemini.as_str()
             })
-    }
-
-    /// Whether a prompt to the conversation the launch named may go in though
-    /// the provider has reported nothing since it started. Some report only
-    /// with their first turn, which the prompt is to begin, so waiting for
-    /// that report never ends. The program's own status then has to say that
-    /// it rests at its prompt: one that says nothing may show a sign-in or a
-    /// question to trust its folder. An Enter that answered such a question
-    /// counts as work until its lease ends. Once the agent may be in another
-    /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A resumed Cline can start without
-    /// hooks. Its one process-observed brief also needs the empty editor
-    /// checked above, the named process and the normal runtime admission.
-    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        if target.is_fresh() {
-            return target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
-                && !self.launch_conversation_in_doubt
-                && self.current_agent_provider() == Some(AgentProvider::Cline)
-                && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
-                    runtime.source == AgentRuntimeStateSource::ProcessLifecycle
-                });
-        }
-        self.rests_before_its_first_report()
     }
 
     /// Whether the program says that it rests at its prompt while the provider
@@ -2328,6 +2312,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
         self.expire_dialog_repaint(now);
+        self.program_status.expire_drawn_repaint(now);
         // Bound a lost end, without expiring the turn or its working lease.
         self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
@@ -2931,6 +2916,7 @@ impl TerminalReplay {
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
         self.drawn_dialog = None;
+        self.recheck_drawn_rest_after_resize(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)

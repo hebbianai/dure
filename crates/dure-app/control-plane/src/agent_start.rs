@@ -28,7 +28,7 @@ mod attachments;
 mod cloud_choice;
 pub(crate) use cloud_choice::{CLOUD_CHOICE, chosen_projects, cloud_choice};
 mod cloud_offer;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use cloud_offer::cloud_offer_when;
 pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
@@ -800,23 +800,30 @@ mod tests {
     #[test]
     fn a_note_with_files_is_written_as_the_shared_attachment_contract_writes_it() {
         assert_eq!(prompt("  as typed  ", &[]).unwrap(), "  as typed  ");
-        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        let files = ["/p/0-notes.txt", "/p/1-shot.png"].map(crate::fixture_programs::absolute);
+        let [notes, shot] = &files;
         assert_eq!(
             prompt("  Summarize these  ", &files).unwrap(),
-            "Summarize these\n\n\
-             Read the attached image 1 before starting: /p/1-shot.png\n\
-             Read the attached file 2 before starting: /p/0-notes.txt"
+            format!(
+                "Summarize these\n\n\
+                 Read the attached image 1 before starting: {shot}\n\
+                 Read the attached file 2 before starting: {notes}"
+            )
         );
         assert!(prompt("Summarize", &["notes.txt".to_owned()]).is_err());
     }
 
     #[test]
     fn a_start_planned_in_the_earlier_words_is_retried_in_them() {
-        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        let files = ["/p/0-notes.txt", "/p/1-shot.png"].map(crate::fixture_programs::absolute);
+        let [notes, shot] = &files;
         let written = prompt("  Summarize these  ", &files).unwrap();
-        let earlier = "Summarize these\n\n\
-             Read the attached image 1 before starting: /p/0-notes.txt\n\
-             Read the attached image 2 before starting: /p/1-shot.png";
+        let earlier = format!(
+            "Summarize these\n\n\
+             Read the attached image 1 before starting: {notes}\n\
+             Read the attached image 2 before starting: {shot}"
+        );
+        let earlier = earlier.as_str();
         let planned_as = |text: Option<&str>| {
             let planned = text.map(AgentSpawnPromptDigestV1::sha256);
             planned_prompt(

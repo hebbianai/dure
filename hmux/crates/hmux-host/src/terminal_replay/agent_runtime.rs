@@ -513,6 +513,13 @@ impl PendingControllerInput {
     }
 }
 
+/// A key whose effect on a running turn depends on the program.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterruptKey {
+    Escape,
+    ControlC,
+}
+
 /// One change to the provider's unsubmitted line, derived from accepted
 /// controller input: the Host counts the characters it wrote and the
 /// Backspaces that erase them, keeps the start of that text (`DraftText`),
@@ -1273,14 +1280,30 @@ impl TerminalReplay {
     /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
-    /// the pane look idle. Outside a provider-reported working turn Escape
-    /// is a plain control write. An Escape may also dismiss a dialog the
+    /// the pane look idle. An Escape may also dismiss a dialog the
     /// program reports open, which ends a raised wait for it, or close the
     /// confirmation of a sign-in (see `terminal_dialog`); returns the
     /// projection to publish then.
     pub fn record_controller_interrupt_request(
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_controller_interrupt_key_at(InterruptKey::Escape, Instant::now())
+    }
+
+    pub(crate) fn record_controller_interrupt_key_at(
+        &mut self,
+        key: InterruptKey,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let dialog = self.drawn_dialog_kind();
+        if dialog.is_some() || !self.terminal_dialog_open() {
+            self.program_status.drawn_interrupt(key, dialog, now);
+        }
+        // Ctrl+C has no effect on hook-based prompt admission or Escape
+        // handling. Keep the normal non-inserting edit in every program.
+        if key == InterruptKey::ControlC {
+            return self.record_controller_non_inserting_key();
+        }
         if !self.startup_dialog_open() {
             self.record_controller_write();
         }
@@ -1304,7 +1327,6 @@ impl TerminalReplay {
             self.finish_compaction();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
-        let now = Instant::now();
         self.person_answered_dialog(now);
         self.republish_presentation(now)
     }
@@ -1432,7 +1454,8 @@ impl TerminalReplay {
     /// later provider report or accepted submit has superseded.
     #[must_use]
     pub fn has_interrupt_request(&self) -> bool {
-        self.interrupt_requested
+        // A screen can explain a cancelled answer, never authorize input.
+        self.interrupt_requested && self.provider_reports_turns()
     }
 
     pub(crate) fn is_semantically_quiescent(&self) -> bool {

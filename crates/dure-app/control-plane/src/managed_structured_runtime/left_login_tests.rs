@@ -101,7 +101,7 @@ impl Fixture {
     /// The fixture's own folder: its account home is `home`, its Codex
     /// `codex`.
     pub(super) fn base(&self) -> PathBuf {
-        self._root.path().canonicalize().unwrap()
+        dunce::canonicalize(self._root.path()).unwrap()
     }
 
     pub(super) fn hmux_calls(&self) -> String {
@@ -241,7 +241,7 @@ pub(super) async fn chat_fixture(
         .prefix("dll")
         .tempdir_in("/tmp")
         .unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = dunce::canonicalize(root.path()).unwrap();
     let discovery_root = base.join("discovery");
     let state_root = base.join("state");
     let credential_home = base.join("home");

@@ -585,6 +585,7 @@ export async function remoteHmuxInitialAgentPrompt(input: {
 	target: RemoteHmuxCatalogTargetV1;
 	session: RemoteHmuxCatalogReceiptV1["sessions"][number];
 	prompt: string;
+	expectedConversation?: { providerId: string; conversationId: string };
 }): Promise<HmuxInitialAgentPromptReceipt> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteInitialAgentPrompt))) {
 		throw new HmuxInputPreDispatchError(
@@ -597,6 +598,7 @@ export async function remoteHmuxInitialAgentPrompt(input: {
 			prompt: input.prompt,
 			session: input.session,
 			target,
+			...(input.expectedConversation && { expectedConversation: input.expectedConversation }),
 		},
 	});
 	if (!value || typeof value !== "object") {

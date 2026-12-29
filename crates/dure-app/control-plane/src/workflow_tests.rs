@@ -2,7 +2,7 @@ mod interaction_progress;
 pub(crate) mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
-mod provider_move_tests;
+pub(crate) mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -3859,7 +3859,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     );
 }
 
-fn make_fixture_mutation_authority(state: &mut ServiceState) {
+pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {
     let descriptor_root = state.canonical_descriptor_path.parent().unwrap();
     state.descriptor.schema_version = 3;
     state.descriptor.socket_path =

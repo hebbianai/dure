@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::NativeProviderLaunch;
 use hmux_client::{
-    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector, TerminalAgentPromptError,
-    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
-    TerminalSurfaceAttachment,
+    ClientError, FreshAgentPromptDelivery, ProviderConversationIdentitySeed, SessionFence,
+    SessionSelector, TerminalAgentPromptError, TerminalAgentPromptReceipt,
+    TerminalCommandInputError, TerminalCommandInputReceipt, TerminalSurfaceAttachment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -300,9 +300,122 @@ pub(crate) fn send_fresh_agent_prompt(
     Ok(project_fresh_agent_prompt_delivery(&delivery))
 }
 
+/// A resumed conversation has no fresh-brief authority. Only a targeted
+/// write can confirm its delivery, including when the Host predates holds.
+pub(crate) fn send_remote_agent_prompt(
+    surface: &mut TerminalSurfaceAttachment,
+    provider_id: &str,
+    expected: Option<&ProviderConversationIdentitySeed>,
+    prompt: String,
+    timeout: Duration,
+) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
+    let Some(expected) = expected else {
+        return send_fresh_agent_prompt(
+            surface,
+            NativeProviderLaunch::Direct,
+            provider_id,
+            prompt,
+            timeout,
+        );
+    };
+    if expected.validate().is_err()
+        || provider_id != expected.provider_id()
+        || surface
+            .initial_provider_conversation_identity()
+            .is_some_and(|seen| {
+                seen.provider_id != expected.provider_id()
+                    || seen.conversation_id != expected.conversation_id()
+            })
+    {
+        return Err(HmuxInputFailure::not_written(
+            "remote_hmux_input_identity_invalid",
+            "The terminal does not match the resumed conversation.",
+        ));
+    }
+    wait_for_resumed_prompt(timeout, |remaining| {
+        surface
+            .send_existing_idle_agent_prompt_confirmed(prompt.clone(), expected, remaining)
+            .map(|receipt| project_agent_prompt_receipt(&receipt))
+            .map_err(HmuxInputFailure::from_agent_prompt)
+    })
+}
+
+/// ExistingConversation is an immediate check on the wire. Give the provider
+/// time to reach its editor on this same attachment. Only a runtime refusal
+/// proving no bytes were written allows another check.
+fn wait_for_resumed_prompt<T>(
+    timeout: Duration,
+    mut send: impl FnMut(Duration) -> Result<T, HmuxInputFailure>,
+) -> Result<T, HmuxInputFailure> {
+    let started = Instant::now();
+    let pause = Duration::from_millis(250);
+    let margin = hmux_client::agent_prompt_receipt_margin(timeout);
+    loop {
+        match send(timeout.saturating_sub(started.elapsed())) {
+            Err(error)
+                if error.delivery_state == "not_written"
+                    && error.code == "hmux_agent_prompt_runtime_changed"
+                    && started.elapsed() + pause + margin < timeout =>
+            {
+                std::thread::sleep(pause);
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_prompt_waits_only_for_a_proven_zero_byte_readiness_refusal() {
+        let mut attempts = 0;
+        let result = wait_for_resumed_prompt(Duration::from_secs(12), |remaining| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(HmuxInputFailure::not_written(
+                    "hmux_agent_prompt_runtime_changed",
+                    "starting",
+                ))
+            } else {
+                assert!(remaining < Duration::from_secs(12));
+                Ok("written")
+            }
+        });
+        assert_eq!(result.unwrap(), "written");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn a_resumed_prompt_never_retries_a_draft_uncertainty_or_an_unsupported_host() {
+        for failure in [
+            HmuxInputFailure::unknown("hmux_agent_prompt_runtime_changed", "reply lost"),
+            HmuxInputFailure::not_written("hmux_input_draft_pending", "unsent text"),
+            HmuxInputFailure::not_written("hmux_capability_missing", "older Host"),
+        ] {
+            let mut once = Some(failure);
+            wait_for_resumed_prompt(Duration::from_secs(12), |_| {
+                Err::<(), _>(once.take().expect("must not retry"))
+            })
+            .unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_resumed_prompt_leaves_time_for_the_receipt_and_returns_the_last_refusal() {
+        let mut attempts = 0;
+        let failure = wait_for_resumed_prompt(Duration::from_millis(200), |_| {
+            attempts += 1;
+            Err::<(), _>(HmuxInputFailure::not_written(
+                "hmux_agent_prompt_runtime_changed",
+                "starting",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(failure.delivery_state, "not_written");
+    }
 
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {

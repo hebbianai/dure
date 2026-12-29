@@ -73,7 +73,7 @@ impl MenuFixture {
     ) -> Self {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
-        let cwd = state.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(state.path()).unwrap();
         let provider = cwd.join("agy");
         write_fixture_executable(&provider, program.as_bytes());
         std::fs::write(
@@ -214,11 +214,10 @@ impl MenuFixture {
 }
 
 fn runtime_bin() -> PathBuf {
-    PathBuf::from(
+    dunce::canonicalize(
         std::env::var_os("DURE_QA_HMUX_RUNTIME")
             .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
     )
-    .canonicalize()
     .unwrap()
 }
 

@@ -236,7 +236,7 @@ fn an_answered_start_leaves_the_phones_while_it_goes_on() {
     };
     assert_eq!(asked(&["start-1"]), ["start-2"]);
     assert_eq!(asked(&[]), ["start-1", "start-2"]);
-    assert_eq!(agent_name(&held, "start-1"), "outside");
+    assert_eq!(question(&held, "start-1")["agentName"], "outside");
 }
 
 /// A server names its starts itself. What the window calls one, and an answer to

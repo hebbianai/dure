@@ -103,7 +103,13 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 					return {
 						after: {
 							state: "failed",
-							problem: trust ? "home.folderAsk.notTrusted" : "home.folderAsk.notEnded",
+							problem: question.moves
+								? trust
+									? "home.folderAsk.moveNotTrusted"
+									: "home.folderAsk.moveNotCancelled"
+								: trust
+									? "home.folderAsk.notTrusted"
+									: "home.folderAsk.notEnded",
 						},
 						readAgain: true,
 					};
@@ -212,7 +218,9 @@ export function renderFolderCard(
 				? t("home.folderAsk.askedBy", { asker: question.asked_by, agent })
 				: question.schedule
 					? t("home.folderAsk.forSchedule", { schedule: question.schedule })
-					: t("home.folderAsk.forAgent", { agent }),
+					: question.moves
+						? t("home.folderAsk.forMove", { agent, provider })
+						: t("home.folderAsk.forAgent", { agent }),
 		),
 		gone
 			? element("p", "folder-ask__effect", t("home.folderAsk.goneEffect"))

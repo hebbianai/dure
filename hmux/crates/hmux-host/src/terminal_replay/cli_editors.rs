@@ -3,7 +3,8 @@
 use super::approval_dialog::text_of;
 use super::left_message::{DeferredPaste, ExpectedPaste, PastePadding};
 use super::line_reading::{DraftLayout, Editor, RowCell};
-use super::{AgentProvider, TerminalReplay};
+use super::{AgentProvider, ProgramStatusState, TerminalReplay, turn_rows};
+use crate::local_protocol::ProgramStatusBlockedKind;
 use terminal_core_ghostty::ProjectedColor;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -113,9 +114,9 @@ impl CliEditor {
         })
     }
 
-    pub(super) fn shows_dialog(self, replay: &TerminalReplay) -> bool {
+    pub(super) fn dialog_kind(self, replay: &TerminalReplay) -> Option<ProgramStatusBlockedKind> {
         if replay.terminal.cursor_visible() {
-            return false;
+            return None;
         }
         let (row, column) = replay.terminal.cursor_position();
         match self {
@@ -124,7 +125,7 @@ impl CliEditor {
                     && replay.terminal.alternate_screen()
                     && replay.terminal.bracketed_paste() =>
             {
-                cline_dialog(replay, row).is_some()
+                cline_dialog(replay, row)
             }
             Self::Continue
                 if column == 0
@@ -132,7 +133,7 @@ impl CliEditor {
                     && !replay.terminal.alternate_screen()
                     && !replay.terminal.bracketed_paste() =>
             {
-                continue_dialog(replay, row).is_some()
+                continue_dialog(replay, row)
             }
             Self::CommandCode
                 if column == 0
@@ -140,9 +141,9 @@ impl CliEditor {
                     && !replay.terminal.alternate_screen()
                     && replay.terminal.bracketed_paste() =>
             {
-                command_code_dialog(replay, row).is_some()
+                command_code_dialog(replay, row)
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -157,6 +158,12 @@ impl CliEditor {
     }
 
     pub(super) fn read(self, replay: &TerminalReplay) -> Option<Editor> {
+        self.with_top(replay).map(|(editor, _)| editor)
+    }
+
+    // Return the top rule from the same read that verified the cursor,
+    // styles and both borders. A clipped draft has no rule to read above.
+    fn with_top(self, replay: &TerminalReplay) -> Option<(Editor, u16)> {
         let (row, column) = replay.terminal.cursor_position();
         let visible = replay.terminal.cursor_visible();
         let width = usize::from(replay.terminal.size().1);
@@ -166,6 +173,55 @@ impl CliEditor {
             Self::CommandCode if !visible && column == 0 => command_code(replay, row, width),
             _ => None,
         }
+    }
+
+    pub(super) fn turn(
+        self,
+        replay: &TerminalReplay,
+        provider: AgentProvider,
+    ) -> Option<ProgramStatusState> {
+        let (cursor, _) = replay.terminal.cursor_position();
+        let height = replay.terminal.size().0;
+        let alternate = replay.terminal.alternate_screen();
+        let paste = replay.terminal.bracketed_paste();
+        let (editor, top) = self.with_top(replay)?;
+        let draft = match editor {
+            Editor::Empty => None,
+            Editor::Draft {
+                layout: DraftLayout::Complete,
+                lines,
+                ..
+            } => Some(lines.len()),
+            _ => return None,
+        };
+        let known = match self {
+            Self::Cline => {
+                alternate
+                    && paste
+                    && height.checked_sub(cursor) == Some(5)
+                    && row_text(replay, height - 1)?.ends_with(" (Shift+Tab)")
+                    && row_text(replay, height - 3)?.ends_with(" (Tab)")
+            }
+            Self::Continue => !alternate && !paste && continue_footer(replay, cursor),
+            Self::CommandCode => {
+                !alternate && paste && command_code_footer(replay, top, cursor, draft)
+            }
+        };
+        if !known {
+            return None;
+        }
+        turn_rows::read(provider, top, |row| {
+            let line = row_text(replay, row)?;
+            let mut styles = Vec::new();
+            let error = self == Self::Cline
+                && line.starts_with(" * Error: ")
+                && replay
+                    .terminal
+                    .row_cells_with_styles(row, Some(&mut styles))
+                    .is_ok()
+                && styles.get(1)?.foreground == ProjectedColor::Palette(203);
+            Some((line, error))
+        })
     }
 }
 
@@ -187,7 +243,7 @@ fn row_text(replay: &TerminalReplay, row: u16) -> Option<String> {
 // Cline 3.0.77 parks the hidden cursor just after the spinner. The
 // controls replace the composer immediately above its mode and project
 // rows. At narrow widths the meter gets its own row.
-fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     let progress = row_text(replay, cursor)?;
     let spinner = progress.strip_prefix(' ')?.chars().next()?;
     if !('\u{2800}'..='\u{28ff}').contains(&spinner) {
@@ -216,11 +272,12 @@ fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         let options = std::iter::once(last)
             .chain(controls)
             .take_while(|line| line.starts_with("  "));
-        return (options.filter(|line| line.starts_with("  > ")).count() == 1).then_some(());
+        return (options.filter(|line| line.starts_with("  > ")).count() == 1)
+            .then_some(ProgramStatusBlockedKind::Question);
     }
     last.strip_prefix("  [y] ")?.split_once("   [n] ")?;
     controls.next()?.strip_prefix("   ")?;
-    Some(())
+    Some(ProgramStatusBlockedKind::Permission)
 }
 
 fn rule(row: &[RowCell]) -> bool {
@@ -329,7 +386,7 @@ fn cline_picker(replay: &TerminalReplay, rule: u16, step: i16) -> bool {
 
 // Cline 3.0.77 keeps the chevron when its five-row textarea scrolls.
 // Its wrap width includes the column that can extend past the right edge.
-fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
+fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<(Editor, u16)> {
     let bottom = cells(replay, cursor.checked_add(1)?)?;
     let margin = bottom.iter().position(|cell| *cell != RowCell::Blank)?;
     let bar = bottom.get(margin..)?;
@@ -365,7 +422,7 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
         }
         if row == cursor {
             if first && end == 0 {
-                return hint(&body).then_some(Editor::Empty);
+                return hint(&body).then_some((Editor::Empty, row - 1));
             }
             end_at(&mut body, end)?;
         }
@@ -382,11 +439,14 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
             } else {
                 (bar.len() - 2, DraftLayout::Complete)
             };
-            return Some(Editor::Draft {
-                width,
-                layout,
-                lines,
-            });
+            return Some((
+                Editor::Draft {
+                    width,
+                    layout,
+                    lines,
+                },
+                row - 1,
+            ));
         }
     }
     None
@@ -470,7 +530,7 @@ fn continue_footer(replay: &TerminalReplay, cursor: u16) -> bool {
 // Continue 1.5.47 replaces the input box with the choices. Ink can
 // clip the top, so read up from the local status line. A narrow box
 // wraps labels and puts some shortcut hints on a continuation row.
-fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     let width = usize::from(replay.terminal.size().1);
     if !continue_footer(replay, cursor) || !row_text(replay, cursor)?.is_empty() {
         return None;
@@ -495,7 +555,8 @@ fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     let mut choices = lines.iter().filter(|s| !s.is_empty());
     if lines.iter().rev().nth(1)?.starts_with("↑/↓ ") {
         choices.find(|s| s.starts_with("? "))?;
-        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1).then_some(());
+        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1)
+            .then_some(ProgramStatusBlockedKind::Question);
     }
     let options = lines.iter().rposition(|s| s.ends_with("(tab)"))?;
     let controls = &lines[options..];
@@ -506,12 +567,12 @@ fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     });
     (keys.eq(["(tab)", "(shift+tab)", "(esc)"])
         && controls.iter().filter(|s| s.starts_with("> ")).count() == 1)
-        .then_some(())
+        .then_some(ProgramStatusBlockedKind::Permission)
 }
 
 // Only the local chat bullet qualifies. Shell and remote modes have
 // different markers.
-fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
+fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<(Editor, u16)> {
     let (bottom, edge) = ink_bottom(replay, cursor, CliEditor::Continue)?;
     let border = "─".repeat(width.checked_sub(2)?);
     if text_of(&edge) != format!("╰{border}╯") {
@@ -580,17 +641,20 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
                 && hint(rest)
                 && lines.iter().all(|row| hint(row))
             {
-                return Some(Editor::Empty);
+                return Some((Editor::Empty, row - 1));
             }
             if !draft_cursor {
                 return None;
             }
             lines.push(body);
-            return Some(Editor::Draft {
-                width: width.checked_sub(5)?,
-                lines,
-                layout: DraftLayout::Complete,
-            });
+            return Some((
+                Editor::Draft {
+                    width: width.checked_sub(5)?,
+                    lines,
+                    layout: DraftLayout::Complete,
+                },
+                row - 1,
+            ));
         }
         lines.push(body);
     }
@@ -615,17 +679,41 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             lines[i - 1].remove(0);
         }
     }
-    Some(Editor::Scrolled {
-        width,
-        cursor: lines.first()?.len(),
-        lines,
-    })
+    Some((
+        Editor::Scrolled {
+            width,
+            cursor: lines.first()?.len(),
+            lines,
+        },
+        0,
+    ))
+}
+
+// The shortcuts disappear beside a draft. The model and permission
+// rows are optional, but must occupy their slots below the lower rule.
+fn command_code_footer(
+    replay: &TerminalReplay,
+    top: u16,
+    cursor: u16,
+    draft: Option<usize>,
+) -> bool {
+    let bottom = top + 1 + draft.unwrap_or(1) as u16;
+    matches!(cursor.checked_sub(bottom), Some(5..=7))
+        && row_text(replay, cursor - 4).is_some_and(|line| {
+            if draft.is_some() {
+                line.is_empty()
+            } else {
+                line.starts_with("  ? for shortcuts")
+            }
+        })
+        && (bottom + 1..cursor - 4)
+            .all(|row| row_text(replay, row).is_some_and(|line| line.starts_with("  ")))
 }
 
 // Command Code 1.100.3 leaves the cursor on an empty row under its
 // numbered menu. Questions have a progress strip above the choices,
 // and a sequence adds a wrapping shortcut line below them.
-fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<ProgramStatusBlockedKind> {
     if !row_text(replay, cursor)?.is_empty() {
         return None;
     }
@@ -681,7 +769,8 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         && footer.len() <= 3
     {
         let shell = nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
-        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(());
+        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]")))
+            .then_some(ProgramStatusBlockedKind::Permission);
     }
 
     // The rule and its blank row may both have scrolled off. Completed
@@ -697,7 +786,7 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         return (strip.starts_with("✔ ")
             && number == 2
             && matches!(footer, [_, back] if back.starts_with("← ")))
-        .then_some(());
+        .then_some(ProgramStatusBlockedKind::Question);
     };
     next.strip_prefix("◯ ")?;
     if !steps.all(|step| step.starts_with("◯ ")) || number < 3 || !choices.last()?.ends_with("...")
@@ -711,10 +800,10 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         keys.nth(1)?.strip_prefix("1-9 ")?;
         keys.next_back()?.strip_prefix("Esc ")?;
     }
-    Some(())
+    Some(ProgramStatusBlockedKind::Question)
 }
 
-fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
+fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<(Editor, u16)> {
     let (bottom, bar) = ink_bottom(replay, cursor, CliEditor::CommandCode)?;
     if !rule(&bar) || bar.len() != width {
         return None;
@@ -736,7 +825,7 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
                 && inverse == Some(2)
                 && (line.is_empty() || (line.len() > 1 && hint(&line[1..])))
             {
-                return Some(Editor::Empty);
+                return Some((Editor::Empty, row - 1));
             }
         } else if rule(&line) && line.len() == width {
             return None;
@@ -755,11 +844,14 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
             if inverse.is_none() && lines.iter().all(Vec::is_empty) {
                 return None;
             }
-            return Some(Editor::Draft {
-                width: width.checked_sub(2)?,
-                lines,
-                layout: DraftLayout::Complete,
-            });
+            return Some((
+                Editor::Draft {
+                    width: width.checked_sub(2)?,
+                    lines,
+                    layout: DraftLayout::Complete,
+                },
+                row - 1,
+            ));
         }
     }
     None

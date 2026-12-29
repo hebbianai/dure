@@ -1,4 +1,5 @@
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
+import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	hmuxManagedGeneration,
@@ -14,6 +15,7 @@ import {
 } from "@/lib/sessions/managed/managedAgentStop";
 import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { sameManagedCreateSource } from "@/lib/sessions/managed/managedCreateSourceCas";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
 import { errorMessage } from "@/lib/payloadGuards";
 import {
@@ -111,7 +113,7 @@ async function takeNewRemoteSession(
 	agentId: string,
 	sessionId: string,
 	carry: (current: Agent) => Partial<Agent>,
-): Promise<void> {
+): Promise<string> {
 	const digest = await computeTextDigest(`after\0${agentId}\0${sessionId}`);
 	const next = `session_${digest.replace(/^sha256:/, "").slice(0, 32)}`;
 	useStore.setState((state) => {
@@ -144,6 +146,7 @@ async function takeNewRemoteSession(
 			),
 		};
 	});
+	return next;
 }
 
 /** An SSH Agent only this app keeps the session of. One a backend placed is
@@ -229,6 +232,31 @@ export function leaveStartRefusalOnPane(
 	});
 }
 
+/** Pin the launch inputs across pane lookup and the Host's exit check.
+ * A replacement must never turn an exact retry into a fresh start. */
+function guardRemoteStart(expected: Agent) {
+	const hostId = expected.runtimeBinding?.hostId;
+	const host = () => useStore.getState().sshHosts.find((item) => item.id === hostId);
+	const original = host();
+	return (current: Agent | undefined, successor?: { sessionId: string; conversationId?: string }) => {
+		if (
+			!current ||
+			!appKeepsRemoteSession(current) ||
+			(successor
+				? current.sessionId !== successor.sessionId ||
+					current.runtimeBinding?.hostId !== hostId ||
+					current.provider !== expected.provider ||
+					current.projectId !== expected.projectId ||
+					current.worktreePath !== expected.worktreePath ||
+					managedConversationId(current) !== successor.conversationId
+				: !sameManagedCreateSource(current, expected)) ||
+			(original && !sameSshHostOperationalIdentity(host(), original))
+		) {
+			throw new Error("client_agent_runtime_transition_conflict");
+		}
+	};
+}
+
 /** Starts the Agent's never-created session as its pane shows it, so that a
  * failure replaces what the last try left there. Work starts an Agent that may
  * have no pane here. */
@@ -236,8 +264,16 @@ export async function startAgentFirstSessionInPane(
 	agentId: string,
 	panelId: string,
 ): Promise<boolean> {
+	const current = () => useStore.getState().agents.find((candidate) => candidate.id === agentId);
+	const agent = current();
+	const check = agent && appKeepsRemoteSession(agent) && managedConversationId(agent)
+		? guardRemoteStart(agent)
+		: undefined;
 	const pane = await resolvePaneById(panelId).catch(() => undefined);
-	const start = () => startManagedAgentFirstSession(agentId);
+	const start = () => {
+		check?.(current());
+		return startManagedAgentFirstSession(agentId);
+	};
 	return pane ? startShownInPane(pane.desktopId, panelId, start) : start();
 }
 
@@ -265,12 +301,16 @@ export async function startEndedRemoteAgent(
 	) {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
+	const check = guardRemoteStart(agent);
 	await requireRemoteSessionEnded(agent, binding);
-	await takeNewRemoteSession(agentId, binding.sessionId, () =>
-		conversationId ? { conversationId } : {},
-	);
+	const expected = await takeNewRemoteSession(agentId, binding.sessionId, (current) => {
+		check(current);
+		return conversationId ? { conversationId } : {};
+	});
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
+	const next = useStore.getState().agents.find((candidate) => candidate.id === agentId);
+	check(next, { sessionId: expected, conversationId });
 	await startAgentFirstSessionInPane(agentId, panelId);
 }
 

@@ -14,6 +14,13 @@ pub use lease::ExecutionAnchor;
 use lease::ExecutionLease;
 
 impl ExecutionLease {
+    /// Reacquire for cleanup so any Git children that inherited this lease
+    /// finish first. A newer creation may win it in the meantime.
+    fn release_after_retirement(self, authority: &Authority) {
+        drop(self);
+        retire_execution_lease(authority);
+    }
+
     fn apply(
         &self,
         request: PreparedRequest,
@@ -40,12 +47,36 @@ fn reconciliation_required(message: &str) -> GitCheckoutUseError {
     GitCheckoutUseError::new("checkout_use_creation_reconcile_required", message)
 }
 
-/// Where the lease of `authority`'s checkout is: it outlives every creation.
+/// The directory identity is part of a started creation's recovery token.
 fn lease_directory(authority: &Authority) -> std::path::PathBuf {
     authority
         .git_common_dir
         .join("dure-checkout-execution-v1")
         .join(&authority.path_digest)
+}
+
+/// Cleanup is best effort after the durable removal. A successor can already
+/// be using the same path, so check the current phase under its execution lock.
+pub(super) fn retire_execution_lease(authority: &Authority) {
+    let path = lease_directory(authority);
+    if dunce::canonicalize(&path).is_ok_and(|canonical| canonical == dunce::simplified(&path)) {
+        ExecutionLease::retire(authority);
+        let _ = fs::remove_dir(path.parent().expect("lease directory has a parent"));
+    }
+}
+
+fn still_removed(authority: &Authority) -> bool {
+    matches!(read_state(authority), Ok(Some(current)) if current.state.phase() == Phase::Removed)
+}
+
+// Recursive mkdir can report AlreadyExists when a directory disappeared
+// between its failed mkdir and the check that the entry is a directory.
+fn lease_path_changed(path: &Path, error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    error.kind() == ErrorKind::NotFound
+        || (error.kind() == ErrorKind::AlreadyExists
+            && (path.is_dir()
+                || matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)))
 }
 
 /// Only `admit` mints this prefix, and only while holding the execution lease
@@ -132,6 +163,7 @@ pub fn prepare_git_checkout_creation(
         match loaded.state.phase() {
             Phase::Active | Phase::Removing => return Ok(None),
             Phase::Removed if loaded.state.claims.contains_key(registration_id.as_str()) => {
+                lease.release_after_retirement(&request.authority);
                 return Err(phase_conflict(
                     "a retired creation cannot create another checkout",
                 ));
@@ -193,6 +225,7 @@ impl GitCheckoutCreationOperation {
             .map_err(|_| state_error("derived creation rejection identity is invalid"))?;
         let request = self.request.creation_abort(abort_id, &reservation.token)?;
         self.lease.apply(request, Some(loaded))?;
+        self.lease.release_after_retirement(&self.request.authority);
         Ok(false)
     }
 
@@ -346,6 +379,7 @@ impl AdmittedGitCheckoutCreation {
             .creation_abort(abort_id, &self.reservation.reservation_token)?;
         let loaded = read_state(&request.authority)?;
         self.lease.apply(request, loaded)?;
+        self.lease.release_after_retirement(&self.request.authority);
         Ok(discarded)
     }
 

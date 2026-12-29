@@ -175,7 +175,9 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         // A lookup below a file fails with an error other than "not found",
         // as a permission or I/O failure does, even for a privileged user.
-        for folder in [file.clone(), file.join("agent-worktree")] {
+        // Windows says "not found" there.
+        let below = cfg!(unix).then(|| file.join("agent-worktree"));
+        for folder in [Some(file.clone()), below].into_iter().flatten() {
             assert!(matches!(
                 agent_folder(&folder, project.path()),
                 Err(RuntimeWorkspaceError::Other(message)) if is_workspace_unavailable(&message)

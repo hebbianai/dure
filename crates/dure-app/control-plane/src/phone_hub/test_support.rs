@@ -6,11 +6,13 @@ use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::redemption::KnownAs;
+#[cfg(unix)]
 use dure_phone_hub::screen_link::screen::{self, Answers, AttachError, Attachment};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Write as _;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +54,7 @@ pub(crate) fn offers_personal() -> bool {
 
 /// The feed of the chat agents, writing the hub's rows as its own reader does
 /// while a phone looks, until this is dropped.
+#[cfg(unix)]
 pub(crate) fn chat_feed(state: &crate::ServiceState) -> impl Sized + use<> {
     super::chat_watch::ChatFeed::open(
         Arc::clone(&state.store),
@@ -122,8 +125,10 @@ pub(crate) async fn turn_on(hub: &PhoneHubService, relay: &str) -> Value {
 }
 
 /// The path of a screen's socket, for `screen::attach`.
+#[cfg(unix)]
 pub(crate) struct Socket(pub(crate) PathBuf);
 
+#[cfg(unix)]
 impl screen::Dial for Socket {
     fn dial(&self) -> std::io::Result<dure_phone_hub::screen_link::LinkStream> {
         dure_phone_hub::screen_link::LinkStream::connect(&self.0)
@@ -132,6 +137,7 @@ impl screen::Dial for Socket {
 
 /// Attach to `hub` as the app of `channel` does, at the address
 /// `phone_hub.status` gives now, with `answers` as its screen.
+#[cfg(unix)]
 pub(crate) async fn attach_as(
     hub: &PhoneHubService,
     channel: &str,
