@@ -1227,6 +1227,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     for form in [
         "end your response with a fenced code block marked `dure`",
         "`file: <path>`",
+        "`many: yes`",
         "`dure notify --permission --option A --option B -- <question>`",
         "`dure notify --file PATH -- <text>`",
         "`dure notify --progress -- <one line>`",

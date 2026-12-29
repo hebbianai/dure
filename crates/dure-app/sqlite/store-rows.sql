@@ -491,3 +491,9 @@ INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example
 -- step 120 -> 121
 UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
 UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';
+
+-- step 121 -> 122
+INSERT INTO agent_start_queue (queue_id, idempotency_key, position, created_at_ms, updated_at_ms, request_json, wait_reason_json)
+VALUES ('queue-1', 'run-queue-1', 1, 1699999980000, 1699999980000, '{"schemaVersion":1,"startBody":{"schemaVersion":1,"idempotencyKey":"run-queue-1","note":"Review auth","place":{"kind":"no_project"},"providerId":"claude","permissionOverride":"require_approvals"},"source":"desktop_or_cli","title":"Review auth"}', '{"kind":"computer_busy","workingAgents":4,"maxWorking":4}');
+INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)
+VALUES (1, 4, 1699999980000);

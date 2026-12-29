@@ -7,6 +7,8 @@ import { checkEditor } from "./native-editor-fixture.mjs";
 
 await checkEditor({
   provider: "continue", binary: "DURE_QA_CONTINUE_BIN", version: "1.5.47",
+  directArgs: ["--allow", "Bash"],
+  quietTool: { name: "Bash", arguments: JSON.stringify({ command: "sleep 45" }) },
   configure({ write, url }) {
     write(".continue/config.yaml", { name: "Local", version: "1.0.0", schema: "v1",
       models: [{ name: "fixture", provider: "openai", model: "gpt-4o", apiBase: url, apiKey: "fixture-only", roles: ["chat"] }] });

@@ -124,8 +124,7 @@ pub(super) async fn drive_locked(
             ));
         }
         AgentRuntimeCloseStateV1::Stopped => {
-            super::agent_runtime_remove_apply::finish_locked(state, close).await?;
-            return Ok(CloseDriveOutcome::Stopped);
+            return finish_stopped(state, close).await;
         }
         AgentRuntimeCloseStateV1::Admitted => {}
     }
@@ -134,8 +133,7 @@ pub(super) async fn drive_locked(
         stop_failed_target(state, close).await?;
         let stopped =
             advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped, None).await?;
-        super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
-        return Ok(CloseDriveOutcome::Stopped);
+        return finish_stopped(state, &stopped).await;
     }
 
     if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
@@ -199,7 +197,16 @@ pub(super) async fn drive_locked(
         resting_turn.as_ref(),
     )
     .await?;
-    super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
+    finish_stopped(state, &stopped).await
+}
+
+async fn finish_stopped(
+    state: &ServiceState,
+    stopped: &AgentRuntimeCloseRecordV1,
+) -> Result<CloseDriveOutcome, BackendDispatchError> {
+    super::agent_runtime_remove_apply::finish_locked(state, stopped).await?;
+    let agent_id = &stopped.intent.source.agent_id;
+    Box::pin(crate::folder_questions::moves::look_again(state, agent_id)).await;
     Ok(CloseDriveOutcome::Stopped)
 }
 

@@ -102,7 +102,10 @@ async fn spawn_with_registration(provider: &str, registered: bool, native: bool)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(project.root_path, "/fixture/project");
+    assert_eq!(
+        project.root_path,
+        crate::fixture_programs::absolute("/fixture/project")
+    );
     assert_eq!(
         project.created_at_ms,
         if registered { 0 } else { planned.created_at_ms }

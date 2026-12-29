@@ -10,6 +10,8 @@
 mod audio;
 mod engine;
 mod error;
+#[cfg(any(feature = "whisper", test))]
+mod filter;
 #[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
 mod heard;
 #[cfg(all(unix, feature = "helper"))]

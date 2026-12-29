@@ -313,7 +313,7 @@ mod tests {
     /// `continues_at_ms` in place while dropping only `held` (#4643).
     #[tokio::test]
     async fn fifty_waiting_agents_keep_continues_at_when_reasons_time_out() {
-        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
         let store = &state.store;
         let provider = ProviderIdV1::new("claude").unwrap();
         let project_id = ProjectIdV1::new("phone-fifty-project-1").unwrap();
@@ -474,7 +474,7 @@ mod tests {
     /// nor waiting for a reset, `recovery_within` reads no login files (#4643).
     #[tokio::test]
     async fn recovery_skips_login_identity_reads_when_no_agent_is_signed_out_or_waiting() {
-        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
         let store = &state.store;
         let provider = ProviderIdV1::new("claude").unwrap();
         let project_id = ProjectIdV1::new("phone-quiet-project-1").unwrap();

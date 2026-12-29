@@ -29,7 +29,9 @@ export function agentManagerBackendProfileId(
 /** The backend that runs an Agent, as a direct conversation's source, its
  * row in the Work list, its pin and the notice feed name it: an Agent no
  * backend runs is the local one's. */
-export function agentBackendProfileId(agent: Agent): string {
+export function agentBackendProfileId(
+	agent: Pick<Agent, "runtimeBinding" | "interactionProfile">,
+): string {
 	return agentManagerBackendProfileId(agent) ?? "local";
 }
 

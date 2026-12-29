@@ -14,7 +14,7 @@ use crate::{BackendDispatchError, ServiceState};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Place {
+pub(crate) enum Place {
     Project {
         #[serde(rename = "projectId")]
         project_id: String,
@@ -43,7 +43,7 @@ impl Place {
     }
 }
 
-pub(super) struct Resolved {
+pub(crate) struct Resolved {
     pub project: ProjectAuthority,
     pub owned: bool,
     register: bool,
@@ -71,7 +71,7 @@ pub(super) async fn resolve(
 
 /// The same project for looking up a preference and starting a Run. No agent
 /// directory, registration or generated agent identity is needed for a read.
-pub(super) async fn lookup(
+pub(crate) async fn lookup(
     state: &ServiceState,
     place: &Place,
 ) -> Result<Option<Resolved>, BackendDispatchError> {

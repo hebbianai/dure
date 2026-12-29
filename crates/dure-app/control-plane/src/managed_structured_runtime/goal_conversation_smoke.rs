@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent_conversation_api::AgentConversationApi;
-use crate::workflow_tests::goal_provider_smoke;
+use crate::service_fixture::goal_provider_smoke;
 use dure_app::{AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore};
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
@@ -75,14 +75,14 @@ async fn run_goal_phase(previous: Option<GoalPhase>) -> GoalPhase {
     let (fixture_root, mut state) = match previous.as_ref() {
         Some(previous) => (
             None,
-            crate::workflow_tests::reopen_goal_runtime_fixture(
+            crate::service_fixture::reopen_goal_runtime_fixture(
                 &previous.state,
                 &previous.fixture_root.path().join("domain.sqlite"),
             )
             .await,
         ),
         None => {
-            let (root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+            let (root, state) = crate::service_fixture::goal_runtime_fixture().await;
             (Some(root), state)
         }
     };

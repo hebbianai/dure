@@ -18,6 +18,7 @@ import {
 } from "@/lib/agents/ownLoginCause";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -51,6 +52,7 @@ const PARKED = "agent_runtime_repair_required";
 const UNDER_WAY = "account_switch_under_way";
 const FINISHING = "account_switch_finishing";
 const UNCONFIRMED = "account_switch_unconfirmed";
+const ASKS_FOLDER = "account_move_asks_folder";
 /** A switch kept because the agent's own login failed, and one whose account
  * folder is missing or whose account isn't added there, which the accounts
  * fix: the switcher offers them in place of trying again. Another login
@@ -290,6 +292,12 @@ export function isSwitchNotFailed(failure: unknown): boolean {
 	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
 }
 
+/** Whether a move waits for the person's answer about the folder (#2857). It
+ * didn't fail, and may be asked for again once they said no. */
+export function isMoveAsking(failure: unknown): boolean {
+	return failureCode(failure) === ASKS_FOLDER;
+}
+
 /** Whether the same switch may work a moment later by itself: the agent or
  * its backend was busy, didn't answer in time or is still coming back. A login
  * that can't be used is not that, though the person may fix it. */
@@ -501,16 +509,15 @@ function holderIn(agents: readonly Agent[], agent: Agent | undefined) {
 	};
 }
 
-/** Why an agent in a terminal didn't go on with another provider, for what
- * only its terminal and its provider's own records can stop (#2857): text the
- * person hasn't sent, and a conversation Dure can't read. Undefined for any
- * other error, which is a switch's. */
-export function terminalMoveFailure(
+/** Why an agent didn't go on with another provider, for what only such a move
+ * meets (#2857): a folder the person hasn't let that provider trust yet and, in
+ * a terminal, text the person hasn't sent, and a conversation Dure can't read.
+ * Undefined for any other error, which is a switch's. */
+export function providerMoveFailure(
 	agent: Agent,
 	targetProviderId: Provider,
 	error: unknown,
 ): AccountSwitchFailure | undefined {
-	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") return undefined;
 	const refusal = error instanceof DureAgentRuntimeSourceActiveError ? error.requestError : error;
 	if (!(refusal instanceof DureBackendRequestError)) return undefined;
 	const words = {
@@ -518,6 +525,9 @@ export function terminalMoveFailure(
 		from: PROVIDERS[agent.provider].label,
 		to: PROVIDERS[targetProviderId].label,
 	};
+	if (refusal.code === FOLDER_WAITING)
+		return new AccountSwitchFailure(ASKS_FOLDER, t("agents.move.asksFolder", words), refusal);
+	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") return undefined;
 	if (refusal.details?.reasonCode === "controller_input_pending")
 		return new AccountSwitchFailure("account_move_unsent_text", t("agents.move.unsentText", words), refusal);
 	if (refusal.code !== "agent_runtime_provider_conversation_unavailable") return undefined;
