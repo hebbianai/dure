@@ -1,5 +1,5 @@
 mod interaction_progress;
-mod new_agent_tests;
+pub(crate) mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
 mod provider_move_tests;
@@ -32,7 +32,8 @@ use dure_app::{
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1, ProviderPermissionModeV1,
     RuntimeKindIdV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleIdV1, SchedulePutRequestV1,
     ScheduleRunTemplateV1, SessionBindingRecordV1, WorkflowCoordinatorBindingV1,
-    WorkflowDispatchStateV1, WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
+    WorkflowDispatchStateV1, WorkflowLimitMenuDismissFutureV1, WorkflowLimitMenuDismissOutcomeV1,
+    WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
     WorkflowPromptActivityObservationRequestV1, WorkflowPromptActivityObserver,
     WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryEvidenceV1, WorkflowPromptDeliveryFailureV1,
@@ -213,7 +214,7 @@ async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64)
 }
 
 #[derive(Clone)]
-enum LaunchOutcome {
+pub(crate) enum LaunchOutcome {
     Succeed,
     AdvancedAfterProviderPathExists {
         session_id: &'static str,
@@ -229,7 +230,7 @@ enum LaunchOutcome {
 }
 
 #[derive(Clone)]
-struct FakeLauncher {
+pub(crate) struct FakeLauncher {
     outcomes: Arc<StdMutex<VecDeque<LaunchOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     provider_state_environments: Arc<StdMutex<Vec<hmux_client::ProviderStateEnvironment>>>,
@@ -247,7 +248,7 @@ impl FakeLauncher {
         }
     }
 
-    fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
+    pub(crate) fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -431,9 +432,11 @@ enum DeliveryOutcome {
 }
 
 #[derive(Clone)]
-struct FakePromptDeliverer {
+pub(crate) struct FakePromptDeliverer {
     outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
+    limit_menu_dismiss_outcomes: Arc<StdMutex<VecDeque<WorkflowLimitMenuDismissOutcomeV1>>>,
+    limit_menu_dismiss_requests: Arc<StdMutex<Vec<WorkflowSessionGenerationV1>>>,
 }
 
 struct CountingStructuredRuntime {
@@ -1129,11 +1132,24 @@ impl FakePromptDeliverer {
         Self {
             outcomes: Arc::new(StdMutex::new(outcomes.into_iter().collect())),
             requests: Arc::new(StdMutex::new(Vec::new())),
+            limit_menu_dismiss_outcomes: Arc::new(StdMutex::new(VecDeque::new())),
+            limit_menu_dismiss_requests: Arc::new(StdMutex::new(Vec::new())),
         }
     }
 
     fn requests(&self) -> Vec<WorkflowPromptDeliveryRequestV1> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn push_limit_menu_dismiss(&self, outcome: WorkflowLimitMenuDismissOutcomeV1) {
+        self.limit_menu_dismiss_outcomes
+            .lock()
+            .unwrap()
+            .push_back(outcome);
+    }
+
+    fn limit_menu_dismiss_requests(&self) -> Vec<WorkflowSessionGenerationV1> {
+        self.limit_menu_dismiss_requests.lock().unwrap().clone()
     }
 }
 
@@ -1155,6 +1171,23 @@ impl WorkflowPromptDeliverer for FakePromptDeliverer {
                 }
             }
         })
+    }
+
+    fn dismiss_limit_menu(
+        &self,
+        session: WorkflowSessionGenerationV1,
+    ) -> WorkflowLimitMenuDismissFutureV1 {
+        self.limit_menu_dismiss_requests
+            .lock()
+            .unwrap()
+            .push(session);
+        let outcome = self
+            .limit_menu_dismiss_outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(WorkflowLimitMenuDismissOutcomeV1::Unsupported);
+        Box::pin(async move { Ok(outcome) })
     }
 }
 
@@ -1791,6 +1824,7 @@ async fn fixture_with_source_launch_authority(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2104,6 +2138,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),

@@ -254,6 +254,10 @@ function StructuredAgentViewContent({
 							},
 						}
 					: {}),
+				...(supportsStructuredChat(agent.provider) &&
+				supportsAccounts(agent.provider)
+					? { chooseAccount: () => setAccountMenuOpen(true) }
+					: {}),
 				manageAccounts: () => setAccountsOpen(true),
 				...(presentation.recovery.answered ? { answered: true } : {}),
 				...(presentation.recovery.limit
@@ -315,6 +319,7 @@ function StructuredAgentViewContent({
 					supportsAccounts(agent.provider) &&
 					toolbarControls.visible("account", {
 						mustShow:
+							accountMenuOpen ||
 							!!accountFailure ||
 							!!presentation.runtimeRepair?.steps.includes("choose_account"),
 					}) &&

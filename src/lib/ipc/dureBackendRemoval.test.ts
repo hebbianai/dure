@@ -117,6 +117,48 @@ describe("a removal's plan", () => {
 		});
 	});
 
+	it("passes only the listed IDs to the plan command and forwards its preparation stages", async () => {
+		const onStage = vi.fn();
+		const agent = {
+			...REPORT.stops.agents[0],
+			overSsh: true,
+			cannotStop: true,
+		};
+		const report = {
+			...REPORT,
+			canStopAgents: true,
+			pausedSchedules: ["daily"],
+			stoppedAgents: [REPORT.stops.agents[0]],
+			stopTotal: 2,
+			stopError: "Could not pause.",
+			stops: { ...REPORT.stops, agents: [agent] },
+		};
+		mocks.invoke.mockResolvedValue(report);
+		const answer = await readDureBackendRemovalPlan("build", {
+			sessionIds: ["s-1"],
+			onStage,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_removal_plan", {
+			profileId: "build",
+			stopAgents: ["s-1"],
+			onStage: mocks.channels[0],
+		});
+		for (const stage of ["schedules", "files", "agents"])
+			mocks.channels[0].onmessage({ stage });
+		expect(onStage.mock.calls).toEqual([["schedules"], ["agents"]]);
+		expect(answer).toMatchObject({
+			kind: "plan",
+			plan: {
+				canStopAgents: true,
+				pausedSchedules: ["daily"],
+				stoppedAgents: REPORT.stops.agents,
+				stopTotal: 2,
+				stopError: "Could not pause.",
+				stops: { agents: [agent] },
+			},
+		});
+	});
+
 	it("keeps what the server couldn't say unknown, never empty", () => {
 		const stops = { agents: null, schedules: null, phones: null, teams: null };
 		const plan = backendRemovalPlanOf({

@@ -3,13 +3,13 @@
 // there, and the same command always finds the same agent here.
 import { collectRunRecordRemoval } from "./agent-remove-command.mjs";
 import { resolveAgentRunInterface, runDestination } from "./agent-run.mjs";
-import { agentSpawnErrorReport, agentSpawnQueryExitCode } from "./agent-spawn-query.mjs";
+import { agentSpawnErrorReport, agentSpawnQueryExitCode, collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { cloudStep } from "./cloud-steps.mjs";
+import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { chosenPlace, hereKey, refusedStart } from "./contracts/start-place.mjs";
 import { requestChildResultPolicy } from "./run-child-results.mjs";
-import { CLOUDS, here } from "./run-place.mjs";
+import { CLOUDS, here, refusal } from "./run-place.mjs";
 
 /** Failures of a first message that say nothing about where it is. The others
  * name a step or a reason, and their own words follow. */
@@ -20,7 +20,8 @@ const UNANSWERED = new Set([undefined, null, "agent_conversation_turn_unconfirme
 function unknownOutcome({ action, receipt }, cloud, executionProfile) {
   const recovery = receipt?.recovery;
   const stage = recovery?.stage ?? recovery?.inputs?.stage;
-  if (action !== "apply" || (receipt && stage !== "structured_prompt_delivery")) return undefined;
+  if (action !== "apply" && action !== "status") return undefined;
+  if (receipt && stage !== "structured_prompt_delivery") return undefined;
   const code = recovery?.error_code;
   if (cloudStep(code, executionProfile)) return undefined;
   return `${UNANSWERED.has(code) ? `${cloud} gave no answer, so Dure doesn't know` : "Dure doesn't know"} whether ` +
@@ -29,7 +30,7 @@ function unknownOutcome({ action, receipt }, cloud, executionProfile) {
 
 /** `{ next }`, the options of the start here; `{ kept }`, why a refused task
  * couldn't go on; or nothing when Dure can't tell that it was refused. */
-async function startHere(options, choice, removeAgent) {
+async function startHere(options, choice, removeAgent, first) {
   const { opts, app, idempotencyKey, providerId, executionProfile } = choice.context;
   const { backend, requestBackend = performBackendProfileRequest } = options;
   const cloud = CLOUDS[providerId];
@@ -39,6 +40,10 @@ async function startHere(options, choice, removeAgent) {
   const refused = refusedStart(destination);
   let why;
   if (refused) {
+    const limited = refused.code === "cloud_task_limit";
+    if (limited && (opts.account !== undefined || opts.noRecovery)) {
+      return first ? { proven: true } : { kept: { code: refused.code, message: taskLimit(refused.alternative) } };
+    }
     if (!isDureDomainIdV1(hereKey(idempotencyKey))) {
       return { kept: { code: "agent_spawn_request_invalid",
         message: `${cloud} refused the task, and its key is too long for a second start. Run it again with a shorter --idempotency-key.` } };
@@ -54,12 +59,42 @@ async function startHere(options, choice, removeAgent) {
     }
     // Somebody may have sent the task there again before its agent ended.
     const now = await asked();
-    if (!refusedStart(now)) {
+    const confirmed = refusedStart(now);
+    if (confirmed?.agentId !== refused.agentId || confirmed.operationId !== refused.operationId) {
       return { kept: { code: "agent_run_start_pending", message: now
         ? `The task was sent to ${cloud} again meanwhile, so nothing was started here. Check there first.`
         : `${cloud} refused the task, but Dure couldn't check that once more, so nothing was started here. ${again}` } };
     }
+    if (limited) {
+      // Ask under the same second key on every retry. Only this login's own
+      // proven environment can follow it to the new start.
+      const key = hereKey(idempotencyKey);
+      const other = chosenPlace(await choice.ask(key));
+      const prior = refusedStart(other);
+      if (prior) return { kept: { code: prior.code, message: refusal(prior, cloud, backend) } };
+      const login = other?.executionProfile;
+      // A planned cloud place alone can't distinguish a fresh choice from
+      // a second start whose delivery is still unconfirmed.
+      if (!first && other?.kind !== "here") {
+        const status = await collectAgentSpawnQuery({ action: "status", idempotencyKey: key, backend, requestBackend });
+        const recovery = status.receipt?.recovery;
+        const stage = recovery?.stage ?? recovery?.inputs?.stage;
+        if (!status.complete || (!other && status.receipt) ||
+            (stage === "structured_prompt_delivery" && recovery.kind !== "continue")) {
+          return { kept: { code: "agent_run_start_pending", message: unknownOutcome(status, cloud, login) ??
+            "Dure couldn't confirm the second cloud start. Check it before you start the task again." } };
+        }
+      }
+      if (other?.kind === "cloud" && login?.kind === "credential_reference" &&
+          login.credential_generation && login.credential_generation !== refused.executionProfile?.credential_generation) {
+        return { next: { ...options, idempotencyKey: key, executionProfile: login, appSelected: false,
+          worktree: { kind: "cloud", environmentId: other.environmentId ?? "default" },
+          placeChoice: { ...choice, destination: other, executionProfile: login } } };
+      }
+    }
     why = { reason: "refused", code: refused.code, executionProfile: refused.executionProfile };
+  } else if (first?.report.receipt?.recovery?.error_code === "cloud_task_limit") {
+    return {};
   } else if (destination?.kind === "here" && destination.why.reason !== "planned") {
     // Nothing was planned yet, and by now Dure finds that the cloud can't run it.
     ({ why } = destination);
@@ -79,9 +114,17 @@ export async function startWhereTaken(options, start, removeAgent = collectRunRe
   // Known from an earlier try with this key: the refused start isn't sent
   // again, which would also overwrite why it was refused.
   const first = refusedStart(choice.destination) ? undefined : await start(options);
-  if (first && agentSpawnQueryExitCode(first.report) === 0) return first;
-  const { next, kept } = await startHere(options, choice, removeAgent);
-  if (next) return start(next);
+  if (first && (agentSpawnQueryExitCode(first.report) === 0 || first.report.error?.remoteCode === "cloud_task_limit")) return first;
+  const { next, kept, proven } = await startHere(options, choice, removeAgent, first);
+  if (next) {
+    const second = await start(next);
+    if (next.worktree?.kind === "cloud" && agentSpawnQueryExitCode(second.report) !== 0) {
+      const said = unknownOutcome(second.report, CLOUDS[choice.context.providerId], next.executionProfile);
+      if (said && !refusedStart(chosenPlace(await choice.ask(next.idempotencyKey)))) warn(said + "\n");
+    }
+    return second;
+  }
+  if (proven) return first;
   if (first) {
     const said = kept?.message ?? unknownOutcome(first.report, CLOUDS[choice.context.providerId], options.executionProfile);
     if (said) warn(`${said}\n`);

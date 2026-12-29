@@ -826,6 +826,30 @@ pub(crate) fn test_bundled_provider_registry(
     test_provider_registry(provider, executable, structured, test_integration_source())
 }
 
+#[cfg(test)]
+pub(crate) fn test_bundled_providers_registry(
+    providers: &[&str],
+    executable: &str,
+) -> AgentProviderRegistry {
+    let source = test_integration_source();
+    let structured_sessions = test_structured_sessions([]);
+    let mut registry = AgentProviderRegistry::default();
+    for provider in providers {
+        register_provider(
+            &mut registry,
+            BundledAgentProvider::new(
+                &format!("dure.test.{provider}"),
+                &format!("Dure test {provider} provider"),
+                provider,
+                executable,
+                Arc::clone(&source),
+                Arc::clone(&structured_sessions),
+            ),
+        );
+    }
+    registry
+}
+
 /// One whose sessions start through Dure's launcher, here `executable` itself.
 #[cfg(test)]
 pub(crate) fn test_launcher_provider_registry(

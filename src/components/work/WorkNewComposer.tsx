@@ -28,6 +28,7 @@ import {
 	FileDropArea,
 	useAreaFileDrops,
 } from "@/components/files/FileDropArea";
+import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -329,6 +330,7 @@ function NewComposer({
 			bytes: file.size,
 		}),
 	});
+	const pictureOf = useDraftAttachmentPictures(shown.files);
 	useAreaFileDrops((files) => {
 		if (draft.sending || state.attempt || cloud) return;
 		input.current?.focus();
@@ -744,6 +746,7 @@ function NewComposer({
 				header={
 					<ChatComposerAttachments
 						attachments={shown.files}
+						pictureOf={pictureOf}
 						onRemove={
 							draft.sending || state.attempt ? undefined : attachments.remove
 						}

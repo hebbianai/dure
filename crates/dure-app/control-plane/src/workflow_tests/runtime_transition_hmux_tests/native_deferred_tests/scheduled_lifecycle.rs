@@ -194,12 +194,13 @@ async fn idle_schedule_run_uses_real_hmux() {
         "disabled"
     );
 
+    let start = git(&checkout, &["rev-parse", "HEAD"]);
     lifecycle::remove_finished_checkouts_page(&state, None).await;
     assert!(
         !checkout.exists(),
         "the stopped agent's clean, merged checkout is removed"
     );
-    assert!(!git(&project_root, &["rev-parse", branch.as_str()]).is_empty());
+    assert!(git(&project_root, &["branch", "--list", &branch]).is_empty());
 
     wake(
         &state,
@@ -219,6 +220,7 @@ async fn idle_schedule_run_uses_real_hmux() {
         git(&checkout, &["symbolic-ref", "--short", "HEAD"]),
         branch.as_str()
     );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), start);
     assert_woke_in_its_checkout(&hmux, &checkout);
 }
 

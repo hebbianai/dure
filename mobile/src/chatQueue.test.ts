@@ -9,6 +9,7 @@ import {
   forgetHeldPictures,
   keepPicturesIn,
   loadChatEntry,
+  moveChatEntry,
   MAX_AGENT_PROMPT_BYTES,
   NOT_SENT_CODES,
   normalizePrompt,
@@ -500,6 +501,28 @@ describe("pictures with a prompt", () => {
     saveReturnedDraft(localStorage, key, "", "identity_changed");
     await written();
     expect(first.writes).toEqual(["put key 2", "put key 1", "remove key"]);
+  });
+
+  it.each([false, true])("recovers pictures if the app closes during a queue move (sending %s)", async (sending) => {
+    const first = memoryStore();
+    await keepPicturesIn(localStorage, first.store);
+    const prompt = { ...queued("check"), pictures: [picture("a")] };
+    saveQueuedPrompt(localStorage, key, prompt, sending);
+    await written();
+    const next = queueKey("hub-1", "box-1", "workspace-1", "next");
+    const target = { terminalEpoch: "new" };
+    moveChatEntry(localStorage, key, next, target);
+    // Only the synchronous queue write survived. IndexedDB still has the old key.
+    const storage = reopened();
+    const restarted = memoryStore(new Map(first.kept));
+    await keepPicturesIn(storage, restarted.store);
+    expect(loadChatEntry(storage, key)).toBeUndefined();
+    expect(loadChatEntry(storage, next)).toEqual({
+      kind: "queued", prompt: { ...prompt, target, ...(sending ? { interrupted: true } : {}) },
+    });
+    await written();
+    expect([...restarted.kept]).toEqual([[next, prompt.pictures]]);
+    expect([...first.kept]).toEqual([[next, prompt.pictures]]);
   });
 
   it("removes a kept set no stored entry counts, and writes what this run holds instead", async () => {

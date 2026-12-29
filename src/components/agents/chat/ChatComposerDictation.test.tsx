@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
 import { useDictation } from "@/components/agents/chat/useDictation";
 import type { DictationProvider, DictationStatus } from "@/lib/dictation/dictationProvider";
 import { withDictation } from "@/lib/dictation/dictationText";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { dismissToast, subscribeToast, type ToastItem } from "@/lib/toast";
 
 const MODEL_BYTES = 547 * 1024 * 1024;
@@ -416,6 +416,170 @@ describe("composer dictation", () => {
 			expect(line()).toBe(t(onGraphicsChip ? "agents.chat.dictation.reading" : "agents.chat.dictation.readingSlowly"));
 			view.unmount();
 		}
+	});
+
+	it.each([[59_707_625, "57 MB"], [190_085_487, "181 MB"]])(
+		"offers the CPU model of %i bytes on the first press", async (modelBytes, size) => {
+			const { provider, calls } = fakeProvider({ model: "missing", modelBytes, onGraphicsChip: false });
+			render(<Composer provider={provider} />);
+			await press();
+			expect(screen.getByRole("alertdialog").getAttribute("aria-label")).toBe(
+				t("agents.chat.dictation.downloadQuestion", { size }),
+			);
+			expect(calls).toEqual([]);
+		},
+	);
+
+	const base = { id: "whisper-base-q5_1", bytes: 59_707_625, installed: false };
+	const faster = () => screen.queryByRole("button", { name: /Use Whisper Base/ });
+
+	async function slowReading(initial: Partial<DictationStatus> = {}) {
+		const previous = currentLang();
+		onTestFinished(() => setLang(previous));
+		setLang("en");
+		const { provider, state, calls } = fakeProvider({ onGraphicsChip: false, fasterModel: base, ...initial });
+		const switchModel = vi.fn<NonNullable<DictationProvider["chooseFasterModel"]>>().mockResolvedValue(undefined);
+		let finish = () => {};
+		render(<Composer provider={{
+			...provider,
+			chooseFasterModel: switchModel,
+			finish: (turn) => new Promise((resolve) => {
+				finish = () => void provider.finish(turn).then(resolve);
+			}),
+		}} />);
+		await press();
+		await press();
+		await wait(9_900);
+		expect(faster()).toBeNull();
+		await wait(200);
+		return { switchModel, state, calls, finish };
+	}
+
+	it("downloads the next model once and delivers the words even if the download outlasts them", async () => {
+		const { switchModel, state, calls, finish } = await slowReading();
+		const action = screen.getByRole("button", { name: "Use Whisper Base (57 MB)" });
+		expect(action.getAttribute("type")).toBe("button");
+		fireEvent.click(action);
+		fireEvent.click(action);
+		expect(switchModel).toHaveBeenCalledExactlyOnceWith(state.status.recording, base);
+		expect(faster()).toBeNull();
+		state.status = { ...state.status, fasterModel: { ...base, downloading: true, receivedBytes: 30_000_000 } };
+		await wait(600);
+		expect(screen.getByText(t("agents.chat.dictation.downloading", { percent: 50 }))).toBeTruthy();
+		expect(faster()).toBeNull();
+		finish();
+		await wait(0);
+		expect(calls).toEqual(["start", "finish"]);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(off()).toBe(false);
+	});
+
+	it("switches to an installed model without a size, says when it applies, and never offers a second step in the same reading", async () => {
+		const installed = { ...base, installed: true };
+		const { state, switchModel, calls, finish } = await slowReading({ fasterModel: installed });
+		fireEvent.click(screen.getByRole("button", { name: "Use Whisper Base" }));
+		await wait(600);
+		expect(switchModel).toHaveBeenCalledExactlyOnceWith(state.status.recording, installed);
+		expect(faster()).toBeNull();
+		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));
+		expect(screen.getByText("Whisper Base is used from your next dictation.")).toBeTruthy();
+		finish();
+		await wait(0);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(calls).toEqual(["start", "finish"]);
+	});
+
+	it("keeps the reading after a switch error and lets the person retry a failed download", async () => {
+		const { switchModel, state, finish } = await slowReading();
+		switchModel.mockRejectedValueOnce("download_in_progress");
+		fireEvent.click(faster()!);
+		await wait(0);
+		expect(screen.getByRole("alert").textContent).toContain(t("agents.chat.dictation.failure.downloadInProgress"));
+		fireEvent.click(faster()!);
+		state.status = { ...state.status, fasterModel: { ...base, downloading: true, receivedBytes: 1 } };
+		await wait(600);
+		expect(screen.queryByRole("alert")).toBeNull();
+		state.status = { ...state.status, fasterModel: { ...base, downloadFailure: "model_corrupt" } };
+		await wait(600);
+		expect(screen.getByRole("alert").textContent).toContain(t("agents.chat.dictation.failure.corrupt"));
+		expect(faster()).toBeTruthy();
+		expect(off()).toBe(true);
+		finish();
+		await wait(0);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("ignores a late switch error after the transcript has arrived", async () => {
+		const { switchModel, finish } = await slowReading();
+		let reject = () => {};
+		switchModel.mockImplementationOnce(() => new Promise((_, fail) => {
+			reject = () => fail("model_download_failed");
+		}));
+		fireEvent.click(faster()!);
+		await wait(600);
+		expect(faster()).toBeNull();
+		finish();
+		await wait(0);
+		reject();
+		await wait(600);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(line()).toBeUndefined();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(toasts).toEqual([]);
+		expect(off()).toBe(false);
+	});
+
+	it("stops polling the reading and says when the faster model applies once its download finishes", async () => {
+		const { provider, state } = fakeProvider({ onGraphicsChip: false, fasterModel: base });
+		const status = vi.fn(provider.status);
+		render(<Composer provider={{
+			...provider, status,
+			chooseFasterModel: async () => {
+				state.status = { ...state.status, fasterModel: { ...base, downloading: true } };
+			},
+			finish: () => new Promise(() => {}),
+		}} />);
+		await press();
+		await press();
+		await wait(10_100);
+		fireEvent.click(screen.getByRole("button", {
+			name: t("agents.chat.dictation.downloadFaster", { model: "Whisper Base", size: "57 MB" }),
+		}));
+		await wait(0);
+		expect(status).toHaveBeenLastCalledWith(state.status.recording);
+		state.status = { ...state.status, fasterModel: null };
+		await wait(600);
+		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));
+		expect(screen.getByText(t("agents.chat.dictation.fasterSelected", { model: "Whisper Base" }))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.dictation.useFaster", { model: "Whisper Base" }) })).toBeNull();
+		status.mockClear();
+		await wait(2_000);
+		expect(status).not.toHaveBeenCalled();
+	});
+
+	it("keeps polling when another download hides the offer and shows it once that download ends", async () => {
+		const { state } = await slowReading({ fasterModel: null });
+		expect(faster()).toBeNull();
+		await wait(1_200);
+		state.status = { ...state.status, fasterModel: base };
+		await wait(600);
+		expect(screen.getByRole("button", { name: "Use Whisper Base (57 MB)" })).toBeTruthy();
+	});
+
+	it("does not show an earlier download failure beside a fresh offer before the person presses it", async () => {
+		await slowReading({ fasterModel: { ...base, downloadFailure: "model_corrupt" } });
+		expect(screen.getByRole("button", { name: "Use Whisper Base (57 MB)" })).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("offers no smaller model at Base or on a graphics chip", async () => {
+		await slowReading({ fasterModel: null });
+		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));
+		expect(faster()).toBeNull();
+		cleanup();
+		await slowReading({ onGraphicsChip: true });
+		expect(faster()).toBeNull();
 	});
 
 	it("stays out of another composer's recording", async () => {

@@ -43,9 +43,8 @@ impl Engine for WhisperEngine {
             && is_x86_feature_detected!("fma")
     }
 
-    /// Cargo.toml builds it for one on macOS only.
     fn on_graphics_chip(&self) -> bool {
-        cfg!(target_os = "macos")
+        WhisperModel::ON_GRAPHICS_CHIP
     }
 
     fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {

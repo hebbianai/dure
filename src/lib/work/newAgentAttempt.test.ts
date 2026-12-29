@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { chosenCheckout } from "./newAgentCheckout";
 import {
@@ -70,6 +70,16 @@ describe("an unsettled New request across reloads", () => {
 		} as NewAgentAttempt);
 		expect(chosenCheckout(readNewAgentAttempt()!.request)).toEqual({ kind: "own" });
 	});
+	it("rejects an invalid second-start marker without forgetting the stored attempt", async () => {
+		await keepNewAgentAttempt({ ...attempt(), afterRefusal: true });
+		expect(readNewAgentAttempt()?.afterRefusal).toBe(true);
+		const saved = readNewAgentAttempt();
+		for (const afterRefusal of [false, null, "true", 1]) {
+			const stored = JSON.stringify({ ...saved, afterRefusal });
+			expect(() => readNewAgentAttempt({ getItem: () => stored, setItem: vi.fn(), removeItem: vi.fn() })).toThrow();
+		}
+	});
+
 	it("does not replace another window's unsettled request", async () => {
 		await keepNewAgentAttempt(attempt());
 		await expect(

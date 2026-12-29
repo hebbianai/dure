@@ -23,6 +23,7 @@ fn working(ends_turn: fn(&ProgramStatusProjection) -> bool) -> TerminalReplay {
         controller_turn: |_, _| None,
         silenced: false,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
     });
     begins_turn(&mut replay);
     replay
@@ -252,6 +253,7 @@ const PROGRAM: ProgramStatusAdapter = ProgramStatusAdapter {
     },
     silenced: false,
     menu_row: |_| None,
+    limit_menu_heading: |_| None,
 };
 
 fn program_replay() -> TerminalReplay {

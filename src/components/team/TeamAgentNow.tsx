@@ -59,9 +59,9 @@ export const OpenAgentWorkProvider = OpenAgentWork.Provider;
 export const OpenAgentTerminal = createContext<(() => void) | undefined>(undefined);
 export const OpenAgentTerminalProvider = OpenAgentTerminal.Provider;
 
-function Quote({ message, emphasis = false }: { message: string | undefined; emphasis?: boolean }) {
+function Quote({ message }: { message: string | undefined }) {
 	return message ? (
-		<span className={cn("min-w-0 truncate", emphasis ? "text-foreground/90" : "text-muted-foreground")}>
+		<span className="min-w-0 truncate text-muted-foreground">
 			{t("agents.row.programQuote", { message })}
 		</span>
 	) : null;
@@ -106,7 +106,7 @@ export function FailedTurnBar({
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
 		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop} unconfirmed={failure?.unconfirmed}>
-			<Quote message={reported} emphasis />
+			<Quote message={reported} />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			<UnconfirmedTurnAdvice failure={failure} clientMessageId={clientMessageId} />
 			{children}
@@ -148,15 +148,15 @@ export function AgentWaitBar({ display, reported, stop, onAct }: {
 			action={run && { label: act, run }}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-				<span className="shrink-0 font-semibold text-status-warn">
+				<span className="shrink-0 font-medium text-foreground">
 					{t(AGENT_STATUS_MARK[display].labelKey)}
 				</span>
-				<Quote message={reported} emphasis />
+				<Quote message={reported} />
 			</span>
 			{run && (
 				<span
 					aria-hidden="true"
-					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
+					className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-meta font-medium text-muted-foreground transition-colors group-hover/agent-wait:text-foreground"
 				>
 					{act}
 					<ChevronRight className="size-3.5" />
