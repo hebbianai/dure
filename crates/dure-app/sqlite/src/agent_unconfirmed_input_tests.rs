@@ -1220,7 +1220,7 @@ async fn an_accepted_original_rejects_a_late_queued_copy() {
         store.complete_agent_turn_effect(&outcome).await.unwrap();
         store
             .apply_agent_provider_event(&accept_event(
-                index as u64,
+                index as i64,
                 steer.runtime.clone(),
                 &steer.client_message_id,
                 210 + index as i64,
@@ -1259,7 +1259,7 @@ async fn an_accepted_original_rejects_a_late_queued_copy() {
 }
 
 /// An old queued retry whose original steer got no answer stays in the queue
-/// across recovery/replacement rather than being silently taken out (#5208).
+/// across recovery rather than being silently taken out (#5208).
 #[tokio::test]
 async fn an_old_unanswered_queued_copy_stays_queued_after_recovery() {
     let root = TempDir::new().unwrap();
@@ -1283,17 +1283,10 @@ async fn an_old_unanswered_queued_copy_stays_queued_after_recovery() {
             .record_agent_steer_intent_from(&steer, None, None)
             .await
             .unwrap();
-        store
-            .complete_agent_turn_effect(&AgentTurnEffectReceiptV1 {
-                schema_version: 1,
-                intent: steer.clone(),
-                state: AgentTurnEffectStateV1::Failed,
-                provider_turn_id: None,
-                provider_receipt: receipt,
-                updated_at_ms: 205 + index as i64,
-            })
-            .await
-            .unwrap();
+        let mut outcome = left_unconfirmed(&steer);
+        outcome.provider_receipt = receipt;
+        outcome.updated_at_ms = 205 + index as i64;
+        store.complete_agent_turn_effect(&outcome).await.unwrap();
         let id = dure_app::refused_steer_queue_id(steer.client_message_id.as_str());
         let retry = AgentStartTurnIntentV1 {
             turn_id: AgentTurnIdV1::new(&id).unwrap(),
