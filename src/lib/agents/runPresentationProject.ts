@@ -1,11 +1,8 @@
+import { pathKey } from "@/lib/files/paths";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
 type PresentationProjectFailure = (code: string, message: string) => never;
-
-function normalizedRoot(path: string): string {
-	return path.replace(/\/+$/u, "") || path;
-}
 
 function isTargetProject(
 	project: Project,
@@ -39,10 +36,10 @@ export async function resolveRunPresentationProject(
 			"backend project root is unavailable for client presentation",
 		);
 	}
-	const root = normalizedRoot(projectRoot);
+	const root = pathKey(projectRoot);
 	const matches = projects.filter(
 		(project) =>
-			isTargetProject(project, hostId) && normalizedRoot(project.path) === root,
+			isTargetProject(project, hostId) && pathKey(project.path) === root,
 	);
 	if (matches.length > 1) {
 		return fail(

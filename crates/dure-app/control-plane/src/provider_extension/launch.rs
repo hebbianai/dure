@@ -118,6 +118,7 @@ fn integrate_session_launch(
 // a reused Hmux broker. It is retained in the resume recipe as well.
 fn bind_launch_channel(
     source: &dyn ProviderRuntimeIntegrationSource,
+    hook: Option<&str>,
     plan: &mut AgentProviderLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
     let Some(channel) = source.app_channel() else {
@@ -134,7 +135,10 @@ fn bind_launch_channel(
         .ok()
         .and_then(|executable| agent_command_directory(&executable));
     #[cfg(unix)]
-    wrap_launch_channel(plan, channel, directory.as_deref());
+    {
+        debug_assert!(hook.is_none());
+        wrap_launch_channel(plan, channel, directory.as_deref());
+    }
     #[cfg(windows)]
     wrap_launch_channel(
         plan,
@@ -145,12 +149,13 @@ fn bind_launch_channel(
             .ok_or_else(missing_launch_plan)?,
         channel,
         directory.as_deref().and_then(Path::to_str),
+        hook,
     );
     Ok(())
 }
 
 #[cfg(unix)]
-pub(super) fn wrap_launch_channel(
+pub(crate) fn wrap_launch_channel(
     plan: &mut AgentProviderLaunchPlanV1,
     channel: &str,
     directory: Option<&Path>,
@@ -168,14 +173,22 @@ fn wrap_launch_channel(
     launcher: &str,
     channel: &str,
     directory: Option<&str>,
+    hook: Option<&str>,
 ) {
-    use dure_provider_adapter::managed_environment::windows_managed_launch_prefix;
-    put_before(
-        plan,
-        windows_managed_launch_prefix(launcher, channel, directory),
-    );
+    let launch = dure_provider_adapter::managed_environment::WindowsLaunch {
+        channel,
+        command_directory: directory,
+        hook,
+        setup: None,
+        program: &plan.executable,
+        arguments: &plan.arguments,
+    };
+    let mut command = launch.to_command(launcher);
+    plan.executable = command.remove(0);
+    plan.arguments = command;
 }
 
+#[cfg(unix)]
 fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
     command.push(std::mem::take(&mut plan.executable));
     command.append(&mut plan.arguments);
@@ -183,8 +196,9 @@ fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
     plan.arguments = command;
 }
 
-pub(super) fn bind_session_channel(
+pub(crate) fn bind_session_channel(
     source: &dyn ProviderRuntimeIntegrationSource,
+    hook: Option<&str>,
     plan: &mut AgentProviderSessionLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
     let executable = plan.launch.executable.clone();
@@ -193,10 +207,10 @@ pub(super) fn bind_session_channel(
             executable,
             arguments: std::mem::take(arguments),
         };
-        bind_launch_channel(source, &mut resume)?;
+        bind_launch_channel(source, hook, &mut resume)?;
         *arguments = resume.arguments;
     }
-    bind_launch_channel(source, &mut plan.launch)
+    bind_launch_channel(source, hook, &mut plan.launch)
 }
 
 impl BundledAgentProvider {
@@ -242,7 +256,7 @@ impl BundledAgentProvider {
             &integration,
             &mut plan,
         )?;
-        bind_session_channel(self.integrations.as_ref(), &mut plan)?;
+        bind_session_channel(self.integrations.as_ref(), None, &mut plan)?;
         Ok(plan)
     }
 }
@@ -286,7 +300,7 @@ impl AgentProviderImplementation for BundledAgentProvider {
             )?,
             &mut native,
         )?;
-        bind_launch_channel(self.integrations.as_ref(), &mut native)?;
+        bind_launch_channel(self.integrations.as_ref(), None, &mut native)?;
         Ok(native)
     }
 
@@ -333,6 +347,22 @@ impl AgentProviderImplementation for BundledAgentProvider {
     }
 }
 
+/// A Windows hook is input for the channel launcher, which wraps both
+/// launch and resume. It must never replace the selected executable.
+fn separate_hook<'a>(
+    provider: &ProviderIdV1,
+    integration: Option<&'a ProviderRuntimeIntegrationV1>,
+    windows: bool,
+) -> (Option<&'a ProviderRuntimeIntegrationV1>, Option<&'a str>) {
+    if !windows {
+        return (integration, None);
+    }
+    // Another version may have published something this one has no step for.
+    let hook = dure_app::managed_hook_step_v1(provider.as_str())
+        .and_then(|step| step.published_path(integration?));
+    (None, hook)
+}
+
 impl NativeAgentProviders {
     /// The channel integration a native launch carries. A provider that
     /// needs its launcher (`managed_hook_launcher_required_v1`) stops
@@ -365,15 +395,17 @@ impl NativeAgentProviders {
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
         let provider_id = request.provider_id;
         let mut plan = native_session_plan(request, project_directory)?;
-        if let Some(integration) = self.native_integration(provider_id)? {
+        let selected = self.native_integration(provider_id)?;
+        let (integration, hook) = separate_hook(provider_id, selected.as_ref(), cfg!(windows));
+        if let Some(integration) = integration {
             integrate_session_launch(
                 self.integrations.as_ref(),
                 provider_id,
-                &integration,
+                integration,
                 &mut plan,
             )?;
         }
-        bind_session_channel(self.integrations.as_ref(), &mut plan)?;
+        bind_session_channel(self.integrations.as_ref(), hook, &mut plan)?;
         Ok(plan)
     }
 }
@@ -405,15 +437,17 @@ impl AgentProviderImplementation for NativeAgentProviders {
             conversation(provider_conversation_ref),
         )?
         .ok_or_else(missing_launch_plan)?;
-        if let Some(integration) = self.native_integration(provider_id)? {
+        let selected = self.native_integration(provider_id)?;
+        let (integration, hook) = separate_hook(provider_id, selected.as_ref(), cfg!(windows));
+        if let Some(integration) = integration {
             integrate_launch(
                 self.integrations.as_ref(),
                 provider_id,
-                &integration,
+                integration,
                 &mut plan,
             )?;
         }
-        bind_launch_channel(self.integrations.as_ref(), &mut plan)?;
+        bind_launch_channel(self.integrations.as_ref(), hook, &mut plan)?;
         Ok(plan)
     }
 
@@ -477,4 +511,40 @@ fn structured_session_plan(
             interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_takes_only_a_step_it_knows_and_never_a_wrapper() {
+        let folder = std::env::temp_dir();
+        let path = |name| folder.join(name).to_str().unwrap().to_owned();
+        let qwen = path("managed-qwen-extension.mjs");
+        let settings =
+            |path: &str| ProviderRuntimeIntegrationV1::SettingsFile { path: path.into() };
+        let wrapper = ProviderRuntimeIntegrationV1::CommandWrapper {
+            path: path("qwen.sh"),
+        };
+        for (provider, published, hook) in [
+            ("qwen-code", settings(&qwen), Some(qwen.as_str())),
+            ("qwen-code", settings(&path("another.mjs")), None),
+            ("qwen-code", wrapper, None),
+            (
+                "gemini",
+                settings(&path("managed-gemini-extension.mjs")),
+                None,
+            ),
+        ] {
+            let provider = ProviderIdV1::new(provider).unwrap();
+            assert_eq!(
+                separate_hook(&provider, Some(&published), true),
+                (None, hook)
+            );
+            assert_eq!(separate_hook(&provider, None, true), (None, None));
+            let unix = separate_hook(&provider, Some(&published), false);
+            assert_eq!(unix, (Some(&published), None));
+        }
+    }
 }

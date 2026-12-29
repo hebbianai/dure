@@ -123,7 +123,7 @@ impl TurnFailure {
     }
 
     /// Only plain tokens and a status: never the provider's words.
-    fn record(&self) -> Value {
+    pub(crate) fn record(&self) -> Value {
         let mut record = json!({ "reason": self.reason.as_token() });
         let Some(cause) = &self.cause else {
             return record;

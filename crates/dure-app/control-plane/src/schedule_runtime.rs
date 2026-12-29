@@ -7,6 +7,7 @@ use dure_app::{
     ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
     ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
+use dure_provider_adapter::{MODEL_SELECTION_UNSUPPORTED, native_provider_accepts_model};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -114,6 +115,25 @@ pub(crate) async fn put(
         return Err("schedule_request_invalid".into());
     }
     let target = body.target.resolve(state, form, body.enabled).await?;
+    if let Some(template) = target.run_template()
+        && template.model.is_some()
+        && !native_provider_accepts_model(&template.provider_id)
+    {
+        // Clients echo the saved model on edits. Keep it unless the edit turns the schedule on.
+        let saved = state
+            .store
+            .schedule(&body.schedule_id)
+            .await
+            .map_err(schedule_store_error)?;
+        if !saved.is_some_and(|schedule| {
+            (!body.enabled || schedule.enabled)
+                && schedule.target.run_template().is_some_and(|old| {
+                    old.provider_id == template.provider_id && old.model == template.model
+                })
+        }) {
+            return Err(BackendDispatchError::terminal(MODEL_SELECTION_UNSUPPORTED));
+        }
+    }
     let request = SchedulePutRequestV1 {
         schema_version: body.schema_version,
         schedule_id: body.schedule_id,
@@ -613,7 +633,6 @@ async fn start_agent(
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    let digest = Sha256::digest(occurrence.idempotency_key.as_bytes());
     let agent_name = crate::agent_spawn_api::agent_name::made_up_agent_name(
         "scheduled",
         &occurrence.idempotency_key,
@@ -625,8 +644,7 @@ async fn start_agent(
     let worktree = match &template.worktree {
         ScheduleWorkspacePolicyV1::ProjectRoot {} => json!({ "kind": "project_root" }),
         ScheduleWorkspacePolicyV1::Dedicated { base_commit_sha } => {
-            let mut worktree =
-                json!({ "kind": "dedicated", "branch": format!("automation-{digest:x}") });
+            let mut worktree = json!({ "kind": "dedicated", "branch": lifecycle::automation_branch(&occurrence.idempotency_key) });
             if let Some(sha) = base_commit_sha {
                 worktree["baseCommitSha"] = json!(sha);
             }
@@ -718,7 +736,7 @@ async fn spawn_occurrence(
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
-        .map_err(|error| (None, error))?;
+        .map_err(|error| (None, error.message))?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(
         preview
             .get("receipt")
@@ -842,6 +860,11 @@ async fn go_on_with_occurrence(
 }
 
 fn bounded_error_code(value: &str) -> String {
+    // Keep the reason a stored model failed in the occurrence's single error-code field.
+    if crate::agent_spawn_api::provider_preflight_reason(value) == Some(MODEL_SELECTION_UNSUPPORTED)
+    {
+        return MODEL_SELECTION_UNSUPPORTED.into();
+    }
     let candidate = value.split(':').next().unwrap_or_default();
     if !candidate.is_empty()
         && candidate.len() <= 160

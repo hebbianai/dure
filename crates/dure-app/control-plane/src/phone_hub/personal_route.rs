@@ -979,7 +979,8 @@ async fn withdraw_revised(
         }
         let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
         let stands = opened.message_stands(conversation.clone(), seq).await;
-        let revised = if !stands.unwrap_or(true) {
+        let gone = !stands.unwrap_or(true);
+        let revised = if gone {
             super::personal_delivery::deleted(state, opened, conversation, seq).await;
             true
         } else {
@@ -987,7 +988,7 @@ async fn withdraw_revised(
         };
         if revised && let Ok(agent) = AgentIdV1::new(mention.delivery.agent.as_str()) {
             let ids = mention_ids(&opened.organization, &mention.delivery.id);
-            let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+            let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids, gone).await;
             if matches!(
                 crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
                 Ok(Some(crate::agent_inbox::Handed::Withdrawn))

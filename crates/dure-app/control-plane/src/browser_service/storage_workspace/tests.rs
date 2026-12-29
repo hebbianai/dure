@@ -61,7 +61,8 @@ async fn browser_without_a_workspace_uses_a_private_browsing_directory() {
     assert_eq!(
         workspace.root_path,
         root.path()
-            .join("backend/browser-workspace")
+            .join("backend")
+            .join("browser-workspace")
             .to_str()
             .unwrap()
     );

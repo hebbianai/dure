@@ -823,6 +823,24 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
+	it("shows a quiet heavy-turn waiting line without a spinner and clears it when work resumes", async () => {
+		open();
+		await settle();
+		const clock = turnClock(AT, () => AT);
+		view?.agentWorks({
+			turnClock: clock,
+			heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: AT - 120_000 },
+		});
+		const status = host.querySelector<HTMLElement>(".chat__status");
+		expect(status?.hidden).toBe(false);
+		expect(status?.textContent).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
+		expect(status?.querySelector(".dure-loader")).toBeNull();
+
+		view?.agentWorks({ workingSinceMs: AT - 60_000, turnClock: clock });
+		expect(status?.textContent).toBe("Working · 1 min");
+		expect(status?.querySelector(".dure-loader")).not.toBeNull();
+	});
+
 	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
 		try {
@@ -977,6 +995,29 @@ describe("talkView", () => {
 		expect(host.textContent).not.toContain(
 			t("talk.delivery.step", { agent: "login-fix" }),
 		);
+	});
+
+	it("names Antigravity's limit menu and reset time, keeping Open terminal (#5049)", async () => {
+		const resetAt = Date.now() + 30 * 60_000;
+		query.mockResolvedValue(
+			page([
+				mine(1, "Waiting without reset", {
+					notDelivered: [{ agent: AGENT, limit: "delivery.limit_menu" }],
+				}),
+				mine(2, "Waiting with reset", {
+					notDelivered: [{ agent: AGENT, limit: "delivery.limit_menu", untilMs: resetAt }],
+				}),
+			]),
+		);
+		const openTerminal = vi.fn();
+		open({ terminal: () => openTerminal });
+		await settle();
+		expect(host.textContent).toContain("Waits until Antigravity's limit menu is closed");
+		expect(host.textContent).toContain("Waits until Antigravity's limit menu is closed (the limit resets at ");
+		const button = host.querySelector<HTMLButtonElement>(".chat__meta .talk__terminal");
+		expect(button).not.toBeNull();
+		button?.click();
+		expect(openTerminal).toHaveBeenCalledOnce();
 	});
 
 	it("sends an answer with what was read, and empties the field", async () => {
@@ -2147,6 +2188,16 @@ describe("talkView", () => {
 					answers: { seq: 1 },
 				},
 			]);
+		});
+
+		it("draws the sentence of a deleted message quieter than words somebody wrote", async () => {
+			query.mockResolvedValue(page([message(1, "Live message."), message(2, "Deleted.", { deletedAtMs: AT })]));
+			openWithDraft();
+			await settle();
+			const quiet = [...host.querySelectorAll(".chat__row--deleted")];
+			expect(quiet).toHaveLength(1);
+			expect(quiet[0].textContent).toContain(t("talk.deleted"));
+			expect(host.textContent).toContain("Live message.");
 		});
 
 		it("does not offer Reply on deleted, removed, or password-request messages", async () => {

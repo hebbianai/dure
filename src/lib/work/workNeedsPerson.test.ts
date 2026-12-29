@@ -690,4 +690,81 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 			expect(waitingCount()).toBe(3);
 		}
 	});
+
+	it("marks an unlisted headless Chat row as waiting, resurfaces it from hidden, and ignores departed or non-waiting ones (#5195)", () => {
+		const activity = (
+			patch: Partial<{
+				lifecycle: "running" | "exited";
+				activity: "working" | "waiting";
+				attention: "none" | "input_required" | "approval_required" | "error";
+			}> = {},
+		) => ({
+			agentId: "headless",
+			interactionSessionId: "interaction-headless",
+			lifecycle: "running" as const,
+			activity: "waiting" as const,
+			attention: "approval_required" as const,
+			attentionId: "req-1",
+			timelineEpoch: "timeline-1",
+			turnCompletedSequence: "0",
+			...patch,
+		});
+		const direct = talk("headless", "agent");
+		const remote: DirectConversation = {
+			...direct,
+			key: "ssh-box dm-headless",
+			source: { profile: "ssh-box" },
+		};
+		const departed: DirectConversation = {
+			...direct,
+			with: [{ principal: "p-headless", kind: "agent", agentId: "headless", here: false }],
+		};
+
+		// Hide the remote row while idle, then verify attention resurfaces it and blocks hiding.
+		useStore.setState({
+			agents: [agentFixture({ id: "headless" })],
+			structuredAgentRuntimeTiers: {
+				local: { headless: activity() },
+				"ssh-box": { headless: activity({ activity: "working", attention: "none" }) },
+			},
+		});
+		const idleRemoteRow = readWorkConversationList([remote]).rows.find(
+			(item) => item.key === "ssh-box\nheadless",
+		);
+		expect(idleRemoteRow).toMatchObject({ waits: false });
+		const hidden = changeRow(noChoices, idleRemoteRow!, { operation: "hide" });
+		expect(rowChoices(idleRemoteRow!, hidden)).toMatchObject({ hidden: true, canHide: true });
+
+		// Listed local agent does not mask an unlisted namesake on ssh-box.
+		useStore.setState({
+			agents: [agentFixture({ id: "headless" })],
+			structuredAgentRuntimeTiers: {
+				local: { headless: activity() },
+				"ssh-box": { headless: activity() },
+			},
+		});
+		const remoteRow = readWorkConversationList([remote]).rows.find(
+			(item) => item.key === "ssh-box\nheadless",
+		);
+		expect(remoteRow).toMatchObject({ waits: true, unlistedNeedsPerson: true });
+		expect(() => changeRow(noChoices, remoteRow!, { operation: "hide" })).toThrow();
+		expect(rowChoices(remoteRow!, hidden)).toMatchObject({ hidden: false, canHide: false });
+
+		// Input and error also wait; working, exited, and departed (`here: false`) do not.
+		useStore.setState({ agents: [] });
+		for (const attention of ["input_required", "error"] as const) {
+			useStore.setState({ structuredAgentRuntimeTiers: { local: { headless: activity({ attention }) } } });
+			expect(readWorkConversationList([direct]).rows).toMatchObject([{ key: "local\nheadless", waits: true }]);
+		}
+		for (const patch of [
+			{ activity: "working" as const, attention: "none" as const },
+			{ lifecycle: "exited" as const, attention: "approval_required" as const },
+		]) {
+			useStore.setState({ structuredAgentRuntimeTiers: { local: { headless: activity(patch) } } });
+			expect(readWorkConversationList([direct]).rows).toMatchObject([{ key: "local\nheadless", waits: false }]);
+		}
+		useStore.setState({ structuredAgentRuntimeTiers: { local: { headless: activity() } } });
+		expect(readWorkConversationList([departed]).rows).toMatchObject([{ key: "local\nheadless", waits: false }]);
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
+	});
 });

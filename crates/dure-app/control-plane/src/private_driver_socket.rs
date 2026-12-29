@@ -42,17 +42,6 @@ pub(crate) fn is_listening(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
 }
 
-/// Whether the program this process started serves `path` for this account
-/// alone, or nothing while nobody serves it yet.
-pub(crate) fn served_by(path: &Path, _program: u32) -> Option<bool> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    Some(
-        metadata.file_type().is_socket()
-            && metadata.uid() == unsafe { libc::geteuid() }
-            && metadata.permissions().mode() & 0o077 == 0,
-    )
-}
-
 /// Why nobody can be waited for at an address.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Unfit {

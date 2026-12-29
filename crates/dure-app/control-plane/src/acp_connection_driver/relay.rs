@@ -116,7 +116,7 @@ impl Writing {
 /// The approvals the launch's permission mode already gave. The driver answers
 /// them itself, so a turn goes on while no Dure app is connected.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Allowed {
+pub(crate) enum Allowed {
     /// The person answers each one.
     #[default]
     Nothing,
@@ -151,7 +151,7 @@ impl Allowed {
 }
 
 #[derive(Default)]
-pub(super) struct AcpRelay {
+pub(crate) struct AcpRelay {
     allowed: Allowed,
     serial: u64,
     connection: u64,
@@ -233,7 +233,7 @@ impl Relay for AcpRelay {
 }
 
 impl AcpRelay {
-    pub(super) fn allowing(allowed: Allowed) -> Self {
+    pub(crate) fn allowing(allowed: Allowed) -> Self {
         Self {
             allowed,
             ..Self::default()

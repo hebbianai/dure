@@ -10,8 +10,10 @@ use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
 use dure_app::{
     AgentIdV1, AgentSpawnWorktreePolicyV1, DomainStore, PullRequestCheckStateV1,
-    PullRequestEventSubjectV1, PullRequestRefV1,
+    PullRequestEventSubjectV1, PullRequestFactV1, PullRequestRefV1,
 };
+use dure_hub_protocol::catalog::SessionPullRequest;
+use dure_phone_hub::agent_follow_pr::PullRequestStatus;
 use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
@@ -29,6 +31,218 @@ struct Body {
     follow_checks: Option<bool>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SetFollowError {
+    NoBranch,
+    AgentNotFound,
+    Unavailable,
+}
+
+impl From<SetFollowError> for BackendDispatchError {
+    fn from(error: SetFollowError) -> Self {
+        match error {
+            SetFollowError::NoBranch => {
+                BackendDispatchError::terminal("agent_follow_checks_no_branch")
+                    .with_message("This agent has no branch to follow.")
+            }
+            SetFollowError::AgentNotFound => {
+                BackendDispatchError::terminal("agent_follow_checks_agent_not_found")
+            }
+            SetFollowError::Unavailable => BackendDispatchError::from("agent_runtime_store_failed"),
+        }
+    }
+}
+
+/// Whether `agent` has a branch it can follow right now (either its Run's own
+/// branch or an active, untaken work claim), and any newer claimant who took
+/// its branch over.
+async fn branch_eligibility(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<(bool, Option<AgentIdV1>), SetFollowError> {
+    let observations = state.pull_requests.observations();
+    let own = state
+        .store
+        .check_branch(agent)
+        .await
+        .map_err(|_| SetFollowError::Unavailable)?
+        .is_some_and(|(dir, branch)| {
+            observations.learned().default_branches.get(&dir) != Some(&branch)
+        });
+    if own {
+        return Ok((true, None));
+    }
+    let claims = &observations.failures.claims;
+    let now = crate::now_ms().map_err(|_| SetFollowError::Unavailable)?;
+    let mut taken = None;
+    for (claim, _) in claims
+        .active(state.store.as_ref(), now, Some(agent))
+        .await
+        .map_err(|_| SetFollowError::Unavailable)?
+    {
+        taken = claims.taken_by(&claim);
+        if taken.is_none() {
+            return Ok((true, None));
+        }
+    }
+    Ok((false, taken))
+}
+
+async fn write_follow(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    on: bool,
+) -> Result<(), SetFollowError> {
+    state
+        .store
+        .follow_checks(agent, on)
+        .await
+        .map_err(|e| match e {
+            DomainStoreErrorV1::NotFound { .. } => SetFollowError::AgentNotFound,
+            _ => SetFollowError::Unavailable,
+        })?;
+    state.pull_requests.observations().failures.resume(agent);
+    Ok(())
+}
+
+/// Turns pull request following on or off for one Agent on this backend.
+/// Shared by `agent_runtime.follow_checks.set` and the backend's phone hub so
+/// both apply the same branch check, store write and delivery wake.
+pub(crate) async fn set_follow(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    on: bool,
+) -> Result<(), SetFollowError> {
+    if on {
+        if !state
+            .store
+            .agent_present(agent)
+            .await
+            .map_err(|_| SetFollowError::Unavailable)?
+        {
+            return Err(SetFollowError::AgentNotFound);
+        }
+        let (can_follow, _) = branch_eligibility(state, agent).await?;
+        if !can_follow {
+            return Err(SetFollowError::NoBranch);
+        }
+    }
+    write_follow(state, agent, on).await
+}
+
+/// Prefer an open failure, then any open pull request. Compare opening
+/// times across repositories, using the number and URL to break ties.
+pub(super) fn menu_pull_request(facts: &[PullRequestFactV1]) -> Option<SessionPullRequest> {
+    let (pr, state, checks_failed) = facts
+        .iter()
+        .map(|pr| {
+            let state = match pr.state {
+                PullRequestStateV1::Opened | PullRequestStateV1::Reopened => "open",
+                PullRequestStateV1::Merged => "merged",
+                PullRequestStateV1::Closed => "closed",
+            };
+            let failed = state == "open"
+                && pr
+                    .checks
+                    .as_ref()
+                    .is_some_and(|c| c.state == PullRequestCheckStateV1::Failed);
+            (pr, state, failed)
+        })
+        .max_by_key(|(pr, state, failed)| {
+            (
+                *failed,
+                *state == "open",
+                pr.opened_at_ms.or(pr.merged_at_ms),
+                pr.number,
+                &pr.url,
+            )
+        })?;
+    Some(SessionPullRequest {
+        number: pr.number,
+        url: pr.url.clone(),
+        state: state.into(),
+        checks_failed,
+    })
+}
+
+/// The phone asks once for both the switch and the observed pull request.
+/// A branch may cease to be followable while its pull request is still known.
+pub(crate) async fn statuses(
+    state: &ServiceState,
+    agents: &[&str],
+) -> Result<std::collections::HashMap<String, PullRequestStatus>, DomainStoreErrorV1> {
+    let (following, branches) = state.store.follow_check_branches(agents).await?;
+    let observations = state.pull_requests.observations();
+    let mut out =
+        std::collections::HashMap::<String, PullRequestStatus>::with_capacity(agents.len());
+    {
+        let learned = observations.learned();
+        for (agent_id, (dir, branch)) in branches {
+            if learned.default_branches.get(&dir) != Some(&branch) {
+                out.entry(agent_id).or_default().following = Some(false);
+            }
+        }
+    }
+    for agent_id in following {
+        out.entry(agent_id).or_default().following = Some(true);
+    }
+    if out.len() < agents.len()
+        && let Ok(now) = crate::now_ms()
+    {
+        let wanted: std::collections::HashSet<&str> = agents
+            .iter()
+            .copied()
+            .filter(|id| !out.contains_key(*id))
+            .collect();
+        if !wanted.is_empty()
+            && let Ok(Ok(claims)) = tokio::time::timeout(
+                Duration::from_millis(500),
+                observations
+                    .failures
+                    .claims
+                    .active(state.store.as_ref(), now, None),
+            )
+            .await
+        {
+            for (claim, _) in claims {
+                let id = claim.agent_id.as_str();
+                if wanted.contains(id) {
+                    out.entry(id.to_owned()).or_default().following = Some(false);
+                }
+            }
+        }
+    }
+    // A failed or slow history read must not take the switches away.
+    if let Ok(Ok(events)) = tokio::time::timeout(
+        Duration::from_millis(500),
+        state.store.pull_request_events_of_agents(agents),
+    )
+    .await
+    {
+        for &id in agents {
+            let mut facts =
+                listed_pull_request_facts(&events, |subject| subject.agent_id.as_str() == id);
+            for pr in &mut facts {
+                // A push without checks writes no event. The observer can
+                // still rule out the last stored failure for the old head.
+                if let Some(checks) = &pr.checks
+                    && checks.state == PullRequestCheckStateV1::Failed
+                    && observations
+                        .failures
+                        .matches(&pr.url, &checks.head_commit.to_ascii_lowercase())
+                        == Some(false)
+                {
+                    pr.checks = None;
+                }
+            }
+            if let Some(pr) = menu_pull_request(&facts) {
+                out.entry(id.to_owned()).or_default().pull_request = Some(pr);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
@@ -40,53 +254,20 @@ pub(crate) async fn dispatch(
         return Err(invalid());
     }
     let unavailable = || BackendDispatchError::from("agent_runtime_store_failed");
-    let observations = state.pull_requests.observations();
-    let own = state
-        .store
-        .check_branch(agent)
-        .await
-        .map_err(|_| unavailable())?
-        .is_some_and(|(dir, branch)| {
-            observations.learned().default_branches.get(&dir) != Some(&branch)
-        });
-    let mut can_follow = own;
-    let mut taken = None;
-    if !own {
-        let claims = &observations.failures.claims;
-        for (claim, _) in claims
-            .active(
-                state.store.as_ref(),
-                crate::now_ms().map_err(|_| unavailable())?,
-                Some(agent),
-            )
-            .await
-            .map_err(|_| unavailable())?
-        {
-            taken = claims.taken_by(&claim);
-            if taken.is_none() {
-                can_follow = true;
-                break;
-            }
-        }
-    }
+    let (can_follow, taken) = branch_eligibility(state, agent).await?;
     let on = if let Some(on) = body.follow_checks {
         if on && !can_follow {
-            return Err(
-                BackendDispatchError::terminal("agent_follow_checks_no_branch")
-                    .with_message("This agent has no branch to follow."),
-            );
+            if !state
+                .store
+                .agent_present(agent)
+                .await
+                .map_err(|_| unavailable())?
+            {
+                return Err(SetFollowError::AgentNotFound.into());
+            }
+            return Err(SetFollowError::NoBranch.into());
         }
-        state
-            .store
-            .follow_checks(agent, on)
-            .await
-            .map_err(|e| match e {
-                DomainStoreErrorV1::NotFound { .. } => {
-                    BackendDispatchError::terminal("agent_follow_checks_agent_not_found")
-                }
-                _ => unavailable(),
-            })?;
-        observations.failures.resume(agent);
+        write_follow(state, agent, on).await?;
         on
     } else {
         state
@@ -95,8 +276,7 @@ pub(crate) async fn dispatch(
             .await
             .map_err(|_| unavailable())?
     };
-    let mut answer =
-        json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on, "canFollow":can_follow });
+    let mut answer = json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on, "canFollow": can_follow });
     if let Some(owner) = taken
         && let Some(record) = state.store.agent(&owner).await.map_err(|_| unavailable())?
     {

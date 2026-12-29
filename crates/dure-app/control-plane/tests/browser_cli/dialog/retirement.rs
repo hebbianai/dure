@@ -12,7 +12,7 @@ async fn backend_shutdown_retires_a_disconnected_operation_waiting_for_a_dialog(
         let shown = cli(&root, &["show", resource]).await?;
         let view = &shown["result"];
         let mut observer = Observer::connect(&root).await?;
-        let mut disconnected = UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+        let mut disconnected = LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
         let request = envelope(&endpoint, "browser.resource", json!({
             "kind":"action", "caller":"agent-proof",
             "authority":{"lease":view["control"]["controller"],"page":view["pages"][0]["page"],

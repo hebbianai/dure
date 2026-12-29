@@ -9,6 +9,7 @@ import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/
 import { FORGET_CAPABILITY } from "../cli/lib/accounts-forget.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
 
 const registered = (providerId, referenceId) => ({ schemaVersion: 1, profile: { schemaVersion: 1,
   providerId, referenceId, credentialGeneration: "credential-v2-generation" } });
@@ -96,9 +97,10 @@ test("incomplete or unknown invocations show the command's usage", () => {
   for (const args of [["register"], ["register", "--dir", "codex-work"], ["register", "codex"],
     ["add", "codex", "--dir", "codex-work"], ["register", "codex", "--dir", "codex-a", "--dir", "codex-b"],
     ["register", "codex", "--dir", "codex-a", "--profile", "x"], ["status"], ["list", "claude", "codex"],
-    ["list", "claude", "--dir", "claude-work"], ["list", "--backend"], ["list", "../claude"]]) {
+    ["list", "claude", "--dir", "claude-work"], ["list", "../claude"]]) {
     assert.throws(() => parseAccountsCommand(args), (error) => error.message === ACCOUNTS_HELP, args.join(" "));
   }
+  assert.throws(() => parseAccountsCommand(["list", "--backend"]), { message: "--backend needs a backend profile ID." });
   for (const args of [[], ["help"], ["--help"], ["register", "--help"], ["register", "codex", "-h"]]) {
     assert.deepEqual(parseAccountsCommand(args), { action: "help" }, args.join(" "));
   }
@@ -450,11 +452,12 @@ test("forget takes one provider and one account ID", () => {
   assert.deepEqual(parseAccountsCommand(["forget", "codex", "--account", "codex-work"]),
     { action: "forget", providerId: "codex", accountId: "codex-work", backend: undefined, json: false });
   for (const args of [["forget"], ["forget", "claude"], ["forget", "--account", "acc-work"],
-    ["forget", "claude", "--account"], ["forget", "claude", "--account", "../acc-work"],
+    ["forget", "claude", "--account", "../acc-work"],
     ["forget", "claude", "--account", "a", "--account", "b"], ["forget", "claude", "--dir", "claude-work"],
     ["forget", "claude", "codex", "--account", "acc-work"]]) {
     assert.throws(() => parseAccountsCommand(args), { message: ACCOUNTS_HELP }, args.join(" "));
   }
+  assert.throws(() => parseAccountsCommand(["forget", "claude", "--account"]), { message: "--account needs an account ID." });
   assert.deepEqual(parseAccountsCommand(["forget", "claude", "--help"]), { action: "help" });
 });
 
@@ -506,6 +509,50 @@ test("usage distinguishes old backends, an unknown account and an empty span", a
 });
 
 const unknownActivity = (agent) => ({ ...agent, running: null, latestTurnAtMs: null, latestTurnAgeMs: null, model: null });
+const supersededActivity = (agent) => ({ ...agent, running: false, latestTurnAtMs: null, latestTurnAgeMs: null, model: null });
+
+test("recovery get distinguishes a superseded agent from its namesake on another login", async () => {
+  const current = { agentId: "current", name: "Anne" };
+  const old = { agentId: "old", name: "Anne", supersededBy: current };
+  const unreachable = { agentId: "unreachable", name: "Bob" };
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "a"], ["home", "b"]]),
+    agents: { work: [old, unreachable], home: [current] } } }));
+  assert.equal(await runRecoveryCommand(["get", "codex"], f.options), true);
+  assert.match(f.output[0], /Anne \(superseded by Anne \[current\]\), Bob/u);
+  assert.match(f.output[0], /Agents: Anne$/mu);
+  assert.equal(await runRecoveryCommand(["get", "codex", "--json"], f.options), true);
+  const accounts = JSON.parse(f.output[1]).registeredAccounts;
+  assert.deepEqual(accounts.find((a) => a.referenceId === "work").agents, [old, unreachable]);
+  assert.deepEqual(accounts.find((a) => a.referenceId === "home").agents, [current]);
+  assert.equal(f.requests.length, 2);
+});
+
+test("list marks a superseded agent not running, omits the holder's turn, and excludes it from --running", async () => {
+  const current = { agentId: "current", name: "Anne" };
+  const old = { agentId: "old", name: "Anne", supersededBy: current };
+  const unreachable = { agentId: "unreachable", name: "Bob" };
+  const f = activityFixture({ codex: { ...listed("codex", [["work", "a"], ["home", "b"]]),
+    cloudAgentIds: [], agents: { work: [old, unreachable], home: [current] } } },
+  [{ id: "current", health: "healthy" }, { id: "unreachable", health: "stale_transport" }],
+  [turn("current", 5, "gpt-5"), turn("old", 5, "gpt-5"), turn("unreachable", 20)]);
+  assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+  assert.match(f.output[0], /Agents: Bob \(unknown, 20m ago\), Anne \(superseded by Anne \[current\]\)/u);
+  assert.match(f.output[0], /Agents: Anne \(running, 5m ago, gpt-5\)$/mu);
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  const accounts = JSON.parse(f.output[1]).providers[0].registeredAccounts;
+  assert.deepEqual(accounts.find((a) => a.referenceId === "work").agents, [
+    { ...unreachable, running: null, latestTurnAtMs: NOW - 20 * MINUTE, latestTurnAgeMs: 20 * MINUTE, model: null },
+    supersededActivity(old),
+  ]);
+  assert.deepEqual(accounts.find((a) => a.referenceId === "home").agents, [
+    { ...current, running: true, latestTurnAtMs: NOW - 5 * MINUTE, latestTurnAgeMs: 5 * MINUTE, model: "gpt-5" },
+  ]);
+  assert.ok(!turnBatches(f).flat().includes("old"));
+  assert.equal(await runAccountsCommand(["list", "codex", "--running", "--json"], f.options), true);
+  const runningAccounts = JSON.parse(f.output[2]).providers[0].registeredAccounts;
+  assert.deepEqual(runningAccounts.find((a) => a.referenceId === "work").agents, []);
+  assert.deepEqual(runningAccounts.find((a) => a.referenceId === "home").agents.map(({ agentId }) => agentId), ["current"]);
+});
 
 test("list names current agents across aliases without another request on an older backend", async () => {
   const agents = ["Anne", "Bob", "Cal", "Dee", "Eli"].map((name, i) => ({ agentId: "a" + i, name }));

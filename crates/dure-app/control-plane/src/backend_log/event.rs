@@ -191,10 +191,10 @@ impl LogField for FixedMessage {
 /// The ID of one run of a backend, as Dure makes it: `local-v1-` and 32
 /// hexadecimal digits. Anything else is no such ID and is left out.
 #[derive(Clone, Debug)]
-pub(super) struct Generation(String);
+pub(crate) struct Generation(String);
 
 impl Generation {
-    pub(super) fn of(id: &str) -> Option<Self> {
+    pub(crate) fn of(id: &str) -> Option<Self> {
         let digits = id.strip_prefix("local-v1-")?;
         lower_hex(digits, 32).then(|| Self(id.into()))
     }
@@ -439,7 +439,7 @@ impl Event {
         self.name
     }
 
-    pub(super) fn fields(&self) -> impl Iterator<Item = (&'static str, &Value)> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         self.fields.iter().map(|field| (field.name, &field.value))
     }
 
@@ -658,6 +658,7 @@ log_codes! {
         StorageInspect => "storage.inspect",
         StorageReclaim => "storage.reclaim",
         StorageConversationsInspect => "storage.conversations.inspect",
+        StorageConversationsRemove => "storage.conversations.remove",
         OrchestrationMessageSubmit => "orchestration.message.submit",
         Other => "other",
     }
@@ -942,6 +943,7 @@ impl BackendOperation {
             "storage.inspect" => Self::StorageInspect,
             "storage.reclaim" => Self::StorageReclaim,
             "storage.conversations.inspect" => Self::StorageConversationsInspect,
+            "storage.conversations.remove" => Self::StorageConversationsRemove,
             "orchestration.message.submit" => Self::OrchestrationMessageSubmit,
             _ => Self::Other,
         }
@@ -1384,6 +1386,3 @@ log_events! {
     /// refused them.
     events_not_written(count: Count);
 }
-
-#[cfg(test)]
-mod tests;

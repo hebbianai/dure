@@ -765,6 +765,7 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
 /// advertises `team.personal_secret` and serves it over its socket: to a
 /// caller that is no agent's own command, it still hands nothing and asks
 /// nothing.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
     // The app sends it on a connection of its own, as this socket serves it.
@@ -1230,6 +1231,7 @@ async fn secret_alert_reply_is_refused_without_writing_its_words() {
 
 mod kept;
 mod offers;
+#[cfg(not(windows))] // `served()`: no phone is offered it there.
 mod phones;
 mod timed_offers;
 mod until;

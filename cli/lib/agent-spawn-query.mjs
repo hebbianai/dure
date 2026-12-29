@@ -1,6 +1,14 @@
 import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
 import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
+import {
+  parsePreviewExtras,
+  previewExtraCapabilities,
+  previewExtraRequestFields,
+  previewExtraRequestKeys,
+  previewExtraResponseKeys,
+  validPreviewExtraRequestFields,
+} from "./agent-spawn-preview-extras.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -29,8 +37,6 @@ export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_M
 // default above the single 60s cap, refusing every apply before transport).
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
 const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
-const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
-  "agent_spawn.presentation_project.v1";
 export const AGENT_SPAWN_PARENT_LINK_CAPABILITY = "agent_spawn.parent_link.v1";
 export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
   "agent_spawn.conversation_observation.v1";
@@ -306,9 +312,7 @@ function validPreviewRequest(value, newAgent) {
   const overrideKeys = value.permissionOverride === undefined
     ? []
     : ["permissionOverride"];
-  const presentationKeys = value.includePresentationProject === undefined
-    ? []
-    : ["includePresentationProject"];
+  const extraKeys = previewExtraRequestKeys(value);
   const interactionKeys = value.interactionPreference === undefined ? [] : ["interactionPreference"];
   const conversationKeys = value.providerConversationRef === undefined ? [] : ["providerConversationRef"];
   return (
@@ -321,7 +325,7 @@ function validPreviewRequest(value, newAgent) {
       "agentName",
       "worktree",
       ...overrideKeys,
-      ...presentationKeys,
+      ...extraKeys,
       ...interactionKeys,
       ...conversationKeys,
       "promptDigest",
@@ -345,8 +349,7 @@ function validPreviewRequest(value, newAgent) {
     validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
     (value.permissionOverride === undefined ||
       isPermissionOverride(value.permissionOverride)) &&
-    (value.includePresentationProject === undefined ||
-      value.includePresentationProject === true) &&
+    validPreviewExtraRequestFields(value) &&
     (value.interactionPreference === undefined || value.interactionPreference === "native_cli") &&
     (value.promptDigest === null || SHA256.test(value.promptDigest)) &&
     validSetupCommand(value.setupCommand) &&
@@ -1044,6 +1047,7 @@ function validReceipt(value) {
 function normalizedExpectedPreviewRequest(expectedRequest, projectId) {
   const normalized = { ...expectedRequest };
   delete normalized.includePresentationProject;
+  delete normalized.includeStartFolder;
   if (normalized.projectPath !== undefined) {
     normalized.projectId = projectId;
     delete normalized.projectPath;
@@ -1113,32 +1117,12 @@ function previewRequestMatches(plan, expectedRequest) {
   );
 }
 
-function parsedPresentationProject(value, plan) {
-  if (
-    !exactKeys(value, ["projectId", "rootId", "repositoryId", "root"]) ||
-    value.projectId !== plan.authority.projectId ||
-    value.rootId !== plan.authority.rootId ||
-    value.repositoryId !== plan.authority.repositoryId ||
-    !validProjectPath(value.root)
-  ) {
-    return null;
-  }
-  return {
-    projectId: value.projectId,
-    rootId: value.rootId,
-    repositoryId: value.repositoryId,
-    root: value.root,
-  };
-}
-
 function backendPayload(value, action, expectedRequest) {
-  const expectsPresentationProject =
-    action === "preview" && expectedRequest.includePresentationProject === true;
   if (
     !exactKeys(value, [
       "schemaVersion",
       "receipt",
-      ...(expectsPresentationProject ? ["presentationProject"] : []),
+      ...previewExtraResponseKeys(action, expectedRequest),
     ]) ||
     value.schemaVersion !== 1
   ) {
@@ -1166,16 +1150,14 @@ function backendPayload(value, action, expectedRequest) {
        (expectedRequest.idempotencyKey !== undefined && value.receipt.plan.request.idempotencyKey !== expectedRequest.idempotencyKey))) {
     return { error: "backend_agent_spawn_identity_mismatch" };
   }
-  const presentationProject = expectsPresentationProject
-    ? parsedPresentationProject(value.presentationProject, value.receipt.plan)
-    : null;
-  if (expectsPresentationProject && presentationProject === null) {
+  const extras = parsePreviewExtras(value, action, expectedRequest, value.receipt.plan, {
+    exactKeys,
+    validProjectPath,
+  });
+  if (extras === null) {
     return { error: "backend_agent_spawn_payload_invalid" };
   }
-  return {
-    receipt: value.receipt,
-    ...(presentationProject ? { presentationProject } : {}),
-  };
+  return { receipt: value.receipt, ...extras };
 }
 
 /** The error report shape every agent spawn client prints and exits 2 on. */
@@ -1221,6 +1203,9 @@ function previewRequest(options) {
     ...(options.includePresentationProject
       ? { includePresentationProject: true }
       : {}),
+    ...(options.includeStartFolder
+      ? { includeStartFolder: true }
+      : {}),
     promptDigest: promptDigest(options.prompt),
     ...(options.setupCommand === undefined
       ? {}
@@ -1244,6 +1229,7 @@ export async function collectAgentSpawnQuery({
   effort,
   executionProfile,
   includePresentationProject,
+  includeStartFolder,
   interactionPreference,
   providerConversationRef,
   parent,
@@ -1262,11 +1248,10 @@ export async function collectAgentSpawnQuery({
   verbose = false,
 } = {}) {
   const startedAt = Date.now();
-  const presentationProjectSupported =
-    includePresentationProject === true &&
-    backend?.profile?.expected?.capabilities?.includes(
-      AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY,
-    );
+  const extraRequestFields = previewExtraRequestFields(backend, {
+    includePresentationProject,
+    includeStartFolder: !newAgent && includeStartFolder === true,
+  });
   // A backend that can't record that the name was given starts the Run all
   // the same; its Agent is then titled as one with a made-up name is.
   const nameSuppliedRecorded =
@@ -1289,7 +1274,7 @@ export async function collectAgentSpawnQuery({
           providerConversationRef,
           parentFields: spawnParentRequestFields(parent, backendRecordsParentClaims(backend)),
           sendDelivery,
-          includePresentationProject: presentationProjectSupported,
+          ...extraRequestFields,
           setupCommand,
           prompt,
           idempotencyKey,
@@ -1348,9 +1333,7 @@ export async function collectAgentSpawnQuery({
     requiredCapabilities: starts ? required : action === "preview"
       ? [
           "agent_spawn.preview.v2",
-          ...(request.includePresentationProject
-            ? [AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY]
-            : []),
+          ...previewExtraCapabilities(request),
           ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
           ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
           ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
@@ -1408,6 +1391,7 @@ export async function collectAgentSpawnQuery({
     ...(parsed.accountNotice ? { accountNotice: parsed.accountNotice } : {}),
     ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject ? { presentationProject: parsed.presentationProject } : {}),
+    ...(parsed.startFolder !== undefined ? { startFolder: parsed.startFolder } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(report), "utf8") > MAX_AGENT_SPAWN_OUTPUT_BYTES) {
     return errorReport(action, "backend_agent_spawn_output_limit", observedAtMs, durationMs, {

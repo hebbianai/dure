@@ -861,7 +861,94 @@ async fn a_complete_reply_survives_ssh_exiting_before_the_read() {
         connection.read_frame().await.unwrap_err().code,
         "backend_transport_ssh_failed"
     );
+    // The next request cannot have reached this child.
+    let unsent = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    assert_eq!(unsent.code, "backend_transport_ssh_failed");
+    assert!(
+        unsent
+            .unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer_questions")
+            .is_none()
+    );
     connection.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_ssh_write_before_the_newline_leaves_the_answer_unsent() {
+    use tokio::io::AsyncReadExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root.path());
+    write_catalog(root.path(), remote_profile("remote-a", true));
+    let config = RuntimeConfig {
+        ssh_command: root.path().join("ssh-fixture"),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root.path(), &config, Some("remote-a")).unwrap();
+    write_owner_file(&config.ssh_command, b"#!/bin/sh\nread -r line\n", true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let PersistentConnection::Ssh { stdin, .. } = &mut connection else {
+        unreachable!()
+    };
+    // A sibling fork can hold the pipe's read end until exec. Give this
+    // stream room for the body alone, then break the write of the newline.
+    let (writer, mut peer) = tokio::io::duplex(2);
+    let child_stdin = std::mem::replace(stdin, Box::new(writer));
+    let read_body = async move {
+        let mut body = [0; 2];
+        tokio::time::timeout_at(deadline, peer.read_exact(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&body, b"{}");
+        drop(peer);
+        drop(child_stdin);
+    };
+    let (result, ()) = tokio::join!(connection.exchange(b"{}\n", deadline), read_body);
+    connection.close().await;
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "backend_transport_ssh_failed");
+    assert_eq!(
+        error.message(),
+        "the SSH backend request could not be written"
+    );
+    assert!(error.incomplete_ssh_write);
+    assert!(
+        error
+            .unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer_question")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn losing_an_ssh_receipt_after_the_request_line_leaves_each_native_answer_unconfirmed() {
+    let endpoint = ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    };
+    let selected = ssh_selected(endpoint.clone());
+    let error = ended_ssh_script(endpoint, "IFS= read -r line || exit 1\nexit 255").await;
+    for operation in [
+        "agent_runtime.native.answer_questions",
+        "agent_runtime.native.answer_question",
+        "agent_runtime.native.answer",
+    ] {
+        assert_eq!(
+            error
+                .unconfirmed_ssh_answer(&selected, operation)
+                .unwrap()
+                .code,
+            "agent_runtime_native_answer_unconfirmed"
+        );
+    }
+    assert!(
+        error
+            .unconfirmed_ssh_answer(&selected, "client_view.authority.read")
+            .is_none()
+    );
 }
 
 /// The server here answers only once it was told that this side is there, and

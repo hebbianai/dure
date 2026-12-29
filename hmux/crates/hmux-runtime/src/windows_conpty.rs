@@ -19,16 +19,17 @@ use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PRIORITY_CLASS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 const JOB_TERMINATION_EXIT_CODE: u32 = 1;
@@ -68,6 +69,15 @@ impl SuspendedConPty {
     }
 }
 
+/// Scheduling priority for a ConPTY provider session. Managed agent sessions
+/// run below normal priority through their Job Object so the person's own apps
+/// and standalone terminals come first (#4860).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderPriority {
+    Normal,
+    Lowered,
+}
+
 pub(crate) struct ConPtyProcess {
     process_id: u32,
     input: Mutex<Option<File>>,
@@ -82,8 +92,9 @@ impl ConPtyProcess {
         environment_changes: &[(OsString, Option<OsString>)],
         rows: u16,
         columns: u16,
+        priority: ProviderPriority,
     ) -> io::Result<SuspendedConPty> {
-        let job = configured_job()?;
+        let job = configured_job(priority)?;
         let (console_input, host_input) = inheritable_pipe(PipeHostEnd::Write)?;
         let (host_output, console_output) = inheritable_pipe(PipeHostEnd::Read)?;
         let coordinates = coordinates(rows, columns)?;
@@ -123,6 +134,10 @@ impl ConPtyProcess {
         let mut command_line = make_command_line(program.as_os_str(), arguments)?;
         let current_directory = wide_null(normalize_process_path(current_directory).as_os_str())?;
         let environment = make_environment_block(environment_changes)?;
+        let priority_flag = match priority {
+            ProviderPriority::Lowered => BELOW_NORMAL_PRIORITY_CLASS,
+            ProviderPriority::Normal => 0,
+        };
         let mut process_information = PROCESS_INFORMATION::default();
         let created = unsafe {
             CreateProcessW(
@@ -131,7 +146,10 @@ impl ConPtyProcess {
                 null(),
                 null(),
                 0,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    | priority_flag,
                 environment.as_ptr().cast::<c_void>(),
                 current_directory.as_ptr(),
                 &raw const startup.StartupInfo,
@@ -343,15 +361,32 @@ impl Drop for ConPtyControl {
     }
 }
 
-fn configured_job() -> io::Result<OwnedHandle> {
+fn configured_job(priority: ProviderPriority) -> io::Result<OwnedHandle> {
     let job = OwnedHandle::from_nullable(unsafe { CreateJobObjectW(null(), null()) })
         .ok_or_else(io::Error::last_os_error)?;
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // A program may leave that is started to do so, as one can leave a terminal
     // elsewhere. Dure's backend does when an agent's command starts it, since
     // the other agents need it longer.
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    let base_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    if priority == ProviderPriority::Lowered {
+        let mut lowered = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        lowered.BasicLimitInformation.LimitFlags = base_flags | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        lowered.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+        if unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const lowered).cast::<c_void>(),
+                u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                    .expect("job limit structure size fits in u32"),
+            )
+        } != 0
+        {
+            return Ok(job);
+        }
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = base_flags;
     if unsafe {
         SetInformationJobObject(
             job.raw(),
@@ -713,6 +748,34 @@ fn windows_key_sort(key: &[u16]) -> Vec<u16> {
         .collect()
 }
 
+/// What of the Host's answers to terminal queries goes to a console that
+/// runs Gemini CLI.
+///
+/// ConPTY answers the queries it knows and passes the others on. Gemini stops
+/// listening once the console answered its last query, and takes the Host's
+/// later answers for typed keys: "0u>|libghostty" stood in its editor. The
+/// console itself asks only for the device attributes and the cursor's
+/// position.
+pub(crate) fn console_replies(replies: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut rest = replies;
+    while let Some(start) = rest.windows(2).position(|pair| pair == b"\x1b[") {
+        rest = &rest[start..];
+        let Some(end) = rest[2..]
+            .iter()
+            .position(|byte| matches!(byte, 0x40..=0x7e))
+        else {
+            break;
+        };
+        let (reply, after) = rest.split_at(end + 3);
+        if matches!(reply.last(), Some(b'c' | b'R')) {
+            kept.extend_from_slice(reply);
+        }
+        rest = after;
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +829,25 @@ mod tests {
     }
 
     #[test]
+    fn only_what_the_console_asks_is_answered() {
+        for (replies, kept) in [
+            (&b"\x1b[?0u\x1bP>|libghostty 1.3\x1b\\"[..], &b""[..]),
+            (
+                b"\x1b[?0u\x1b[?62;22c\x1b[12;40R",
+                b"\x1b[?62;22c\x1b[12;40R",
+            ),
+            (
+                b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?2026;2$y\x1b[0n",
+                b"",
+            ),
+            (b"\x1b[?6", b""),
+            (b"", b""),
+        ] {
+            assert_eq!(console_replies(replies), kept);
+        }
+    }
+
+    #[test]
     fn command_line_uses_windows_argument_escaping() {
         let encoded = make_command_line(
             OsStr::new(r"C:\Program Files\probe.exe"),
@@ -794,5 +876,66 @@ mod tests {
             normalize_process_path(Path::new(r"\\?\UNC\server\share\project")),
             Path::new(r"\\server\share\project")
         );
+    }
+
+    #[test]
+    fn managed_job_and_process_use_below_normal_priority_while_standalone_stays_normal() {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
+
+        let query = |job: &OwnedHandle| {
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    job.raw(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw mut info).cast::<c_void>(),
+                    u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap(),
+                    null_mut(),
+                )
+            };
+            assert_ne!(queried, 0);
+            info.BasicLimitInformation
+        };
+
+        let managed = configured_job(ProviderPriority::Lowered).unwrap();
+        let managed_limits = query(&managed);
+        assert_ne!(
+            managed_limits.LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+            0
+        );
+        assert_eq!(managed_limits.PriorityClass, BELOW_NORMAL_PRIORITY_CLASS);
+
+        let standalone = configured_job(ProviderPriority::Normal).unwrap();
+        let standalone_limits = query(&standalone);
+        assert_eq!(
+            standalone_limits.LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+            0
+        );
+
+        let exe = std::env::current_exe().unwrap();
+        let cwd = std::env::temp_dir();
+        let baseline = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        assert_ne!(baseline, 0);
+
+        let managed_proc =
+            ConPtyProcess::spawn_suspended(&exe, &[], &cwd, &[], 24, 80, ProviderPriority::Lowered)
+                .unwrap();
+        let managed_class = {
+            let control = managed_proc.process().control.lock().unwrap();
+            unsafe { GetPriorityClass(control.process.raw()) }
+        };
+        assert_eq!(managed_class, BELOW_NORMAL_PRIORITY_CLASS);
+        managed_proc.process().terminate_job().unwrap();
+
+        let standalone_proc =
+            ConPtyProcess::spawn_suspended(&exe, &[], &cwd, &[], 24, 80, ProviderPriority::Normal)
+                .unwrap();
+        let standalone_class = {
+            let control = standalone_proc.process().control.lock().unwrap();
+            unsafe { GetPriorityClass(control.process.raw()) }
+        };
+        assert_eq!(standalone_class, baseline);
+        standalone_proc.process().terminate_job().unwrap();
     }
 }

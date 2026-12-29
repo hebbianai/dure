@@ -1,8 +1,9 @@
 import "./chatView.css";
 import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
 import { type ContentBlock, type ContentInline, parseMessageContent } from "@/lib/team/messageContent";
-import type { ChatFile, ChatRow } from "./chat";
+import type { ChatFile, ChatRow, SentPrompt } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
+import { pictureStrip } from "./composerPictures";
 import { element, withMessageLang } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
@@ -223,6 +224,13 @@ export function withMeta(row: HTMLElement, ...meta: (Node | string)[]): HTMLElem
 export function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   row.classList.add("chat__row--queued");
   return withMeta(row, ...meta);
+}
+
+/** A prompt the computer wrote, until a transcript read shows it. */
+export function sentRow(prompt: SentPrompt, copy: CopyText, compacting?: string): HTMLElement {
+  const row = messageRow("user", prompt.text, false, copy, pictureStrip(prompt.pictures));
+  row.classList.add("chat__row--sent");
+  return withMeta(row, prompt.whileWorking ? compacting ?? t("chat.sentWhileWorking") : t("chat.sent"));
 }
 
 /** A file a message's bubble names, by its own name and what the screen calls

@@ -276,6 +276,13 @@ impl GitCheckoutRemovalOperation {
 }
 
 impl AdmittedGitCheckoutRemoval {
+    pub(crate) fn permit_revision(&self) -> Option<u64> {
+        match &self.admission {
+            RemovalAdmission::Permitted(permit) => Some(permit.revision.value()),
+            RemovalAdmission::Removed(_) => None,
+        }
+    }
+
     pub fn abort(self) -> Result<(), GitCheckoutInstanceError> {
         self.operation.abort()
     }
@@ -310,7 +317,10 @@ impl AdmittedGitCheckoutRemoval {
         >,
     ) -> Result<GitCheckoutRemovalReceiptV1, GitCheckoutInstanceError> {
         let permit = match self.admission {
-            RemovalAdmission::Removed(receipt) => return Ok(receipt),
+            RemovalAdmission::Removed(receipt) => {
+                creation::retire_execution_lease(&self.operation.authority);
+                return Ok(receipt);
+            }
             RemovalAdmission::Permitted(permit) => permit,
         };
         let operation = self.operation;

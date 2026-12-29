@@ -5,6 +5,21 @@ import { parseClientPresentationCommand } from "../cli/lib/client-presentation-c
 describe("the options of a dure client command", () => {
   const forHost = { values: new Map([["--host", "host"]]), flags: new Map([["--json", "json"]]), optionLabel: "client pane create" };
 
+  it.each([
+    ["host ports ID --forward", "a port from 1 to 65535"],
+    ["host ports ID --stop", "a port from 1 to 65535"],
+    ["host key ID --fingerprint", "a SHA256 host key fingerprint"],
+    ["host add --hostname", "a hostname"],
+    ["host add --user", "an SSH user"],
+    ["host add --port", "an SSH port number"],
+    ["host add --identity-file", "a key file path"],
+    ["unopened hide AGENT --expected-episode", "the episode number from dure client unopened get"],
+    ["pane split SESSION --direction", "below or right"],
+  ])("names the missing value for %s", (command, value) => {
+    const args = command.split(" ");
+    expect(() => parseClientPresentationCommand(args)).toThrow(`${args.at(-1)} needs ${value}.`);
+  });
+
   it("reads values, flags and targets", () => {
     expect(readCommandTail(["notes", "--host", "host-1", "--json"], forHost))
       .toEqual({ options: { host: "host-1", json: true }, target: "notes", targets: ["notes"] });

@@ -142,7 +142,7 @@ describe("dure storage", () => {
     expect(parseStorageCommand(["reclaim", "--help"])).toEqual({ action: "help" });
     expect(() => parseStorageCommand(["--yes"])).toThrow(/Unknown option --yes for dure storage\./u);
     expect(() => parseStorageCommand(["reclaim", "--all"])).toThrow(/dure storage reclaim/u);
-    expect(() => parseStorageCommand(["--project"])).toThrow(/--project needs a value/u);
+    expect(() => parseStorageCommand(["--project"])).toThrow(/^--project needs a project name or ID\.$/u);
     expect(() => parseStorageCommand(["--project", "a", "--project", "b"])).toThrow(/twice/u);
     expect(() => parseStorageCommand(["prune"])).toThrow(/Unknown argument prune/u);
   });

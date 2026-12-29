@@ -41,7 +41,7 @@ export function cloudStep(code = ""): string | undefined {
 const inCloud = ({ receipt }: NewResult) => asRecord(receipt?.plan.request.worktree)?.kind === "cloud";
 
 function refusal(code: string, cloud: string, account: string | undefined): string {
-	const why = { cloud_usage_limit: "limit", cloud_rate_limit: "rate" }[code];
+	const why = { cloud_usage_limit: "limit", cloud_rate_limit: "rate", cloud_task_limit: "tasks" }[code];
 	if (why) return t(`new.cloud.${why}${account === undefined ? "Own" : ""}`, { cloud, account: account ?? "" });
 	// The cloud was never asked while a step is missing.
 	const step = cloudStep(code);
@@ -67,10 +67,11 @@ export function cloudTrouble(result: NewResult): NewTrouble | undefined {
 	const { recovery } = receipt;
 	const cloud = cloudName(receipt.plan.request.providerId);
 	const code = recovery?.error_code ?? undefined;
+	const unknown = t(UNANSWERED.has(code) ? "new.cloud.unanswered" : "new.cloud.unknown", { cloud });
 	return {
 		next: cloudRefused !== undefined
 			? refusal(cloudRefused, cloud, placeNotice?.account)
-			: t(UNANSWERED.has(code) ? "new.cloud.unanswered" : "new.cloud.unknown", { cloud }),
+			: code === "cloud_task_limit" ? [refusal(code, cloud, placeNotice?.account), unknown].join(" ") : unknown,
 		details: startStepDetails({
 			stage: recovery?.stage ?? "",
 			errorCode: code ?? receipt.terminalCode ?? "",

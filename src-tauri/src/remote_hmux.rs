@@ -49,7 +49,7 @@ use crate::hmux::{
     ManagedRehostTargetReceipt,
 };
 use crate::hmux_input_contract::{
-    send_command_input, send_fresh_agent_prompt, HmuxCommandInputReceipt,
+    send_command_input, send_remote_agent_prompt, HmuxCommandInputReceipt,
     HmuxInitialAgentPromptReceipt, HmuxInputFailure,
 };
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
@@ -364,6 +364,7 @@ pub(crate) struct RemoteHmuxCommandInputRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RemoteHmuxInitialAgentPromptRequest {
     prompt: String,
+    expected_conversation: Option<ProviderConversationIdentitySeed>,
     session: RemoteHmuxCatalogSession,
     target: RemoteHmuxTargetRequest,
 }
@@ -1187,45 +1188,41 @@ pub(crate) async fn remote_hmux_command_input(
 pub(crate) async fn remote_hmux_initial_agent_prompt(
     request: RemoteHmuxInitialAgentPromptRequest,
 ) -> Result<RemoteHmuxInitialAgentPromptReceipt, HmuxInputFailure> {
+    const TASK_FAILED: &str = "remote_hmux_initial_agent_prompt_task_failed";
     if request.session.lifecycle != RemoteSessionLifecycle::Ready {
         return Err(HmuxInputFailure::not_written(
             "remote_hmux_session_exited",
             "initial agent prompt requires a ready session",
         ));
     }
-    let host_id = request.target.host_id.clone();
-    let session_id = request.session.session_id.clone();
-    let workspace_id = request.session.workspace_id.clone();
     let ssh = build_config(&request.target)
         .map_err(|message| HmuxInputFailure::not_written("remote_hmux_target_invalid", message))?;
     let fence = remote_session_fence(&request.session).map_err(|message| {
         HmuxInputFailure::not_written("remote_hmux_input_identity_invalid", message)
     })?;
-    let provider_id = request.session.provider_id.clone();
     let input = tauri::async_runtime::spawn_blocking(move || {
-        let mut surface = attach_agent_prompt_over_ssh(ssh, fence)
-            .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
-        let projected = send_fresh_agent_prompt(
+        let mut surface = if request.expected_conversation.is_some() {
+            hmux_ssh_transport::attach_person_agent_prompt_over_ssh(ssh, fence)
+        } else {
+            attach_agent_prompt_over_ssh(ssh, fence)
+        }
+        .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
+        let projected = send_remote_agent_prompt(
             &mut surface,
-            dure_provider_adapter::NativeProviderLaunch::Direct,
-            &provider_id,
+            &request.session.provider_id,
+            request.expected_conversation.as_ref(),
             request.prompt,
             INPUT_TIMEOUT,
-        )?;
+        );
         let _ = surface.detach();
-        Ok::<_, HmuxInputFailure>(projected)
+        projected
     })
     .await
-    .map_err(|error| {
-        HmuxInputFailure::unknown(
-            "remote_hmux_initial_agent_prompt_task_failed",
-            error.to_string(),
-        )
-    })??;
+    .map_err(|error| HmuxInputFailure::unknown(TASK_FAILED, error.to_string()))??;
     Ok(RemoteHmuxInitialAgentPromptReceipt {
-        host_id,
-        session_id,
-        workspace_id,
+        host_id: request.target.host_id,
+        session_id: request.session.session_id,
+        workspace_id: request.session.workspace_id,
         input,
     })
 }

@@ -5,8 +5,8 @@ import { requireClosedHome } from "./app-control-location.mjs";
  * `doctor` looks at the home itself, to say what is wrong with it, and the
  * retired `checkpoint` never fails. */
 export function commandReadsHome([command, ...rest]) {
-  if ([undefined, "-h", "--help", "version", "--version", "checkpoint", "comment"].includes(command)) return false;
-  if (command === "help") return rest.length > 0;
+  if ([undefined, "-h", "--help", "version", "--version", "lead", "checkpoint", "comment"].includes(command)) return false;
+  if (command === "help") return rest.length > 0 && rest[0] !== "lead";
   if (command === "doctor") return rest.includes("migrate-home");
   return !(command === "skills" && rest[0] === "get");
 }

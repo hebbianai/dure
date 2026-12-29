@@ -892,6 +892,55 @@ describe("TranscriptContents", () => {
 		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
 	});
 
+	it("says in a message's place that its sender deleted it, with nothing under it (#5097)", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const at = (sequence: number, clientMessageId: string | null, body: Body) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: null,
+				clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		// What the backend gives of a deleted message: its own row, the row
+		// that said its delivery could not be confirmed, and the row that
+		// tells of the delete.
+		const deleted = (inPlace: boolean): Body => ({
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "deleted",
+			value: inPlace ? { clientMessageId: "m2", message: true } : { clientMessageId: "m2" },
+		});
+		const value = page();
+		value.rows = [
+			at(1, "m1", { type: "lifecycle", state: "turn_started", detail: null }),
+			at(2, "m1", { type: "message", role: "user", markdown: "Run the tests." }),
+			at(3, "m2", deleted(true)),
+			at(4, "m2", deleted(false)),
+			at(5, null, { type: "message", role: "assistant", markdown: "They pass." }),
+			at(6, "m1", { type: "lifecycle", state: "turn_completed", detail: null }),
+			at(7, "m2", deleted(false)),
+		];
+		value.finalCursor = { epoch: "timeline-1", sequence: 7 };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+
+		const lines = view.getAllByText(t("team.message.deleted"));
+		expect(lines).toHaveLength(1);
+		const [line] = lines;
+		// Muted words on the person's side, in no bubble, and alone.
+		expect(line?.className).toContain("text-muted-foreground");
+		expect(line?.closest("article")).toBeNull();
+		expect(line?.parentElement?.className).toContain("justify-end");
+		expect(line?.parentElement?.childElementCount).toBe(1);
+		expect(view.getByText("Run the tests.").closest("article")).not.toBeNull();
+		expect(view.queryByText(t("agents.chat.empty"))).toBeNull();
+	});
+
 	it("says in one line that two messages of a cut turn were queued again", () => {
 		const value = page();
 		const vector = queuedAgainVectors.cases.find(

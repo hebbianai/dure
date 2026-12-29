@@ -37,7 +37,7 @@ const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 ///
 /// It names each form this backend keeps, so an agent need not find them in the
 /// guide (#4479). The block a response ends with is read by
-/// [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says
+/// [`super::answer_block`]. The first page of `cli/skills/dure/GUIDE.md` says
 /// the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, choice, instead) = if auto_reply {
@@ -45,10 +45,10 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
             "Your final response returns to this conversation automatically, as text.",
             "A choice for the person, or a picture, page or document: end your response with a \
              fenced code block marked `dure`. It holds a line `file: <path>` for each file, and \
-             `question: <question>` with 2 to 6 lines `- <choice>`, not a numbered list. A file \
-             outside your working folder: `dure notify --file PATH -- <text>`. A question that asks \
-             leave to spend, delete, publish, give access or sign in: `dure notify --permission \
-             --option A --option B -- <question>`.",
+             `question: <question>` with 2 to 6 lines `- <choice>` (add `many: yes` for more than \
+             one), not a numbered list. A file outside your working folder: `dure notify --file \
+             PATH -- <text>`. A question that asks leave to spend, delete, publish, give access \
+             or sign in: `dure notify --permission --option A --option B -- <question>`.",
             " Once a message by `dure notify` without `--progress` is kept, your final response is \
              not sent: put your whole answer in that message.",
         )
@@ -57,10 +57,10 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
         (
             "Your terminal response is not sent to this conversation automatically. To answer the \
              user, run `dure notify -- <text>`.",
-            "A choice for the person: `dure notify --option A --option B -- <question>`, not a \
-             numbered list; add `--permission` only when it asks leave to spend, delete, \
-             publish, give access or sign in. A picture, page or document: `dure notify --file \
-             PATH -- <text>`.",
+            "A choice for the person: `dure notify --option A --option B -- <question>` (add \
+             `--many` for more than one), not a numbered list; add `--permission` only when it \
+             asks leave to spend, delete, publish, give access or sign in. A picture, page or \
+             document: `dure notify --file PATH -- <text>`.",
             "",
         )
     };

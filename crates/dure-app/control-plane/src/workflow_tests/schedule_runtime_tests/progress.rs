@@ -475,8 +475,7 @@ async fn a_terminal_without_hooks_is_undecided() {
     let (_root, _state, _, _, mut host) = started().await;
     host["providerConversationIdentity"] = Value::Null;
     host["agentRuntimeState"]["source"] = Value::Null;
-    // OpenCode can launch without its optional reporter.
-    for provider in ["kimi", "grok", "copilot", "amp", "opencode"] {
+    for provider in ["kimi", "grok", "copilot", "amp", "opencode", "gemini"] {
         host["provider_id"] = json!(provider);
         let observed = serde_json::from_value(host.clone()).unwrap();
         assert!(
@@ -485,8 +484,11 @@ async fn a_terminal_without_hooks_is_undecided() {
         );
     }
     host["agentRuntimeState"]["source"] = json!("provider_event");
-    let observed = serde_json::from_value(host).unwrap();
-    assert!(schedule_runtime::observation::terminal_turn(&observed).is_some());
+    for provider in ["opencode", "gemini"] {
+        host["provider_id"] = json!(provider);
+        let observed = serde_json::from_value(host.clone()).unwrap();
+        assert!(schedule_runtime::observation::terminal_turn(&observed).is_some());
+    }
 }
 
 async fn chat_turn(end: Option<dure_app::AgentTimelineLifecycleStateV1>) {

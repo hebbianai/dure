@@ -4,6 +4,9 @@ use super::*;
 use crate::phone_hub::personal_route::{Route, Runtimes, pass};
 use crate::workflow_tests::team_personal_tests as personal;
 
+#[path = "deleted_message_words_tests.rs"]
+mod deleted_message_words;
+
 #[tokio::test]
 async fn a_lost_acknowledgement_drain_never_queues_or_replays_the_input() {
     let chat = Chat::working().await;

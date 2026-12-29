@@ -26,7 +26,8 @@ function unconfirmedText(written: string): string {
 
 /** How one item draws. `failure`: the turn it ends failed, and the computer
  * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
- * what the computer wrote about that. */
+ * what the computer wrote about that. `deleted`: it is a message its sender
+ * deleted (#5097). */
 export interface ItemRowContext {
   readonly compacting?: string;
   readonly copyText: CopyText;
@@ -34,6 +35,7 @@ export interface ItemRowContext {
   readonly failure?: FailureLook;
   readonly presses: RequestPresses;
   readonly unconfirmed?: string;
+  readonly deleted?: boolean;
   readonly again?: { disabled: boolean; why?: string; send: () => void };
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
@@ -53,8 +55,9 @@ export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | 
   const { copyText, opened, failure, presses, unconfirmed, again, recover, onRemove } = context;
   const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
   const { question } = context;
+  const deleted = item.kind === "message" && item.role === "user" && context.deleted === true;
   const row = (draw: () => HTMLElement): LogRow => ({
-    key: JSON.stringify([item, failure, unconfirmed, again, heldCaption, question]),
+    key: JSON.stringify([item, failure, unconfirmed, again, heldCaption, question, deleted]),
     draw,
   });
   const deliveryLine = (line: HTMLElement) => {
@@ -67,6 +70,15 @@ export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | 
   };
   switch (item.kind) {
     case "message": {
+      // The sentence stands in the message's place, as in a Work
+      // conversation, also where its words were read before. Nothing stands
+      // under it.
+      if (deleted)
+        return row(() => {
+          const drawn = messageRow("user", t("talk.deleted"), false, copyText);
+          drawn.classList.add("chat__row--deleted");
+          return drawn;
+        });
       if (item.text.trim() === "") return undefined;
       // Dure's notice reads as the desktop draws it; one this phone can't
       // read, as the message it is.

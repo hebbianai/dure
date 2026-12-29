@@ -369,3 +369,52 @@ pub(super) async fn timeline_rows(
     }
     rows
 }
+
+/// The other process of `timeline_bridge_test_support::abandon_inputs`; alone
+/// it has nothing to do.
+#[tokio::test]
+async fn leaves_inputs_for_the_process_that_asked() {
+    let Ok(path) = std::env::var("DURE_EFFECT_TEST_DATABASE") else {
+        return;
+    };
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let binding =
+        serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
+    let start = turn_intent(&binding, "start", "Start");
+    store.record_agent_turn_intent(&start, None).await.unwrap();
+    let steer = |name| {
+        let mut msg = turn_intent(&binding, name, name);
+        msg.turn_id = start.turn_id.clone();
+        msg
+    };
+    store
+        .record_agent_background_steer_intent_from(&steer("background"), None)
+        .await
+        .unwrap();
+    store
+        .record_agent_steer_intent(&steer("sender"), None)
+        .await
+        .unwrap();
+    store
+        .record_agent_steer_intent(&steer("person"), Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let queued = turn_intent(&binding, "queued", "person");
+    store
+        .queue_agent_input(
+            &queued,
+            Some(AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_steer(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+}

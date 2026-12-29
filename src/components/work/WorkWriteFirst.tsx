@@ -1,6 +1,7 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
@@ -68,14 +69,15 @@ export function WorkFirstDraftLeftover({ profile, agentId, name, fileContext }: 
 }
 
 /** The box for an agent that has not written to the person and shows no
- * box of its provider's (#3111): the first send opens their conversation,
- * which then stands here. A conversation is listed once a message is in it,
- * so a refused first send stays in this box, with why. */
+ * box of its provider's (#3111). The first send opens their conversation
+ * unless the app writes to the terminal itself (#5113). */
 export function WorkWriteFirst({
 	profile,
 	agentId,
 	name,
 	now,
+	writeInTerminal = false,
+	onTerminalSent,
 	reviewAction,
 	fileContext,
 	placement = "standalone",
@@ -84,6 +86,8 @@ export function WorkWriteFirst({
 	agentId: string;
 	name: string;
 	now?: AgentNow;
+	writeInTerminal?: boolean;
+	onTerminalSent?: () => void;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
 	placement?: "standalone" | "status" | "transcript" | "conversation";
@@ -91,16 +95,29 @@ export function WorkWriteFirst({
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const agent = useIndexedAgent(agentId);
+	// The person may switch rows or open the terminal while the write is pending.
+	const reveal = useRef<{ place: string; open: () => void } | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (!writeInTerminal || !onTerminalSent) return;
+		reveal.current = { place: here, open: onTerminalSent };
+		return () => { reveal.current = undefined; };
+	}, [here, writeInTerminal, onTerminalSent]);
+	const send = async () => {
+		const sent = await sendWriteFirstDraft(here, { profile, agentId });
+		if (writeInTerminal && (sent?.taken || sent?.resumed) && reveal.current?.place === here) reveal.current.open();
+	};
 	const waits = now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	return (
 		<FileDropArea
 			className={placement === "standalone" ? "@container/chat flex min-h-0 min-w-0 flex-1 flex-col" : "@container/chat min-w-0"}
 			style={{ fontSize, lineHeight }}
 		>
-			{placement === "standalone" && <WorkConversationEmpty profile={profile} />}
+			{placement === "standalone" && (writeInTerminal
+				? <PaneEmptyState title={t("work.conversation.inTerminal")} />
+				: <WorkConversationEmpty profile={profile} />)}
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
-			{placement !== "conversation" && <WorkConversationAway profile={profile} />}
+			{placement !== "conversation" && !writeInTerminal && <WorkConversationAway profile={profile} />}
 			{reviewAction}
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}
@@ -108,7 +125,8 @@ export function WorkWriteFirst({
 				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 				fileContext={fileContext}
 				controls={{ write: true, upload: true, mentionPeople: false, mentionAgents: false }}
-				send={() => sendWriteFirstDraft(here, { profile, agentId })}
+				send={send}
+				focusOnSubmit={writeInTerminal}
 			/>
 		</FileDropArea>
 	);

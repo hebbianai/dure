@@ -8,22 +8,7 @@ import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
  * once inferred "sign in again" from provider_failed and was removed twice
  * for guessing. */
 
-export type TurnFailureReason =
-	| "usage_limit"
-	| "rate_limit"
-	| "authentication_failed"
-	| "context_window_exceeded"
-	| "provider_error"
-	| "runtime_replaced";
-
-const REASONS: ReadonlySet<string> = new Set<TurnFailureReason>([
-	"usage_limit",
-	"rate_limit",
-	"authentication_failed",
-	"context_window_exceeded",
-	"provider_error",
-	"runtime_replaced",
-]);
+export type TurnFailureReason = keyof typeof REASON_COPY;
 
 /** Whether the account's own limit stopped the turn, as the backend's
  * `account_recovery_cause` reads it. */
@@ -34,9 +19,7 @@ export function stoppedAtLimit(reason: TurnFailureReason | undefined): boolean {
 export function parseTurnFailureReason(
 	detail: string | null | undefined,
 ): TurnFailureReason | undefined {
-	return detail !== null && detail !== undefined && REASONS.has(detail)
-		? (detail as TurnFailureReason)
-		: undefined;
+	return TURN_FAILURE_REASONS.find((reason) => reason === detail);
 }
 
 /** Provider text stays verbatim. Dure's own detail is a catalog key until
@@ -125,7 +108,7 @@ const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" 
 /** i18n keys use lowerCamel segments: snake_case segments fall out of the
  * semantic-ID pattern and would bypass the catalogs. Only credential-class
  * reasons offer recoveries by themselves. */
-const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
+const REASON_COPY = {
 	usage_limit: {
 		copy: "agents.chat.turnFailure.usageLimit",
 		row: "work.conversations.failed.usageLimit",
@@ -158,7 +141,9 @@ const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 		row: "work.conversations.failed.replaced",
 		recoveries: [],
 	},
-};
+} satisfies Record<string, FailureCopy>;
+
+export const TURN_FAILURE_REASONS = Object.keys(REASON_COPY) as readonly TurnFailureReason[];
 
 /** Only codes for Dure's own sentences have translations. For older rows
  * and codes a newer backend added, keep the message as written. */
@@ -177,6 +162,8 @@ export function cloudTurnFailure(code?: string | null) {
 			return { key: "agents.chat.cloudContactLost.check" };
 		case "cloud_not_resumable":
 			return { key: "work.cloud.notResumable", vars };
+		case "cloud_task_limit":
+			return { key: "work.cloud.taskLimit" };
 		case "cloud_usage_limit":
 			return { key: REASON_COPY.usage_limit.copy };
 		case "cloud_rate_limit":
@@ -257,6 +244,12 @@ const THIS_MODEL_LIMIT: FailureCopy = {
 	copy: "agents.chat.turnFailure.thisModelLimit",
 	row: "work.conversations.failed.modelLimit",
 };
+
+/** Every sentence and short label the two clients need to translate. */
+export function turnFailureCopyKeys(): string[] {
+	return [...Object.values(REASON_COPY), ...PROVIDER_ERROR_CAUSES, THIS_MODEL_LIMIT]
+		.flatMap(({ copy, row }) => [copy, row]);
+}
 
 /** Whether the provider reported the limit as the one of the model that ran. */
 export function limitedThisModelOnly(failure: {

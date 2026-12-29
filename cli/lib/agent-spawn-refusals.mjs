@@ -1,10 +1,10 @@
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
-import { cloudStep } from "./cloud-steps.mjs";
+import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
-const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
+export const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
   provider_executable_unavailable:
     "The provider executable could not be resolved on the execution host. Install the selected provider there or fix the backend's PATH, then retry this request.",
   permission_mode_unsupported:
@@ -28,6 +28,9 @@ export function spawnFailureDetail(detail, request) {
   if (detail.remoteCode === "cloud_cli_missing" || detail.remoteCode === "cloud_cli_old") {
     const action = detail.remoteCode === "cloud_cli_missing" ? "Install" : "Update to";
     detail.message = `${action} Codex CLI 0.179.0 or later on the execution host to run on Codex Cloud.`;
+  }
+  if (detail.remoteCode === "cloud_task_limit") {
+    detail.message = taskLimit(detail.alternative);
   }
   const step = cloudStep(detail.remoteCode, request?.executionProfile);
   if (step) detail.message = `${step}\nNothing was started. After the step, run the command again.`;

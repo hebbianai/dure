@@ -93,8 +93,12 @@ function shippedSkillNames(bundleDir) {
 		.sort();
 }
 
+function receiptDirectory(environment, provider) {
+	return join(appRootDirectory(environment), "skills", "receipts", provider);
+}
+
 function receiptFilePath({ environment, provider, name }) {
-	return join(appRootDirectory(environment), "skills", "receipts", provider, `${name}.json`);
+	return join(receiptDirectory(environment, provider), `${name}.json`);
 }
 
 /** Reads and validates a receipt, folding both "no file" and "file present
@@ -163,6 +167,26 @@ export function providerTargets({ home = homedir(), environment = process.env } 
 			present: existsSync(providerHome),
 		};
 	});
+}
+
+/** A receipt also records a matching file adopted by inspectSkills. Even an
+ * unchanged digest cannot tell us who installed it. Report these leftovers
+ * without deleting them or following any path read from a receipt. */
+export function unbundledSkills({ provider, skillsRoot }, bundled, environment = process.env) {
+	const directory = receiptDirectory(environment, provider);
+	let entries;
+	try {
+		entries = readdirSync(directory, { withFileTypes: true });
+	} catch (error) {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	}
+	return entries
+		.filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+		.map((entry) => entry.name.slice(0, -5))
+		.filter((name) => /^[a-zA-Z0-9_-]+$/.test(name) && !bundled.includes(name) &&
+			name !== DURE_ORCHESTRATION_SKILL_NAME && existsSync(join(skillsRoot, name, "SKILL.md")))
+		.sort();
 }
 
 /**

@@ -30,10 +30,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::conversation_storage::{
-    ConversationInventory, ConversationProjectRoot, ConversationRoots,
-    OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1, current_wall_ms,
-    filter_snapshot_for_project, live_hmux_conversations, load_snapshot, measure_conversations,
-    read_retention, save_snapshot,
+    ConversationInventory, ConversationProjectRoot, ConversationRemovalSummaryV1,
+    ConversationRoots, OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1, RemovalSession,
+    clear_snapshot, collect_project_old_conversations, current_wall_ms, ended_within_cutoff,
+    filter_snapshot_for_project, is_removable_conversation_provider,
+    live_claude_session_protection, live_hmux_conversations, live_hmux_protection, load_inventory,
+    load_removal_inventory, load_snapshot, measure_conversations, old_conversation_cutoff_secs,
+    read_retention, remove_conversation_batch, save_snapshot, save_snapshot_after_removal,
 };
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
@@ -41,33 +44,123 @@ use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, pro
 pub(crate) const INSPECT_OPERATION: &str = "storage.inspect";
 pub(crate) const RECLAIM_OPERATION: &str = "storage.reclaim";
 pub(crate) const CONVERSATIONS_INSPECT_OPERATION: &str = "storage.conversations.inspect";
+pub(crate) const CONVERSATIONS_REMOVE_OPERATION: &str = "storage.conversations.remove";
 const SCHEMA_VERSION: u16 = 1;
 /// Worktrees removed in one request. Removing one deletes its whole folder,
 /// so a request stays small enough to answer within its deadline; the CLI
 /// sends one at a time and reports each as it returns.
 const MAX_RECLAIM_BATCH: usize = 4;
+/// Maximum age of a conversation storage measurement that a removal confirmation
+/// can bind to (matches Settings → Storage's 24-hour refresh threshold).
+const MAX_REMOVAL_MEASUREMENT_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_REMOVAL_CLOCK_SKEW_MS: i64 = 60_000;
+/// Bounded wall-clock budget for unlinking conversations in one request so a
+/// huge removal stops cleanly between two conversations and returns progress
+/// and remaining count well inside both the desktop transport deadline (45s)
+/// and the backend workflow deadline (180s) (#4898).
+const DEFAULT_REMOVAL_TIME_LIMIT_MS: u64 = 20_000;
+const MAX_REMOVAL_TIME_LIMIT_MS: u64 = 120_000;
+const DEFAULT_POST_REMOVE_MEASURE_TIME_LIMIT_MS: u64 = 15_000;
+/// Re-read live SQLite, Hmux, and Claude live-session protection at least this
+/// often during a conversation removal so an agent resumed mid-removal is
+/// protected before its bundle is unlinked (#4898).
+const REMOVAL_RECHECK_BUNDLES: usize = 32;
+const REMOVAL_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A request waits this long for the inspection before it, then is told the
 /// backend is busy rather than holding a request slot behind a walk that may be
 /// stuck on a slow mount.
 const WALK_WAIT: Duration = Duration::from_secs(2);
 
+#[cfg(test)]
+#[derive(Default)]
+struct StorageTestHooks {
+    allow_desktop_caller: AtomicBool,
+    recheck_bundles_override: std::sync::atomic::AtomicUsize,
+    between_batches: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+}
+
 /// A backend's one inspection walk at a time.
-pub(crate) struct InspectionWalk(Arc<Semaphore>);
+pub(crate) struct InspectionWalk {
+    semaphore: Arc<Semaphore>,
+    #[cfg(test)]
+    test: StorageTestHooks,
+}
 
 impl Default for InspectionWalk {
     fn default() -> Self {
-        Self(Arc::new(Semaphore::new(1)))
+        Self {
+            semaphore: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            test: StorageTestHooks::default(),
+        }
     }
 }
 
 impl InspectionWalk {
     /// The turn to walk, or `None` while another inspection keeps it.
-    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
-        tokio::time::timeout(WALK_WAIT, Arc::clone(&self.0).acquire_owned())
+    pub(crate) async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+        tokio::time::timeout(WALK_WAIT, Arc::clone(&self.semaphore).acquire_owned())
             .await
             .ok()?
             .ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_allow_desktop_caller(&self, allow: bool) {
+        self.test
+            .allow_desktop_caller
+            .store(allow, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_allows_desktop_caller(&self) -> bool {
+        self.test.allow_desktop_caller.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_recheck_bundles(&self, bundles: usize) {
+        self.test
+            .recheck_bundles_override
+            .store(bundles, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_between_batches_barrier(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.test.between_batches.lock().unwrap() = Some((reached_tx, release_rx));
+        (reached_rx, release_tx)
+    }
+
+    fn removal_recheck_bundles(&self) -> usize {
+        #[cfg(test)]
+        {
+            let override_val = self.test.recheck_bundles_override.load(Ordering::SeqCst);
+            if override_val > 0 {
+                return override_val;
+            }
+        }
+        REMOVAL_RECHECK_BUNDLES
+    }
+
+    #[cfg(test)]
+    async fn wait_test_between_batches_if_set(&self) {
+        let barrier = self.test.between_batches.lock().unwrap().take();
+        if let Some((reached_tx, release_rx)) = barrier {
+            let _ = reached_tx.send(());
+            let _ = release_rx.await;
+        }
     }
 }
 
@@ -75,7 +168,7 @@ impl InspectionWalk {
 const MAX_HOLDERS: usize = 8;
 
 /// Stops the walk once its request is dropped.
-struct CancelOnDrop(Arc<AtomicBool>);
+pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -138,6 +231,29 @@ struct InspectConversations {
     time_limit_ms: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveConversations {
+    schema_version: u16,
+    project_id: String,
+    /// Timestamp (`snapshot.measuredAtMs`) of the complete measurement the
+    /// person saw when confirming removal. Anchors the 14-day cutoff so files
+    /// that aged past 14 days only afterwards are never removed.
+    measured_at_ms: i64,
+    /// Number of old conversations the confirmation question named for this
+    /// project. If more eligible conversations exist, nothing is deleted.
+    expected_conversations: u64,
+    /// Exact removable providers named in the confirmation question. Nothing
+    /// from any other provider is touched.
+    providers: Vec<String>,
+    /// Wall-clock budget for unlinking conversations before stopping cleanly
+    /// between two conversations and reporting how many remain (#4898).
+    #[serde(default)]
+    remove_time_limit_ms: Option<u64>,
+    #[serde(default)]
+    time_limit_ms: Option<u64>,
+}
+
 fn request_invalid(detail: &str) -> BackendDispatchError {
     BackendDispatchError::from(format!("storage_request_invalid: {detail}"))
         .with_disposition(BackendFailureDispositionV1::Terminal)
@@ -159,7 +275,7 @@ fn supported(schema_version: u16) -> Result<(), BackendDispatchError> {
 /// so a repository registered more than once (its root, a folder inside it, a
 /// linked worktree) is measured once. A root whose repository cannot be told
 /// is kept on its own.
-fn by_repository<T>(
+pub(crate) fn by_repository<T>(
     projects: Vec<(T, PathBuf)>,
     identity: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Vec<(Vec<T>, PathBuf)> {
@@ -449,6 +565,37 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "outcomes": outcomes }))
 }
 
+fn conversation_projects(catalog: &ProjectCatalog) -> Vec<ConversationProjectRoot> {
+    catalog
+        .projects()
+        .map(|project| ConversationProjectRoot {
+            project_id: project.projection().id.clone(),
+            display_name: project.projection().display_name.clone(),
+            root: project.root().to_path_buf(),
+        })
+        .collect()
+}
+
+async fn conversation_roots_and_retention(
+    state: &ServiceState,
+    failure_code: &'static str,
+) -> Result<(Option<ConversationRoots>, ProviderRetentionSettingsV1), BackendDispatchError> {
+    let person_home = state.account_usage.person_home().map(Path::to_path_buf);
+    let dure_home = state.home.clone();
+    let roots = person_home
+        .as_deref()
+        .map(|home| ConversationRoots::for_host(home, &dure_home));
+    let retention = match roots.clone() {
+        Some(roots_for_retention) => {
+            tokio::task::spawn_blocking(move || read_retention(&roots_for_retention))
+                .await
+                .map_err(|_| failure_code)?
+        }
+        None => ProviderRetentionSettingsV1::default(),
+    };
+    Ok((roots, retention))
+}
+
 async fn inspect_conversations(
     state: &ServiceState,
     body: &Value,
@@ -460,19 +607,8 @@ async fn inspect_conversations(
         registered(&catalog, project_id)?;
     }
 
-    let person_home = state.account_usage.person_home().map(Path::to_path_buf);
-    let dure_home = state.home.clone();
-    let roots = person_home
-        .as_deref()
-        .map(|home| ConversationRoots::for_host(home, &dure_home));
-    let retention = match roots.clone() {
-        Some(roots_for_retention) => {
-            tokio::task::spawn_blocking(move || read_retention(&roots_for_retention))
-                .await
-                .map_err(|_| "storage_inspection_failed")?
-        }
-        None => ProviderRetentionSettingsV1::default(),
-    };
+    let (roots, retention) =
+        conversation_roots_and_retention(state, "storage_inspection_failed").await?;
 
     if request.mode == ConversationsInspectMode::Cached {
         let snapshot = load_snapshot(state).map(|snapshot| match request.project_id.as_deref() {
@@ -505,19 +641,8 @@ async fn inspect_conversations(
     let ends = request
         .time_limit_ms
         .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
-    let all_projects: Vec<ConversationProjectRoot> = catalog
-        .projects()
-        .map(|project| ConversationProjectRoot {
-            project_id: project.projection().id.clone(),
-            display_name: project.projection().display_name.clone(),
-            root: project.root().to_path_buf(),
-        })
-        .collect();
-    let mut inventory = state
-        .store
-        .conversation_storage_inventory()
-        .await
-        .map_err(|_| "storage_inspection_failed")?;
+    let all_projects = conversation_projects(&catalog);
+    let mut inventory = load_inventory(state, "storage_inspection_failed").await?;
     let walk = state
         .storage_inspection
         .turn()
@@ -535,6 +660,7 @@ async fn inspect_conversations(
             let view = ConversationInventory {
                 project_roots: &inventory.project_roots,
                 conversation_projects: &inventory.conversation_projects,
+                conversation_ended_at_ms: &inventory.conversation_ended_at_ms,
                 protected_conversations: &inventory.protected_conversations,
             };
             measure_conversations(
@@ -569,6 +695,490 @@ async fn inspect_conversations(
     }))
 }
 
+pub(crate) async fn remove_conversations(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let request: RemoveConversations = parse(body)?;
+    supported(request.schema_version)?;
+    let catalog = projects_catalog(state).await?;
+    registered(&catalog, &request.project_id)?;
+
+    let started_ms = current_wall_ms()?;
+    if request.measured_at_ms <= 0
+        || request.measured_at_ms > started_ms.saturating_add(MAX_REMOVAL_CLOCK_SKEW_MS)
+    {
+        return Err(request_invalid("measuredAtMs is invalid"));
+    }
+    if started_ms.saturating_sub(request.measured_at_ms) > MAX_REMOVAL_MEASUREMENT_AGE_MS {
+        return Err(request_invalid(
+            "measurement is older than 24 hours; refresh and try again",
+        ));
+    }
+    if request.expected_conversations == 0 {
+        return Err(request_invalid("expectedConversations must be at least 1"));
+    }
+    if request.providers.is_empty() {
+        return Err(request_invalid("providers must name at least one provider"));
+    }
+    let mut allowed_providers = BTreeSet::new();
+    for provider in &request.providers {
+        if !is_removable_conversation_provider(provider)
+            || !allowed_providers.insert(provider.clone())
+        {
+            return Err(request_invalid(
+                "providers must list unique removable provider IDs",
+            ));
+        }
+    }
+
+    // Bind against the persisted snapshot when present: never remove from a
+    // measurement that stopped early or no longer matches what the person saw.
+    let cached_snapshot = load_snapshot(state);
+    if let Some(cached) = cached_snapshot.as_ref() {
+        if cached.stopped_early {
+            return Err(request_invalid(
+                "cannot remove from a measurement that stopped early; refresh and try again",
+            ));
+        }
+        if cached.measured_at_ms != request.measured_at_ms {
+            return Err(request_invalid(
+                "measurement changed since confirmation; refresh and try again",
+            ));
+        }
+        let Some(cached_project) = cached
+            .projects
+            .iter()
+            .find(|project| project.project_id == request.project_id)
+        else {
+            return Err(request_invalid(
+                "measurement changed since confirmation; refresh and try again",
+            ));
+        };
+        let cached_providers: BTreeSet<String> = cached_project
+            .providers
+            .iter()
+            .filter(|provider| provider.old_conversation_count > 0)
+            .map(|provider| provider.provider.clone())
+            .collect();
+        if cached_project.old_conversation_count != request.expected_conversations
+            || cached_providers != allowed_providers
+        {
+            return Err(request_invalid(
+                "measurement changed since confirmation; refresh and try again",
+            ));
+        }
+    }
+
+    let (roots, retention) =
+        conversation_roots_and_retention(state, "storage_reclaim_failed").await?;
+
+    let Some(roots) = roots else {
+        let empty = crate::conversation_storage::ConversationStorageSnapshotV1 {
+            schema_version: SCHEMA_VERSION,
+            measured_at_ms: started_ms,
+            ..Default::default()
+        };
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "projectId": request.project_id,
+            "removedConversations": 0,
+            "removedFiles": 0,
+            "freedBytes": 0,
+            "keptConversations": 0,
+            "remainingConversations": 0,
+            "unverifiedTerminals": false,
+            "failedConversations": 0,
+            "errors": [],
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": empty,
+        }));
+    };
+
+    let mut walk = Some(
+        state
+            .storage_inspection
+            .turn()
+            .await
+            .ok_or("storage_busy: another storage scan is running")?,
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    let all_projects = conversation_projects(&catalog);
+    // Anchor the 14-day cutoff at the measurement the person approved (never
+    // ahead of wall clock), so conversations that aged past 14 days afterwards
+    // are never included.
+    let bound_now_ms = request.measured_at_ms.min(started_ms);
+    let bound_cutoff_secs = old_conversation_cutoff_secs(bound_now_ms);
+    // Single shared wall-clock budget covering both Phase 1 discovery and
+    // Phase 2 unlinking so a slow initial walk never pushes the whole request
+    // past the desktop's 45s transport deadline (#4898).
+    let remove_limit_ms = request
+        .remove_time_limit_ms
+        .unwrap_or(DEFAULT_REMOVAL_TIME_LIMIT_MS)
+        .min(MAX_REMOVAL_TIME_LIMIT_MS);
+    let remove_ends = Instant::now().checked_add(Duration::from_millis(remove_limit_ms));
+    let fallback_snapshot =
+        |cached: Option<crate::conversation_storage::ConversationStorageSnapshotV1>| {
+            cached.unwrap_or(crate::conversation_storage::ConversationStorageSnapshotV1 {
+                schema_version: SCHEMA_VERSION,
+                measured_at_ms: started_ms,
+                ..Default::default()
+            })
+        };
+
+    // Phase 1: discover candidate old bundles belonging to the requested
+    // project within the person's bound providers, measurement cutoff, and
+    // shared removal budget.
+    let mut initial_inventory = load_inventory(state, "storage_reclaim_failed").await?;
+    let discover_discovery_root = state.hmux_identity.discovery_root.clone();
+    let discover_roots = roots.clone();
+    let discover_projects = all_projects.clone();
+    let discover_project_id = request.project_id.clone();
+    let discover_providers = allowed_providers.clone();
+    let discover_cancel = Arc::clone(&cancel);
+    let discover_walk = walk.take();
+    let (collected, returned_walk) = tokio::task::spawn_blocking(move || {
+        let collected = dure_git_checkout::in_background(move || {
+            initial_inventory
+                .protected_conversations
+                .extend(live_hmux_conversations(&discover_discovery_root));
+            let view = ConversationInventory {
+                project_roots: &initial_inventory.project_roots,
+                conversation_projects: &initial_inventory.conversation_projects,
+                conversation_ended_at_ms: &initial_inventory.conversation_ended_at_ms,
+                protected_conversations: &initial_inventory.protected_conversations,
+            };
+            collect_project_old_conversations(
+                &discover_roots,
+                &discover_projects,
+                &view,
+                &discover_project_id,
+                &discover_providers,
+                bound_now_ms,
+                || {
+                    discover_cancel.load(Ordering::Relaxed)
+                        || remove_ends.is_some_and(|ends| Instant::now() >= ends)
+                },
+            )
+        });
+        (collected, discover_walk)
+    })
+    .await
+    .map_err(|_| "storage_reclaim_failed")?;
+    walk = returned_walk;
+
+    if collected.stopped_early {
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "projectId": request.project_id,
+            "removedConversations": 0,
+            "removedFiles": 0,
+            "freedBytes": 0,
+            "keptConversations": 0,
+            "remainingConversations": request.expected_conversations,
+            "unverifiedTerminals": false,
+            "failedConversations": 0,
+            "errors": [],
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": fallback_snapshot(cached_snapshot),
+        }));
+    }
+
+    let mut candidates = collected.bundles;
+    // Never remove more conversations than the person agreed to.
+    if u64::try_from(candidates.len()).unwrap_or(u64::MAX) > request.expected_conversations {
+        return Err(request_invalid(
+            "old conversations changed since confirmation; refresh and try again",
+        ));
+    }
+    candidates.sort_by(|left, right| {
+        left.provider
+            .cmp(right.provider)
+            .then_with(|| left.conversation_id.cmp(&right.conversation_id))
+    });
+    let candidates = Arc::new(candidates);
+
+    // Phase 2: remove candidates in bounded batches inside the remaining
+    // removal time budget so a large removal stops cleanly between two
+    // conversations. Re-read fresh SQLite, strict live Hmux, and live Claude
+    // `sessions/*.json` protection between batches, and drop the cached
+    // snapshot BEFORE the first file is unlinked. Once the first file has
+    // gone, any mid-removal error stops cleanly and reports what went, how
+    // many are left, and the error beside it.
+    let recheck_bundles = state.storage_inspection.removal_recheck_bundles();
+    let mut session = RemovalSession::default();
+    let mut summary = ConversationRemovalSummaryV1::default();
+    let mut index = 0usize;
+    let mut cleared_cache = false;
+
+    while index < candidates.len() && !cancel.load(Ordering::Relaxed) {
+        if remove_ends.is_some_and(|ends| Instant::now() >= ends) {
+            break;
+        }
+        let remaining_keys: BTreeSet<(String, String)> = candidates[index..]
+            .iter()
+            .map(|bundle| (bundle.provider.to_owned(), bundle.conversation_id.clone()))
+            .collect();
+        let fresh_inventory =
+            match load_removal_inventory(state, &remaining_keys, "storage_reclaim_failed").await {
+                Ok(inventory) => inventory,
+                Err(error) => {
+                    if cleared_cache {
+                        clear_snapshot(state);
+                        summary.push_error(error.message);
+                        break;
+                    }
+                    return Err(error);
+                }
+            };
+        let discovery_root = state.hmux_identity.discovery_root.clone();
+        let claude_roots = roots.clone();
+        let protection_walk = walk.take();
+        let protection_join = tokio::task::spawn_blocking(move || {
+            let result = dure_git_checkout::in_background(move || {
+                let mut protection = live_hmux_protection(&discovery_root).map_err(|detail| {
+                    BackendDispatchError::from(format!("storage_reclaim_failed: {detail}"))
+                })?;
+                protection.merge(live_claude_session_protection(&claude_roots));
+                protection
+                    .conversations
+                    .extend(fresh_inventory.protected_conversations);
+                for (key, ended_at_ms) in fresh_inventory.conversation_ended_at_ms {
+                    if ended_within_cutoff(ended_at_ms, bound_cutoff_secs) {
+                        protection.conversations.insert(key);
+                    }
+                }
+                Ok::<_, BackendDispatchError>(protection)
+            });
+            (result, protection_walk)
+        })
+        .await;
+        let protection = match protection_join {
+            Ok((Ok(protection), returned_walk)) => {
+                walk = returned_walk;
+                protection
+            }
+            Ok((Err(error), returned_walk)) => {
+                walk = returned_walk;
+                if cleared_cache {
+                    clear_snapshot(state);
+                    summary.push_error(error.message);
+                    break;
+                }
+                return Err(error);
+            }
+            Err(_) => {
+                let error = BackendDispatchError::from("storage_reclaim_failed");
+                if cleared_cache {
+                    clear_snapshot(state);
+                    summary.push_error(error.message);
+                    break;
+                }
+                return Err(error);
+            }
+        };
+
+        // Point 11: if unverified terminals block every remaining candidate
+        // before anything has been deleted, answer truthfully without dropping
+        // the cached snapshot or claiming files are "in use or changed recently".
+        if !cleared_cache
+            && (protection.protect_all
+                || candidates[index..].iter().all(|bundle| {
+                    protection.is_unverified(bundle.provider)
+                        && !protection.is_in_use(bundle.provider, &bundle.conversation_id)
+                }))
+        {
+            return Ok(json!({
+                "schemaVersion": SCHEMA_VERSION,
+                "projectId": request.project_id,
+                "removedConversations": 0,
+                "removedFiles": 0,
+                "freedBytes": 0,
+                "keptConversations": 0,
+                "remainingConversations": 0,
+                "unverifiedTerminals": true,
+                "failedConversations": 0,
+                "errors": [],
+                "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+                "retention": retention,
+                "snapshot": fallback_snapshot(cached_snapshot),
+            }));
+        }
+        if protection.protect_all {
+            summary.unverified_terminals = true;
+            index = candidates.len();
+            break;
+        }
+
+        // Point 10: drop the cached numbers BEFORE the first file is unlinked
+        // so a crash or disconnect can never leave pre-removal counts cached.
+        if !cleared_cache {
+            clear_snapshot(state);
+            cleared_cache = true;
+        }
+
+        let batch_candidates = Arc::clone(&candidates);
+        let batch_providers = allowed_providers.clone();
+        let batch_cancel = Arc::clone(&cancel);
+        let batch_walk = walk.take();
+        let batch_join = tokio::task::spawn_blocking(move || {
+            let (batch_summary, processed, session) = dure_git_checkout::in_background(move || {
+                let mut session = session;
+                let (batch_summary, processed) = remove_conversation_batch(
+                    &batch_candidates[index..],
+                    &protection,
+                    &batch_providers,
+                    bound_cutoff_secs,
+                    recheck_bundles,
+                    REMOVAL_RECHECK_INTERVAL,
+                    &mut session,
+                    || {
+                        batch_cancel.load(Ordering::Relaxed)
+                            || remove_ends.is_some_and(|ends| Instant::now() >= ends)
+                    },
+                );
+                (batch_summary, processed, session)
+            });
+            (batch_summary, processed, session, batch_walk)
+        })
+        .await;
+        let (batch_summary, processed, returned_session, returned_walk) = match batch_join {
+            Ok(done) => done,
+            Err(_) => {
+                clear_snapshot(state);
+                summary.push_error("storage_reclaim_failed".to_owned());
+                break;
+            }
+        };
+        walk = returned_walk;
+        session = returned_session;
+        summary.merge(batch_summary);
+        if processed == 0 {
+            break;
+        }
+        index = index.saturating_add(processed);
+        #[cfg(test)]
+        if index < candidates.len() {
+            state
+                .storage_inspection
+                .wait_test_between_batches_if_set()
+                .await;
+        }
+    }
+
+    summary.remaining_conversations =
+        u64::try_from(candidates.len().saturating_sub(index)).unwrap_or(0);
+
+    // If the time limit expired right after discovery before anything was
+    // touched, keep the cached snapshot and avoid an unnecessary re-measure.
+    if !cleared_cache
+        && summary.remaining_conversations > 0
+        && summary.removed_conversations == 0
+        && summary.removed_files == 0
+        && summary.kept_conversations == 0
+        && summary.failed_conversations == 0
+        && summary.errors.is_empty()
+    {
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "projectId": request.project_id,
+            "removedConversations": 0,
+            "removedFiles": 0,
+            "freedBytes": 0,
+            "keptConversations": 0,
+            "remainingConversations": summary.remaining_conversations,
+            "unverifiedTerminals": summary.unverified_terminals,
+            "failedConversations": 0,
+            "errors": [],
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": fallback_snapshot(cached_snapshot),
+        }));
+    }
+
+    // Phase 3: immediately re-measure with fresh SQLite + live Hmux + live
+    // Claude session protection so the persisted snapshot reflects what
+    // remains. Start `timeLimitMs` here so deletions never starve re-measure.
+    // Once files have been unlinked, any re-measure failure must still return
+    // what went and how many remain alongside the error (never hide progress).
+    let removed_anything =
+        cleared_cache || summary.removed_conversations > 0 || summary.removed_files > 0;
+    let remeasure_result: Result<
+        crate::conversation_storage::ConversationStorageSnapshotV1,
+        BackendDispatchError,
+    > = async {
+        let mut post_inventory = load_inventory(state, "storage_reclaim_failed").await?;
+        let measured_at_ms = current_wall_ms()?;
+        let discovery_root = state.hmux_identity.discovery_root.clone();
+        let retention_for_walk = retention.clone();
+        let measure_time_limit_ms = request
+            .time_limit_ms
+            .or(Some(DEFAULT_POST_REMOVE_MEASURE_TIME_LIMIT_MS));
+        let measure_walk = walk.take();
+        tokio::task::spawn_blocking(move || {
+            let _walk = measure_walk;
+            dure_git_checkout::in_background(move || {
+                let live = live_hmux_conversations(&discovery_root);
+                post_inventory.protected_conversations.extend(live);
+                let measure_ends = measure_time_limit_ms
+                    .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
+                let view = ConversationInventory {
+                    project_roots: &post_inventory.project_roots,
+                    conversation_projects: &post_inventory.conversation_projects,
+                    conversation_ended_at_ms: &post_inventory.conversation_ended_at_ms,
+                    protected_conversations: &post_inventory.protected_conversations,
+                };
+                measure_conversations(
+                    &roots,
+                    &retention_for_walk,
+                    &all_projects,
+                    &view,
+                    measured_at_ms,
+                    || {
+                        cancel.load(Ordering::Relaxed)
+                            || measure_ends.is_some_and(|ends| Instant::now() >= ends)
+                    },
+                )
+            })
+        })
+        .await
+        .map_err(|_| BackendDispatchError::from("storage_reclaim_failed"))
+    }
+    .await;
+
+    let snapshot_value = match remeasure_result {
+        Ok(snapshot) => {
+            let _ = save_snapshot_after_removal(state, &snapshot, removed_anything);
+            json!(snapshot)
+        }
+        Err(error) if removed_anything => {
+            clear_snapshot(state);
+            summary.push_error(error.message);
+            Value::Null
+        }
+        Err(error) => return Err(error),
+    };
+
+    Ok(json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "projectId": request.project_id,
+        "removedConversations": summary.removed_conversations,
+        "removedFiles": summary.removed_files,
+        "freedBytes": summary.freed_bytes,
+        "keptConversations": summary.kept_conversations,
+        "remainingConversations": summary.remaining_conversations,
+        "unverifiedTerminals": summary.unverified_terminals,
+        "failedConversations": summary.failed_conversations,
+        "errors": summary.errors,
+        "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+        "retention": retention,
+        "snapshot": snapshot_value,
+    }))
+}
+
 pub(crate) async fn invoke(
     state: &ServiceState,
     operation: &str,
@@ -578,49 +1188,9 @@ pub(crate) async fn invoke(
         INSPECT_OPERATION => inspect(state, body).await,
         RECLAIM_OPERATION => reclaim(state, body).await,
         CONVERSATIONS_INSPECT_OPERATION => inspect_conversations(state, body).await,
+        CONVERSATIONS_REMOVE_OPERATION => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
         _ => Err("backend_operation_unsupported".into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_dropped_request_cancels_its_walk() {
-        let cancel = Arc::new(AtomicBool::new(false));
-        drop(CancelOnDrop(Arc::clone(&cancel)));
-        assert!(cancel.load(Ordering::Relaxed));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_backend_inspects_one_at_a_time_and_waits_for_no_other_backend() {
-        let walks = InspectionWalk::default();
-        let walking = walks.turn().await.expect("nothing walks yet");
-        assert!(walks.turn().await.is_none(), "the walk before it goes on");
-        assert!(InspectionWalk::default().turn().await.is_some());
-        drop(walking);
-        assert!(walks.turn().await.is_some());
-    }
-
-    #[test]
-    fn a_repository_registered_twice_is_measured_once_in_catalog_order() {
-        let projects = ["app", "tools", "app-docs", "plain", "loose"]
-            .map(|id| (id, PathBuf::from(format!("/projects/{id}"))));
-        let grouped = by_repository(projects.into(), |root| match root.to_str() {
-            Some("/projects/app" | "/projects/app-docs") => Some("/repos/a.git".into()),
-            Some("/projects/tools") => Some("/repos/b.git".into()),
-            _ => None,
-        });
-        assert_eq!(
-            grouped,
-            vec![
-                (vec!["app", "app-docs"], PathBuf::from("/projects/app")),
-                (vec!["tools"], PathBuf::from("/projects/tools")),
-                (vec!["plain"], PathBuf::from("/projects/plain")),
-                (vec!["loose"], PathBuf::from("/projects/loose")),
-            ],
-            "a folder outside any repository is never merged with another"
-        );
     }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import {
@@ -592,6 +593,11 @@ describe("a profile that pins no host key", () => {
 });
 
 describe("project root refusal copy", () => {
+	it("points to the main window on Windows", () => {
+		setDesktopPlatform("windows");
+		const code = "backend_project_root_writable_by_others";
+		expect(new DureAgentRunError(code, code).message).toBe(t("ipc.dureBackend.sharedProjectAdvice"));
+	});
 	it.each([
 		[
 			"backend_project_root_writable_by_others",

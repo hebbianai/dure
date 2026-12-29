@@ -24,6 +24,50 @@ use super::*;
 pub(crate) const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
 pub(crate) const MINUTE: i64 = 60_000;
 
+#[test]
+fn phone_pull_request_prefers_failed_open_then_open_then_newest() {
+    use dure_app::{
+        PullRequestCheckFactV1, PullRequestCheckStateV1, PullRequestFactV1, PullRequestStateV1::*,
+    };
+    let fact = |number, state, opened, failed: bool| PullRequestFactV1 {
+        source: PullRequestSourceV1::Run,
+        number,
+        url: format!("https://example.org/pull/{number}"),
+        state,
+        opened_at_ms: Some(opened),
+        closed_at_ms: None,
+        reopened_at_ms: None,
+        merged_at_ms: None,
+        checks: failed.then(|| PullRequestCheckFactV1 {
+            state: PullRequestCheckStateV1::Failed,
+            head_commit: "b".repeat(40),
+            at_ms: 100,
+        }),
+    };
+    let mut facts = Vec::new();
+    assert_eq!(follow::menu_pull_request(&facts), None);
+    for (candidate, expected, state, failed) in [
+        (fact(9, Closed, 60, true), 9, "closed", false),
+        (fact(8, Merged, 70, true), 8, "merged", false),
+        (fact(7, Opened, 30, false), 7, "open", false),
+        (fact(6, Reopened, 40, false), 6, "open", false),
+        (fact(5, Opened, 10, true), 5, "open", true),
+        (fact(4, Reopened, 20, true), 4, "open", true),
+        (fact(3, Opened, 20, true), 4, "open", true),
+        (fact(2, Closed, 90, true), 4, "open", true),
+    ] {
+        facts.push(candidate);
+        let pr = follow::menu_pull_request(&facts).unwrap();
+        assert_eq!(
+            (pr.number, pr.state.as_str(), pr.checks_failed),
+            (expected, state, failed)
+        );
+        assert_eq!(pr.url, format!("https://example.org/pull/{expected}"));
+        facts.reverse();
+        assert_eq!(follow::menu_pull_request(&facts), Some(pr));
+    }
+}
+
 /// A host that answers from a script and remembers every request.
 #[derive(Default)]
 pub(crate) struct ScriptedForge {
@@ -256,6 +300,7 @@ impl Backend {
         exists: &(dyn Fn(&str) -> bool + Sync),
     ) -> Option<i64> {
         let io = PassIo {
+            reviews: None,
             store: &self.store,
             forge: &self.forge,
             observations: &self.observations,
@@ -1197,6 +1242,7 @@ pub(crate) async fn observe_default_branch(observations: &PullRequestObservation
     let mut backend = Backend::new(CountedStore::scratch(&root, &[run]).await);
     *backend.forge.default_branch.lock().unwrap() = Some("main".into());
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &backend.forge,
         observations,
@@ -1252,6 +1298,7 @@ pub(crate) async fn observe_reviews(state: &ServiceState, reviews: Value, pr_sta
         .forge
         .show("agent/untrusted", reviewed(reviews, pr_state));
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &backend.forge,
         observations: state.pull_requests.observations(),
@@ -1437,7 +1484,6 @@ async fn requests_take_priority_when_six_reviews_compete_for_five_links() {
     assert!(messages[0].contains("1 more review."));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_local_clock_five_minutes_fast_does_not_hide_new_comments() {
     let root = TempDir::new().unwrap();
@@ -1493,6 +1539,7 @@ async fn a_local_clock_five_minutes_fast_does_not_hide_new_comments() {
     );
     let forge = GhPullRequestForge::new(Forge::at(gh));
     let io = PassIo {
+        reviews: None,
         store: &backend.store,
         forge: &forge,
         observations: &backend.observations,
@@ -1682,6 +1729,8 @@ async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_revie
     assert!(messages[0].contains("#pullrequestreview-2"));
     assert!(!messages[0].contains("#pullrequestreview-1"));
 }
+
+#[cfg(unix)]
 pub(crate) fn review_forge(
     state: &mut ServiceState,
 ) -> impl Fn(&str, dure_source_control::forge::HeadRevision) + use<> {
@@ -1693,4 +1742,48 @@ pub(crate) fn review_forge(
         pr.revision = Some(revision);
         forge.show("agent/untrusted", pr);
     }
+}
+
+#[cfg(unix)]
+pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullRequest>) {
+    observe_at(
+        state,
+        pulls,
+        &mut PullRequestObserver::default(),
+        crate::now_ms().unwrap(),
+    )
+    .await;
+}
+
+#[cfg(unix)]
+pub(crate) async fn observe_at(
+    state: &mut ServiceState,
+    pulls: Vec<HeadPullRequest>,
+    observer: &mut PullRequestObserver,
+    at: i64,
+) {
+    let forge = Arc::new(ScriptedForge::default());
+    forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/untrusted".into(), pulls);
+    state.pull_requests.forge = forge.clone();
+    observer.next_ask_ms = Some(0);
+    observer.schedules.clear();
+    observer
+        .wake(
+            &PassIo {
+                reviews: Some(state),
+                store: state.store.as_ref(),
+                forge: forge.as_ref(),
+                observations: state.pull_requests.observations(),
+                exists: &every_worktree_exists,
+            },
+            at,
+        )
+        .await
+        .unwrap();
+    assert_eq!(forge.requests().len(), 1);
+    assert!(forge.queries.lock().unwrap()[0].contains("isDraft baseRefName baseRefOid"));
 }

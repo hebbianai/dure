@@ -26,7 +26,9 @@ pub fn reports_start(
     environment: Environment<'_>,
 ) -> bool {
     if provider_id == "gemini" {
-        return environment("DURE_GEMINI_HOOK_PATH").is_some_and(|path| !path.is_empty());
+        return ["DURE_GEMINI_HOOK_V2_PATH", "DURE_GEMINI_HOOK_PATH"]
+            .into_iter()
+            .any(|name| environment(name).is_some_and(|path| !path.is_empty()));
     }
     if !provider_reports_start(provider_id) {
         return false;
@@ -271,10 +273,11 @@ mod tests {
     #[test]
     fn only_a_managed_gemini_reports_session_start() {
         assert!(provider_reports_start("gemini"));
-        let managed =
-            |name: &str| (name == "DURE_GEMINI_HOOK_PATH").then(|| OsString::from("/hook"));
-        assert!(reports_start("gemini", Path::new("gemini"), &[], &managed));
-        assert!(!reports_start("codex", Path::new("gemini"), &[], &managed));
+        for variable in ["DURE_GEMINI_HOOK_PATH", "DURE_GEMINI_HOOK_V2_PATH"] {
+            let managed = |name: &str| (name == variable).then(|| OsString::from("/hook"));
+            assert!(reports_start("gemini", Path::new("gemini"), &[], &managed));
+            assert!(!reports_start("codex", Path::new("gemini"), &[], &managed));
+        }
         assert!(!reports_start("gemini", Path::new("gemini"), &[], &|_| {
             Some(OsString::new())
         }));

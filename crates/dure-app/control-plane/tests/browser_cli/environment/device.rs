@@ -155,7 +155,7 @@ pub(super) async fn exercise(
     let shown = cli(home, &["show", resource]).await?;
     let control = &shown["result"]["control"];
     let lost = json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":current_page,"operation_id":"device-lost-client","command_sequence":control["next_command_sequence"]},"action":{"kind":"environment","action":{"kind":"device","name":"iPhone 15"}}});
-    let mut socket = UnixStream::connect(&endpoint.socket_path)
+    let mut socket = LocalStream::connect(&endpoint.socket_path)
         .await
         .map_err(|error| error.to_string())?;
     socket

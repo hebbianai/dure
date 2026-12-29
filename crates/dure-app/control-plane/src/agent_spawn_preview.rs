@@ -1,9 +1,10 @@
 mod account;
 mod provider;
-#[cfg(test)]
-pub(crate) use account::alternative;
-pub(crate) use account::{Need, candidate, for_cloud};
-pub(crate) use provider::{lookup, suggest};
+pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
+pub(crate) use provider::{
+    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
+    lookup, suggest,
+};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
@@ -20,6 +21,11 @@ struct AgentSpawnPreviewBody {
     idempotency_key: String,
     #[serde(default)]
     include_presentation_project: bool,
+    /// Adds `startFolder` (the subfolder inside the checkout recorded at
+    /// preview, or null when starting at the root) for clients that advertise
+    /// `agent_spawn.start_folder.v1`.
+    #[serde(default)]
+    include_start_folder: bool,
     #[serde(default)]
     project_id: Option<ProjectIdV1>,
     #[serde(default)]
@@ -90,10 +96,8 @@ pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None)
-        .await
-        .map_err(|error| error.message)
+) -> Result<Value, BackendDispatchError> {
+    preview_agent_spawn_at(state, authority, body, None).await
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -125,6 +129,7 @@ pub(crate) async fn preview_agent_spawn_at(
             .is_some_and(|path| !valid_project_path(path))
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
+        || (incoming.include_start_folder && resolved.is_some())
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -324,19 +329,41 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
-    let account_notice = match incoming.account_choice {
-        Some(choice) => {
-            account::choose(
+    let account_notice = if cloud
+        && existing.is_none()
+        && request.provider_id.as_str() == "codex"
+        && let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable")?
+        && state
+            .store
+            .codex_cloud_task_limited(&request.execution_profile, now)
+            .await
+            .map_err(agent_spawn_support::store_error)?
+    {
+        Some(
+            account::after_task_limit(
                 state,
                 &mut request,
-                names_account,
-                choice,
-                existing.as_ref(),
+                incoming.account_choice,
+                now,
                 project.root(),
             )
-            .await
+            .await?,
+        )
+    } else {
+        match incoming.account_choice {
+            Some(choice) => {
+                account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                )
+                .await
+            }
+            None => None,
         }
-        None => None,
     };
     if !cloud
         && existing.is_none()
@@ -349,6 +376,11 @@ pub(crate) async fn preview_agent_spawn_at(
     {
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
+    let start_folder = if !cloud && existing.is_none() && resolved.is_none() {
+        conversation_folder::for_start(state, &request, project.root()).await
+    } else {
+        None
+    };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, start, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -373,7 +405,7 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     } else {
-        agent_spawn_api::preview(
+        agent_spawn_api::preview_with_start_folder(
             &state.store,
             state.agent_providers.as_ref(),
             &authority.backend_id,
@@ -381,6 +413,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
+            start_folder.as_deref(),
         )
         .await?
     };
@@ -398,6 +431,17 @@ pub(crate) async fn preview_agent_spawn_at(
             &receipt.plan.request.execution_profile,
         );
     }
+    let persisted_start_folder = if incoming.include_start_folder {
+        Some(
+            state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+        )
+    } else {
+        None
+    };
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
     if let Some(notice) = provider_notice {
         response["providerNotice"] = notice;
@@ -407,6 +451,9 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     if let Some(project) = presentation_project {
         response["presentationProject"] = project;
+    }
+    if let Some(folder) = persisted_start_folder {
+        response["startFolder"] = json!(folder);
     }
     Ok(response)
 }

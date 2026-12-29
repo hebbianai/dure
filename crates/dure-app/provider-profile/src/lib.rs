@@ -13,13 +13,11 @@ use tempfile::TempDir as TrustRoot;
 #[cfg(all(test, windows))]
 use windows_tests::TrustRoot;
 
-mod account_servers;
-#[cfg(test)]
-mod account_servers_tests;
 pub mod amp_login;
 mod antigravity_trust;
 pub mod claude_account_settings;
 mod claude_file_lock;
+pub mod claude_live_session;
 pub mod claude_login;
 pub mod claude_memory;
 mod claude_permission_mode;
@@ -57,6 +55,7 @@ pub mod login_usage;
 pub mod regenerated_copy;
 mod repository_grants;
 pub mod resume_settings;
+pub mod shared_project;
 pub mod sign_in;
 mod trust_file;
 mod trust_grants;
@@ -443,9 +442,6 @@ mod app_home {
     pub const LEGACY_DIR_NAME: &str = ".hebbian";
 }
 
-pub use account_servers::{
-    AccountServer, ChosenServer, CopiedServer, CopyOutcome, SecretPlace, ServerAccounts, ServerRuns,
-};
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use dure_private_files::{

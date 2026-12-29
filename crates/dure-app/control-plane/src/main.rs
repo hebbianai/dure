@@ -44,7 +44,7 @@ enum Command {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--conversation <ID>] [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--allow edits|everything] [--account <PROVIDER>] [--secret <VARIABLE>] --endpoint <PATH> -- <AGENT> [ARGS...]"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--conversation <ID>] [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane pi-connection-driver [--agent <AGENT_ID>] --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--allow edits|everything] [--account <PROVIDER>] [--secret <VARIABLE>] [--agent <AGENT_ID>] --endpoint <PATH> -- <AGENT> [ARGS...]"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -61,6 +61,26 @@ fn usage() -> ! {
 fn parse_args() -> Command {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().unwrap_or_else(|| usage());
+    #[cfg(all(windows, not(test)))]
+    if command == "windows-cli-path" {
+        use hebbian_bounded_process::person_launch::update_cli_path;
+
+        // A one-shot call from the app's bundled Node, before any server starts.
+        let install = match arguments.next().as_deref() {
+            Some("install") => true,
+            Some("remove") => false,
+            _ => usage(),
+        };
+        let home = arguments.next().unwrap_or_else(|| usage());
+        if arguments.next().is_some() {
+            usage();
+        }
+        if let Err(error) = update_cli_path(&home, install) {
+            eprintln!("dure-control-plane: could not update the user PATH: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     if command == "managed-claude-hook" {
         let runtime = match (arguments.next(), arguments.next(), arguments.next()) {
             (None, ..) => None,

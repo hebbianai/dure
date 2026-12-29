@@ -5,14 +5,16 @@
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
  * - `usage-limit`: the account's limit, in the colour of what waits (#4493);
- * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `signed-out`: an expired sign-in. Use `&switch` to offer another account;
+ * - `runtime`, `model`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
  *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
  *   for a Codex Cloud failure;
  * - `withheld`: words the computer keeps, as they could carry a credential
  *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;
- * - `none`: a turn that went well;
+ * - `none`: a turn that went well. Add `&load=offer|waiting|writing|starting|
+ *   failed|uncertain|compacting|held|held-two` for the handover row;
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
@@ -54,6 +56,11 @@
  *   computer queued it again (#3633): it shows once, among the queued ones.
  *   `&withdrawn`: its person took it back out of the queue, so the turn that
  *   was cut shows again, with its failure.
+ * - `notice-withdrawn`: Dure withdrew its notice of a cut turn, as it could
+ *   not go on without a message its sender deleted (#5068): the turn shows
+ *   with its failure, that message reads as deleted in its place (#5097), and
+ *   each message that is left says that its delivery could not be confirmed.
+ *   The computer's session is ready again, so it names no failure to act on.
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
@@ -68,6 +75,7 @@
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
+import { readAgentLoad } from "../src/agentLoadWire";
 import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
@@ -329,6 +337,28 @@ if (shown === "notices" || shown === "diff") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "notice-withdrawn") {
+  const unconfirmed = (client_message_id: string): AgentChatItem => ({
+    kind: "error",
+    sequence: ++sequence,
+    code: "agent_conversation_turn_unconfirmed",
+    message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+    client_message_id,
+  });
+  const first = said("user", "Run the login suite now.", "prompt-2");
+  // The deleted one crosses without its words, with the row that says so
+  // right after it and again where the delete happened.
+  const gone = said("user", "", "steered");
+  items.push(
+    first,
+    gone,
+    { kind: "message_deleted", sequence, client_message_id: "steered" },
+    said("user", "And send me the numbers.", "later"),
+    { kind: "status", sequence: ++sequence, state: "turn_failed", reason: "runtime_replaced", client_message_id: "prompt-2" },
+    unconfirmed("prompt-2"),
+    unconfirmed("later"),
+    { kind: "message_deleted", sequence: ++sequence, client_message_id: "steered" },
+  );
 } else if (shown === "unconfirmed" && query.has("pair")) {
   const lost = (id: string): AgentChatItem => ({
     kind: "error", sequence: ++sequence, client_message_id: id,
@@ -409,7 +439,8 @@ if (shown === "cloud-changes") {
   });
 }
 const wentOn = shown === "cut-off" && query.get("state") === "went";
-const last = wentOn ? undefined : [...items].reverse().find((item) => item.kind === "status");
+const last =
+  wentOn || shown === "notice-withdrawn" ? undefined : [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
   provider_id: cloud || shown === "cloud-changes" || shown === "diff" ? "codex" : "claude",
@@ -450,7 +481,20 @@ const limited = query.has("limit")
   ? { displayState: "error" as const, limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 }
   : undefined;
 let refuse = shown === "unconfirmed" && query.has("pair");
+const load = query.get("load");
+const held = load === "held" || load === "held-two";
+if (held) timeline.queued.push({ preview: "Then run the whole suite and write the changelog." });
+if (load === "held-two") timeline.queued.push({ preview: "Check the retry count too." });
 const chat = createAgentChatView({
+  load: { hubId: "laptop", target: { boxId: "local", agentId: "qa" } },
+  watch: load ? async (_, report) => {
+    report({ agent_load_v1: true, agent_load: readAgentLoad({ agent_load: {
+      can_handover: true, can_compact: true,
+      line: { episode: "long", held_up_seconds: 5400 },
+      handover: { episode: "job", state: held ? "writing" : load, reason: "interleaved" },
+    } }) });
+    return () => {};
+  } : undefined,
   refusals: allowRefusals({ hubId: "laptop", agentId: "qa", terminalEpoch: "qa" }),
   fetch: async (before) => ({
     outcome: "timeline",
@@ -476,6 +520,7 @@ const chat = createAgentChatView({
     const wait = { cause: "connection_lost", attemptId: "attempt-1", ...(atMs === undefined ? {} : { atMs }) };
     return { goesOn: goesOn(wait, now, "laptop", { of: () => (state === "not-reached" ? "not_reached" : undefined), choose: async () => {} }) };
   },
+  ...(query.has("switch") ? { switchAccount: () => () => {} } : {}),
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(

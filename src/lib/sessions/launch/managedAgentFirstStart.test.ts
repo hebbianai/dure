@@ -481,6 +481,29 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(new Set(sessions).size).toBe(1);
 	});
 
+	it.each(["host", "project", "provider"])("refuses to join a successor whose %s was replaced", async (field) => {
+		const host = { id: sshBinding.hostId, host: "build.test", port: 22, name: "Build", auth: "auto", user: "dev" } as const;
+		const hosts = useStore.getState().sshHosts;
+		useStore.setState({ sshHosts: [host] });
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		const unsubscribe = useStore.subscribe(({ agents }, before) => {
+			if (before.agents[0].sessionId === agents[0].sessionId) return;
+			const [next] = agents;
+			if (field === "host") useStore.setState({ sshHosts: [{ ...host, host: "other.test" }] });
+			if (field === "project") useStore.setState({ agents: [{ ...next, projectId: "other" }] });
+			if (field === "provider") useStore.setState({ agents: [{ ...next, provider: next.provider === "codex" ? "claude" : "codex" }] });
+		});
+		try {
+			await expect(startEndedRemoteAgent(ended.id, "agent:agent-1", "thread"))
+				.rejects.toThrow("client_agent_runtime_transition_conflict");
+			expect(mocks.begin).not.toHaveBeenCalled();
+		} finally {
+			unsubscribe();
+			useStore.setState({ sshHosts: hosts });
+		}
+	});
+
 	it.each([
 		[
 			"the Host says it still runs",
@@ -543,6 +566,14 @@ describe("First start shown in an agent pane", () => {
 	beforeEach(() => {
 		mocks.begin.mockReset();
 		useStore.setState({ agents: [] });
+	});
+
+	it("cannot turn an exact SSH retry into a fresh start while resolving its pane", async () => {
+		useStore.setState({ agents: [{ ...neverStarted, conversationId: "original" }] });
+		const resumed = startAgentFirstSessionInPane(neverStarted.id, "agent:agent-1");
+		useStore.setState({ agents: [neverStarted] });
+		await expect(resumed).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.begin).not.toHaveBeenCalled();
 	});
 
 	it("shows recovery in the pane while starting a session that was never created", async () => {

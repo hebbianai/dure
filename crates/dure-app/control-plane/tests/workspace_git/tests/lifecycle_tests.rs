@@ -2,6 +2,44 @@ use super::*;
 use dure_git_checkout::release_git_checkout_registration;
 
 #[tokio::test]
+async fn restore_does_not_recreate_missing_branches_that_only_resemble_schedule_branches() {
+    for suffix in [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        let root = repository().await;
+        let mut request = request(root.path()).await;
+        let AgentSpawnWorktreePolicyV1::Dedicated {
+            branch,
+            base_commit_sha,
+            ..
+        } = &mut request.policy
+        else {
+            unreachable!();
+        };
+        *branch = format!("automation-{suffix}");
+        let reference = format!("refs/heads/{branch}");
+        let lease = lease_ref(&request.workspace_id);
+        assert!(
+            git_output(root.path(), ["update-ref", &lease, base_commit_sha], None)
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+
+        assert!(
+            restore_owned_checkout(request).await.is_err(),
+            "{reference}"
+        );
+        assert_eq!(read_ref(root.path(), &reference).await.unwrap(), None);
+        assert_eq!(list_worktrees(root.path()).await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn creates_and_reopens_one_owned_worktree() {
     let root = repository().await;
     let request = request(root.path()).await;
