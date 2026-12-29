@@ -4,6 +4,7 @@
 //! `native_account_recovery_tests`.
 
 use super::*;
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
@@ -11,7 +12,7 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
     StructuredProviderRuntimeFuture, StructuredProviderRuntimeRegistry, StructuredStop,
     StructuredStopFuture,
@@ -43,6 +44,8 @@ pub(crate) struct ChatRuntime {
     pub(crate) unrecorded_stops: AtomicUsize,
     /// This host has no program of the provider.
     missing: AtomicBool,
+    /// What its program runs now, where a test says.
+    pub(crate) activity: StdMutex<Option<AgentActivityEvidence>>,
 }
 
 impl ChatRuntime {
@@ -56,6 +59,7 @@ impl ChatRuntime {
             fails_with_proof: AtomicBool::new(false),
             unrecorded_stops: AtomicUsize::new(0),
             missing: AtomicBool::new(false),
+            activity: StdMutex::new(None),
         })
     }
 
@@ -148,6 +152,26 @@ impl StructuredProviderRuntime for ChatRuntime {
             return Err(Self::unavailable());
         }
         Ok(())
+    }
+    fn source_activity<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
+        let activity = *self.activity.lock().unwrap();
+        Box::pin(async move { Ok(activity) })
+    }
+    fn source_driver<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        let runs = self.activity.lock().unwrap().is_some();
+        Box::pin(async move {
+            Ok(if runs {
+                SourceDriver::Running
+            } else {
+                SourceDriver::Unknown
+            })
+        })
     }
     fn open(
         &self,
@@ -339,6 +363,14 @@ pub(crate) async fn fixture(
     codex: Option<ProviderOrganizationV1>,
 ) -> Fixture {
     fixture_in(AgentInteractionProfileV1::StructuredProtocol, claude, codex).await
+}
+
+/// The same with the agent in a terminal.
+pub(crate) async fn terminal_fixture(
+    claude: Option<ProviderOrganizationV1>,
+    codex: Option<ProviderOrganizationV1>,
+) -> Fixture {
+    fixture_in(AgentInteractionProfileV1::NativeCli, claude, codex).await
 }
 
 /// The same with the agent in this kind of view.
@@ -1697,6 +1729,18 @@ async fn recovery_moves_agents_between_claude_and_codex_alone() {
         selection.provider_id = ProviderIdV1::new("gemini").unwrap();
         assert!(!takes(&selection, "claude", &claude_login));
     }
+}
+
+/// The agent's terminal shows `runtime`, over text its person hasn't sent.
+pub(crate) fn show_unsent_text(state: &mut ServiceState, runtime: Value) {
+    super::project_move_tests::write_restart_inspection_for(
+        state,
+        "claude",
+        runtime,
+        true,
+        None,
+        "conversation-1",
+    );
 }
 
 pub(crate) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
