@@ -1,14 +1,16 @@
 // Pure presentation and precedence helpers for unfinished-agent notices in Work (#4859).
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
-import type {
-	AgentUnfinishedCauseV1,
-	AgentUnfinishedTriggerV1,
-	AgentUnfinishedV1,
-	AgentUnfinishedWorktreeV1,
-} from "@/lib/ipc/dureAgentUnfinished";
+import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import type { AgentNow } from "@/lib/work/agentNow";
 import type { RowAgentNow } from "@/lib/work/rowAgentNow";
+import {
+	branchWrapParts,
+	unfinishedDetailClauses,
+	unfinishedHeadlineKey,
+} from "@/lib/work/unfinishedCopy";
+
+export { branchWrapParts };
 
 /** Single owner for whether a display state is quiet enough for an unfinished
  * notice. Unobserved `"unknown"`, active `"working"`/`"connecting"`, errors,
@@ -70,65 +72,21 @@ export function agentNowAllowsUnfinished(
 
 /** Primary short phrase for why the agent did not finish. Explicit stops say
  * "Stopped without a result"; ended and rested agents say "Ended without a result". */
-function unfinishedHeadline(trigger: AgentUnfinishedTriggerV1): string {
-	return trigger === "stopped"
-		? t("work.unfinished.stopped")
-		: t("work.unfinished.ended");
+function unfinishedHeadline(entry: AgentUnfinishedV1): string {
+	return t(unfinishedHeadlineKey(entry.trigger));
 }
 
-/** Concise worktree fact string joined with ` · `, or undefined when clean. */
-function unfinishedWorktreeDetail(
-	worktree: AgentUnfinishedWorktreeV1 | undefined,
-): string | undefined {
-	if (!worktree) return undefined;
-	const parts: string[] = [];
-	if (worktree.uncommittedFiles > 0) {
-		parts.push(
-			worktree.uncommittedFiles === 1
-				? t("work.unfinished.uncommittedOne")
-				: t("work.unfinished.uncommittedOther", {
-						count: worktree.uncommittedFiles,
-					}),
-		);
-	}
-	if (worktree.unpushedCommits > 0) {
-		if (worktree.branch) {
-			parts.push(
-				worktree.unpushedCommits === 1
-					? t("work.unfinished.unpushedBranchOne", { branch: worktree.branch })
-					: t("work.unfinished.unpushedBranchOther", {
-							count: worktree.unpushedCommits,
-							branch: worktree.branch,
-						}),
-			);
-		} else {
-			parts.push(
-				worktree.unpushedCommits === 1
-					? t("work.unfinished.unpushedOne")
-					: t("work.unfinished.unpushedOther", {
-							count: worktree.unpushedCommits,
-						}),
-			);
-		}
-	}
-	return parts.length > 0 ? parts.join(" · ") : undefined;
+/** Concise detail string joined with ` · `, or undefined when none applies. */
+function unfinishedDetail(entry: AgentUnfinishedV1): string | undefined {
+	const clauses = unfinishedDetailClauses(entry);
+	if (clauses.length === 0) return undefined;
+	return clauses.map((clause) => t(clause.key, clause.vars)).join(" · ");
 }
 
-/** Secondary structural cause shown when there are no worktree facts to name. */
-function unfinishedCauseDetail(
-	cause: AgentUnfinishedCauseV1 | undefined,
-): string | undefined {
-	if (cause === "no_completed_turn") return t("work.unfinished.noCompletedTurn");
-	if (cause === "cut_off") return t("work.unfinished.cutOff");
-	return undefined;
-}
-
-/** Single-line / two-line summary shown beneath the agent's name in Work's list. */
+/** Single-line / wrapped summary shown beneath the agent's name in Work's list. */
 export function unfinishedRowLine(entry: AgentUnfinishedV1): string {
-	const headline = unfinishedHeadline(entry.trigger);
-	const detail =
-		unfinishedWorktreeDetail(entry.worktree) ??
-		unfinishedCauseDetail(entry.cause);
+	const headline = unfinishedHeadline(entry);
+	const detail = unfinishedDetail(entry);
 	return detail ? `${headline} · ${detail}` : headline;
 }
 
@@ -138,24 +96,13 @@ export interface UnfinishedBarParts {
 	readonly lastSentence?: string;
 }
 
-/** Splits a branch name into slash-delimited segments so a line break falls
- * only after `/` and each segment between slashes stays whole (#4859). */
-export function branchWrapParts(
-	branch: string | undefined,
-): readonly string[] {
-	if (!branch) return [];
-	return branch.match(/[^/]+\/?|\//g) ?? [];
-}
-
 /** Structured copy parts rendered inside the quiet conversation bar. */
 export function unfinishedBarParts(
 	entry: AgentUnfinishedV1,
 ): UnfinishedBarParts {
-	const detail =
-		unfinishedWorktreeDetail(entry.worktree) ??
-		unfinishedCauseDetail(entry.cause);
+	const detail = unfinishedDetail(entry);
 	return {
-		headline: unfinishedHeadline(entry.trigger),
+		headline: unfinishedHeadline(entry),
 		...(detail ? { detail } : {}),
 		...(entry.lastSentence ? { lastSentence: entry.lastSentence } : {}),
 	};

@@ -12,6 +12,7 @@ import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
 import { createFaultChoices } from "./faultChoices";
+import { createUnfinishedChoices } from "./unfinishedChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -188,6 +189,7 @@ export function createHomeListing(
 		changed: chat.changed,
 	});
 	const faultChoices = chat && createFaultChoices(chat);
+	const unfinishedChoices = chat && createUnfinishedChoices(chat);
 	const messages = createWorkMessageSearch(personalCommands.hubPersonalQuery);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
@@ -226,6 +228,7 @@ export function createHomeListing(
 					}
 				: {}),
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
+			...(unfinishedChoices ? { unfinishedChoices } : {}),
 		};
 	};
 	const listed = (id: string, conversation: string) =>
@@ -321,6 +324,8 @@ export function createHomeListing(
 		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
 		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
 		faultChoices,
+		/** Dismissals and Go on state for unfinished agents (`unfinishedChoices.ts`). */
+		unfinishedChoices,
 		/** Waiting new-agent starts and detail sheet actions (`workQueueController.ts`). */
 		queue: workQueue,
 		/** Whether each place answers (`PersonalInbox.reach`). */

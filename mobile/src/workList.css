@@ -414,7 +414,8 @@
 }
 
 .work-row--failed-start .work-row__words,
-.work-row--stopped .work-row__words {
+.work-row--stopped .work-row__words,
+.work-row--unfinished .work-row__words {
   display: block;
 }
 

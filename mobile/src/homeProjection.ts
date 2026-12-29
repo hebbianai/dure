@@ -22,6 +22,10 @@ import {
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import { parseHeavyTurnWait } from "@/lib/work/heavyTurnWait";
+import {
+	parseSessionUnfinished,
+	type SessionUnfinished,
+} from "@/lib/work/unfinishedCopy";
 import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
@@ -107,6 +111,9 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** How far the person has read the agent's turns, by its computer's
 	 * backend: what was read on the computer counts here too. */
 	readonly read?: SessionPresentation["read"];
+	/** Quiet summary of an agent that stopped, ended, or rested without
+	 * finishing its work (#4859). Only from a reachable hub backend. */
+	readonly unfinished?: SessionUnfinished;
 	/**
 	 * Why only a person can move it forward, from the shared needs-person
 	 * authority; `needsPerson` is its reason, for the list's facets.
@@ -549,6 +556,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 				displayState === "working" && canShowHeavyTurnWait ? parsedHeavyTurnWait : undefined,
 			displayState,
 			turnFailure: shown.displayState === "error" ? listedTurnFailure(shown.turnFailure) : undefined,
+			unfinished: parseSessionUnfinished(shown.unfinished),
 		};
 		// A row on a Host's account is on that Host, whichever way it came:
 		// it keeps its machine, and its place, when the way changes.
@@ -607,7 +615,11 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 					? { settledAtMs: last.settledAtMs, stoppedAtMs: last.stoppedAtMs }
 					: { settledAtMs: undefined, stoppedAtMs: undefined }),
 			}),
-			...(presentation && restsAfterFailure(presentation) && { settledAtMs: undefined, stoppedAtMs: undefined }),
+			...(presentation && restsAfterFailure(presentation) && {
+				settledAtMs: undefined,
+				stoppedAtMs: undefined,
+				unfinished: undefined,
+			}),
 			...(asksLead ? { asksLead, displayState: "waiting" as const } : {}),
 			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,

@@ -154,12 +154,61 @@ it("offers resume only for the current unexpected exit on a capable computer", (
     { failure: { ...failure, code: "provider_exited_at_sign_in" } },
     { failure: null }, { terminal_epoch: "new" },
   ]) expect(resumableAgentId({ ...ended, ...difference })).toBeUndefined();
+  expect(
+    resumableAgentId({
+      ...ended,
+      failure: null,
+      presentation: {
+        agentId: "agent-1",
+        unfinished: {
+          episode: "rest:term:ep1:1",
+          trigger: "stopped",
+          observedAtMs: 1_700_000_000_000,
+          dismissable: true,
+        },
+      },
+    }),
+  ).toBe("agent-1");
+  // Sign-in failures on the current epoch belong to account recovery, not unfinished resume.
+  expect(
+    resumableAgentId({
+      ...ended,
+      failure: {
+        code: "provider_exited_at_sign_in",
+        terminal_epoch: ended.terminal_epoch,
+        occurred_unix_ms: "1700000000000",
+      },
+      presentation: {
+        agentId: "agent-1",
+        unfinished: {
+          episode: "rest:term:ep1:0",
+          trigger: "ended",
+          cause: "no_completed_turn",
+          observedAtMs: 1_700_000_000_000,
+          dismissable: true,
+        },
+      },
+    }),
+  ).toBeUndefined();
 });
 
 describe("opensChatOnly", () => {
-  it("opens a chat-owned agent and an ended agent whose computer reads its last conversation", () => {
+  it("opens a chat-owned agent, an ended agent with a last conversation, and an ended unfinished agent", () => {
     expect(opensChatOnly({ ready: true, agent_chat: true })).toBe(true);
     expect(opensChatOnly({ ready: false, last_conversation: true })).toBe(true);
+    expect(
+      opensChatOnly({
+        ready: false,
+        presentation: {
+          unfinished: {
+            episode: "rest:term:ep1:0",
+            trigger: "ended",
+            cause: "no_completed_turn",
+            observedAtMs: 1_700_000_000_000,
+          },
+        },
+      }),
+    ).toBe(true);
   });
 
   it("attaches everything else: a running session, and an ended one on a computer that reads none", () => {

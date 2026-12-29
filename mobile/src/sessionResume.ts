@@ -1,4 +1,5 @@
 import { newActionId } from "./actionId";
+import { t } from "./i18n";
 import { invoke } from "./invokeCommand";
 import type { RemoteSession } from "./sessions";
 import type { TalkAskApp } from "./talkAsk";
@@ -18,6 +19,58 @@ type ResumeAnswer =
 
 export type ResumeProblem = "refused" | "failed" | "account_unavailable" | "folder_gone";
 
+export function resumeProblemText(problem: ResumeProblem): string {
+  if (problem === "refused") return t("terminal.recovery.resumeRefused");
+  if (problem === "account_unavailable") {
+    return t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") });
+  }
+  return t(problem === "folder_gone" ? "agents.startFailure.folderGone" : "terminal.recovery.resumeFailed");
+}
+
+function failedProblem(reason?: string): ResumeProblem {
+  return reason === "account_unavailable" || reason === "folder_gone" ? reason : "failed";
+}
+
+function invokeResume(
+  { id, boxId }: { id: string; boxId: string },
+  session: RemoteSession,
+  agentId: string,
+  actionId: string,
+): Promise<ResumeAnswer> {
+  return invoke<ResumeAnswer>("hub_resume_session", {
+    id,
+    input: {
+      box_id: boxId,
+      workspace_id: session.workspace_id,
+      session_id: session.session_id,
+      terminal_epoch: session.terminal_epoch,
+      agent_id: agentId,
+      action_id: actionId,
+    },
+  });
+}
+
+/** Resumes an ended/stopped terminal generation without navigating away from
+ * the current screen (used by unfinished "Go on" before posting the prompt).
+ * Callers pass a stable `actionId` across retries for idempotency. */
+export async function resumeSessionOnly(
+  target: { id: string; boxId: string },
+  session: RemoteSession,
+  agentId: string,
+  actionId: string = newActionId(),
+): Promise<{ readonly outcome: "resumed" | "removed" } | { readonly problem: ResumeProblem }> {
+  let answer: ResumeAnswer;
+  try {
+    answer = await invokeResume(target, session, agentId, actionId);
+  } catch {
+    return { problem: "failed" };
+  }
+  if (answer.outcome === "refused") return { problem: "refused" };
+  if (answer.outcome === "failed") return { problem: failedProblem(answer.reason) };
+  if (answer.outcome === "removed") return { outcome: "removed" };
+  return { outcome: "resumed" };
+}
+
 export interface ResumeNavigation {
   trackScreen(): () => boolean;
   refresh(): Promise<void>;
@@ -26,7 +79,7 @@ export interface ResumeNavigation {
 
 /** Keep the press across a lost answer. Never attach using the ended generation. */
 export function resumeAction(
-  { id, boxId }: { id: string; boxId: string },
+  target: { id: string; boxId: string },
   session: RemoteSession,
   agentId: string,
   navigation: ResumeNavigation,
@@ -36,13 +89,7 @@ export function resumeAction(
   return async (): Promise<ResumeProblem | undefined> => {
     const here = navigation.trackScreen();
     press ??= newActionId();
-    const answer = await invoke<ResumeAnswer>("hub_resume_session", {
-      id,
-      input: {
-        box_id: boxId, workspace_id: session.workspace_id, session_id: session.session_id,
-        terminal_epoch: session.terminal_epoch, agent_id: agentId, action_id: press,
-      },
-    });
+    const answer = await invokeResume(target, session, agentId, press);
     if (answer.outcome === "refused") {
       // The answer is final even if refreshing the list fails.
       void navigation.refresh().catch(() => {});
@@ -50,7 +97,7 @@ export function resumeAction(
     }
     if (answer.outcome === "failed") {
       press = undefined;
-      return answer.reason === "account_unavailable" || answer.reason === "folder_gone" ? answer.reason : "failed";
+      return failedProblem(answer.reason);
     }
     // A completed start can reach the phone before its catalog row does.
     for (let read = 0; read < 2; read++) {
@@ -61,11 +108,11 @@ export function resumeAction(
         navigation.leave();
         return;
       }
-      const hub = asks.listing().hubs.find((row) => row.hubId === id && row.reachable);
+      const hub = asks.listing().hubs.find((row) => row.hubId === target.id && row.reachable);
       const current = hub?.sessions.find((row) =>
-        row.box_id === boxId && row.session_id === answer.session_id && !row.agent_chat);
+        row.box_id === target.boxId && row.session_id === answer.session_id && !row.agent_chat);
       if (hub && current) {
-        asks.open({ kind: "hub", hubId: id, hubLabel: hub.hubLabel, reachable: true, session: current });
+        asks.open({ kind: "hub", hubId: target.id, hubLabel: hub.hubLabel, reachable: true, session: current });
         return;
       }
     }

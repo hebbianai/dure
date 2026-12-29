@@ -13,6 +13,8 @@ import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
+import { parseSessionUnfinished } from "@/lib/work/unfinishedCopy";
+import { newActionId } from "./actionId";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
 import { createAgentChatView } from "./agentChatView";
@@ -21,17 +23,56 @@ import { currentRowKey, type hubSessionOrigin } from "./allSessions";
 import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { goesOn } from "./goesOn";
-import { faultWait, homeRows } from "./homeProjection";
+import { faultWait, homeRows, restsAfterFailure } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { closedLine, createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
-import { resumeAction, type ResumeNavigation } from "./sessionResume";
+import { resumeAction, resumeProblemText, resumeSessionOnly, type ResumeNavigation } from "./sessionResume";
+import { createRequestPresses } from "./requestPress";
+import { presentationAllowsUnfinished, renderUnfinishedCard } from "./unfinishedNotice";
+
+const sessionUnfinishedPresses = createRequestPresses();
+
+/** Opens the agent's personal conversation on `placeId` and posts the
+ * continuation message with stable `clientId` so Go on from an ended/resting
+ * transcript wakes and continues the agent idempotently (#4859). */
+async function postGoOnToPlace(
+  placeId: string,
+  agentId: string,
+  clientId: string,
+): Promise<string | undefined> {
+  try {
+    const openAns = await personalCommands.hubPersonalCommand(placeId, { do: "open", agentId });
+    const opened = readPersonal(openAns, ({ conversation }) => ({ conversation }));
+    if ("refused" in opened) {
+      return opened.refused.reason === "computer.agent_unknown"
+        ? t("agentChat.refused.agentNotFound")
+        : t("agentChat.refused.unavailable");
+    }
+    if (typeof opened.conversation !== "string" || !opened.conversation) {
+      return t("agentChat.refused.unavailable");
+    }
+    const postAns = await personalCommands.hubPersonalCommand(placeId, {
+      do: "post",
+      conversation: opened.conversation,
+      body: t("agents.chat.recovery.goOnMessage"),
+      clientId,
+    });
+    const posted = readPersonal(postAns, () => true);
+    if (typeof posted === "object" && posted !== null && "refused" in posted) {
+      return t("agentChat.refused.unavailable");
+    }
+    return undefined;
+  } catch {
+    return t("agentChat.notReached");
+  }
+}
 import { currentLanguage, t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
-import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
+import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal, talkAgent } from "./personalCommands";
 import type { PlaceReach } from "./personalInbox";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
@@ -135,7 +176,9 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     pictures: seenPictures,
     holdBack: deps.holdBack,
     // What the agent waits for comes before what Dure offers.
-    ...(asks ? { asks: () => talkAskCard(asks, talk) ?? cloud?.card() } : {}),
+    ...(asks ? { asks: () => (asks.unfinishedChoices
+      ? talkAskCard(deps.resume?.refresh && !asks.refreshHubs ? { ...asks, refreshHubs: deps.resume.refresh } : asks, talk, (body, clientId) => view.post(body, clientId))
+      : talkAskCard(asks, talk)) ?? cloud?.card() } : {}),
   });
   return {
     ...view,
@@ -171,6 +214,15 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
 const hubNow = ({ source }: SessionChat, deps: ChatOnlyDeps) =>
   deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
 
+/** Live session row from the computer's latest listing, falling back to what
+ * the screen opened on until that computer lists. */
+function sessionNow(screen: SessionChat, deps: ChatOnlyDeps): RemoteSession & Partial<HubProbeSession> {
+  const { source, session } = screen;
+  const hub = hubNow(screen, deps);
+  if (!hub) return session;
+  return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId) ?? session;
+}
+
 /** What the agent's computer says of it now; what its screen opened on, until
  * home lists that computer. */
 function presentationNow(screen: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
@@ -178,6 +230,72 @@ function presentationNow(screen: SessionChat, deps: ChatOnlyDeps): HubProbeSessi
   const hub = hubNow(screen, deps);
   if (!hub) return session.presentation;
   return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
+}
+
+/** The active unfinished notice for a session-backed screen (`AgentChatView`
+ * and `EndedChatView`), using `homeRows` as the single quiet-state owner so
+ * `provider_exited`, sign-in failures, and `restingAfterFailure` always take
+ * precedence (#4859). */
+function activeSessionUnfinished(screen: SessionChat, deps: ChatOnlyDeps, fallbackAgentId: string | undefined) {
+  const { source, session } = screen;
+  const hub = hubNow(screen, deps);
+  if (hub?.reachable === false) return undefined;
+  const listing = deps.asks?.listing();
+  const choices = deps.asks?.unfinishedChoices?.();
+  if (listing) {
+    const key = currentRowKey(listing, source, session.session_id);
+    const view = homeRows(listing).rows.find(({ row }) => row.key === key);
+    if (view) {
+      const entry = view.unfinished;
+      const agentId = view.agentId ?? fallbackAgentId;
+      if (!entry || (agentId && choices?.isDismissed(source.id, agentId, entry.episode))) {
+        return undefined;
+      }
+      if (
+        !presentationAllowsUnfinished({
+          reachable: view.row.source.reachable,
+          displayState: view.displayState,
+          hasNeed: view.need !== undefined,
+          asksLead: view.asksLead !== undefined,
+          switchingAccount: view.switchingAccount,
+          heldPrompts: view.heldPrompts,
+          terminalDialog: view.terminalDialog,
+          continuesAtMs: view.continuesAtMs,
+          recoveryFault: view.recoveryFault,
+          restingAfterFailure: restsAfterFailure(view),
+        })
+      ) {
+        return undefined;
+      }
+      return { entry, agentId };
+    }
+  }
+  const live = sessionNow(screen, deps);
+  const now = presentationNow(screen, deps);
+  const entry = parseSessionUnfinished(now?.unfinished);
+  if (!entry) return undefined;
+  const agentId = now?.agentId ?? fallbackAgentId;
+  if (agentId && choices?.isDismissed(source.id, agentId, entry.episode)) return undefined;
+  const currentEpochFailure = live.failure != null && live.failure.terminal_epoch === live.terminal_epoch;
+  if (
+    !presentationAllowsUnfinished({
+      reachable: true,
+      displayState: now ? presentedDisplayState(now) : undefined,
+      hasNeed: currentEpochFailure || now?.approval !== undefined || now?.question !== undefined,
+      asksLead: now?.waitsForLead === true,
+      switchingAccount: now?.switchingAccount === true,
+      heldPrompts: now?.heldPrompts,
+      terminalDialog: now?.terminalDialog === true,
+      continuesAtMs: now?.continuesAtMs,
+      recoveryFault: now?.recoveryFault,
+      restingAfterFailure:
+        now != null &&
+        restsAfterFailure({ displayState: presentedDisplayState(now), restingSinceMs: now.restingSinceMs }),
+    })
+  ) {
+    return undefined;
+  }
+  return { entry, agentId };
 }
 
 /** The same action from the end of the transcript or directly from Work. */
@@ -191,6 +309,39 @@ function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
   const name = sessionTitle(session);
   const label = place.hubId === source.id ? source.label : place.label;
   return { name, open: () => write(place.id, agentId, { name, label }) };
+}
+
+/** Renders the shared quiet unfinished-agent bar for session-backed screens
+ * (`AgentChatView` and `EndedChatView`) when reachable and idle (#4859). */
+function sessionUnfinishedCard(
+  screen: SessionChat,
+  deps: ChatOnlyDeps,
+  fallbackAgentId: string | undefined,
+  runGoOn?: (actionId: string) => Promise<string | undefined>,
+): HTMLElement | undefined {
+  const active = activeSessionUnfinished(screen, deps, fallbackAgentId);
+  if (!active) return undefined;
+  const { entry, agentId } = active;
+  const { source, session } = screen;
+  const choices = deps.asks?.unfinishedChoices?.();
+  const requestKey = JSON.stringify([source.id, agentId ?? session.session_id, entry.episode]);
+  return renderUnfinishedCard({
+    entry,
+    requestKey,
+    presses: sessionUnfinishedPresses,
+    dismissState: agentId ? choices?.dismissState(source.id, agentId, entry.episode) : undefined,
+    onDismiss:
+      entry.dismissable && choices && agentId
+        ? () => void choices.dismiss(source.id, agentId, entry.episode)
+        : undefined,
+    goOnState: choices?.goOnState(requestKey),
+    onGoOn: runGoOn
+      ? () => {
+          if (choices) void choices.runGoOn(requestKey, runGoOn);
+          else void runGoOn(newActionId());
+        }
+      : undefined,
+  });
 }
 
 /** The chat a chat-only screen shows, made for its row. */
@@ -261,6 +412,10 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
       ...(shutdown || chatForReading(session)
         ? { closed: closedLine({ shutdown, activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
+      unfinished: (sendGoOn) =>
+        shutdown || chatForReading(session)
+          ? undefined
+          : sessionUnfinishedCard(screen, deps, target.agentId, sendGoOn),
       watch: offers.chat_watch === true ? (notice, load) => ipc.hubAgentChatWatch(source.id, target, notice, load) : undefined,
     });
     return {
@@ -273,18 +428,82 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const restingSinceMs = sessionRestingSince(session);
-  const agent = resumableAgentId(session);
+  // The footer Resume button belongs only to unexpected exits (`provider_exited`);
+  // stopped unfinished agents offer Go on / It's fine in the quiet unfinished bar
+  // so dismissing them never exposes a refused Resume button (#4859).
+  const unexpectedExit =
+    session.failure?.code === "provider_exited" &&
+    session.failure.terminal_epoch === session.terminal_epoch;
+  const footerAgent = unexpectedExit ? resumableAgentId(session) : undefined;
+  const resume =
+    footerAgent && deps.resume && deps.asks
+      ? resumeAction(source, session, footerAgent, deps.resume, deps.asks)
+      : undefined;
   let shown = false;
+  const endedUnfinishedGoOn = (): ((actionId: string) => Promise<string | undefined>) | undefined => {
+    if (shutdown) return undefined;
+    const live = sessionNow(screen, deps);
+    const agentId = live.presentation?.agentId ?? offers.presentation?.agentId;
+    const listing = deps.asks?.listing();
+    const place = listing ? writablePlace(source.place, listing) : undefined;
+    if (!place) return undefined;
+    const write = restingSinceMs !== undefined && agentId ? restingWrite(screen, deps) : undefined;
+    const liveResumable = resumableAgentId(live);
+    if (!write && !liveResumable) return undefined;
+    return async (actionId: string): Promise<string | undefined> => {
+      if (write && agentId) {
+        const postError = await postGoOnToPlace(place.id, agentId, actionId);
+        if (postError) return postError;
+        await write.open();
+        return undefined;
+      }
+      if (liveResumable) {
+        const resumed = await resumeSessionOnly(source, live, liveResumable, actionId);
+        if ("problem" in resumed) {
+          if (resumed.problem === "refused") void deps.resume?.refresh().catch(() => {});
+          return resumeProblemText(resumed.problem);
+        }
+        if (resumed.outcome === "removed") {
+          deps.resume?.leave();
+          return undefined;
+        }
+        const postError = await postGoOnToPlace(place.id, liveResumable, actionId);
+        if (postError) {
+          deps.asks?.notifyProblem?.(postError);
+          return postError;
+        }
+        void deps.resume?.refresh().catch(() => {});
+        if (deps.write) {
+          await deps.write(place.id, liveResumable, {
+            name: sessionTitle(live),
+            label: place.hubId === source.id ? source.label : place.label,
+          });
+        }
+        return undefined;
+      }
+      return undefined;
+    };
+  };
   const view = createEndedChatView({
-    resume: agent && deps.resume && deps.asks ? resumeAction(source, session, agent, deps.resume, deps.asks) : undefined,
-    fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT, shown && pageInFront(deps)),
+    resume,
+    unfinished: () => sessionUnfinishedCard(screen, deps, offers.presentation?.agentId, endedUnfinishedGoOn()),
+    fetch: () =>
+      session.last_conversation === true
+        ? ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT, shown && pageInFront(deps))
+        : Promise.resolve({ outcome: "transcript" as const, entries: [], history_complete: true }),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
     holdBack: deps.holdBack,
     shutdown,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
-    write: restingSinceMs === undefined || !offers.presentation?.agentId ? undefined : () => restingWrite(screen, deps),
+    write:
+      restingSinceMs === undefined || !offers.presentation?.agentId
+        ? undefined
+        : () =>
+            activeSessionUnfinished(screen, deps, offers.presentation?.agentId) && endedUnfinishedGoOn()
+              ? undefined
+              : restingWrite(screen, deps),
   });
   return {
     ...view,

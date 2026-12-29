@@ -89,6 +89,7 @@ import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer } 
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
+import { createTalkAskArea } from "./talkAskArea";
 
 export interface AgentChatViewOptions extends LoadOptions {
   readonly agentName?: string;
@@ -121,6 +122,8 @@ export interface AgentChatViewOptions extends LoadOptions {
   /** What stands where the composer stands, for an agent that ended: the
    * conversation is read, and the agent is asked for nothing. */
   readonly closed?: HTMLElement;
+  /** Quiet unfinished-agent bar above the composer when idle with no higher-priority state (#4859). */
+  readonly unfinished?: (sendGoOn: (actionId: string) => Promise<string | undefined>) => HTMLElement | undefined;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -219,12 +222,43 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
   const cards = element("div", "agent-chat__cards");
+  const unfinishedArea = options.unfinished
+    ? createTalkAskArea({
+        card: () => {
+          if (
+            !timeline ||
+            timeline.turn ||
+            fallback ||
+            options.closed ||
+            sending !== undefined ||
+            timeline.pending.length > 0 ||
+            standingFailure(timeline) !== undefined ||
+            load.active()
+          ) {
+            return undefined;
+          }
+          return options.unfinished?.(async (id) => {
+            const result = await sendMessage(t("agents.chat.recovery.goOnMessage"), id);
+            if (disposed) return undefined;
+            const err = notice ? noticeText(notice) : !result ? noticeText(actionError("send")) : undefined;
+            // The unfinished card renders `err` inline as its own alert; clear the
+            // view-level banner notice so the same error is not shown twice.
+            if (err) notice = undefined;
+            paint();
+            void refresh();
+            return err;
+          });
+        },
+        aboutChanged: () => {},
+        resized: () => followEnd(),
+      })
+    : undefined;
   const stop = element("button", "agent-chat__stop", t("agentChat.stop"));
   stop.type = "button";
   const frame = createChatFrame({
     className: "agent-chat",
     top: older,
-    aboveComposer: [cards, load.node],
+    aboveComposer: unfinishedArea ? [cards, unfinishedArea.root, load.node] : [cards, load.node],
     composerControls: [stop],
     closed: options.closed,
     refresh: () => void refresh(),
@@ -605,6 +639,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   function paint(): void {
     paintMessages();
     paintCards();
+    unfinishedArea?.paint();
     paintComposer();
     followEnd();
   }
@@ -817,6 +852,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   return {
     listed() {
       paintMessages(true);
+      unfinishedArea?.paint();
       followEnd();
     },
     mount(container) {

@@ -637,6 +637,21 @@ pub(crate) async fn list(
     {
         return Err(request_invalid());
     }
+    let unfinished = list_for_agents(state, &agent_ids, LIST_WORKTREE_BUDGET).await?;
+    Ok(json!({ "schemaVersion": 1, "unfinished": unfinished }))
+}
+
+/// Evaluates unfinished-agent notices for up to `MAX_AGENTS` unique agents
+/// within a whole-list Git worktree budget. Shared by both the desktop/CLI
+/// control-plane API and the phone hub projection (#4859).
+pub(crate) async fn list_for_agents(
+    state: &ServiceState,
+    agent_ids: &[AgentIdV1],
+    worktree_budget: Duration,
+) -> Result<Vec<AgentUnfinishedV1>, BackendDispatchError> {
+    if agent_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let now = now_ms().map_err(|_| unavailable())?;
     let scheduled = state
         .store
@@ -645,14 +660,14 @@ pub(crate) async fn list(
         .map_err(|_| unavailable())?;
     let dismissals: BTreeMap<_, _> = state
         .store
-        .agent_unfinished_dismissals_of(&agent_ids)
+        .agent_unfinished_dismissals_of(agent_ids)
         .await
         .map_err(|_| unavailable())?
         .into_iter()
         .map(|row| (row.agent_id, row.episode))
         .collect();
     let worktree_read = WorktreeRead::Bounded {
-        deadline: Instant::now() + LIST_WORKTREE_BUDGET,
+        deadline: Instant::now() + worktree_budget,
     };
     let len = agent_ids.len();
     let start = state.agent_unfinished.list_cursor.load(Ordering::Relaxed) % len;
@@ -691,7 +706,7 @@ pub(crate) async fn list(
         .list_cursor
         .store(next_cursor, Ordering::Relaxed);
     unfinished.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-    Ok(json!({ "schemaVersion": 1, "unfinished": unfinished }))
+    Ok(unfinished)
 }
 
 pub(crate) async fn dismiss(
@@ -703,9 +718,23 @@ pub(crate) async fn dismiss(
     if body.schema_version != AGENT_UNFINISHED_SCHEMA_VERSION_V1 || !valid_episode(&body.episode) {
         return Err(request_invalid());
     }
+    let (dismissal, changed) = dismiss_episode(state, body.agent_id, body.episode).await?;
+    Ok(json!({ "schemaVersion": 1, "dismissal": dismissal, "changed": changed }))
+}
+
+/// Persists a durable per-episode unfinished dismissal and broadcasts the
+/// change to desktop and phone subscribers (#4859).
+pub(crate) async fn dismiss_episode(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    episode: String,
+) -> Result<(AgentUnfinishedDismissalV1, bool), BackendDispatchError> {
+    if !valid_episode(&episode) {
+        return Err(request_invalid());
+    }
     let dismissal = AgentUnfinishedDismissalV1 {
-        agent_id: body.agent_id,
-        episode: body.episode,
+        agent_id,
+        episode,
         dismissed_at_ms: now_ms().map_err(|_| unavailable())?,
     };
     let (store, unfinished, write) = (
@@ -729,7 +758,23 @@ pub(crate) async fn dismiss(
         DomainStoreErrorV1::InvalidRecord { .. } => request_invalid(),
         _ => unavailable(),
     })?;
-    Ok(json!({ "schemaVersion": 1, "dismissal": dismissal, "changed": changed }))
+    Ok((dismissal, changed))
+}
+
+/// Returns whether `agent_id` currently has an active, undismissed unfinished
+/// notice using its already-inspected Host snapshot (#4859).
+pub(crate) async fn is_unfinished_with_host(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    host: &HmuxSessionInspection,
+) -> bool {
+    let Ok(now) = now_ms() else {
+        return false;
+    };
+    matches!(
+        evaluate(state, agent_id, Some(host), now).await,
+        Ok(Some(_))
+    )
 }
 
 pub(crate) async fn evaluate(

@@ -388,6 +388,25 @@ pub fn send_fault_choice(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Dismiss an unfinished-agent notice for its current episode on the paired
+/// computer (`DismissUnfinishedV1`, #4859). Repeating the same dismissal is
+/// idempotent.
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable, or it answers in a
+/// version this build does not read.
+pub fn send_dismiss_unfinished(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::agent_unfinished::HubDismissUnfinishedResult, HubClientError> {
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::agent_unfinished::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 /// One notice's words from the computer that keeps them (`NoticeV1`), asked
 /// by its exact id over the pinned link, with the relay's pairing, the TLS
 /// handshake, the greeting and the answer all done by `deadline`: every read

@@ -54,7 +54,7 @@ import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
-import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
+import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, unfinishedPatch, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -96,7 +96,9 @@ const fixture = workFixture(ko, now,
 			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
 	} :
 	scene === "working" ? WORKING : scene === "heavy-turn" ? HEAVY_TURN : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "recovery-group" ? RECOVERY_GROUP : scene === "cut-off" ? CUT_OFF
-	: scene === "unconfirmed" ? UNCONFIRMED : {});
+	: scene === "unconfirmed" ? UNCONFIRMED
+	: scene === "unfinished" ? unfinishedPatch(now, false)
+	: scene === "unfinished-few" ? unfinishedPatch(now, true) : {});
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
@@ -279,7 +281,7 @@ let model: CensusModel = {
 		}],
 	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
-	...(scene === "first" || scene === "asks" || scene === "unconfirmed" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "first" || scene === "asks" || scene === "unconfirmed" || scene === "unfinished" || scene === "unfinished-few" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
 				search: {
@@ -467,7 +469,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed";
+	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed" && scene !== "unfinished" && scene !== "unfinished-few";
 	const workspace = createWorkspace();
 	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));
@@ -526,7 +528,7 @@ if (queueScene && query.has("open")) {
 	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
 	localStorage.removeItem("dure.work.foldedGroups");
 }
-if (scene === "finished") {
+if (scene === "finished" || (scene === "unfinished" && query.has("open"))) {
 	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
 	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();
 	group?.parentElement?.scrollTo(0, group.parentElement.scrollHeight);

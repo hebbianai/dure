@@ -15,7 +15,9 @@ use dure_app::{
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeReason, ResumeSession};
 use dure_phone_hub::permission::{Asks, PhonePermission};
-use dure_phone_hub::session_resume::{SessionResumes, unexpected_exit};
+use dure_phone_hub::session_resume::{
+    SessionResumes, has_current_epoch_failure, unexpected_exit,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -286,7 +288,16 @@ pub(crate) async fn resume(
         };
         if inspection.session_class != "managed"
             || !inspection.is_exited_exact()
-            || !unexpected_exit(inspection.failure.as_ref(), &target.terminal_epoch)
+            || (!unexpected_exit(inspection.failure.as_ref(), &target.terminal_epoch)
+                && (has_current_epoch_failure(
+                    inspection.failure.as_ref(),
+                    &target.terminal_epoch,
+                ) || !crate::agent_unfinished::is_unfinished_with_host(
+                    state,
+                    &agent,
+                    &inspection,
+                )
+                .await))
             || !permission.holds()
         {
             return Ok(ResumeOutcome::Refused);

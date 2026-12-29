@@ -46,6 +46,9 @@ interface Agent {
 	readonly restedFor?: number;
 	/** Its provider exited on its own, as its Host recorded. */
 	readonly crashed?: boolean;
+	/** The agent ended, stopped or rested without a result (#4859). */
+	readonly unfinished?: NonNullable<HubProbeSession["presentation"]>["unfinished"];
+	readonly resumeSession?: boolean;
 	readonly detail?: string;
 	/** An approval the computer carried, answered from the phone or not. */
 	readonly approval?: { readonly tool: string; readonly summary: string; readonly answer: boolean };
@@ -269,6 +272,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 		terminal_epoch: "t",
 		capabilities: [],
 		ready: !agent.ended,
+		...(agent.resumeSession ? { last_conversation: true, resume_session: true } : {}),
 		...(agent.settled && agent.settled !== "terminal" ? { agent_chat: true } : {}),
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
@@ -314,6 +318,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			...(agent.fault ? { recoveryFault: { cause: agent.fault } } : {}),
 			...(agent.switching ? { switchingAccount: true } : {}),
 			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
+			...(agent.unfinished ? { unfinished: agent.unfinished } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(question
 				? {
@@ -504,6 +509,67 @@ export const ASKING: Readonly<Record<string, Partial<Agent>>> = {
 		},
 	},
 };
+
+/** Agents that ended, stopped or rested without a result (#4859): one pinned
+ * stopped agent with changed files and an unpushed commit on a slash branch
+ * (visible above the fold), one rested cut-off agent, one DM-less ended agent
+ * without a completed turn (kept out of Finished), plus one clean finished
+ * agent below in Finished. */
+export function unfinishedPatch(now: number, few = false): Readonly<Record<string, Partial<Agent>>> {
+	const base: Record<string, Partial<Agent>> = {
+		"image-resize": { state: "working", approval: undefined },
+		"store-migration": { state: "working", approval: undefined },
+		"docs-lead": {
+			state: "exited",
+			ended: true,
+			resumeSession: true,
+			minutes: 6,
+			unfinished: {
+				episode: "rest:term:docs-lead:1",
+				trigger: "stopped",
+				worktree: {
+					uncommittedFiles: 4,
+					unpushedCommits: 1,
+					branch: "agent/token-refresh-migration",
+				},
+				lastSentence: "Ran out of turns before committing the token refresh fix.",
+				observedAtMs: now - 6 * MINUTE,
+				dismissable: true,
+			},
+		},
+		"certificate-check": { minutes: 1440, settled: "terminal" },
+	};
+	if (few) return base;
+	return {
+		...base,
+		"billing-lead": {
+			state: "exited",
+			ended: true,
+			minutes: 75,
+			restedFor: 60,
+			unfinished: {
+				episode: "rest:term:billing-lead:2",
+				trigger: "rested",
+				cause: "cut_off",
+				lastSentence: "Waiting on the release checklist before publishing.",
+				observedAtMs: now - 60 * MINUTE,
+				dismissable: true,
+			},
+		},
+		"onboarding-copy": {
+			state: "exited",
+			ended: true,
+			minutes: 18,
+			unfinished: {
+				episode: "rest:term:onboarding-copy:0",
+				trigger: "ended",
+				cause: "no_completed_turn",
+				observedAtMs: now - 18 * MINUTE,
+				dismissable: true,
+			},
+		},
+	};
+}
 
 /** The scene, in Korean words where the agents would write them; `patch`
  * changes agents by id, such as `LIMITED`. */
