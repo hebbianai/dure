@@ -27,6 +27,7 @@ import { createHubSessionAccountAnswerer } from "@/lib/hub/sessionAccountBridge"
 import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
 import { usageRecent } from "@/lib/ipc";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
+import { readProjectAccounts } from "@/lib/ipc/dureProjectAccounts";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
 import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
@@ -62,6 +63,7 @@ export function useHubSessionAccount(): void {
 					undefined,
 					{ observeLogins },
 				),
+			projectAccounts: readProjectAccounts,
 			switchAccount: (agentId, targetCredentialId) =>
 				agentCredentialPort(agentId).switch(targetCredentialId),
 			keepAccount: (agentId) => agentCredentialPort(agentId).cancelPending(),

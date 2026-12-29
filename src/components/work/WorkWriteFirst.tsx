@@ -138,7 +138,7 @@ export function WorkWriteFirst({
 				? <PaneEmptyState title={t("work.conversation.inTerminal")} />
 				: <WorkConversationEmpty profile={profile} />)}
 			{waits && agent && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
-			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} agent={agent} />}
 			{showUnfinished && (
 				<WorkUnfinishedBar profile={unfinishedProfile} agentId={agentId} />
 			)}

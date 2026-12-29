@@ -25,6 +25,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		answered: true,
 		limit: { model: "Opus", resetsAtMs: 1_800_000_000_000 },
 		continuesAtMs: 1_800_000_000_000,
+		continuesOn: "codex",
 		held: { reason: "other_organization", account: "Personal" },
 		moves: [
 			{
@@ -140,6 +141,10 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, continuesAtMs: -1 },
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, continuesOn: "nobody" },
 			},
 			{
 				...presentation,

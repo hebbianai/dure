@@ -71,6 +71,8 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.busy": "세션이 작업 중이라 전환을 예약하지 못했습니다. 턴이 끝난 뒤 다시 시도하세요.",
 	"sessions.hubAccountSwitch.stillSwitching": "이 컴퓨터에서 계정 전환이 아직 진행 중입니다. 다시 시도하기 전에 세션을 확인하세요.",
 	"sessions.hubAccountSwitch.needsComputer": "이 전환은 먼저 계정의 대화가 목록에 나오는 방식을 바꾸므로 컴퓨터에서 확인이 필요합니다. 컴퓨터에서 한 번 전환하면 다음부터는 여기서도 됩니다.",
+	"sessions.hubAccountSwitch.projectAccountsNotAllowed": "{project} 프로젝트의 계정이 아닙니다. 컴퓨터의 Dure에서 전환하세요.",
+	"sessions.hubAccountSwitch.projectAccountsUnreadable": "컴퓨터의 Dure가 {project} 프로젝트의 계정 목록을 읽지 못했습니다. 그 컴퓨터의 설정 → 에이전트에서 다시 고르세요.",
 	"sessions.hubAccountSwitch.failed": "계정을 전환하지 못했습니다: {error}",
 	"sessions.identity.ambiguous": "대화를 하나로 특정할 수 없습니다 — 이 세션에 열린 대화가 여러 개입니다",
 	"sessions.identity.conversationNotStarted": "이 세션은 아직 대화가 시작되지 않았습니다 — 첫 메시지를 보낸 뒤 계정을 전환하세요",

@@ -11,7 +11,7 @@ pub enum ControlPlaneError {
     /// there: another generation of that backend replaced it.
     BackendReplaced,
     /// The backend and this command don't take each other on Windows, where
-    /// one runs as administrator and the other does not.
+    /// only one runs as administrator, or in a sandbox.
     OtherRights,
     /// A generation runs under another process, which holds its lock: the
     /// one a serve was started for (#2119), or the source of a staged

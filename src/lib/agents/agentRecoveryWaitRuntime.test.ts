@@ -365,6 +365,31 @@ describe("recovery waits", () => {
 		expect(facts.faultsOver).toEqual({ a: null, b: over });
 	});
 
+	it("names the other provider a wait ends at, for that wait alone (#2857)", () => {
+		const waits = ["a", "b", "c"].map((agentId) => ({ agentId, attemptId: `attempt-${agentId}`, resumeAtMs: 9 }));
+		const facts = mergeRecoveryWaits(
+			{ agents: [terminal("a"), terminal("b"), terminal("c")], projects: [project] },
+			new Map([
+				[
+					"local",
+					report(
+						{
+							...lists([]),
+							waits,
+							resumeOn: [
+								{ agentId: "a", attemptId: "attempt-a", providerId: "codex" },
+								{ agentId: "b", attemptId: "attempt-older", providerId: "codex" },
+								{ agentId: "c", attemptId: "attempt-c", providerId: "not-a-provider" },
+							],
+						},
+						["a", "b", "c"],
+					),
+				],
+			]),
+		);
+		expect(facts.resumesOn).toEqual({ a: "codex" });
+	});
+
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],

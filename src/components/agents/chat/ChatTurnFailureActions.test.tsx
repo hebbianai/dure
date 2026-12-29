@@ -19,7 +19,7 @@ import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/tu
 import { noteLoginSignedIn } from "@/lib/agents/loginIdentity";
 import { currentLang, t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { dayAndClockIn, unbrokenMomentIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -357,6 +357,28 @@ describe("a failed turn's actions", () => {
 				}),
 			),
 		).toBeTruthy();
+	});
+
+	it("say where the agent goes on when both providers are at their limits (#2857)", () => {
+		const continuesAtMs = new Date(2026, 10, 26, 3, 10).getTime();
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{ ...recoveryHandlers(false), continuesAtMs, continuesOn: { from: "claude", to: "codex" } }}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.recovery.continuesOn", {
+					from: "Claude Code",
+					to: "Codex",
+					time: unbrokenMomentIn(currentLang(), continuesAtMs, Date.now()),
+				}),
+				{ normalizer: String },
+			),
+		).toBeTruthy();
+		const own = t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) });
+		expect(screen.queryByText(own)).toBeNull();
 	});
 
 	it("say one time: when it goes on by itself, else when the limit resets (#4621)", () => {

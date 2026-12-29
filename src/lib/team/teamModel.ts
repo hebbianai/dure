@@ -850,3 +850,16 @@ export function dmPartner(
 	const other = conversation.parties?.find((party) => party !== snapshot.viewer);
 	return other === undefined ? undefined : snapshot.directory.get(other);
 }
+
+/** Only the agent's last message may offer replies, and only at the end
+ * of the whole conversation. The page and the listing can disagree. */
+export function suggestedReplyMessage(
+	messages: readonly TeamMessage[] | undefined,
+	agent: PrincipalId,
+	lastSeq: number,
+) {
+	const last = messages?.[messages.length - 1];
+	if (!last?.choices || last.ask || last.deletedAtMs !== undefined || last.shownAs === "removed") return undefined;
+	if (last.threadRoot !== undefined || last.seq !== lastSeq || last.author !== agent) return undefined;
+	return { seq: last.seq, choices: last.choices };
+}

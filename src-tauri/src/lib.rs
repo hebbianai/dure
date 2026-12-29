@@ -44,6 +44,8 @@ mod durable_writes;
 mod window_visibility;
 mod dure_cli_install;
 mod dure_backend_coordinator;
+#[cfg(target_os = "macos")]
+mod session_starter;
 mod dure_backend_transport;
 mod dure_client_view_identity;
 mod error_report;

@@ -36,7 +36,7 @@ impl TargetActivation {
     /// The target starts after a wake, not as part of the change, so the
     /// source must leave a conversation to wake, unless a restart that
     /// wakes after its stop starts a native Agent never given a message.
-    fn defers_target(self) -> bool {
+    pub(super) fn defers_target(self) -> bool {
         !matches!(self, Self::Immediate | Self::Recovery | Self::AtRest)
     }
 
@@ -344,7 +344,7 @@ async fn load_or_admit(
             } else {
                 return replacement::admit_replacement(
                     state,
-                    body,
+                    (body, activation),
                     &transition,
                     operation_id,
                     idempotency_key,
@@ -450,7 +450,7 @@ async fn load_or_admit(
                 provider_move::admit(
                     state,
                     body,
-                    !activation.defers_target(),
+                    activation,
                     &source,
                     target_provider,
                     manual_override,

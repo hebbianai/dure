@@ -1064,6 +1064,7 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
         }
         other => not_written_msg(other.to_string()),
     })?;
+    crate::agent_recovery::other_reset::settings_changed(state);
     let set = EffectiveAccountSetV1::from_record(Some(record.clone()));
     let mut response = json!({
         "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
@@ -1095,6 +1096,7 @@ pub(crate) async fn clear(
     answer.count(&signed, not_written_msg)?;
     let cleared = clear_project_accounts(&state.home, &project_id)
         .map_err(|e| not_written_msg(e.to_string()))?;
+    crate::agent_recovery::other_reset::settings_changed(state);
     Ok(json!({
         "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
         "projectId": project_id,

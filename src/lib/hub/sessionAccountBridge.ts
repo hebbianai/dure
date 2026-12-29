@@ -83,6 +83,11 @@ import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import {
+	isProjectAccountsNotAllowed,
+	isProjectAccountsUnreadable,
+	type ProjectAccountsGetResultV1,
+} from "@/lib/ipc/dureProjectAccounts";
 import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
@@ -108,9 +113,20 @@ export interface SessionAccountPorts {
 	) => Promise<
 		Pick<
 			RecoverySettingsSnapshot,
-			"profiles" | "policy" | "agentRan" | "logins" | "names"
+			| "profiles"
+			| "policy"
+			| "agentRan"
+			| "logins"
+			| "names"
+			| "defaultProviderIdentity"
 		>
 	>;
+	/** Per-project allowed account set on the hosting backend, when supported.
+	 * Advisory: absent or non-unreadable errors leave choices unrestricted. */
+	readonly projectAccounts?: (
+		backendProfileId: string,
+		projectId: string,
+	) => Promise<ProjectAccountsGetResultV1 | null>;
 	/** The selector's transition. */
 	readonly switchAccount: (
 		agentId: string,
@@ -172,6 +188,7 @@ function errorText(error: unknown): string {
  * person to wait for the turn, not to try another account. */
 function failure(
 	error: unknown,
+	projectName?: string,
 ): Exclude<Settled, { kind: "switched" | "scheduled" }> {
 	// A switch under way, or one Dure couldn't learn of in time, keeps the
 	// press: another press is that same switch, never a second (#2662).
@@ -197,6 +214,24 @@ function failure(
 			kind: "refused",
 			detail: t("sessions.hubAccountSwitch.busy"),
 			code: "busy",
+		};
+	}
+	if (isProjectAccountsNotAllowed(error)) {
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+				project: projectName || t("automations.project"),
+			}),
+			code: "project_accounts_not_allowed",
+		};
+	}
+	if (isProjectAccountsUnreadable(error)) {
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.projectAccountsUnreadable", {
+				project: projectName || t("automations.project"),
+			}),
+			code: "project_accounts_unreadable",
 		};
 	}
 	if (isSharingNotAgreed(error)) {
@@ -288,17 +323,42 @@ export function createHubSessionAccountAnswerer(
 		);
 	}
 
+	async function readProjectAccountsFor(agent: Agent, until: number) {
+		if (!ports.projectAccounts || !agent.projectId) return null;
+		const project = projectOf(agent);
+		const backendProfileId = agentRuntimeTransitionBackendProfileId(
+			agent,
+			project,
+		);
+		if (!backendProfileId) return null;
+		const projectName = project?.name || agent.projectId;
+		const read = ports
+			.projectAccounts(backendProfileId, agent.projectId)
+			.then((res) =>
+				res?.restricted
+					? {
+							projectName,
+							restricted: true as const,
+							accounts: res.accounts,
+						}
+					: null,
+			)
+			.catch(() => null);
+		return (await watch(read, until)) ?? null;
+	}
+
 	async function choices(
 		agent: Agent | undefined,
 		until: number,
 	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
-		const [usage, registry] = await Promise.all([
+		const [usage, registry, projectAccounts] = await Promise.all([
 			remoteBackendOf(agent) === undefined &&
 			sessionAccountUsageObservable(agent, ports.projects())
 				? ports.usage(agent.provider).catch(() => null)
 				: null,
 			readRegistry(agent, until, true),
+			readProjectAccountsFor(agent, until),
 		]);
 		const pool = poolOf(agent, registry);
 		return (
@@ -307,6 +367,8 @@ export function createHubSessionAccountAnswerer(
 				usage,
 				nowSec: now() / 1000,
 				agentRan: registry?.agentRan ?? null,
+				defaultProviderIdentity: registry?.defaultProviderIdentity,
+				projectAccounts,
 			})
 		);
 	}
@@ -447,13 +509,14 @@ export function createHubSessionAccountAnswerer(
 			});
 			return answer(press, until);
 		}
+		const projectName = projectOf(agent)?.name || agent.projectId;
 		const press: Press = {
 			agentId: agent.id,
 			settled: ports.switchAccount(agent.id, request.account_id).then(
 				(result): Settled => ({
 					kind: result.kind === "scheduled" ? "scheduled" : "switched",
 				}),
-				failure,
+				(cause) => failure(cause, projectName),
 			),
 		};
 		remember(request.action_id, press);

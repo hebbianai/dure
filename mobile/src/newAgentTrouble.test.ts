@@ -71,3 +71,27 @@ it("explains a shutdown refusal in the phone language", () => {
 	}, "Laptop");
 	expect(refusal.next).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
 });
+
+it("explains project_accounts_not_allowed and unreadable refusals by code, never raw English (#4643)", () => {
+	const notAllowed = newAgentRefusal(
+		{ code: "project_accounts_not_allowed", message: "Raw backend English message", disposition: "terminal" },
+		"Mac Studio",
+		"claude",
+		undefined,
+		{ project: "Client Portal", account: "Personal" },
+	);
+	expect(notAllowed.next).toBe("Personal isn't one of Client Portal's accounts. Choose another account.");
+	expect(notAllowed.next).not.toContain("Raw backend");
+
+	const unreadable = newAgentRefusal(
+		{ code: "project_accounts_unreadable", message: "Raw backend English message", disposition: "retry_same" },
+		"Mac Studio",
+		"claude",
+		undefined,
+		{ project: "Client Portal", account: "Personal" },
+	);
+	expect(unreadable.next).toBe(
+		"Dure on Mac Studio can't read Client Portal's accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",
+	);
+	expect(unreadable.next).not.toContain("Raw backend");
+});

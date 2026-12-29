@@ -125,6 +125,7 @@ describe("Dure app bundle identity", () => {
       processId: 70,
       role: "app",
       attribution: "responsible_process",
+      launchMode: "direct",
       bundlePath: backup,
       version: null,
       location: "retained_backup",
@@ -500,5 +501,73 @@ describe("runtime identity diagnostics", () => {
     expect(permissionAttributionHint({ ...identity, session: { ...identity.session, location: "current" } }))
       .toBe(`macOS checks this permission against the Dure copy that started this session: ${backup} (Dure 0.2.39).`);
     expect(permissionAttributionHint({ ...identity, session: null })).toBeNull();
+  });
+
+  it("recognizes the macOS launchd session starter and reports each session's launch mode", () => {
+    const home = temporaryHome();
+    const installed = writeBundle(path.join(home, "Applications", "Dure.app"), { version: "0.3.99" });
+    const starter = writeBundle(
+      path.join(home, ".local", "share", "hebbian-ide-cli", "session-starter", "a".repeat(64), "Dure.app"),
+      { version: "0.0.1" },
+    );
+    expect(classifyAppBundle(starter, { home, currentBundlePath: installed })).toBe("session_starter");
+
+    const processes = [
+      { pid: 100, parentPid: 1, command: `${installed}/Contents/MacOS/dure` },
+      { pid: 200, parentPid: 1, command: `${starter}/Contents/MacOS/Dure io.hebbian.ade.session-starter.0123` },
+      { pid: 201, parentPid: 200, command: "/Users/fixture/.local/share/hebbian-ide-cli/versions/v1/bin/hmux-runtime internal-hmux-host" },
+      { pid: 202, parentPid: 201, command: "/bin/zsh" },
+      { pid: 301, parentPid: 1, command: "/Users/Jane Doe/.local/share/hebbian-ide-cli/versions/v1/bin/hmux-runtime internal-hmux-host" },
+      { pid: 401, parentPid: 1, command: 'rg "hmux-runtime internal-hmux-host" src' },
+      { pid: 402, parentPid: 1, command: "/bin/sh -c /Users/fixture/bin/hmux-runtime internal-hmux-host" },
+      { pid: 403, parentPid: 1, command: "/usr/bin/grep hmux-runtime internal-hmux-host" },
+    ];
+    const identity = inspectRuntimeIdentity({
+      home,
+      appProcessId: 100,
+      sessionProcessId: 202,
+      responsibleProcessId: 200,
+      processes,
+      platform: "darwin",
+      installedAppBundle: installed,
+    });
+    expect(identity.otherBundles).toEqual([]);
+    expect(identity.session).toMatchObject({
+      processId: 200,
+      role: "session_starter",
+      attribution: "responsible_process",
+      launchMode: "launchd_starter",
+      bundlePath: starter,
+      version: "0.0.1",
+      location: "session_starter",
+    });
+    expect(identity.sessions).toEqual([
+      {
+        processId: 201,
+        launchMode: "launchd_starter",
+        starterProcessId: 200,
+        starterBundlePath: starter,
+      },
+      {
+        processId: 301,
+        launchMode: "direct",
+        starterProcessId: null,
+        starterBundlePath: null,
+      },
+    ]);
+    expect(runtimeIdentityFindings(identity)).toEqual({ issues: [], steps: [] });
+    expect(permissionAttributionHint(identity)).toBe(
+      `macOS checks this permission against Dure's session starter: ${starter} (Dure 0.0.1).`,
+    );
+    const report = createDiagnosticReport({
+      cli: { packageVersion: "0.3.99", pathMatchesCurrent: true },
+      app: { state: "running", packageVersion: "0.3.99", compatibility: { state: "available", mode: "current" } },
+      hmux: { compatible: true },
+      runtimeIdentity: identity,
+    });
+    const text = formatDiagnosticReport(report);
+    expect(text).toContain("  session_launch: launchd_starter");
+    expect(text).toContain("    - host pid 201: launchd_starter (starter pid 200)");
+    expect(text).toContain("    - host pid 301: direct");
   });
 });
