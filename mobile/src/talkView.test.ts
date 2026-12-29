@@ -152,6 +152,8 @@ describe("talkView", () => {
 	});
 
 	describe("suggested replies", () => {
+		beforeEach(() => vi.useFakeTimers());
+
 		const choices = ["Keep both", "Use *only* the new one"];
 		const offer = message(2, "Which way?\n1. Keep both\n2. Use *only* the new one", { choices });
 		const group = () => host.querySelector<HTMLElement>(".talk__suggestions [role=group]");
@@ -163,7 +165,59 @@ describe("talkView", () => {
 			query.mockResolvedValue(page([message(1, "Earlier"), offer]));
 			open(options);
 			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		};
+
+		it("holds new choices for half a second, including an edit of the same message", async () => {
+			await show();
+			query.mockResolvedValue(page([{ ...offer, choices: ["Yes", "No"] }]));
+			view?.told();
+			await settle();
+			const [first, second] = buttons();
+			first.click();
+			expect(posts()).toEqual([]);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS - 1);
+			expect([first.disabled, second.disabled]).toEqual([true, true]);
+			view?.asked();
+			vi.advanceTimersByTime(1);
+			expect([first.disabled, second.disabled]).toEqual([false, false]);
+			first.click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+			expect(posts()[0]).toMatchObject({ body: "Yes", answers: { seq: 2 } });
+		});
+
+		it.each([
+			["an edit", { ...offer, choices: ["Yes", "No"] }],
+			["a new message with the same choices", message(3, "Again?", { choices })],
+		])("ignores a press that started before %s", async (_, next) => {
+			await show();
+			buttons()[0].dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			query.mockResolvedValue(page([next]));
+			view?.told();
+			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			const first = buttons()[0];
+			expect(first.disabled).toBe(false);
+			first.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+			expect(posts()).toEqual([]);
+		});
+
+		it("holds the same choices again after they leave and return", async () => {
+			let allowed = true;
+			await show({ unanswered: () => allowed ? undefined : {} });
+			allowed = false;
+			view?.asked();
+			expect(group()).toBeNull();
+			allowed = true;
+			view?.asked();
+			buttons()[0].click();
+			expect(posts()).toEqual([]);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttons()[0].click();
+			await settle();
+			expect(posts()).toHaveLength(1);
+		});
 
 		it("offers the last agent message in order, keeping the list in the message", async () => {
 			await show();
@@ -231,6 +285,7 @@ describe("talkView", () => {
 			expect(group()).toBeNull();
 			checking = false;
 			view?.asked();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			buttons()[0].click();
 			await settle();
 			expect(posts().map(({ clientId }) => clientId)).toEqual(["answer-1", "answer-1"]);
@@ -244,6 +299,7 @@ describe("talkView", () => {
 			query.mockResolvedValue(page([offer, message(3, "Another?", { choices: ["Yes", "No"] })]));
 			view?.told();
 			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
 			finish({ failed: "unknown" });
 			await settle();
@@ -255,7 +311,6 @@ describe("talkView", () => {
 		});
 
 		it("distinguishes older history from a delivery read that ends before the newest message", async () => {
-			vi.useFakeTimers();
 			const waiting = mine(1, "Earlier", { notDelivered: [{ agent: AGENT, limit: "agent.step" }] });
 			query.mockResolvedValue(page([waiting, offer], true));
 			open();
@@ -273,6 +328,7 @@ describe("talkView", () => {
 			unanswered = undefined;
 			view?.asked();
 			expect(buttons()).toHaveLength(2);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			unanswered = { why: "talk.question.server" };
 			buttons()[0].click();
 			view?.asked();
@@ -280,17 +336,33 @@ describe("talkView", () => {
 			expect(host.querySelector(".talk__suggestions")).toBeNull();
 		});
 
-		it("silently removes the offer when the computer denies this phone", async () => {
+		it("replaces denied suggestions with the reason until a newer message arrives, even across openings", async () => {
 			const suggestions = {};
 			await show({ suggestions });
-			command.mockResolvedValue({ failed: "phone_not_allowed" });
+			command.mockResolvedValueOnce({ failed: "phone_not_allowed" });
 			buttons()[0].click();
 			await settle();
-			expect(host.querySelector(".talk__suggestions")).toBeNull();
+			expect(group()).toBeNull();
+			expect(reason()).toBe(t("answer.phoneNotAllowed"));
+			expect(host.querySelector(".talk__suggestions")?.closest<HTMLElement>("[data-seq]")?.dataset.seq).toBe("2");
 			expect(note().hidden).toBe(true);
 			view!.dispose();
 			host.replaceChildren();
-			await show({ suggestions });
+			await show({ suggestions, unanswered: () => ({}) });
+			expect(group()).toBeNull();
+			expect(reason()).toBe(t("answer.phoneNotAllowed"));
+			query.mockResolvedValue(page([offer, message(3, "Done")]));
+			view?.told();
+			await settle();
+			expect(host.querySelector(".talk__suggestions")).toBeNull();
+		});
+
+		it("leaves the reason for a denied typed reply to the field", async () => {
+			left = { text: "My reply", replyTo: 1 };
+			await show();
+			command.mockResolvedValueOnce({ failed: "phone_not_allowed" });
+			await write("My reply");
+			expect(note().textContent).toBe(t("talk.refused.replyNotAllowed", { computer: "Laptop" }));
 			expect(host.querySelector(".talk__suggestions")).toBeNull();
 		});
 
@@ -374,22 +446,38 @@ describe("talkView", () => {
 			expect(group()?.closest<HTMLElement>("[data-seq]")?.dataset.seq).toBe("4");
 		});
 
-		it("keeps focus near the question and gives the composer's reason under the same buttons", async () => {
+		it("keeps keyboard focus and gives the question's reason without holding the buttons again", async () => {
 			await show();
 			command.mockResolvedValueOnce({ failed: "invalid_request" });
 			const first = buttons()[0];
 			first.focus();
 			first.click();
+			expect((document.activeElement as HTMLElement).dataset.seq).toBe("2");
 			await settle();
 			expect(buttons()[0]).toBe(first);
 			expect(first.disabled).toBe(false);
 			expect(document.activeElement).toBe(first);
-			expect(reason()).toBe(t("talk.refused.replyUpdate", { computer: "Laptop" }));
+			expect(reason()).toBe(t("talk.question.update", { computer: "Laptop" }));
 			expect(note().hidden).toBe(true);
+			buttons()[1].focus();
 			buttons()[1].click();
 			await settle();
 			expect(group()).toBeNull();
 			expect((document.activeElement as HTMLElement).closest("[data-seq]")?.getAttribute("data-seq")).toBe("2");
+		});
+
+		it("leaves focus alone after a touch, including when the answer is refused", async () => {
+			await show();
+			command.mockResolvedValueOnce({ failed: "agent_unknown" });
+			const button = buttons()[0];
+			button.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+			button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+			expect(document.activeElement).toBe(document.body);
+			await settle();
+			expect(reason()).toBe(t("talk.question.other", { computer: "Laptop" }));
+			expect(document.activeElement).toBe(document.body);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			expect(document.activeElement).toBe(document.body);
 		});
 
 		it("reuses an unconfirmed choice's name across openings and remembers success", async () => {
@@ -403,7 +491,7 @@ describe("talkView", () => {
 			command.mockResolvedValueOnce({ failed: "unknown" });
 			buttons()[0].click();
 			await settle();
-			expect(reason()).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+			expect(reason()).toBe(t("talk.question.unconfirmed", { computer: "Laptop" }));
 			await reopen();
 			buttons()[0].click();
 			await settle();
@@ -422,7 +510,7 @@ describe("talkView", () => {
 			await settle();
 			expect(posts()).toHaveLength(1);
 			expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
-			expect(reason()).toBe(t("talk.refused.unsent"));
+			expect(reason()).toBe(t("talk.question.unreachable", { computer: "Laptop" }));
 			query.mockResolvedValue(page([offer, mine(3, choices[0], { clientId: "answer-1" })]));
 			buttons()[1].click();
 			await settle();

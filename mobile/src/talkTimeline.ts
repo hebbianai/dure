@@ -65,6 +65,7 @@ export function createTalkTimeline(options: TalkViewOptions, others: ReadonlySet
 		threaded,
 		keptPage: match === undefined && options.kept ? readPage(options.kept.answer) : undefined,
 		get match() { return match; },
+		get newestSeq() { return match === undefined ? newest : undefined; },
 		leaveMatch,
 		suggestions(page: MessageWindow | undefined) {
 			if (match !== undefined || !page?.atLatest || row.kind !== "dm" || agent?.kind !== "agent" || agent.here === false) return undefined;

@@ -14,18 +14,13 @@ export const FILES_LOST = "talk.filesLost";
 
 /** Why an answer was not taken, in words. An answer the phone could not send
  * at all has no reason. */
-const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
+export const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, UNREACHABLE],
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
 	["unknown_message", "team.message.notHere"],
 	["computer.phone_not_allowed", "talk.refused.replyNotAllowed"],
 ]);
-
-export const refusedKey = (reason: string | undefined, replyTo?: number) =>
-	replyTo !== undefined && reason === "computer.invalid_request"
-		? "talk.refused.replyUpdate"
-		: (REFUSED_TEXT.get(reason) ?? "talk.refused.other");
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 export function after(answer: string, typed: string): string | undefined {
