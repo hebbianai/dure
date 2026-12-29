@@ -54,8 +54,9 @@ function assemble(program, app) {
 	icon(path.join(contents, "Resources/icon.icns"));
 }
 
-/** It claims nothing, and it starts: without an order it ends with status 1.
- * One that the system stops at launch ends by a signal. */
+/** It claims nothing, and it starts: run with no launchd job behind it and no
+ * service to reach, it ends with status 1. One the system stops at launch ends
+ * by a signal. */
 function verify(app) {
 	const program = path.join(app, "Contents/MacOS/Dure");
 	verifyMacosExecutables([program], (stage, command, args) => {
