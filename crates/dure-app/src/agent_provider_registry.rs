@@ -102,6 +102,10 @@ pub struct AgentProviderSessionLaunchRequestV1<'a> {
     /// The provider features the launch defaults turn on when this process
     /// starts. Resume arguments carry the same, so the session keeps them.
     pub launch_features: &'a BTreeSet<ProviderLaunchFeatureIdV1>,
+    /// Dure put the Agent on this provider by itself, and nobody has picked a
+    /// permission mode since: Default is named to the provider, so its own
+    /// settings pick no wider one (#2857).
+    pub names_default_mode: bool,
 }
 
 /// The first production AgentProvider capability.

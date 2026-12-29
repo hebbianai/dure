@@ -1054,6 +1054,10 @@ describe("remote managed credential switch", () => {
 			}),
 		);
 		expect(mocks.updateParameters).not.toHaveBeenCalled();
+		// Its backend knows whether the agent came to its provider by itself.
+		expect(mocks.rehost).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ backendProfileId: "remote-primary" }),
+		);
 	});
 
 	it("projects the authoritative receipt after a concurrent rename and permission edit", async () => {
