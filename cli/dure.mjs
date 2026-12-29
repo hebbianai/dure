@@ -1841,8 +1841,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (!opts.idempotencyKey && !opts.handOff) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
-  const { agentRunExitCode, collectAgentRun, runDestination, formatAgentRun,
-    interactionFallbackNotice, resolveAgentRunInterface, resolveAgentRunAccount } = await import("./lib/agent-run.mjs");
+  const {
+    agentRunExitCode,
+    collectAgentRun,
+    runDestination,
+    formatAgentRun, worksInCallerCheckout,
+    interactionFallbackNotice,
+    resolveAgentRunInterface,
+    resolveAgentRunAccount,
+  } = await import("./lib/agent-run.mjs");
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error", caller);
   if (!runParent) return;
   const projectPath = opts.projectSpecified
@@ -1916,7 +1923,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
+  if (report.place?.path && (opts.json || !worksInCallerCheckout(report))) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there

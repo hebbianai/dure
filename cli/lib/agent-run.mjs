@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, relative, sep } from "node:path";
 import { AppControlClientError, isAppConnectionError, requestAppControl } from "./app-control-client.mjs";
 import {
   agentSpawnErrorReport,
@@ -557,6 +558,14 @@ export function agentRunExitCode(report) {
   return exitCode === 1 && startWaits(report.receipt) ? RUN_WAITS_EXIT_CODE : exitCode;
 }
 
+/** A project root can also be another project or the same path on a server. */
+export function worksInCallerCheckout({ place, receipt, source }) {
+  if (source?.transport !== "local" || place?.kind !== "project" || receipt?.state !== "succeeded" ||
+      receipt.plan.request.worktree.kind !== "project_root") return false;
+  const fromRoot = relative(place.path, process.cwd());
+  return !isAbsolute(fromRoot) && fromRoot.split(sep)[0] !== "..";
+}
+
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
  * login or first-run question that stopped it, then where its pane opened
  * (`presentation`) and a failed `registration` in the app's Agent list, when
@@ -567,6 +576,7 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
   const agentId = report.receipt?.plan?.agentId;
   return [
     formatRunReceipt(report),
+    worksInCallerCheckout(report) && `Works in your checkout, ${report.place.path}. For its own: --worktree.`,
     report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
