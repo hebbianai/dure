@@ -117,8 +117,7 @@ question: Which version goes in the report?
 Once a `dure notify` without `--progress` was kept, your final response is
 not sent, so put the whole answer in that message. Give a command they should
 run as the exact text to paste, in a code block of its own, and say why first.
-Stay quiet about progress and finished turns: Dure shows those.
-`dure channel post CHANNEL "..."` writes where they asked to read. → person
+Stay quiet about progress and finished turns: Dure shows those. → person
 
 ## Stop, find or wake an agent
 

@@ -1,5 +1,5 @@
 // Commands that live in their own module and reach the selected backend:
-// `dure goal`, `dure claim`/`dure claims`, `dure storage` and `dure channel`.
+// `dure goal`, `dure claim`/`dure claims`, `dure storage` and `dure turn`.
 // Each module parses its own arguments; a usage error it throws exits 2.
 
 const COMMANDS = {
@@ -19,10 +19,6 @@ const COMMANDS = {
     const { runTurnCommand } = await import("./turn-command.mjs");
     return runTurnCommand(args, options);
   },
-  channel: async (args, options) => {
-    const { runChannelCommand } = await import("./channel-command.mjs");
-    return runChannelCommand(args, options);
-  },
 };
 COMMANDS.claims = COMMANDS.claim;
 
@@ -39,13 +35,7 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
   dure turn [--] <command> [args...]
                                       Take turns running heavy builds and tests on this computer
   dure turn --list | --limit <N|auto> [--json]
-                                      Show running/waiting heavy commands, or change the concurrency limit
-  dure channel list [--json]
-                                      List the channels of your personal workspace (Beta)
-  dure channel post CHANNEL [--reply-to N] [--mention AGENT]... [--json] TEXT...
-                                      Post there as yourself, or as the agent whose shell runs it
-  dure channel read CHANNEL N [--json]
-                                      Read message N with its thread, and mark it read`;
+                                      Show running/waiting heavy commands, or change the concurrency limit`;
 
 /** Every command name this module dispatches. */
 export const BACKEND_MODULE_COMMAND_NAMES = Object.freeze(Object.keys(COMMANDS));

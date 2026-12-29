@@ -3,7 +3,7 @@
 // local link (`hub_personal`). Nobody else is in it and nobody signs there,
 // so nothing is checked here beyond being read: each message is shown as
 // the person's own or as an agent's, by whom the host says it is from. Who
-// is in it is the person and the agents of this backend it was given.
+// is in it comes from the person's direct conversations with their agents.
 import {
 	readHostAnswer,
 	readHostReply,
@@ -18,6 +18,8 @@ import {
 } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { createPostSettling, isPlainPost, type KeptPosts } from "@/lib/team/client/keptPosts";
+import { unread } from "@/lib/team/client/reads";
+import type { TeamRecentPlace } from "@/lib/team/client/recentContract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import { record } from "@/lib/team/client/wireReaders";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
@@ -32,9 +34,6 @@ export interface PersonalCalls {
 	/** What was logged after `cursor`, or from now on without one: the
 	 * backend waits a few seconds for something before it answers. */
 	watch(cursor: string | undefined, limit: number, reads?: readonly string[]): Promise<unknown>;
-	/** Which of these agents are in, by their ids on the backend. Absent
-	 * where that is not asked: only those known by their principal are in. */
-	agents?(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
 }
 
 /** Which workspace it is, as the backend's status says. */
@@ -61,6 +60,8 @@ export interface KnownAgent {
 export interface PersonalClientOptions {
 	/** This backend's agents as the app knows them now. */
 	known(): readonly KnownAgent[];
+	/** Work supplies its own recent DM list, even when that list is empty. */
+	knownFromRecent?: boolean;
 	/** What the person is called in their own workspace. */
 	personName: string;
 	/** Whether the window is seen: a window nobody sees watches nothing. */
@@ -94,9 +95,9 @@ const FIRST: TeamWatched = { gap: true, events: [] };
 
 /** The most events one watch page asks for. */
 const WATCH_LIMIT = 100;
-/** The most agents one `team.personal_agents` asks about: the backend's
- * own bound. */
-const MOST_ASKED = 512;
+/** Bound a people read like the store's conversation list, even if a
+ * backend keeps returning new cursors. */
+const RECENT_PAGES = 64;
 /** The least time between a watch that failed and the next, doubling up to
  * the longest while it fails. */
 const RESTART_MS = 1_000;
@@ -158,17 +159,6 @@ export function handles(names: readonly string[]): string[] {
 	});
 }
 
-/** The agents the backend says are in, each once, by their principal. */
-function readFound(doc: Record<string, unknown>): { agentId: string; principal: PrincipalId }[] | TeamRefused {
-	if (!Array.isArray(doc.agents)) return UNREADABLE;
-	return doc.agents.flatMap((item) => {
-		const found = record(item);
-		return found && typeof found.agentId === "string" && typeof found.principal === "string"
-			? [{ agentId: found.agentId, principal: found.principal }]
-			: [];
-	});
-}
-
 export function createPersonalTeamClient(
 	workspace: PersonalWorkspaceFacts,
 	calls: PersonalCalls,
@@ -193,25 +183,38 @@ export function createPersonalTeamClient(
 		);
 	const posts = options.kept && createPostSettling(options.kept, { query, post: command }, person);
 
-	/** The person and the agents of this backend that are in, by the names
-	 * this app gives them. One the app no longer knows is not listed. */
+	/** Work already has the principals from its list. The window's unread
+	 * count and alerts also need agents not in the app's projects. */
 	const people = async (): Promise<TeamAnswer | TeamRefused> => {
 		const known = options.known();
-		const found = known.flatMap(({ id, principal }) => (principal === undefined ? [] : [{ agentId: id, principal }]));
-		const { agents: ask } = calls;
-		const ids = ask ? known.filter(({ principal }) => principal === undefined).map(({ id }) => id) : [];
-		// Asked in pages: this app may hold more agents than one asks about.
-		for (let at = 0; ask && at < ids.length; at += MOST_ASKED) {
-			const agents = ids.slice(at, at + MOST_ASKED);
-			const page = await reached(() => ask({ agents, principals: [] }), readFound);
-			if ("refused" in page) return page;
-			found.push(...page);
-		}
 		const byId = new Map(known.map((agent) => [agent.id, agent]));
-		const agents = found.flatMap(({ agentId, principal }) => {
-			const agent = byId.get(agentId);
-			return agent === undefined || principal === person ? [] : [{ principal, agent }];
-		});
+		const found = new Map<string, { principal: PrincipalId; agent: KnownAgent }>();
+		for (const agent of known) {
+			if (agent.principal !== undefined && agent.principal !== person)
+				found.set(agent.id, { principal: agent.principal, agent });
+		}
+		if (!options.knownFromRecent && (known.length === 0 || known.some((agent) => agent.principal === undefined))) {
+			let after: TeamRecentPlace | undefined;
+			for (let page = 0; page < RECENT_PAGES; page += 1) {
+				const answer = await query({ read: "recent", kinds: ["dm"], limit: 100, ...(after ? { after } : {}) });
+				// Let the store retry a busy or unreachable host without losing senders.
+				if (unread(answer)) return answer;
+				// Older hosts may not serve this read. Keep whoever we could name.
+				if ("refused" in answer || answer.answer !== "recent") break;
+				for (const row of answer.items) {
+					if (row.kind !== "dm") continue;
+					for (const { kind, agentId, principal, name } of row.with) {
+						if (kind !== "agent" || agentId === undefined || principal === person || found.has(agentId)) continue;
+						const agent = byId.get(agentId) ?? { id: agentId, name: name ?? agentId };
+						found.set(agentId, { principal, agent });
+					}
+				}
+				const { next } = answer;
+				if (!next || (after?.atMs === next.atMs && after.conversation === next.conversation)) break;
+				after = next;
+			}
+		}
+		const agents = [...found.values()];
 		const [own, ...theirs] = handles([options.personName, ...agents.map(({ agent }) => agent.handle ?? agent.name)]);
 		const listed: TeamPrincipal[] = [
 			{ kind: "person", id: person, name: options.personName, handle: own, role: "owner" },

@@ -28,7 +28,6 @@ pub enum PersonalOperation {
     Query,
     Command,
     Watch,
-    Agents,
     /// The person's conversation with one agent, for them to write first.
     Open,
     /// A step of sending a file there, in parts.
@@ -48,7 +47,6 @@ impl PersonalOperation {
             Self::Query => "team.personal_query",
             Self::Command => "team.personal_command",
             Self::Watch => "team.personal_watch",
-            Self::Agents => "team.personal_agents",
             Self::Open => "team.personal_open",
             Self::Upload => "team.personal_upload",
             Self::File => "team.personal_file",
@@ -200,7 +198,6 @@ mod tests {
             PersonalOperation::Query,
             PersonalOperation::Command,
             PersonalOperation::Watch,
-            PersonalOperation::Agents,
             PersonalOperation::Open,
             PersonalOperation::Upload,
             PersonalOperation::File,
@@ -245,6 +242,7 @@ mod tests {
         );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
+        assert!(serde_json::from_value::<PersonalOperation>(json!("agents")).is_err());
     }
 
     #[test]

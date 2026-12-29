@@ -253,13 +253,14 @@ export function waitingMessageAfter(
 	return later === "purged" ? undefined : (later ?? waiting);
 }
 
-/** The name an alert's author is shown by: a person's, from the membership
- * log this app followed, or nothing while it does not name them. */
+/** Team senders must be people named by the membership log. The personal
+ * workspace also knows agent names from direct conversations. */
 export function senderName(
 	state: WorkspaceState | undefined,
 	author: PrincipalId,
 ): string | undefined {
 	const principal = state?.people.get(author);
+	if (state?.workspace.personal) return principal?.name;
 	return principal?.kind === "person" ? principal.name : undefined;
 }
 

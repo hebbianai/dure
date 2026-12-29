@@ -282,7 +282,7 @@ function useSwitchRequest(
 	return { busy, notice, wanted, turn };
 }
 
-/** Whether the channels of the person's personal workspace show (#2651).
+/** Whether this window follows the personal workspace for alerts and unread counts.
  * The workspace itself is there either way: what an agent sends the person
  * is kept whether this is on or off, so turning it off asks nothing. */
 export function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {

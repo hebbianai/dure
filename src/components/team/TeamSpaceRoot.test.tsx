@@ -211,22 +211,40 @@ describe("the team space root", () => {
 		}
 	});
 
-	it("shows Channels while the personal workspace is on, with team chat off, and asks no team host", async () => {
+	it("keeps personal alerts and unread senders with Channels hidden and no team host", async () => {
 		vi.resetModules();
+		const alerts = vi.spyOn(await import("@/lib/team/chatAlertService"), "installChatAlerts");
+		const { senderName } = await import("@/lib/team/chatAlerts");
+		const { useTeamUnread } = await import("@/lib/team/teamUnreadStore");
+		const { conversationKey } = await import("@/lib/team/teamModel");
 		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
 		const { useOptionalTeamChannels } = await import("@/components/team/TeamChannelsContext");
 		// The store the fresh root leaves the tab in.
 		const { useWindowSidebarStore: sidebar } = await import("@/lib/sidebar/windowSidebarStore");
 		mocks.invoke.mockReset();
 		mocks.invoke.mockImplementation(
-			async (command: string, args?: { operation?: string; body?: Record<string, unknown> }) => {
+			async (command: string, args?: { operation?: string; body?: { query?: { read: string } } }) => {
 				if (command === "hub_team_space") return { link: false, hosted: 0 };
 				if (command !== "hub_personal") return undefined;
 				switch (args?.operation) {
 					case "status":
 						return { schemaVersion: 1, personal: { on: true, organizationId: "org-mine", person: "prn-me" } };
-					case "agents":
-						return { schemaVersion: 1, agents: [] };
+					case "query": {
+						const answer = args.body?.query?.read;
+						const conversation = { id: "dm", kind: "dm", parties: ["prn-me", "prn-a"], lastSeq: 3 };
+						if (answer === "conversations")
+							return { answer: { answer, with: { items: [{ conversation, unread: 2, lastReadSeq: 1 }] } } };
+						if (answer === "recent") {
+							const row = {
+								conversation: "dm",
+								kind: "dm",
+								with: [{ kind: "agent", agentId: "ag-a", principal: "prn-a", name: "Scout" }],
+								newest: { seq: 3, atMs: 5, author: "prn-a" },
+							};
+							return { answer: { answer, with: { items: [row] } } };
+						}
+						return { answer: { answer: "granted", with: [] } };
+					}
 					// Nothing new comes.
 					case "watch":
 						return new Promise(() => {});
@@ -249,10 +267,22 @@ describe("the team space root", () => {
 				<Probe />
 			</Fresh>,
 		);
-		await vi.waitFor(() => expect(screen.getByText("channels shown:org-mine")).toBeTruthy());
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await vi.waitFor(() => expect(useTeamUnread.getState().agents).toBe(2));
+		expect(screen.getByText("no channels:")).toBeTruthy();
+		expect(sidebar.getState().tab).toBe("spaces");
+		await vi.waitFor(() => expect(useTeamUnread.getState().unreadFrom).toEqual(["ag-a"]));
+		expect(useTeamUnread.getState().personal?.get(conversationKey("org-mine", "dm"))).toEqual({
+			unread: 2, lastSeq: 3, agentId: "ag-a",
+		});
+		const mine = alerts.mock.lastCall?.[0].getState().workspaces.get("org-mine");
+		alerts.mockRestore();
+		expect(senderName(mine, "prn-a")).toBe("Scout");
+		if (!mine) throw new Error("Missing personal workspace");
+		expect(senderName({ ...mine, workspace: { ...mine.workspace, personal: false } }, "prn-a")).toBeUndefined();
+		const operations = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "hub_personal").map(([, args]) => args.operation);
+		expect(operations).toContain("watch");
+		expect(operations).not.toContain("agents");
 		expect(mocks.invoke.mock.calls.filter(([command]) => String(command).startsWith("plugin:team|"))).toEqual([]);
-		expect(sidebar.getState().tab).toBe("channels");
 	});
 
 	it("shows no Channels while the personal workspace is on and could not be opened", async () => {
