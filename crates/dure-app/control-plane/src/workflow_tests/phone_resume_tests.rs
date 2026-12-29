@@ -686,18 +686,17 @@ async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refuses_after_dismissal()
-{
+ {
     use dure_app::AgentSpawnJournalStore as _;
     let setup_ended_unfinished = || async {
-        let (root, dest, mut state, launcher) =
-            super::project_move_tests::setup_provider_running(
-                vec![advanced()],
-                "codex",
-                AgentInteractionProfileV1::NativeCli,
-                None,
-                CONVERSATION,
-            )
-            .await;
+        let (root, dest, mut state, launcher) = super::project_move_tests::setup_provider_running(
+            vec![advanced()],
+            "codex",
+            AgentInteractionProfileV1::NativeCli,
+            None,
+            CONVERSATION,
+        )
+        .await;
         // Record the initial spawn receipt with a prompt so exiting with 0 completed turns
         // qualifies as an unfinished `ended` / `no_completed_turn` notice.
         let agent_id = AgentIdV1::new(AGENT).unwrap();
@@ -923,11 +922,10 @@ async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refu
     else {
         panic!("expected native cli authority");
     };
-    let inspection =
-        crate::agent_final_response::inspect_terminal(&state2, &selection, authority)
-            .await
-            .unwrap()
-            .expect("expected hmux inspection");
+    let inspection = crate::agent_final_response::inspect_terminal(&state2, &selection, authority)
+        .await
+        .unwrap()
+        .expect("expected hmux inspection");
     let entry = crate::agent_unfinished::evaluate(
         &state2,
         &agent,

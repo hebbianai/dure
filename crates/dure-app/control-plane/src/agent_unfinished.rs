@@ -484,12 +484,7 @@ impl AgentUnfinished {
             .map(|(worktree, _)| worktree)
     }
 
-    fn queue_worktree_probe(
-        &self,
-        agent_id: &AgentIdV1,
-        root: PathBuf,
-        base_commit_sha: String,
-    ) {
+    fn queue_worktree_probe(&self, agent_id: &AgentIdV1, root: PathBuf, base_commit_sha: String) {
         let mut queue = self
             .queued_worktree_probes
             .lock()
@@ -568,9 +563,7 @@ impl AgentUnfinished {
                         unfinished.changes.announce(&agent_id);
                     }
                 }
-                unfinished
-                    .probing_worktrees
-                    .store(false, Ordering::Release);
+                unfinished.probing_worktrees.store(false, Ordering::Release);
                 // Re-check once after releasing the flag so an enqueue racing
                 // with our exit is never left waiting until the next pass.
                 if !unfinished.has_queued_worktree_probes()
@@ -2622,7 +2615,13 @@ mod tests {
         }
         let base = Instant::now();
         let past_five_minutes = base + WORKTREE_REFRESH_AFTER + Duration::from_secs(60);
-        unfinished.cache_worktree(&agent, root.clone(), sha.clone(), Some(sample.clone()), base);
+        unfinished.cache_worktree(
+            &agent,
+            root.clone(),
+            sha.clone(),
+            Some(sample.clone()),
+            base,
+        );
         for elapsed in [
             Duration::from_secs(15),
             WORKTREE_REFRESH_AFTER,
