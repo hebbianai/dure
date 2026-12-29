@@ -16,25 +16,24 @@
 //! (#4448), and so is their list of projects they added before. That signature
 //! names the projects; which folder each means is judged here.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
 use dure_app::OperationIdV1;
 use dure_phone_hub::signed_answers::{
     TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
 };
 use dure_provider_profile::{FolderTrustGrant, ProjectTrust, TrustAnsweredOn};
-use dure_team::identity::{PublicKey, Signature};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::folder_questions::{Asked, asked, asked_agent};
 use crate::owner_write_access::{AccountDirectory, SystemAccounts};
-use crate::phone_hub::signed_answers::{GoesBy, goes_by};
+use crate::phone_hub::signed_answers::{
+    FreshSignedApp as Fresh, SignedAppCodes, SignedAppProof as Signed, verify_signed_app,
+};
 use crate::project_catalog::{only_the_user_writes, valid_project_path};
-use crate::{BackendDispatchError, ServiceState, now_ms, private_record, team};
+use crate::{BackendDispatchError, ServiceState};
 
 /// Trusts the folder a start waits for.
 pub(crate) const GIVE: &str = "folder_trust.give";
@@ -52,8 +51,15 @@ pub(crate) const TAKE_BACK: &str = "folder_trust.take_back";
 const LAST_FILE: &str = "folder-answers-last.json";
 /// As many projects as the catalog holds.
 const MAX_PROJECTS: usize = 128;
-/// How far an answer's time may be from this server's clock.
-const LIFETIME: Duration = Duration::from_secs(5 * 60);
+const SIGNED_CODES: SignedAppCodes = SignedAppCodes {
+    last_file: LAST_FILE,
+    no_key: NO_KEY,
+    other_app: OTHER_APP,
+    not_signed: NOT_SIGNED,
+    expired: EXPIRED,
+    used: USED,
+    terminal: false,
+};
 
 const INVALID: &str = "folder_trust_request_invalid";
 /// Refused: no app put its key here.
@@ -83,15 +89,6 @@ const NEVER_TRUSTED: [(&str, &str); 2] = [
     (OTHERS_WRITE, "folder_trust_folder_shared"),
     (HOME_OR_ABOVE, "folder_trust_home_folder"),
 ];
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Signed {
-    /// By the clock of the computer that signed it.
-    at_ms: u64,
-    key: PublicKey,
-    signature: Signature,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -151,70 +148,25 @@ fn refused(code: &str, why: &str) -> BackendDispatchError {
     BackendDispatchError::from(code).with_message(why)
 }
 
-/// An answer that holds and hasn't counted yet.
-struct Fresh {
-    path: PathBuf,
-    last: BTreeMap<String, u64>,
-}
-
-/// Whether the app this server goes by signed `bytes`, just now and after every
-/// answer it took before. The caller holds the lock of the signed answers.
 fn fresh(
     state: &ServiceState,
     signed: &Signed,
     bytes: &[u8],
 ) -> Result<Fresh, BackendDispatchError> {
-    match goes_by(&state.home, &signed.key) {
-        GoesBy::ThisApp => {}
-        GoesBy::OtherApp => {
-            return Err(refused(OTHER_APP, "This server goes by another Dure app."));
-        }
-        GoesBy::Nobody => {
-            return Err(refused(
-                NO_KEY,
-                "No Dure app put its key on this server yet.",
-            ));
-        }
-    }
-    if !team::holds(&signed.key, bytes, &signed.signature) {
-        return Err(NOT_SIGNED.into());
-    }
-    let now = now_ms().map_err(storage_failure)?;
-    let apart = u64::try_from(now).unwrap_or(0).abs_diff(signed.at_ms);
-    if u128::from(apart) > LIFETIME.as_millis() {
-        return Err(refused(
-            EXPIRED,
-            "The answer took too long to get here, or this computer's clock and the server's differ by more than 5 minutes.",
-        ));
-    }
-    let path = state.home.join(LAST_FILE);
-    let last: BTreeMap<String, u64> = private_record::read(&path)
-        .map_err(storage_failure)?
-        .map(|bytes| serde_json::from_slice(&bytes))
-        .transpose()
-        .map_err(storage_failure)?
-        .unwrap_or_default();
-    if last
-        .get(&signed.key.to_string())
-        .is_some_and(|last| *last >= signed.at_ms)
-    {
-        return Err(refused(
-            USED,
-            "This server already took this answer or a later one.",
-        ));
-    }
-    Ok(Fresh { path, last })
-}
-
-impl Fresh {
-    /// From here on it counts no more, also where what it asks for fails.
-    fn count(mut self, signed: &Signed) -> Result<(), BackendDispatchError> {
-        self.last.insert(signed.key.to_string(), signed.at_ms);
-        private_record::write(&self.path, &self.last).map_err(storage_failure)
-    }
+    verify_signed_app(
+        &state.home,
+        signed,
+        bytes,
+        &SIGNED_CODES,
+        storage_failure_msg,
+    )
 }
 
 fn storage_failure(error: impl std::fmt::Display) -> BackendDispatchError {
+    storage_failure_msg(error.to_string())
+}
+
+fn storage_failure_msg(error: String) -> BackendDispatchError {
     BackendDispatchError::from(format!("folder_trust_storage_failed: {error}"))
 }
 
@@ -272,7 +224,7 @@ pub(crate) async fn give_by(
     if asked(state, &operation_id).await?.as_ref() != Some(&question) {
         return Err(not_asked());
     }
-    answer.count(&signed)?;
+    answer.count(&signed, storage_failure_msg)?;
     let folder = state
         .folder_questions
         .folders
@@ -368,7 +320,7 @@ pub(crate) async fn give_projects(
     some_projects(&folders)?;
     let bytes = project_trust_bytes(&state.scope_id, &folders, signed.at_ms);
     let _one = state.folder_questions.signed.lock().await;
-    fresh(state, &signed, &bytes)?.count(&signed)?;
+    fresh(state, &signed, &bytes)?.count(&signed, storage_failure_msg)?;
     let refused = state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
@@ -498,7 +450,7 @@ pub(crate) async fn take_back(
                 && grant.at_ms == given_at_ms
         })
         .ok_or_else(|| refused(NOT_GIVEN, "Dure no longer has this answer there."))?;
-    answer.count(&signed)?;
+    answer.count(&signed, storage_failure_msg)?;
     state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {

@@ -300,6 +300,16 @@ async fn plan(
     if source_workspace.project_id == *project_id {
         return Err("agent_project_move_already_in_project".into());
     }
+    crate::project_accounts::check_project_move(
+        state,
+        agent_id,
+        &source_workspace.project_id,
+        project_id,
+        &source.selection.provider_id,
+        &source.selection.execution_profile,
+        requested_at_ms,
+    )
+    .await?;
     let catalog = crate::projects_catalog(state).await?;
     let project = catalog
         .project(project_id.as_str())

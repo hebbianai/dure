@@ -26,11 +26,11 @@ async function owner(scope, issue, path) {
 }
 
 export async function planHandOff({ opts, backend, registry, caller, brief, retryKey, projectPath,
-  requestBackend = performBackendProfileRequest, environment = process.env, chooseOwner = owner }) {
+  requestBackend = performBackendProfileRequest, environment = process.env, chooseOwner = owner, collect }) {
   if (!caller || backend?.profile?.transport?.kind !== "local") refuse("Hand work off from an agent on its own backend.");
   if (!backend.profile.expected?.capabilities?.includes(operation)) refuse("Update this backend to hand work off with dure run.");
   if (!brief.trim() || runPromptRefusal(brief)) refuse("Give one task in at most 16 KiB.");
-  const scope = { backend, registry, environment, requestBackend };
+  const scope = { backend, registry, environment, requestBackend, caller, collect };
   const reporters = [];
   for (const selector of opts.reporters ?? []) {
     const found = await resolveRunAgent({ ...scope, selector, strict: true,

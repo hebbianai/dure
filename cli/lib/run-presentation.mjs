@@ -7,6 +7,7 @@ import {
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
+import { reportReceiptPermission } from "./spawn-permission.mjs";
 import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate, watchedStartupGate } from "./run-startup-gate.mjs";
 import { startWaitLines } from "./start-wait.mjs";
 import { cloudStepGuidance } from "./cloud-steps.mjs";
@@ -309,6 +310,7 @@ export function runReceiptSummary(report, presentation = null) {
     interactionProfile = ["native_cli", "structured_protocol"].includes(launch?.interactionProfile) ? launch.interactionProfile : null;
     sessionId = interactionProfile === "native_cli" ? token(launch?.sessionId) : null;
   }
+  const permission = reportReceiptPermission(report);
   return {
     agentId: token(plan?.agentId),
     sessionId,
@@ -318,6 +320,8 @@ export function runReceiptSummary(report, presentation = null) {
     state: token(receipt?.state),
     presentation: token(presentation?.state),
     interactionProfile,
+    permissionMode: permission?.mode ?? null,
+    permissionOrigin: permission?.origin ?? null,
     parent: validSpawnParent(plan?.request?.parent) ? plan.request.parent : null,
     parentAgent: validSpawnParentAgent(plan?.request?.parentAgent) ? plan.request.parentAgent : null,
     sendDelivery: AGENT_SPAWN_SEND_DELIVERIES.includes(plan?.request?.sendDelivery) ? plan.request.sendDelivery : null,

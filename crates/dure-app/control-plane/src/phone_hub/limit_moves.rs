@@ -341,7 +341,28 @@ async fn target(
     let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await
         .ok()??;
-    target.name = account_name(&state.store, &reading.provider, &target.execution_profile())
+    // Verify the chosen account is allowed by EVERY member's project account
+    // set, not only the first member in the group.
+    let target_login = target.execution_profile();
+    for member in members.iter().skip(1) {
+        let member_set = crate::project_accounts::effective_set_for_agent(state, &member.agent)
+            .await
+            .ok()?;
+        if crate::project_accounts::check_account_start(
+            state,
+            &member_set,
+            &reading.provider,
+            &target_login,
+            now,
+            false,
+        )
+        .await
+        .is_err()
+        {
+            return None;
+        }
+    }
+    target.name = account_name(&state.store, &reading.provider, &target_login)
         .await
         .ok()??;
     Some(target)

@@ -7,6 +7,7 @@ import {
 	type WorkConversationPlace,
 } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useWorkStartQueueStore } from "@/lib/work/workStartQueueStore";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import type { Agent } from "@/types";
 
@@ -18,6 +19,7 @@ export async function openWorkConversation({
 }: WorkConversationPlace, options?: { focusComposer?: boolean }): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
+	useWorkStartQueueStore.getState().clearSelection();
 	if (options?.focusComposer) useWorkConversationStore.getState().requestComposer({ organization, conversation });
 	useWorkConversationStore.getState().open({ organization, conversation });
 	useWindowSidebarStore.getState().setTab("work");
@@ -29,6 +31,7 @@ export async function openWorkConversation({
 export async function openAgentInWork(agent: Agent): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
+	useWorkStartQueueStore.getState().clearSelection();
 	useWorkConversationStore.getState().selectToAnswer(workRowKeyOf(agent));
 	useWindowSidebarStore.getState().setTab("work");
 }

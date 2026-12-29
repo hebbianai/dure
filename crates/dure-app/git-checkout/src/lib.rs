@@ -61,7 +61,7 @@ pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
-pub use review::{changes_owned_file, clean_review_merge, review_paths};
+pub use review::{changed_owned_files, clean_review_merge, review_paths};
 pub use storage::{
     GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,

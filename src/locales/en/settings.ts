@@ -1312,4 +1312,9 @@ export const settingsEnglishTranslations = {
 	"settings.general.dictation.model.turbo.tradeoff": "Balances speed and accuracy for English, Korean and mixed speech.",
 	"settings.general.dictation.model.large.tradeoff": "About 10–15% slower than Turbo. Most accurate for Korean and similar to Turbo for English and mixed speech.",
 	"settings.general.dictation.model.unknown.tradeoff": "Local speech-to-text model.",
+	"settings.agents.workingLimit.title": "Agents working at once",
+	"settings.agents.workingLimit.desc": "Starts past this number wait in line until an agent finishes.",
+	"settings.agents.workingLimit.autoCount": "Auto ({count})",
+	"settings.agents.workingLimit.limit": "Limit",
+	"settings.agents.workingLimit.failed": "Couldn't save the limit. Try again.",
 } satisfies EnglishTranslationDictionary;

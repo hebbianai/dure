@@ -12,11 +12,13 @@ import {
 } from "./dureAgentRun";
 import type { ParsedWorktree } from "./dureAgentRunWorktree";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
+import { isReviewHead } from "./dureProjects";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
 export interface PullRequestReview {
 	readonly state: "waiting" | "yes" | "not-yet";
 	readonly reader: string;
+	readonly answeredBy?: "person";
 	readonly head: string;
 	readonly reason: string;
 }
@@ -26,14 +28,15 @@ const FULL_COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 function parseReview(value: unknown): PullRequestReview | undefined {
 	const review = asRecord(value);
 	if (!review) return;
-	const { state, reader, head, reason } = review;
+	const { state, reader, head, reason, answeredBy } = review;
 	if (
 		(state !== "waiting" && state !== "yes" && state !== "not-yet") ||
 		typeof reader !== "string" || !reader.trim() ||
-		typeof head !== "string" || !FULL_COMMIT.test(head) || /^0+$/.test(head) ||
+		!isReviewHead(head) ||
+		(answeredBy !== undefined && (answeredBy !== "person" || state === "waiting")) ||
 		typeof reason !== "string" || (state === "not-yet" && !reason.trim())
 	) return;
-	return { state, reader, head, reason };
+	return { state, reader, head, reason, answeredBy };
 }
 
 /** A URL identifies a PR across repositories and successive PRs on the same branch. */

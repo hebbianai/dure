@@ -6,10 +6,13 @@ import type {
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
 import { isDeletedMessage } from "@/lib/agents/chat/deletedMessage";
-import { type LostAnswer, lostAnswer } from "@/lib/agents/chat/lostAnswer";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
-import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import {
+	cloudContactLost,
+	type LostAnswer,
+	lostAnswer,
+} from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	isTurnFailureCauseRow,
