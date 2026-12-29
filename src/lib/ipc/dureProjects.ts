@@ -143,10 +143,6 @@ export function isReviewHead(head: unknown): head is string {
  * profile. The transport checks the actual generation before sending. */
 export async function readWaitingReviews(profiles: readonly DureBackendProfileSummary[]): Promise<WaitingReview[] | undefined> {
 	if (!backendProfileDeclares("local", profiles, WAITING)) return [];
-	const platform = detectDesktopPlatform();
-	const canAnswer = (platform === "linux" || platform === "macos") &&
-		backendIdentity.identity.platformCapabilities[platform].includes(PERSON_ANSWER) &&
-		backendProfileDeclares("local", profiles, PERSON_ANSWER);
 	const response = await localRequest()(WAITING, { schemaVersion: 1 }, { kind: "complete_selected_snapshot" })
 		.catch((error) => {
 			if (dureBackendCapabilityMissing(error, WAITING)) return undefined;
@@ -155,6 +151,12 @@ export async function readWaitingReviews(profiles: readonly DureBackendProfileSu
 	if (!response) return;
 	const { result, routeAuthority: authority } = response;
 	if (authority.profileId !== "local" || authority.target.source !== "local" || !Array.isArray(result.questions)) invalidReader();
+	// The backend also checks the build and its signature. An old list
+	// without its explicit permission can only show the facts.
+	const platform = detectDesktopPlatform();
+	const canAnswer = result.canAnswer === true && (platform === "linux" || platform === "macos") &&
+		backendIdentity.identity.platformCapabilities[platform].includes(PERSON_ANSWER) &&
+		backendProfileDeclares("local", profiles, PERSON_ANSWER);
 	return result.questions.map((value): WaitingReview => {
 		const question = asRecord(value);
 		if (!question) invalidReader();

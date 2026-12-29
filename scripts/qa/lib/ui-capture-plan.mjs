@@ -78,7 +78,7 @@ const projectReaders = {
   page: "scripts/qa/project-readers.fixture.html",
   scenes: ["settings", "team", "files", "long", "reason", "refused", "read-only", "list"]
     .flatMap((scene) => ["en", "ko"].map((lang) => scene + "-" + lang)),
-  about: "Project readers in Settings, Team reviews and a waiting conversation and its request in Work",
+  about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
 const settingsStorage = {

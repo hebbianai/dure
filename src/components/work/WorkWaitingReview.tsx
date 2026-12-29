@@ -7,6 +7,7 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkReaderKey } from "@/components/work/useWorkConversations";
 import { answerWaitingReview } from "@/lib/agents/waitingReviews";
 import { currentLang, t, tAround } from "@/lib/i18n";
 import type { WaitingReview } from "@/lib/ipc/dureProjects";
@@ -15,38 +16,38 @@ import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { cn } from "@/lib/utils";
-import { agentKey } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 function focusReason(field: HTMLTextAreaElement | null) {
 	field?.focus();
 }
 
-function WriteToReader({ reader, readerId }: WaitingReview) {
-	const select = useWorkConversationStore((state) => state.select);
-	const link = "h-auto max-w-full whitespace-normal p-0 align-baseline underline";
+function WriteToReader({ question, projectId }: { question: WaitingReview; projectId: string }) {
+	const { reader, readerId } = question;
+	const key = useWorkReaderKey(readerId);
+	const link = "inline h-auto max-w-full whitespace-normal p-0 text-left align-baseline text-link underline [overflow-wrap:anywhere]";
+	const choose = (
+		<Button role="link" variant="link" size="xs" className={link} onClick={() => openSettingsPage("agents", { readerProject: projectId })}>
+			{t(key ? "work.review.choose" : "work.review.chooseAlone", { settings: t("settings.dialog.title") })}
+		</Button>
+	);
+	if (!key) return <p>{choose}</p>;
+	const [between, after] = tAround("work.review.alternative", "choose");
 	return (
 		<p>
-			{t("work.review.write").split(/(\{reader\}|\{settings\})/).map((part) => {
-				if (part === "{reader}") return (
-					<Button key={part} variant="link" size="xs" className={link} onClick={() => select(agentKey("local", readerId))}>
-						{reader}
-					</Button>
-				);
-				if (part === "{settings}") return (
-					<Button key={part} variant="link" size="xs" className={link} onClick={() => openSettingsPage("agents")}>
-						{t("settings.dialog.title")}
-					</Button>
-				);
-				return part;
-			})}
+			<Button role="link" variant="link" size="xs" className={link}
+				onClick={() => useWorkConversationStore.getState().requestComposer(key)}>
+				{t("work.review.write", { reader })}
+			</Button>
+			{between}{choose}{after}
 		</p>
 	);
 }
 
-export function WorkWaitingReview({ question, author, stack }: {
+export function WorkWaitingReview({ question, author, projectId, stack }: {
 	question: WaitingReview;
 	author: string;
+	projectId: string;
 	stack: readonly string[];
 }) {
 	const { reader, askedMs, number, url, head, files, canAnswer } = question;
@@ -120,7 +121,7 @@ export function WorkWaitingReview({ question, author, stack }: {
 							</Button>
 						</div>
 					</>
-				) : <WriteToReader {...question} />}
+				) : <WriteToReader question={question} projectId={projectId} />}
 			</div>
 		</section>
 	);

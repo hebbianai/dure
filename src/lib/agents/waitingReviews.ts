@@ -3,21 +3,30 @@ import { answerReview, readWaitingReviews, type WaitingReview } from "@/lib/ipc/
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 
+let refreshAfterSave: (() => void) | undefined;
+
+/** A successful change can immediately hand the question to another reader. */
+export function refreshWaitingReviews() {
+	refreshAfterSave?.();
+}
+
 /** The main window refreshes the backend catalog once for the app. Each
  * pass covers every conversation, including ones nobody has open. */
 export function installWaitingReviews() {
 	let disposed = false;
-	let reading = false;
+	let reading: symbol | undefined;
 	let unsupported: string | null | undefined;
-	const refresh = async () => {
+	const refresh = async (afterSave = false) => {
 		const { profiles, localBackend } = useBackendCompatibilityStore.getState();
 		const version = localBackend && "version" in localBackend ? localBackend.version : null;
-		if (reading || unsupported === version || document.visibilityState === "hidden") return;
+		if (unsupported === version || (!afterSave && (reading || document.visibilityState === "hidden"))) return;
 		const before = useAgentAttention.getState().waitingReviews;
-		reading = true;
+		// An in-flight list from before a save can no longer describe the reader.
+		const pass = Symbol();
+		reading = pass;
 		try {
 			const questions = await readWaitingReviews(profiles);
-			if (disposed) return;
+			if (disposed || reading !== pass) return;
 			// The transport can refuse a local capability the catalog did not
 			// name. Do not retry it on every pass over the same release.
 			unsupported = questions === undefined ? version : undefined;
@@ -27,15 +36,18 @@ export function installWaitingReviews() {
 		} catch {
 			// A failed read says nothing about which questions are still open.
 		} finally {
-			reading = false;
+			if (reading === pass) reading = undefined;
 		}
 	};
+	const afterSave = () => void refresh(true);
+	refreshAfterSave = afterSave;
 	const stop = useBackendCompatibilityStore.subscribe((state, previous) => {
 		if (state.profiles !== previous.profiles) void refresh();
 	});
 	if (useBackendCompatibilityStore.getState().profiles.length) void refresh();
 	return () => {
 		disposed = true;
+		if (refreshAfterSave === afterSave) refreshAfterSave = undefined;
 		stop();
 	};
 }

@@ -102,12 +102,18 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
 	));
 	if (!questions.length) return null;
-	const stack = questions.map(({ id, head, authority }) => [authority.revision, id, head].join(":"));
+	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
 	return (
 		<AsksPlace>
 			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
 				{questions.map((question, index) => (
-					<WorkWaitingReview key={stack[index]} question={question} author={title || agent.displayName || agent.name} stack={stack} />
+					<WorkWaitingReview
+						key={stack[index]}
+						question={question}
+						author={title || agent.displayName || agent.name}
+						projectId={agent.projectId}
+						stack={stack}
+					/>
 				))}
 			</div>
 		</AsksPlace>

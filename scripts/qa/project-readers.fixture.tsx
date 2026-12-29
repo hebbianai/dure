@@ -74,7 +74,7 @@ bridge.invoke = async (cmd, args) => {
 	const body = args?.body as Record<string, string>;
 	switch (args?.operation) {
 		case "agent_runtime.pr_review.waiting.v1":
-			return answer({ questions: [{
+			return answer({ canAnswer: view !== "read-only", questions: [{
 				id: "12", authorId: lead.id, readerId: "finch", reader: "Finch",
 				number: 42, url: reviews[0].url, head: reviews[0].review.head, askedMs: new Date().setHours(14, 5, 0, 0),
 				files: view === "long"
@@ -116,10 +116,9 @@ bridge.invoke = async (cmd, args) => {
 };
 
 if (view !== "settings" && view !== "team") {
-	const missingCapabilities = view === "read-only" ? ["agent_runtime.pr_review.person_answer.v1"] : [];
-	const waitingReviews = await readWaitingReviews([testDureBackendProfile("local", "local", { missingCapabilities })]);
+	const waitingReviews = await readWaitingReviews([testDureBackendProfile("local", "local")]);
 	useAgentAttention.setState({
-		waitingReviews, displayStates: Object.fromEntries(agents.map(({ id }) => [id, "waiting"])),
+		waitingReviews: waitingReviews ?? [], displayStates: Object.fromEntries(agents.map(({ id }) => [id, "waiting"])),
 	});
 	useWorkConversationStore.setState({ opening: null, all: true });
 }

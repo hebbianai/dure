@@ -7,7 +7,7 @@ import { setLang } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { waitingReview as review } from "@/test/waitingReviewFixture";
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), open: vi.fn() }));
@@ -17,6 +17,7 @@ vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 }));
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: mocks.open }));
 
+const reader = managedAgentFixture({ id: review.readerId, displayName: "Finch", projectId: "elsewhere" });
 const agent = managedAgentFixture({ id: review.authorId, displayName: "Orbit" });
 function pendingAnswer() {
 	let resolve!: (value: unknown) => void;
@@ -38,7 +39,7 @@ beforeEach(() => {
 	setLang("en");
 	vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 20, 16) });
 	mocks.request.mockReset();
-	useStore.setState({ agents: [agent] });
+	useStore.setState({ agents: [agent, reader] });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 });
 afterEach(() => {
@@ -78,14 +79,28 @@ it("offers the conversation and reader setting without answer controls when it c
 	expect(document.body.textContent).toContain("Orbit's PR #42 changes files Finch should read.");
 	expect(document.body.textContent).toContain("Write to Finch, or choose another reader in Settings.");
 	expect(screen.queryByText(/7ac412e|Not yet|Yes/)).toBeNull();
-	fireEvent.click(button("Finch"));
+	const write = screen.getByRole("link", { name: "Write to Finch" });
+	expect(write.tabIndex).toBe(0);
+	fireEvent.click(write);
 	expect(useWorkConversationStore.getState().selected).toBe("local\nreader-1");
 	const settings = vi.fn();
 	const stop = onOpenSettings(settings);
-	fireEvent.click(button("Settings"));
+	const choose = screen.getByRole("link", { name: "choose another reader in Settings" });
+	expect(choose.tabIndex).toBe(0);
+	fireEvent.click(choose);
 	stop();
-	expect(settings).toHaveBeenCalledWith("agents", undefined);
+	expect(settings).toHaveBeenCalledWith("agents", { readerProject: agent.projectId });
 	expect(mocks.request).not.toHaveBeenCalled();
+});
+
+it("leaves only the project link when the local reader is gone, even with a server namesake", () => {
+	show({ canAnswer: false });
+	expect(screen.getByRole("link", { name: "Write to Finch" })).toBeTruthy();
+	const remote = managedAgentFixture({ id: reader.id, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) });
+	act(() => useStore.setState({ agents: [agent, remote] }));
+	expect(screen.queryByText(/Write to Finch/)).toBeNull();
+	expect(document.body.textContent).toContain("Choose another reader in Settings.");
+	expect(screen.getByRole("link", { name: /Choose another reader in Settings/ }).tabIndex).toBe(0);
 });
 
 it("goes back, requires a reason within the byte limit, and keeps it verbatim on refusal until the next list", async () => {

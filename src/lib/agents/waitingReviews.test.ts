@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { answerWaitingReview, installWaitingReviews } from "@/lib/agents/waitingReviews";
+import { answerWaitingReview, installWaitingReviews, refreshWaitingReviews } from "@/lib/agents/waitingReviews";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
@@ -17,7 +17,7 @@ vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 const waiting = "agent_runtime.pr_review.waiting.v1";
 const answer = "agent_runtime.pr_review.person_answer.v1";
 const { authority, canAnswer, ...question } = waitingReview;
-const listed = (...questions: unknown[]) => ({ result: { schemaVersion: 1, questions }, routeAuthority: authority });
+const listed = (...questions: unknown[]) => ({ result: { schemaVersion: 1, canAnswer: true, questions }, routeAuthority: authority });
 const reviews = () => useAgentAttention.getState().waitingReviews;
 const refresh = async (...missingCapabilities: string[]) => {
 	useBackendCompatibilityStore.setState({ profiles: [
@@ -30,6 +30,7 @@ const refresh = async (...missingCapabilities: string[]) => {
 let stop: () => void;
 beforeEach(() => {
 	vi.useFakeTimers();
+	setDesktopPlatform("macos");
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useBackendCompatibilityStore.setState({ profiles: [] });
 	request.mockReset().mockResolvedValue(listed(question));
@@ -67,6 +68,18 @@ it("does not duplicate an unfinished read or bring back a review answered during
 	expect(reviews()).toEqual([]);
 });
 
+it("supersedes a read started before a reader change", async () => {
+	await refresh();
+	let finish!: (response: ReturnType<typeof listed>) => void;
+	request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockResolvedValue(listed());
+	await refresh();
+	refreshWaitingReviews();
+	finish(listed(question));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(request).toHaveBeenCalledTimes(3);
+	expect(reviews()).toEqual([]);
+});
+
 it("does not ask an older backend, even with a current server", async () => {
 	await refresh(waiting, answer);
 	expect(request).not.toHaveBeenCalled();
@@ -83,11 +96,31 @@ it("stops probing a backend whose transport reports the list capability missing"
 });
 
 it.each([
-	["macos", [], true], ["linux", [answer], false], ["windows", [], false],
+	["macos", [], true], ["macos", [answer], false], ["linux", [answer], false], ["windows", [], false],
 ] as const)("respects the answer capability on %s", async (platform, missing, allowed) => {
 	setDesktopPlatform(platform);
 	await refresh(...missing);
 	expect(reviews()).toEqual([{ ...waitingReview, canAnswer: allowed }]);
+});
+
+it.each([
+	{ platform: "linux", build: "Linux" },
+	{ platform: "windows", build: "Windows" },
+	{ platform: "macos", build: "unsigned macOS" },
+] as const)("keeps the facts without answers when $build reports false", async ({ platform }) => {
+	setDesktopPlatform(platform);
+	const list = listed(question);
+	request.mockResolvedValue({ ...list, result: { ...list.result, canAnswer: false } });
+	await refresh();
+	expect(reviews()).toEqual([{ ...waitingReview, canAnswer: false }]);
+});
+
+it.each([undefined, null, 1, "true", {}])("requires an explicit boolean even with the capability, received %j", async (flag) => {
+	request.mockResolvedValue({ routeAuthority: authority, result: {
+		schemaVersion: 1, questions: [question], ...(flag === undefined ? {} : { canAnswer: flag }),
+	} });
+	await refresh();
+	expect(reviews()).toEqual([{ ...waitingReview, canAnswer: false }]);
 });
 
 it("never offers a short commit, unsafe URL or incomplete file list", async () => {
