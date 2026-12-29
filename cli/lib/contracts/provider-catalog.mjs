@@ -38,6 +38,7 @@ export const PROVIDERS = {
     // Its Chat runtime records when a refused turn's usage limit resets, so
     // the backend can continue that turn once after the reset.
     limitResetContinuation: true,
+    takesMovedTerminal: true,
     loginCmd: "claude auth login",
     backendSignIn: true,
     signInKeepsWorkingLogin: true,
@@ -82,6 +83,7 @@ export const PROVIDERS = {
     // Its Chat runtime starts a thread of its own for an agent moved from
     // another provider's Chat, which the backend hands its work (#2857).
     takesMovedChat: true,
+    takesMovedTerminal: true,
     modelFlag: "--model",
     headlessFlag: "exec",
     configFile: "~/.codex/config.toml",
