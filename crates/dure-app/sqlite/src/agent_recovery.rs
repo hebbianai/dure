@@ -708,7 +708,10 @@ async fn go_on_target_on(
     policy: &ProviderRecoveryPolicyV1,
     attempt: &AgentRecoveryAttemptV1,
     source: &RegisteredLogin,
-    (used_up, rooms): (&[ProviderCredentialProfileV1], &[ProviderAccountRoomV1]),
+    (used_up, rooms): (
+        &[dure_app::ProviderCredentialProfileV1],
+        &[ProviderAccountRoomV1],
+    ),
     observed_at_ms: i64,
     project_restricted: bool,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {

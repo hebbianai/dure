@@ -1020,4 +1020,39 @@ mod tests {
         let same_window = Some(FIVE_HOURS_MS + 300);
         assert_eq!(ends_at_ms(same_window), same_window);
     }
+
+    /// Used up in both windows, a login opens at the later reset (#2857).
+    #[test]
+    fn a_used_up_login_opens_when_its_last_full_window_resets() {
+        let opens_at_ms = |windows: [(f64, Option<i64>); 2]| {
+            let [five_hour, weekly] = windows.map(|(used_percent, resets_at_ms)| {
+                Some(UsageWindowV1 {
+                    used_percent,
+                    resets_at_ms,
+                    captured_at_ms: 100,
+                })
+            });
+            let usage = LoginUsageV1 {
+                five_hour,
+                weekly,
+                ..LoginUsageV1::default()
+            };
+            let reading = ProviderLoginObservationV1 {
+                usage,
+                ..ProviderLoginObservationV1::default()
+            };
+            reading.opens_at_ms(400)
+        };
+        assert_eq!(
+            opens_at_ms([(100.0, Some(500)), (100.0, Some(9_000))]),
+            Some(9_000)
+        );
+        assert_eq!(
+            opens_at_ms([(100.0, Some(500)), (40.0, Some(9_000))]),
+            Some(500)
+        );
+        assert_eq!(opens_at_ms([(40.0, Some(500)), (40.0, Some(9_000))]), None);
+        assert_eq!(opens_at_ms([(100.0, Some(300)), (40.0, None)]), None);
+        assert_eq!(opens_at_ms([(100.0, Some(500)), (100.0, None)]), None);
+    }
 }
