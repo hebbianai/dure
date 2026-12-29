@@ -227,6 +227,13 @@ pub trait AgentProviderCommands: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// Whether the provider's connection can still carry commands. A runtime
+    /// whose connection has ended holds queued input for its replacement
+    /// instead of claiming and failing it.
+    fn connection_open(&self) -> bool {
+        true
+    }
+
     /// Read provider state before taking the head of the queue. A failed
     /// read leaves the same input in place for the replacement runtime.
     fn queue_ready<'a>(
@@ -927,6 +934,14 @@ where
         P: AgentProviderCommands + ?Sized,
         S: dure_app::AgentQueuedTurnStore,
     {
+        if !provider.connection_open() {
+            return Err(DomainStoreErrorV1::Unavailable {
+                entity: "agent_interaction_runtime",
+                id: binding.interaction_session_id.to_string(),
+                reason: "provider connection has ended".into(),
+            }
+            .into());
+        }
         if provider.steers()
             && let Some(steer) = self
                 .store
@@ -956,6 +971,14 @@ where
             return Ok(None);
         }
         if !provider.queue_ready(binding).await? {
+            if !provider.connection_open() {
+                return Err(DomainStoreErrorV1::Unavailable {
+                    entity: "agent_interaction_runtime",
+                    id: binding.interaction_session_id.to_string(),
+                    reason: "provider connection has ended".into(),
+                }
+                .into());
+            }
             return Ok(None);
         }
         let quiet = admission.and_then(Admission::quiet);

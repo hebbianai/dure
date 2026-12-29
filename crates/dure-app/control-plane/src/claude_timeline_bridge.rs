@@ -106,6 +106,10 @@ pub type ClaudeDch1TransportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, ClaudeTimelineBridgeError>> + Send + 'a>>;
 
 pub trait ClaudeDch1Transport: Send + Sync {
+    fn connection_open(&self) -> bool {
+        true
+    }
+
     fn compacting_since(&self, _identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
         None
     }
@@ -114,6 +118,10 @@ pub trait ClaudeDch1Transport: Send + Sync {
 }
 
 impl ClaudeDch1Transport for ClaudeDch1Client {
+    fn connection_open(&self) -> bool {
+        self.terminal().borrow().is_none()
+    }
+
     fn compacting_since(&self, identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
         ClaudeDch1Client::compacting_since(self, identity)
     }
@@ -955,6 +963,10 @@ where
 {
     fn attached_idle(&self) -> bool {
         self.idle.load(Ordering::Acquire)
+    }
+
+    fn connection_open(&self) -> bool {
+        !self.query_exited() && self.transport.connection_open()
     }
 
     fn compacting_since_ms(&self) -> Option<u64> {

@@ -592,10 +592,12 @@ pub(crate) async fn turn_left_without_provider(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {
-    if !matches!(
-        state.agent_conversation_runtimes.resolve(binding),
-        Err(AgentConversationApiErrorV1::RuntimeUnavailable)
-    ) {
+    let without_provider = match state.agent_conversation_runtimes.resolve(binding) {
+        Ok(commands) => !commands.connection_open(),
+        Err(AgentConversationApiErrorV1::RuntimeUnavailable) => true,
+        Err(_) => false,
+    };
+    if !without_provider {
         return Ok(false);
     }
     shows_a_running_turn(state, binding)

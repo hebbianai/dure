@@ -10,6 +10,20 @@ where
             .is_ok_and(|active| active.is_none())
     }
 
+    fn connection_open(&self) -> bool {
+        self.is_connected()
+    }
+
+    fn queue_ready<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, AgentProviderCommandErrorV1>> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            Ok(self.is_connected() && self.accepting_turns.load(Ordering::SeqCst))
+        })
+    }
+
     fn compacting_since_ms(&self) -> Option<u64> {
         self.connected
             .load(Ordering::SeqCst)

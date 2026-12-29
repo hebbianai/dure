@@ -645,6 +645,10 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
         self.idle.load(Ordering::Acquire)
     }
 
+    fn connection_open(&self) -> bool {
+        self.is_connected()
+    }
+
     fn compacting_since_ms(&self) -> Option<u64> {
         self.connected
             .load(Ordering::SeqCst)

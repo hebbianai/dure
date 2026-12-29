@@ -924,6 +924,20 @@ where
             .is_ok_and(|state| state.active.is_none())
     }
 
+    fn connection_open(&self) -> bool {
+        self.is_connected()
+    }
+
+    fn queue_ready<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            Ok(self.is_connected() && self.accepting.load(Ordering::SeqCst))
+        })
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
