@@ -3823,7 +3823,7 @@ fn upstream_decision(body: &FrameBody, retirement_selected: bool) -> UpstreamDec
         FrameBody::AgentStateReport(_) | FrameBody::AgentQuestionWait(_) => {
             denied("agent state reports have no second factor and are never relayed")
         }
-        FrameBody::ManagedProviderStop(_) => {
+        FrameBody::ManagedProviderStop(_) | FrameBody::DismissLimitMenu(_) => {
             denied("the gateway holds no managed authorization proof")
         }
         FrameBody::ManagedAuthorizationGrantRequest(_) => {
@@ -3853,6 +3853,7 @@ fn upstream_decision(body: &FrameBody, retirement_selected: bool) -> UpstreamDec
         | FrameBody::ResizeReceipt(_)
         | FrameBody::StandaloneTerminateReceipt(_)
         | FrameBody::ManagedProviderStopReceipt(_)
+        | FrameBody::DismissLimitMenuReceipt(_)
         | FrameBody::ManagedAuthorizationGrantReceipt(_)
         | FrameBody::AgentStateReportReceipt(_)
         | FrameBody::AgentQuestionWaitResult(_)
@@ -4004,6 +4005,7 @@ fn refusal_correlation_id(body: &FrameBody) -> Option<String> {
         FrameBody::ControlRelease(frame) => Some(frame.request_id.clone()),
         FrameBody::StandaloneTerminate(frame) => Some(frame.request_id.clone()),
         FrameBody::ManagedProviderStop(frame) => Some(frame.request_id.clone()),
+        FrameBody::DismissLimitMenu(frame) => Some(frame.request_id.clone()),
         FrameBody::ManagedAuthorizationGrantRequest(frame) => Some(frame.request_id.clone()),
         FrameBody::AgentStateReport(frame) => Some(frame.request_id.clone()),
         FrameBody::AgentQuestionWait(frame) => Some(frame.request_id.clone()),
@@ -5348,6 +5350,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let expected = provider_identity(7);
         let (gateway_connection, _local_host) = structured_connection(
@@ -5540,6 +5543,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let identity = ProviderConversationIdentityProjection {
             fence: fence(),

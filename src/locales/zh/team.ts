@@ -68,6 +68,8 @@ export const team: Record<string, string> = {
 	"team.notDelivered.agentApproval": "等待发送 · {agent} 需要批准",
 	"team.notDelivered.agentQuestion": "等待发送 · {agent} 正在等待答复",
 	"team.notDelivered.waiting": "{agent} 尚未接收这条消息。",
+	"team.notDelivered.limitMenu": "等待 Antigravity 的限额菜单关闭",
+	"team.notDelivered.limitMenuWithReset": "等待 Antigravity 的限额菜单关闭（限额将于 {time} 重置）",
 	"team.notDelivered.other": "{agent} 没有收到。",
 	"team.notDelivered.until": "直到 {time}",
 	"team.milestone.started": "已开始",
