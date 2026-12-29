@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
 	type CliManagedRunPresentationDependencies,
 	handleCliManagedRunPresentation,
@@ -412,4 +412,17 @@ describe("Agent runtime launch key", () => {
 		});
 		expect(deps.inspectWriter).not.toHaveBeenCalled();
 	});
+});
+
+it("opens a saved Codebuff session after shutdown", async () => {
+	const f = fixture();
+	const result = await handleCliManagedRunPresentation(
+		{ ...wire, providerId: "codebuff" },
+		"open-previous",
+		f.dependencies,
+	);
+	assert.isNotNull(result);
+	expect(result.ok).toBe(true);
+	expect(f.openAgent).toHaveBeenCalledOnce();
+	expect(f.readState().agents[0].provider).toBe("codebuff");
 });

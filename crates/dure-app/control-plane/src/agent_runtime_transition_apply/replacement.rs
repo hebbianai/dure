@@ -125,6 +125,17 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
+    if successor_intent.moves_provider()
+        || successor_intent.target_execution_profile != current.intent.source.execution_profile
+    {
+        crate::project_accounts::check_agent_account_switch(
+            state,
+            &current.intent.source.agent_id,
+            successor_intent.target_provider_id(),
+            &successor_intent.target_execution_profile,
+        )
+        .await?;
+    }
     if let Some(error) = state
         .first_setup_on_resume(&successor_intent, false)
         .await

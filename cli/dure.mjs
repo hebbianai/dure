@@ -28,7 +28,7 @@ import { misplacedMessageOption, unknownMessageFlag } from "./lib/message-argume
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runPermissionOverride, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, requestedRunProvider, runParentProblem, runPermissions, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -1525,19 +1525,15 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
-  const {
-    collectProjectCommand,
-    formatProjectCommand,
-    projectCommandExitCode,
-    projectErrorReport,
-    validProjectArguments,
-  } = await import("./lib/project-client.mjs");
+  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport, validProjectArguments } =
+    await import("./lib/project-client.mjs");
   if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   const backend = await backendProfileQueryContext(opts);
+  if (action === "accounts") return (await import("./lib/project-accounts-client.mjs")).runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
@@ -1549,8 +1545,7 @@ async function cmdProjects(_sub, opts) {
       : undefined,
     displayName: registering ? opts.name || projectId : undefined,
     backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
     verbose: opts.verbose === true,
   });
   process.stdout.write(
@@ -1777,9 +1772,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 async function cmdRun(opts, { legacySpawn = false } = {}) {
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
-  const requestedProviderId = legacySpawn
-    ? opts.provider || opts.agent || undefined
-    : opts.provider || undefined;
+  const { requestedProviderId, refusal } = requestedRunProvider(opts, legacySpawn);
   if (legacySpawn && opts.reuse) {
     return cmdLegacySpawnReuse(
       opts,
@@ -1788,6 +1781,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       requestedProviderId,
     );
   }
+  if (refusal && !opts.json) fail(refusal.message, 2);
+  if (refusal) return writeCliActionError(refusal.message, opts, "dure.agent-spawn/v1", "dure.run.error", refusal.code);
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
   const problem = cloudRunProblem(providerId, opts);
@@ -1898,7 +1893,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: runPermissionOverride(opts),
+    ...runPermissions(opts),
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,

@@ -13,15 +13,11 @@ export const teamSpace = createTeamSpaceSource({
 	onChange: onTeamChatTurned,
 });
 
-/** Whether the Channels tab shows: the person's personal workspace is on,
- * or team chat is on, or off with the switch offered, and this device has
- * joined a workspace or its backend hosts one. While team chat is off, the
- * tab says so and turns it on. An empty tab would only take room; the
- * personal workspace's first page is where its first channel is made. */
+/** Only joined or hosted team workspaces need Channels. While team chat
+ * is off, the tab offers to turn it on. */
 export function channelsTabShown(
 	status: Pick<TeamSpaceStatus, "offered" | "link" | "hosted">,
 	joined: number,
-	personal = false,
 ): boolean {
-	return personal || ((status.link || status.offered) && (joined > 0 || status.hosted > 0));
+	return (status.link || status.offered) && (joined > 0 || status.hosted > 0);
 }

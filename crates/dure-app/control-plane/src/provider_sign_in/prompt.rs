@@ -62,6 +62,9 @@ const PROGRAMS: &[SignInProgram] = &[
 
 /// The sign-in program of a provider this backend can sign in.
 pub(super) fn sign_in_program(provider: &str) -> Option<&'static SignInProgram> {
+    if dure_provider_adapter::provider_shutdown_message(provider).is_some() {
+        return None;
+    }
     PROGRAMS.iter().find(|program| program.provider == provider)
 }
 

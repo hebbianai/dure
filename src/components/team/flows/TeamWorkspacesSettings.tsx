@@ -282,9 +282,10 @@ function useSwitchRequest(
 	return { busy, notice, wanted, turn };
 }
 
-/** Whether the channels of the person's personal workspace show (#2651).
- * The workspace itself is there either way: what an agent sends the person
- * is kept whether this is on or off, so turning it off asks nothing. */
+/** Whether this window follows the personal workspace for unread counts and
+ * shared read state. The workspace itself is there either way: what an agent
+ * sends the person is kept whether this is on or off, so turning it off asks
+ * nothing. */
 export function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
 	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => personalSpace.turn(next));
 	const title = t("team.personal.channelsTab");

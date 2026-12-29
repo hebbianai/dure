@@ -619,7 +619,6 @@ export function createTeamClientStore(
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
 		if (reply.reply === "posted") return { taken: true, notDelivered: reply.notDelivered };
-		if (reply.reply === "agent") return { taken: true, principal: reply.principal };
 		return { taken: true };
 	};
 	const marks = createReadMarks({

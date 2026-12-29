@@ -22,6 +22,7 @@ import {
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
+import { currentLang, setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { agentFixture } from "@/test/agentFixtures";
@@ -187,7 +188,11 @@ describe("exact resume", () => {
 
 	it.each(PROVIDER_IDS)("preserves the exact request or refuses %s", (provider) => {
 		const conversationId = PROVIDERS[provider].resumeIdPattern ? sessionUuid : "conversation-selected";
-		if (PROVIDERS[provider].resumeId) {
+		if (PROVIDERS[provider].shutdownDate) {
+			expect(() => resume(provider, conversationId)).toThrowError(
+				expect.objectContaining({ code: "provider_service_ended" }),
+			);
+		} else if (PROVIDERS[provider].resumeId) {
 			expect(resume(provider, conversationId)).toContain(conversationId);
 		} else {
 			expect(() => resume(provider, conversationId)).toThrowError(
@@ -292,6 +297,14 @@ describe("명령을 다 모르는 에이전트", () => {
     expect(providerRunCmd("amp", { convId: "conv-1" })).toBe(
       "amp threads continue conv-1",
     );
+  });
+
+  it("keeps Cline interactive with the selected approvals on start and resume", () => {
+    expect(providerFreshManagedCmd("cline", "default")).toBe("cline --tui --auto-approve=false");
+    expect(providerRunCmd("cline", { convId: "session-1" })).toBe(
+      "cline --tui --auto-approve=false --id session-1",
+    );
+    expect(providerRunCmd("cline", { skipPermissions: true })).toBe("cline --tui --auto-approve=true");
   });
 
   it("asks first by Default where the provider's own default approves on its own", () => {
@@ -626,13 +639,37 @@ describe("실행 파일 이름으로 프로바이더 찾기", () => {
   });
 });
 
-it("resumes Oh My Pi by full session ID", () => {
+it("refuses local and SSH commands after shutdown, including exact resume and sign-in", () => {
+	const previous = currentLang();
+	try {
+		setLang("en");
+		const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+		for (const command of [
+			() => providerFreshManagedCmd("codebuff", "default"),
+			() => providerRunCmd("codebuff"),
+			() => providerRunCmd("codebuff", { convId: "previous" }),
+			() => providerLoginCmd("codebuff"),
+			() => providerDefaultRemoteLoginCmd("codebuff"),
+		]) expect(command).toThrowError(message);
+		expect(providerSupportsExplicitResume("codebuff")).toBe(false);
+		expect(accountProviders()).not.toContain("codebuff");
+	} finally {
+		setLang(previous);
+	}
+});
+
+it("starts Oh My Pi with approvals and resumes by full session ID", () => {
   const convId = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
+  expect(providerRunCmd("oh-my-pi")).toBe("omp --approval-mode=always-ask");
   expect(providerRunCmd("oh-my-pi", { convId })).toBe(
-    `omp --resume ${convId}`,
+    `omp --approval-mode=always-ask --resume ${convId}`,
   );
   expect(() => providerRunCmd("oh-my-pi", { convId: convId.slice(0, 8) })).toThrow(
     "conversation_resume_identity_invalid",
+  );
+  expect(providerRunCmd("oh-my-pi", { skipPermissions: true })).toBe("omp --approval-mode=yolo");
+  expect(providerRunCmd("oh-my-pi", { convId, skipPermissions: true })).toBe(
+    `omp --approval-mode=yolo --resume ${convId}`,
   );
 });
 

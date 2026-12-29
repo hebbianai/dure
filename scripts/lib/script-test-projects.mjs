@@ -48,6 +48,7 @@ export const SLOW_SCRIPT_TEST_PATHS = Object.freeze([
 // node:test suites. Tests outside scripts/ run only when a project lists them.
 export const NODE_TEST_PATHS = Object.freeze([
   "cli/lib/provider-launch-selection.test.mjs",
+  "scripts/qa/fixtures/omp.test.mjs",
   "scripts/qa/managed-antigravity-hooks.test.mjs",
   "scripts/qa/managed-gemini-hooks.test.mjs",
   "scripts/qa/managed-hook-report.test.mjs",

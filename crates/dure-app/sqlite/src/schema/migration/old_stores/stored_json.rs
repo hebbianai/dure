@@ -304,6 +304,10 @@ const READS: &[(&str, Read)] = &[
     ),
     ("work_claims.record_json", read::<WorkClaimRecordV1>),
     (
+        "work_claims.other_issues_json",
+        read::<crate::work_claims::OtherIssues>,
+    ),
+    (
         "workflow_definition_receipts.result_json",
         definition_receipt,
     ),

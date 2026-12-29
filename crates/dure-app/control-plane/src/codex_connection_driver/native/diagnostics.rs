@@ -8,6 +8,9 @@ use std::{
     path::Path,
 };
 
+/// Its name in the driver's folder.
+pub(crate) const FILE: &str = "lifecycle.json";
+
 pub(crate) struct Diagnostics {
     file: File,
     recent: VecDeque<Value>,
@@ -17,7 +20,7 @@ pub(crate) struct Diagnostics {
 impl Diagnostics {
     pub(crate) fn open(directory: &Path) -> std::io::Result<Self> {
         Ok(Self {
-            file: dure_private_files::create_private_file(&directory.join("lifecycle.json"))?,
+            file: dure_private_files::create_private_file(&directory.join(FILE))?,
             recent: VecDeque::new(),
             sequence: 0,
         })

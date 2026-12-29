@@ -2215,6 +2215,8 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    dure_backend_client::standard_streams::drop_sockets();
     #[cfg(target_os = "linux")]
     if keystore::linux::is_worker_invocation(std::env::args_os().skip(1)) {
         keystore::Keystore::run_keyring_worker();
@@ -2290,6 +2292,8 @@ pub fn run() {
     #[cfg(windows)]
     launch_environment::offer_dure_command(&app_instance.channel().name);
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
+    #[cfg(windows)]
+    app_home::close_entries_in_background();
     dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
     #[cfg(target_os = "macos")]

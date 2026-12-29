@@ -10,6 +10,65 @@ use hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
 
 use crate::{EffortArgument, NativeProviderAdapter, ResumeArgument, adapter, selection_options};
 
+/// Add the missing switch to an older exact restart recipe. Only accept
+/// the executable and fixed startup words immediately before the selection.
+/// In particular, never replace a choice already in the recorded command.
+pub fn resume_with_recorded_approvals(
+    provider: &str,
+    mode: hmux_runtime_contract::PermissionMode,
+    command: &[String],
+) -> Option<Vec<String>> {
+    let entry = adapter(&ProviderIdV1::new(provider).ok()?)?;
+    let (default, skip) = crate::approval_switches(entry)?;
+    let ResumeArgument::Adjacent([resume]) = entry.resume else {
+        return None;
+    };
+    let flag = match mode {
+        hmux_runtime_contract::PermissionMode::Default => default,
+        hmux_runtime_contract::PermissionMode::BypassApprovals => skip,
+    };
+    let insert = |words: &[String], shell: bool| {
+        let at = words.windows(2).position(|pair| {
+            pair[0] == *resume && pair[1] == MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER
+        })?;
+        let mut end = at;
+        while end >= 2 && selects(entry, &words[end - 2], &words[end - 1]) {
+            end -= 2;
+        }
+        let program = end.checked_sub(entry.startup_arguments.len() + 1)?;
+        if words[program + 1..end] != *entry.startup_arguments
+            || std::path::Path::new(&words[program]).file_stem()? != entry.executable
+        {
+            return None;
+        }
+        let mut updated = words.to_vec();
+        updated.insert(end, flag.to_owned());
+        if shell || cfg!(unix) {
+            updated.splice(
+                program..program,
+                crate::managed_environment::unix_approval_prefix(provider),
+            );
+        }
+        Some(updated)
+    };
+    if let Some(updated) = insert(command, false) {
+        return Some(updated);
+    }
+    // Keep the shell setup intact. The desktop uses bare words where it can,
+    // while SSH quotes every word. Decode only the argv following exec.
+    let (script, shell) = command.split_last()?;
+    let (setup, line) = script.split_once("exec ")?;
+    let words = insert(&shell_words::split(line)?, true)?;
+    let line = words
+        .iter()
+        .map(|word| shell_words::word(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut updated = shell.to_vec();
+    updated.push(format!("{setup}exec {line}"));
+    Some(updated)
+}
+
 /// The recorded resume `command` on `model` and `effort`, otherwise as
 /// recorded; one that is not given keeps what `command` says. A backend
 /// records the provider's arguments one by one, the app as one shell line.
@@ -213,6 +272,74 @@ mod tests {
                 .map(|effort| AgentSpawnEffortSelectionV1::parse(effort).unwrap())
                 .as_ref(),
         )
+    }
+
+    #[test]
+    fn ssh_launch_command_restores_each_recorded_mode_once() {
+        use hmux_runtime_contract::PermissionMode::{BypassApprovals, Default};
+        for (provider, exe, startup, resume, ask, skip) in [
+            (
+                "cline",
+                "cline",
+                " '--tui'",
+                "--id",
+                "--auto-approve=false",
+                "--auto-approve=true",
+            ),
+            (
+                "oh-my-pi",
+                "omp",
+                "",
+                "--resume",
+                "--approval-mode=always-ask",
+                "--approval-mode=yolo",
+            ),
+        ] {
+            let executable = shell_words::quote(exe);
+            let command =
+                format!("{executable}{startup} '--model' 'a b' '{resume}' '{PLACEHOLDER}'");
+            let github_path = "";
+            let launch = format!(
+                "export PATH=\"${{PATH:+$PATH:}}$HOME/.local/bin\"; if ! command -v {executable} >/dev/null 2>&1 && [ -s \"$HOME/.nvm/nvm.sh\" ]; then NVM_DIR=\"$HOME/.nvm\"; export NVM_DIR; . \"$NVM_DIR/nvm.sh\"; nvm use --silent node >/dev/null; fi; {github_path}command -v {executable} >/dev/null 2>&1 || exit 127; exec {command}"
+            );
+            let old = ["/bin/sh".into(), "-lc".into(), launch];
+            for (mode, flag) in [(Default, ask), (BypassApprovals, skip)] {
+                let updated = resume_with_recorded_approvals(provider, mode, &old).unwrap();
+                let (prefix, line) = updated[2].split_once("; exec ").unwrap();
+                assert_eq!(prefix, old[2].split_once("; exec ").unwrap().0);
+                let args = shell_words::split(line).unwrap();
+                let mut expected = shell_words::split(&command).unwrap();
+                expected.insert(expected.len() - 4, flag.into());
+                assert!(args.ends_with(&expected));
+                assert_eq!(
+                    resume_with_recorded_approvals(provider, mode, &updated),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_desktop_restart_gains_the_missing_switch_once_and_keeps_its_selection() {
+        use hmux_runtime_contract::PermissionMode;
+        for (provider, prefix, resume, flag) in [
+            ("cline", "cline --tui", "--id", "--auto-approve=false"),
+            ("oh-my-pi", "omp", "--resume", "--approval-mode=always-ask"),
+        ] {
+            let old = vec![
+                "sh".into(),
+                "-lc".into(),
+                format!("exec {prefix} --model m {resume} {PLACEHOLDER}"),
+            ];
+            let update = |args: &[String]| {
+                resume_with_recorded_approvals(provider, PermissionMode::Default, args)
+            };
+            let current = update(&old).unwrap();
+            assert!(
+                current[2].ends_with(&format!("{prefix} {flag} --model m {resume} {PLACEHOLDER}"))
+            );
+            assert_eq!(update(&current), None);
+        }
     }
 
     #[test]

@@ -230,6 +230,7 @@ async fn an_unknown_agent_or_a_bad_request_is_refused() {
 /// hears of it, and the hub keeps that agent's alerts and messages quiet, until
 /// somebody lifts it anywhere.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
     use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
     use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
@@ -374,6 +375,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
 /// catalog, a removed phone or non-authority backend changes nothing, and an
 /// agent this backend does not run is refused as unknown.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_switches_pull_request_following_through_the_hub_with_no_app() {
     use dure_hub_protocol::agent_setting::{
         AgentSetting, AgentSettingRefusal, HubAgentSettingResult,

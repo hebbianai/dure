@@ -7,7 +7,7 @@ import { useStore } from "@/store";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -15,10 +15,12 @@ import { agentFixture } from "@/test/agentFixtures";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
+const serverScene = scene.startsWith("server-");
 const permissions = scene.startsWith("permissions-");
 const settings = scene.startsWith("settings-");
 const provider = scene === "permissions-goose" ? "goose"
-  : scene === "permissions-claude" || new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
+  : scene === "permissions-oh-my-pi" ? "oh-my-pi"
+  : scene === "permissions-claude" || new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" || serverScene ? "claude" : "codex";
 const accountId = provider + "-personal";
 const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
 const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
@@ -35,14 +37,27 @@ const worktrees = Array.from({ length: worktreeCount }, (_, index) => ({
 }));
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
-const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const route = serverScene
+  ? testDureBackendRouteAuthority("qa-remote-backend", "qa-remote-gen", "build-box")
+  : testDureBackendRouteAuthority("qa-backend", "qa-generation");
 const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route, result });
 bridge.invoke = async (command, args = {}) => {
+  if (command === "dure_backend_profiles" && serverScene) {
+    return { schemaVersion: 1, profiles: [testDureBackendProfile("build-box", "ssh")] };
+  }
   if (command === "dure_backend_route_assert") return route;
-  if (command === "local_repository_status") return { status: "repository" };
+  if (command === "local_repository_status" || command === "ssh_repository_status") return { status: "repository" };
   if (command === "scan_worktrees") return [{ path: "/work/cedar", branch: "main", isMain: true }, ...worktrees];
   if (command === "list_branches") return ["main", "release/2", ...worktrees.map(({ branch }) => branch)].map((name) => ({ name }));
   if (command === "dure_backend_request") {
+    if (args.operation === "provider_launch_defaults.get" && serverScene) {
+      const defaults = scene === "server-default-bypass"
+        ? { claude: { permissionMode: "bypass_approvals" } }
+        : {};
+      return answer({ schemaVersion: 1, document: {
+        schemaVersion: 1, revision: Object.keys(defaults).length, defaults, fingerprint: `sha256:${"a".repeat(64)}`,
+      } });
+    }
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
     if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
       schemaVersion: 1, operationId: "start-1", state: "retry_required", terminalCode: null,
@@ -72,27 +87,33 @@ bridge.invoke = async (command, args = {}) => {
   }
   return original(command, args);
 };
-const project = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local" as const, isRepo: true };
+const project = serverScene
+  ? { id: "cedar-remote", name: "cedar", path: "/srv/work/cedar", kind: "ssh" as const, sshHostId: "lab", isRepo: true }
+  : { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local" as const, isRepo: true };
 // Who already works in the places the menu lists.
 const places = scene.startsWith("places-") && scene !== "places-none" || scene === "places"
   ? [["login-fix", worktrees[1]!.path], ["Cedar lead", project.path], ["docs", project.path]].map(([name, worktreePath], index) =>
       agentFixture({ id: `agent-${index}`, name, sessionId: `session-${index}`, projectId: project.id, worktreePath }))
   : [];
 useAgentAttention.setState({ displayStates: Object.fromEntries(places.map(({ id }) => [id, "working"])) });
-useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ sessionId, name }) => [sessionId, name])), projects: scene === "empty" ? [] : [project], agents: places, sshHosts: scene === "cloud"
-    ? [{ id: "lab", name: "Lab server", host: "lab.example.org", port: 22, user: "qa", auth: "auto" }] : [],
+useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ sessionId, name }) => [sessionId, name])), projects: scene === "empty" ? [] : [project], agents: places, sshHosts: scene === "cloud" || serverScene
+    ? [{ id: "lab", name: "Build box", host: "backend.example.test", port: 22, user: "dure", auth: "key" }] : [],
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` }],
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider, ...(permissions || settings ? { interfaceMode: "pro" as const } : {}) },
 }));
-useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
-  provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
+useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: serverScene ? "lab" : null,
+  provider, accountId: scene === "failed" || serverScene ? null : accountId, model: null, effort: null,
+  permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
+if (settings || permissions) useStore.setState({
+  providerLaunchDefaultsBackend: { id: "local", generation: "generation-1", commandApproval: true },
+});
 if (settings) {
   const bypass = scene === "settings-on";
   useStore.setState({
-    installedAgents: ["claude", "goose", "hermes"],
+    installedAgents: ["claude", "goose", "hermes", "cline", "oh-my-pi"],
     skipPermissions: { hermes: bypass },
     providerLaunchDefaults: { schemaVersion: 1, revision: 1, fingerprint: "sha256:" + "a".repeat(64),
       defaults: { hermes: { permissionMode: bypass ? "bypass_approvals" : "require_approvals" } } },
@@ -147,9 +168,9 @@ if (scene.startsWith("chosen")) {
 }
 if (scene.startsWith("if-possible") || scene.startsWith("computers") || scene.startsWith("always-off"))
   useWorkNewStore.getState().change({ cloudIfPossible: true });
-if (permissions || scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers") || scene.startsWith("always")) {
+if (permissions || scene === "server-permissions-menu" || scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers") || scene.startsWith("always")) {
   // Open the run menu and the requested submenu.
-  const label = t(permissions ? "agents.chat.permissionLabel" : scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : "work.new.computer");
+  const label = t(permissions || scene === "server-permissions-menu" ? "agents.chat.permissionLabel" : scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : "work.new.computer");
   const enter = (element: Element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   const step = () => {
     if (document.querySelectorAll('[role="menu"]').length > 1) return;

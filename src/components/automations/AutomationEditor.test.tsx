@@ -709,6 +709,31 @@ describe("AutomationEditor", () => {
 		});
 	});
 
+	it.each([true, false, null])("shows an inherited Cline bypass without turning it into an override (approval capability %s)", async (commandApproval) => {
+		const { client } = fixture();
+		const schedule: AutomationSchedule = {
+			...providerDefault,
+			runTemplate: { ...providerDefault.runTemplate, providerId: "cline", permissionMode: undefined },
+		};
+		const { skipPermissions, providerLaunchDefaultsProfileId, providerLaunchDefaultsBackend } = useStore.getState();
+		try {
+			useStore.setState({ skipPermissions: { ...skipPermissions, cline: true }, providerLaunchDefaultsProfileId: commandApproval === null ? null : authority.profileId,
+				providerLaunchDefaultsBackend: commandApproval === null ? null : { ...authority.backend, commandApproval } });
+			render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+			fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+			const mode = await screen.findByLabelText(t("automations.permissions"));
+			expect(mode.textContent).toContain(t("automations.defaultPermissions"));
+			expect(mode.textContent).toContain(t("agents.chat.permissionSkip"));
+			chooseSelectValue(mode, "default");
+			expect(mode.textContent).toContain(commandApproval ? t("automations.requireApprovals") : t("agents.chat.permissionDefault"));
+			const hints = (["agents.permission.asks", "agents.permission.withoutAsking"] as const)
+				.map((key) => Boolean(screen.queryByText(t(key, { agent: "Cline" }))));
+			expect(hints).toEqual([commandApproval === true, commandApproval === false]);
+		} finally {
+			useStore.setState({ skipPermissions, providerLaunchDefaultsProfileId, providerLaunchDefaultsBackend });
+		}
+	});
+
 	it("shows a saved Goose bypass until the user replaces it", async () => {
 		const { client } = fixture();
 		const schedule: AutomationSchedule = {
@@ -834,6 +859,23 @@ describe("AutomationEditor", () => {
 		expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
 			"Weekly review",
 		);
+	});
+
+	it("keeps a shutdown schedule editable and pausable without offering a run", async () => {
+		const { client } = fixture();
+		const schedule = {
+			...providerDefault,
+			runTemplate: { ...providerDefault.runTemplate, providerId: "codebuff" },
+		};
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
+		await screen.findByLabelText("Model");
+		expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+		expect(buttonDisabled(screen.getByRole("button", { name: "Pause schedule" }))).toBe(false);
+		const provider = screen.getByLabelText(t("automations.provider"));
+		expect(provider.textContent).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+		chooseSelectValue(provider, "codex");
+		expect(provider.textContent).toContain("Codex");
 	});
 
 	it("uses provider defaults after switching the provider of a saved schedule", async () => {

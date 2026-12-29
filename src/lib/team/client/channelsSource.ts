@@ -36,13 +36,16 @@ export function channelsSnapshot(
 	state: TeamClientState,
 	organization: OrganizationId | null,
 	takesFiles = false,
+	scope: "all" | "team" = "all",
 ): TeamChannelsSnapshot {
 	const canDo = (action: string) => takesFiles || action !== "file.upload";
-	// The person's own first, where the hello said which it is.
-	const workspaces = [...state.workspaces.values()].sort(
-		(a, b) => Number(b.workspace.personal === true) - Number(a.workspace.personal === true),
-	);
-	const shown = workspaces.find((each) => each.workspace.id === organization) ?? workspaces[0];
+	// Channels shares its store with alerts and unread counts. Work reads
+	// the personal workspace through its own snapshot.
+	const workspaces = [...state.workspaces.values()];
+	const visible = scope === "team"
+		? workspaces.filter(({ workspace }) => !workspace.personal)
+		: workspaces.sort((a, b) => Number(b.workspace.personal === true) - Number(a.workspace.personal === true));
+	const shown = visible.find((each) => each.workspace.id === organization) ?? visible[0];
 	const directory = new Map<PrincipalId, TeamPrincipal>();
 	const conversations = new Map<OrganizationId, readonly TeamListedConversation[]>();
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
@@ -54,7 +57,7 @@ export function channelsSnapshot(
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationKey, TeamUnsent[]>();
 	const refused = new Map<ConversationKey, TeamRefusedChange[]>();
-	for (const held of workspaces) {
+	for (const held of visible) {
 		// Everything a host gave is put under its workspace here, once.
 		const keyOf = (conversation: ConversationId) => conversationKey(held.workspace.id, conversation);
 		for (const { conversation, seq: _seq, ...change } of held.unsent) {
@@ -105,7 +108,7 @@ export function channelsSnapshot(
 	}
 	return {
 		viewer: shown?.workspace.principal ?? "",
-		organizations: workspaces.map(
+		organizations: visible.map(
 			({
 				workspace,
 				people,
@@ -432,29 +435,6 @@ export function channelsActions(
 			inConversation(key, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		closeRefused: (key, id) => store.closeRefused(conversationOf(key).organization, id),
-		addAgents: async (key, agents) => {
-			const { organization, conversation } = conversationOf(key);
-			if (store.getState().workspaces.get(organization)?.workspace.personal !== true)
-				return { taken: false, notice: { reason: "unsupported" } };
-			// One at a time, each into the workspace and then the channel: an
-			// agent already in either is let in again as it is.
-			for (const agent of agents) {
-				const registered = await store.send(organization, { do: "register_agent", agent, managers: [] });
-				if (!registered.taken) return registered;
-				if (registered.principal === undefined) return { taken: false, notice: { reason: "unreadable" } };
-				const seated = await store.send(organization, {
-					do: "seat_agent",
-					conversation,
-					agent: registered.principal,
-					withManagers: false,
-				});
-				if (!seated.taken) return seated;
-			}
-			// Who they are, by name, is read again; the watch tells that they
-			// entered the channel.
-			void store.refresh(organization);
-			return { taken: true };
-		},
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };

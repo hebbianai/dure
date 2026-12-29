@@ -30,6 +30,7 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Segmented } from "@/components/ui/segmented";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import type {
 	ActionContract,
 	GraphIssue,
@@ -39,6 +40,7 @@ import {
 	appendNode,
 	dailyReviewWorkflow,
 	emptyWorkflow,
+	shutdownProvider,
 	workflowDraft,
 } from "@/lib/automations/graphEditing";
 import {
@@ -144,7 +146,7 @@ function GraphEditorReady({
 	const [projectError, setProjectError] = useState(false);
 	const [catalogError, setCatalogError] = useState<string>();
 	const [validationError, setValidationError] = useState<string>();
-	const error = catalogError ?? validationError;
+	const error = catalogError ?? providerShutdownMessage(shutdownProvider(draft.definition)) ?? validationError;
 	const [confirmClose, setConfirmClose] = useState(false);
 	const [testRunId, setTestRunId] = useState<string>();
 	const action = useAutomationAction(graphErrorMessage);
@@ -546,6 +548,7 @@ function GraphEditorReady({
 							</div>
 							{node ? (
 								<GraphInspector
+									profileId={authority.profileId}
 									key={node.nodeId}
 									node={node}
 									definition={draft.definition}

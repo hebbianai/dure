@@ -100,6 +100,50 @@ describe("phone New", () => {
 		expect(root.textContent).not.toContain(t("new.permission.bypass_approvals"));
 	});
 
+	it.each([
+		["asks", false, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
+		["asks", true, "Ask for approval", "Oh My Pi asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking."],
+		["does_not_ask", false, "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
+		[undefined, false, "Provider rules", "Oh My Pi runs commands without asking, unless you changed that in Oh My Pi."],
+	] as const)("shows Oh My Pi when the computer says %s, with saved bypass %s", async (commandApproval, bypass, label, warning) => {
+		const { root } = setup({ offer: async () => answered({
+			...newOffer, commandApproval, commandApprovalInTerminal: commandApproval === "asks" || undefined,
+			providers: [{ providerId: "oh-my-pi", label: "Oh My Pi" }],
+			defaults: { providerId: "oh-my-pi", permissionOverride: bypass ? "bypass_approvals" : "require_approvals" },
+			permissions: ["require_approvals", "bypass_approvals"],
+		}) });
+		await settle();
+		runLine(root).click();
+		expect(root.textContent).toContain(bypass ? t("new.permission.bypass_approvals") : label);
+		choose(root, t("new.permissions"));
+		expect(root.textContent).toContain(label);
+		expect(root.textContent).toContain(warning);
+	});
+
+	it("names Oh My Pi's versions only for Oh My Pi", async () => {
+		const { root } = setup({ offer: async () => answered({
+			...newOffer, commandApproval: "asks", commandApprovalInTerminal: true,
+			providers: [{ providerId: "later", label: "Later" }],
+			defaults: { providerId: "later", permissionOverride: "require_approvals" },
+			permissions: ["require_approvals"],
+		}) });
+		await settle();
+		runLine(root).click();
+		choose(root, t("new.permissions"));
+		expect(root.textContent).toContain("Later asks before it runs a command and shows its questions only in its terminal.");
+		expect(root.textContent).not.toContain("15.5");
+	});
+
+	it("shows a saved Cline bypass in the permissions row", async () => {
+		const offer = { ...newOffer, providers: [{ providerId: "cline", label: "Cline" }],
+			defaults: { providerId: "cline", permissionOverride: "bypass_approvals" as const },
+			permissions: ["require_approvals" as const, "bypass_approvals" as const] };
+		const { root } = setup({ offer: async () => answered(offer) });
+		await settle();
+		runLine(root).click();
+		expect(root.textContent).toContain(t("new.permission.bypass_approvals"));
+	});
+
 	it("does not inherit a saved bypass when the selected mode is no longer offered", async () => {
 		keepNew(localStorage, {
 			version: 1,
@@ -1184,4 +1228,33 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).toContain("Codex Cloud isn't set up for this project yet. Sign in to Codex");
 		expect(view.root.textContent).not.toContain("refused the task");
 	});
+});
+
+it("hides a shutdown provider and its default from an older computer", async () => {
+	const { root } = setup({
+		offer: async () => answered({
+			...newOffer,
+			defaults: { providerId: "codebuff" },
+			providers: [{ providerId: "codebuff", label: "Codebuff" }, ...newOffer.providers],
+		}),
+	});
+	await settle();
+	expect(runLine(root).textContent).toBe("Laptop · Claude Code");
+	runLine(root).click();
+	choose(root, t("new.provider"));
+	expect(root.textContent).not.toContain("Codebuff");
+	expect(root.textContent).toContain("Codex");
+});
+
+it("checks a saved start after shutdown without replaying it on an older computer", async () => {
+	keepStart();
+	const saved = readNew(localStorage)!;
+	saved.attempt!.input.providerId = "codebuff";
+	keepNew(localStorage, saved);
+	const { root, ports } = setup();
+	await settle();
+	expect(ports.status).toHaveBeenCalled();
+	expect(ports.start).not.toHaveBeenCalled();
+	expect(root.textContent).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+	expect(root.textContent).toContain(t("new.cloud.newNote"));
 });

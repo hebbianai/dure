@@ -77,6 +77,12 @@ fn launch_permissions() -> Value {
             "overrides": native_provider_launch_overrides(&provider),
             "commandApproval": native_provider_command_approval(&provider),
         });
+        if dure_provider_adapter::requires_command_approval_capability(&provider) {
+            policy["approvalCapability"] = "agent_spawn.command_approval.v1".into();
+        }
+        if let Some(option) = dure_provider_adapter::terminal_approval_option(id) {
+            policy["terminalApprovalOption"] = Value::String(option.to_owned());
+        }
         if let Ok(arguments) = native_provider_permission_arguments(
             &provider,
             &ProviderPermissionModeV1::SkipPermissions,
@@ -168,7 +174,7 @@ fn main() {
             let stale = stale().collect::<Vec<_>>();
             assert!(
                 stale.is_empty(),
-                "Stale frontend projections {stale:?}; run cargo run --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --bin export_frontend_projections -- --write"
+                "Stale frontend projections {stale:?}; run pnpm contracts:providers"
             );
         }
         _ => panic!("usage: export_frontend_projections [--check|--write]"),
@@ -177,5 +183,9 @@ fn main() {
 
 #[test]
 fn frontend_projections_match_the_reviewed_adapter_table() {
-    assert_eq!(stale().collect::<Vec<_>>(), Vec::<&str>::new());
+    assert_eq!(
+        stale().collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "run pnpm contracts:providers"
+    );
 }

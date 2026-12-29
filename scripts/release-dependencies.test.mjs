@@ -294,6 +294,60 @@ describe("dependencyEntries", () => {
     ]);
   });
 
+  test("keeps shared native hmux/dure-app dependencies once and ignores versioned final binary folders without fingerprints", () => {
+    const root = scratch();
+    const hmuxRelease = "hmux/target/release";
+    const appRelease = "crates/dure-app/target/release";
+    const names = new Set([
+      "hmux-cli", "hmux_cli", "hmux-runtime", "hmux_runtime", "hmux-host", "hmux_host",
+      "dure-control-plane", "dure_control_plane", "dure-session-runtime", "dure_session_runtime",
+    ]);
+    // Native hmux sidecar + native macOS remote tree share hmux/target/release intermediates,
+    // while versioned remote outputs live under remote-agent-tools/<build>/<triple>/release with no .fingerprint.
+    unit(root, hmuxRelease, `hmux-runtime-${ID("1")}`, N("1"), [N("2"), N("3")]);
+    compiled(root, hmuxRelease, `hmux-runtime-${ID("1")}`, [], new Date());
+    unit(root, hmuxRelease, `hmux-host-${ID("2")}`, N("2"), [N("3")]);
+    compiled(root, hmuxRelease, `hmux-host-${ID("2")}`, [], new Date());
+    unit(root, hmuxRelease, `tokio-${ID("3")}`, N("3"));
+    // Unified crates/dure-app build compiles dure-control-plane + dure-session-runtime in one release profile.
+    unit(root, appRelease, `dure-control-plane-${ID("4")}`, N("4"), [N("5"), N("6")]);
+    compiled(root, appRelease, `dure-control-plane-${ID("4")}`, [], new Date());
+    unit(root, appRelease, `dure-session-runtime-${ID("5")}`, N("5"), [N("6")]);
+    compiled(root, appRelease, `dure-session-runtime-${ID("5")}`, [], new Date());
+    unit(root, appRelease, `sqlx-${ID("6")}`, N("6"));
+    write(root, [
+      `${hmuxRelease}/deps/libhmux_host-${ID("2")}.rlib`,
+      `${hmuxRelease}/deps/libtokio-${ID("3")}.rlib`,
+      `${hmuxRelease}/hmux-runtime`,
+      "hmux/target/remote-agent-tools/0.3.96+abc.dure/aarch64-apple-darwin/release/hmux",
+      "hmux/target/remote-agent-tools/0.3.96+abc.dure/aarch64-apple-darwin/release/hmux-runtime",
+      `${appRelease}/deps/libdure_session_runtime-${ID("5")}.rlib`,
+      `${appRelease}/deps/libsqlx-${ID("6")}.rlib`,
+      `${appRelease}/dure-control-plane`,
+      `${appRelease}/dure-git-checkout-helper`,
+    ]);
+    expect(
+      dependencyEntries(root, ["hmux/target", "crates/dure-app/target"], names, {
+        programs: new Set(["hmux-cli", "hmux-runtime"]),
+      }),
+    ).toEqual(
+      [
+        `${appRelease}/.fingerprint/dure-control-plane-${ID("4")}`,
+        `${appRelease}/.fingerprint/dure-session-runtime-${ID("5")}`,
+        `${appRelease}/.fingerprint/sqlx-${ID("6")}`,
+        `${appRelease}/deps/dure_control_plane-${ID("4")}.d`,
+        `${appRelease}/deps/dure_session_runtime-${ID("5")}.d`,
+        `${appRelease}/deps/libdure_session_runtime-${ID("5")}.rlib`,
+        `${appRelease}/deps/libsqlx-${ID("6")}.rlib`,
+        `${hmuxRelease}/.fingerprint/hmux-host-${ID("2")}`,
+        `${hmuxRelease}/.fingerprint/tokio-${ID("3")}`,
+        `${hmuxRelease}/deps/hmux_host-${ID("2")}.d`,
+        `${hmuxRelease}/deps/libhmux_host-${ID("2")}.rlib`,
+        `${hmuxRelease}/deps/libtokio-${ID("3")}.rlib`,
+      ].sort(),
+    );
+  });
+
   test("keeps nothing when no own crate was built, and finds nothing where no Cargo target is", () => {
     const root = scratch();
     unit(root, host, `serde-${ID("2")}`, N("2"));
@@ -809,5 +863,83 @@ describe("releaseDependencies", () => {
 
   test("throws when GitHub's run listing is not a list, so the step fails and the build compiles everything", () => {
     expect(() => find(undefined, {})).toThrow("the release run listing is not a list");
+  });
+
+  test("falls back to an earlier combined archive when no run keeps the slim per-job artifact yet", () => {
+    const primary = "release-dependencies-macos-hmux";
+    const fallback = "release-dependencies-macos";
+    const logs = [];
+    const routes = {
+      [runsRoute]: { workflow_runs: [run(499), run(498)] },
+      [`repos/${repository}/actions/runs/499/artifacts?name=${primary}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/498/artifacts?name=${primary}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/499/artifacts?name=${fallback}`]: { artifacts: [] },
+      [`repos/${repository}/actions/runs/498/artifacts?name=${fallback}`]: {
+        artifacts: [artifact(498, { name: fallback })],
+      },
+      [compare(head)]: { status: "ahead" },
+    };
+    const found = releaseDependencies({
+      name: primary,
+      fallbacks: [fallback],
+      read: (route) => routes[route],
+      readSelection: (id) => selection(id),
+      repository,
+      runId: "500",
+      workflowSha,
+      log: (line) => logs.push(line),
+    });
+    expect(found).toEqual({ runId: "498", artifactId: "4980", fallback: true });
+    expect(logs).toEqual([`Using ${fallback} of release run 498`]);
+
+    // Once a run keeps the slim artifact, it wins over a newer run's fallback.
+    routes[`repos/${repository}/actions/runs/499/artifacts?name=${fallback}`] = {
+      artifacts: [artifact(499, { name: fallback })],
+    };
+    routes[`repos/${repository}/actions/runs/498/artifacts?name=${primary}`] = {
+      artifacts: [artifact(498, { name: primary, id: 4981 })],
+    };
+    const preferred = releaseDependencies({
+      name: primary,
+      fallbacks: [fallback],
+      read: (route) => routes[route],
+      readSelection: (id) => selection(id),
+      repository,
+      runId: "500",
+      workflowSha,
+      log: () => {},
+    });
+    expect(preferred).toEqual({ runId: "498", artifactId: "4981" });
+  });
+
+  test("unpack with allowed sibling targets extracts only the named workspace and still refuses unlisted paths", () => {
+    const root = scratch();
+    write(root, ["src-tauri/src/lib.rs", "hmux/Cargo.toml"]);
+    commitAll(root);
+    const old = new Date("2026-12-01T09:00:00Z");
+    fs.utimesSync(path.join(root, "src-tauri/src/lib.rs"), old, old);
+    unit(root, "src-tauri/target/release", `dure-app-${ID("1")}`, N("1"), [N("2"), N("3")]);
+    compiled(root, "src-tauri/target/release", `dure-app-${ID("1")}`, ["src/lib.rs"], new Date("2026-12-01T10:00:00Z"));
+    unit(root, "src-tauri/target/release", `zip-${ID("2")}`, N("2"));
+    unit(root, "hmux/target/release", `ring-${ID("3")}`, N("3"));
+    write(root, [
+      `src-tauri/target/release/deps/libdure_app-${ID("1")}.rlib`,
+      `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`,
+      `hmux/target/release/build/ring-${ID("3")}/build-script-build`,
+    ]);
+    const archive = path.join(scratch(), "dependencies.tar");
+    pack(archive, ["hmux", "src-tauri"], { root, names: () => new Set(["dure-app", "dure_app"]) });
+
+    const fresh = scratch();
+    expect(unpack(archive, ["src-tauri"], { root: fresh, settle: () => {}, allowed: ["hmux", "crates/dure-app"] })).toBe(true);
+    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`))).toBe(true);
+    expect(fs.existsSync(path.join(fresh, "hmux/target"))).toBe(false);
+
+    // Unlisted targets are still rejected whole.
+    const rejected = scratch();
+    expect(() => unpack(archive, ["src-tauri"], { root: rejected, settle: () => {}, allowed: ["crates/dure-app"] })).toThrow(
+      /^the archive holds hmux\/target\/release\/.+, outside the Cargo targets$/,
+    );
+    expect(fs.readdirSync(rejected)).toEqual([]);
   });
 });

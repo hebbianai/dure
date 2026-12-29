@@ -404,6 +404,11 @@ fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
             Published
         );
         assert!(source.inspect(&claude()).is_ok());
+        // On Windows the driver hears Codex over its connection and leaves the
+        // person's `notify` alone, so nothing needs to read that file.
+        #[cfg(windows)]
+        assert!(source.inspect(&codex()).is_ok());
+        #[cfg(unix)]
         assert_eq!(source.inspect(&codex()), Err(Requirement::Provider));
     }
 }
@@ -515,7 +520,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
 
     let shared = root.path().join("shared");
     fs::create_dir(&shared).unwrap();
-    crate::fixture_files::share_directory(&shared);
+    crate::fixture_files::open_too_far(&shared);
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", shared.clone());
     assert_eq!(
         publish(&source, &control_plane, &hmux_runtime).unwrap(),

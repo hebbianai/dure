@@ -116,6 +116,55 @@ fn peer_by_pid(stream: &LocalStream) -> Option<ProcessDescriptor> {
     hmux_client::exact_local_process_generation(pid).ok()
 }
 
+/// The program at the other end of a connection. Read once when the connection
+/// is accepted and again for a request, it is equal only while the same
+/// process still runs the same program.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Program {
+    /// On macOS the audit token, which is another one once the process runs
+    /// another program.
+    process: Exact,
+    #[cfg(target_os = "linux")]
+    file: LocalFileIdentity,
+}
+
+impl Program {
+    /// Whether `process` is this program's own, so that what was checked of
+    /// the one holds for the other.
+    pub fn runs_as(&self, process: &Exact) -> bool {
+        self.process == *process
+    }
+}
+
+/// None where the system doesn't say, or the process changed meanwhile.
+pub fn program(stream: &LocalStream) -> Option<Program> {
+    #[cfg(target_os = "linux")]
+    {
+        let process = request_process(stream)?;
+        let running = format!("/proc/{}/exe", process.process_id);
+        let file = LocalFileIdentity::at(Path::new(&running)).ok()?;
+        (request_process(stream).as_ref() == Some(&process)).then_some(Program {
+            process: Exact(process),
+            file,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    exact_peer(stream).map(|process| Program { process })
+}
+
+#[cfg(all(
+    feature = "test-support",
+    any(target_os = "linux", target_os = "macos")
+))]
+impl Program {
+    /// The same connection held by another process, for tests.
+    pub fn of_another_process(&self) -> Self {
+        let mut other = self.clone();
+        other.process = self.process.another_generation();
+        other
+    }
+}
+
 /// The listener at the other end of `stream` bound `path` itself: its socket
 /// wasn't moved or linked there from another path.
 pub fn bound_at(stream: &LocalStream, path: &Path) -> bool {
@@ -213,7 +262,7 @@ pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(&canonical_exe) else {
         return false;
     };
-    if !meta.is_file() {
+    if !meta.is_file() || in_a_bundle_without_the_command(&canonical_exe) {
         return false;
     }
     if meta.uid() == 0 {
@@ -229,6 +278,20 @@ pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
         return false;
     };
     is_trusted_desktop_binary_for(&canonical_exe, &own_exe)
+}
+
+/// The app's bundle carries the `dure` command. A bundle without it is another
+/// program, such as the one that starts sessions, whatever its name.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn in_a_bundle_without_the_command(canonical_exe: &Path) -> bool {
+    let Some(contents) = canonical_exe
+        .parent()
+        .filter(|folder| folder.ends_with("Contents/MacOS"))
+        .and_then(Path::parent)
+    else {
+        return false;
+    };
+    !contents.join("Resources/resources/dure-cli").is_dir()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -444,24 +507,10 @@ impl BackendProgram {
 }
 
 #[cfg(target_os = "macos")]
-macro_rules! release {
-    ($identifier:literal) => {
-        concat!(
-            "identifier \"",
-            $identifier,
-            "\" and anchor apple generic",
-            " and certificate 1[field.1.2.840.113635.100.6.2.6]",
-            " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
-            " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
-        )
-    };
-}
+pub const RELEASE: &str = dure_code_signature::released!("dure-control-plane");
 
 #[cfg(target_os = "macos")]
-pub const RELEASE: &str = release!("dure-control-plane");
-
-#[cfg(target_os = "macos")]
-const DESKTOP_RELEASE: &str = release!("io.hebbian.ade");
+const DESKTOP_RELEASE: &str = dure_code_signature::released_app!();
 
 #[cfg(target_os = "macos")]
 pub enum BackendProgram {
@@ -691,4 +740,66 @@ fn trusted_desktop_binary_path_matches_installed_bundles_and_restricts_local_bui
         !is_trusted_desktop_binary_for(&dev_bin, &stable_channel_backend),
         "a non-dev/qa channel backend must refuse a local Cargo build folder"
     );
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+fn another_start(process: &Exact) -> Exact {
+    let mut other = process.clone();
+    #[cfg(target_os = "linux")]
+    other.0.start_marker.push_str("-another-start");
+    #[cfg(target_os = "macos")]
+    {
+        other.0[7] = other.0[7].wrapping_add(1);
+    }
+    other
+}
+
+/// The connection's program is the one that ran when it was accepted.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[tokio::test]
+async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("backend.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let _app = LocalStream::connect(&path).await.unwrap();
+    let (backend, _) = listener.accept().await.unwrap();
+    let opened = program(&backend).unwrap();
+    assert_eq!(program(&backend).as_ref(), Some(&opened));
+    assert_eq!(opened.process.process_id(), std::process::id());
+    if let Some(process) = exact_peer(&backend) {
+        assert!(opened.runs_as(&process));
+    }
+    assert!(!opened.runs_as(&another_start(&opened.process)));
+    #[cfg(target_os = "linux")]
+    {
+        let another_file = tempfile::NamedTempFile::new().unwrap();
+        let replaced = Program {
+            file: LocalFileIdentity::at(another_file.path()).unwrap(),
+            ..opened.clone()
+        };
+        assert_ne!(replaced, opened);
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn a_bundle_without_the_command_is_not_the_app_even_where_only_root_writes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let contents = tmp.path().join("Dure.app/Contents");
+    let folder = contents.join("MacOS");
+    std::fs::create_dir_all(&folder).unwrap();
+    let executable = folder.join("Dure");
+    std::fs::write(&executable, b"program").unwrap();
+    let trusted = || {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let trusted = is_trusted_desktop_binary_path(&executable);
+        // Restore write permission so tempfile cleanup succeeds.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        trusted
+    };
+    assert!(!trusted());
+    std::fs::create_dir_all(contents.join("Resources/resources/dure-cli")).unwrap();
+    assert!(trusted());
 }

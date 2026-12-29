@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { startFailureDetails, startStepFailure } from "./startStepFailure";
 import {
 	startAgainCanHelp,
@@ -9,7 +9,7 @@ import {
 	type StartStepFailure,
 } from "./startStepWords";
 
-const startStepSentence = (step: StartStepFailure, hostName: string | null) => sentenceOf(step, hostName, t);
+const startStepSentence = (step: StartStepFailure, hostName: string | null) => sentenceOf(step, hostName, t, currentLang());
 
 const step = (over: Partial<StartStepFailure>): StartStepFailure => ({
 	stage: "structured_launch",

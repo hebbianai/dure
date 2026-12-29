@@ -60,7 +60,8 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
-use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+use agent_spawn_preview::preview_agent_spawn;
+use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
 use start_attendance::Attendance;
 mod agent_goal;
@@ -93,7 +94,14 @@ pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
-pub mod claude_timeline_bridge;
+pub mod claude_timeline_bridge {
+    mod turn_settings;
+    include!("claude_timeline_bridge.rs");
+
+    #[cfg(test)]
+    #[path = "outcome_tests.rs"]
+    mod tests;
+}
 #[cfg(windows)]
 pub mod cli_command;
 mod codex_app_server_protocol;
@@ -214,6 +222,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod project_accounts;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -1223,6 +1232,21 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    /// Whether its message is a sentence for the person. Any other begins with
+    /// the code, and may name the reason behind it.
+    fn is_worded(&self) -> bool {
+        !self.message.starts_with(&self.code)
+    }
+
+    /// Its code, with the reason where the message names one.
+    fn into_coded(self) -> String {
+        if self.is_worded() {
+            self.code
+        } else {
+            self.message
+        }
     }
 
     fn with_message(mut self, message: &str) -> Self {
@@ -2425,8 +2449,9 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    // A structured refusal already has its wire code, guidance and disposition.
-    if error.details.is_some() {
+    // A structured refusal already has its wire code, guidance and disposition,
+    // and so has one with words of its own.
+    if agent_spawn_preview::is_structured_refusal(&error) || error.is_worded() {
         return error;
     }
     let code = error.message;
@@ -2527,6 +2552,7 @@ async fn apply_agent_spawn_once(
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let mut locked_agent_ids = vec![observed.plan.agent_id.clone()];
     if agent_spawn_apply::requires_external_context(&observed) {
+        agent_spawn_preview::require_active_provider(observed.plan.request.provider_id.as_str())?;
         if let AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } =
             &observed.plan.request.worktree
         {
@@ -2535,6 +2561,56 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let already_launched = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.stage,
+            dure_app::AgentSpawnStageV1::RuntimeLaunch
+                | dure_app::AgentSpawnStageV1::StructuredLaunch
+        )
+    });
+    if !already_launched {
+        let project_accounts::StartAccountSet {
+            set: project_set,
+            cross_project_helper,
+        } = project_accounts::effective_set_for_start(
+            state,
+            &receipt.plan.request.project_id,
+            receipt.plan.request.parent_agent.as_ref(),
+            receipt.plan.request.parent.as_ref(),
+        )
+        .await?;
+        if project_set.is_restricted()
+            || receipt
+                .plan
+                .request
+                .provider_conversation_ref
+                .as_option()
+                .is_some()
+        {
+            let now = now_ms()
+                .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
+            if project_set.is_restricted() {
+                project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    now,
+                    cross_project_helper,
+                )
+                .await?;
+            }
+            project_accounts::check_conversation_resume(
+                state,
+                &receipt.plan.request.project_id,
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                receipt.plan.request.provider_conversation_ref.as_option(),
+                now,
+            )
+            .await?;
+        }
+    }
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
     // The plan alone can't distinguish a child's order from "Reports to".
@@ -3061,6 +3137,23 @@ async fn delegate_once(
             Some(launch) => launch,
             None => workflow_launch_request(state, &request, launch_receipt).await?,
         };
+        // Delegated workers run on ProviderDefault; enforce the coordinator's
+        // effective project account set before launching.
+        let coordinator_set =
+            project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
+        if coordinator_set.is_restricted() {
+            let now =
+                now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
+            project_accounts::check_account_start(
+                state,
+                &coordinator_set,
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await?;
+        }
         let provider_state_environment =
             provider_credential_profile::native_provider_state_environment(
                 &launch.provider_id,
@@ -3079,6 +3172,7 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?,
     };
+    let mut permission_mode = None;
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
@@ -3089,6 +3183,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         // An agent coordinates it, and the prepared launch doesn't keep this.
         launch.unattended = true;
+        permission_mode = Some(launch.permission_mode.clone());
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -3182,7 +3277,11 @@ async fn delegate_once(
     let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": observed }))
+    let mut answer = json!({ "schemaVersion": 1, "receipt": observed });
+    if let Some(mode) = permission_mode {
+        answer["permissionMode"] = json!(mode);
+    }
+    Ok(answer)
 }
 
 async fn ensure_delegate_once_effective_launch(
@@ -4752,7 +4851,11 @@ pub(crate) async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+            match boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
+            {
                 Ok(value) => Ok(value),
                 Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
@@ -4818,6 +4921,18 @@ pub(crate) async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::GET => {
+            boxed_operation(|| project_accounts::get(state, &request.body)).await
+        }
+        project_accounts::LIST => {
+            boxed_operation(|| project_accounts::list(state, &request.body)).await
+        }
+        project_accounts::SET => {
+            boxed_operation(|| project_accounts::set(state, &request.body)).await
+        }
+        project_accounts::CLEAR => {
+            boxed_operation(|| project_accounts::clear(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
@@ -5381,13 +5496,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // only to its own session (#2843), and conversation removal only to the
         // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
+        let opened = dure_backend_client::peer::program(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer))
+        io::Result::Ok((stream, peer, opened))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer) = request?;
+    let (stream, peer, opened) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5427,7 +5543,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == dure_app::app_sign_in::relay::REGISTER {
             if alone && validate_request(&request, &state).is_ok() {
-                let _ = apps::register(&state, reader, request).await;
+                let _ = apps::register(&state, reader, opened.as_ref(), request).await;
             }
             return Ok(());
         }
@@ -5526,6 +5642,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 agent_process::check_local_desktop_peer(
                                     &dispatch_state,
                                     reader.get_ref(),
+                                    opened.as_ref(),
                                     peer.as_ref(),
                                 ),
                             )

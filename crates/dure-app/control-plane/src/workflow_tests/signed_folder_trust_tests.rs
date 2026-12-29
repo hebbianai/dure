@@ -93,7 +93,7 @@ async fn refusal(state: &ServiceState, operation: &str, body: Value) -> String {
 async fn server() -> Untrusting {
     let mut on = untrusting().await;
     with_claudes_record(&mut on);
-    on.state.home = on._root.path().canonicalize().unwrap();
+    on.state.home = dunce::canonicalize(on._root.path()).unwrap();
     on
 }
 
@@ -196,7 +196,9 @@ async fn no_other_answer_trusts_anything() {
     let start_id = operation.as_str().unwrap();
     let folder = claudes(&on.folder);
     let signed_as = |bytes: Vec<u8>| body(operation, &on.folder, sealed(1, &bytes, at));
-    let elsewhere = on._root.path().canonicalize().unwrap().join("elsewhere");
+    let elsewhere = dunce::canonicalize(on._root.path())
+        .unwrap()
+        .join("elsewhere");
     let elsewhere = elsewhere.to_str().unwrap();
     let mut renamed = right.clone();
     renamed["folder"] = json!(elsewhere);
@@ -669,7 +671,7 @@ async fn a_folder_no_project_may_be_is_left_out() {
     let on = server().await;
     let state = &on.state;
     put_key(state, 1);
-    let home = on._root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(on._root.path()).unwrap();
     let open = home.join("open");
     fs::create_dir(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
@@ -699,7 +701,7 @@ async fn a_folder_no_project_may_be_is_left_out() {
 async fn a_worktree_the_person_added_is_trusted_with_its_repository() {
     let on = server().await;
     let state = &on.state;
-    let home = on._root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(on._root.path()).unwrap();
     let agy = home.join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(agy.parent().unwrap()).unwrap();
     fs::write(&agy, "{}").unwrap();

@@ -308,10 +308,10 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
     .unwrap();
     let cwd = PathBuf::from(started.lines().next().unwrap());
     if project_root {
-        assert_eq!(cwd, hmux.root.canonicalize().unwrap());
+        assert_eq!(cwd, dunce::canonicalize(&hmux.root).unwrap());
         assert!(!cwd.join(".git").exists());
     } else {
-        assert_ne!(cwd, hmux.root.canonicalize().unwrap());
+        assert_ne!(cwd, dunce::canonicalize(&hmux.root).unwrap());
         assert!(cwd.join(".git").is_file());
     }
     assert_eq!(
@@ -354,7 +354,7 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
 async fn due_schedule_reuses_the_spawn_saga_once_per_minute() {
     let (root, state, launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
     prepare_schedule(&root, &state).await;
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     let scheduled_for_ms = 120_000;
 
     schedule_runtime::tick(&state, scheduled_for_ms)
@@ -536,7 +536,7 @@ pub(super) async fn complete_report(
     .await;
 }
 
-pub(super) async fn prepare_project(root: &TempDir, state: &ServiceState) {
+pub(crate) async fn prepare_project(root: &TempDir, state: &ServiceState) {
     // An existing user branch must not reserve the namespace automated runs need.
     for args in [
         vec!["init", "--quiet", "--initial-branch=automation"],
@@ -565,7 +565,7 @@ pub(super) async fn prepare_project(root: &TempDir, state: &ServiceState) {
                 .success()
         );
     }
-    let project_root = root.path().canonicalize().unwrap();
+    let project_root = dunce::canonicalize(root.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "project-1".into(),
@@ -679,8 +679,7 @@ async fn prepare_plain_schedule(root: &TempDir, state: &ServiceState) {
         &state.projects_catalog_path,
         "project-1".into(),
         "Operations".into(),
-        root.path()
-            .canonicalize()
+        dunce::canonicalize(root.path())
             .unwrap()
             .to_string_lossy()
             .into_owned(),
@@ -722,7 +721,7 @@ async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss(
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(
         Path::new(&launcher.requests()[0].working_directory),
-        root.path().canonicalize().unwrap()
+        dunce::canonicalize(root.path()).unwrap()
     );
     assert!(!root.path().join(".git").exists());
     let pending = state.store.pending_schedule_occurrences(10).await.unwrap();
@@ -755,7 +754,7 @@ async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss(
 #[tokio::test]
 async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identity() {
     let (root, state, _, _) = fixture(vec![]).await;
-    let path = root.path().canonicalize().unwrap();
+    let path = dunce::canonicalize(root.path()).unwrap();
     fs::create_dir(path.join("child")).unwrap();
     // The canonical catalog treats a fresh backend as empty, without writing a file.
     let empty = project_resolve::resolve(&state, &json!({ "schemaVersion": 1, "path": path }))
@@ -830,115 +829,55 @@ async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
     assert!(launcher.requests().is_empty());
 }
 
-fn schedule_model_body(provider: &str) -> Value {
-    json!({
-        "schemaVersion": 1, "scheduleId": "configured", "expectedRevision": 0,
-        "idempotencyKey": "configured-create", "name": "Review", "enabled": true,
+#[tokio::test]
+async fn shutdown_refuses_schedule_creation_but_keeps_old_schedules_editable() {
+    use schedule_runtime::{ScheduleForm, invoke};
+    let (root, state, launcher, _) = fixture(Vec::new()).await;
+    prepare_project(&root, &state).await;
+    let mut body = json!({
+        "schemaVersion": 1, "scheduleId": "closed", "expectedRevision": 0,
+        "idempotencyKey": "create-closed", "name": "Old", "enabled": true,
         "expression": "* * * * *", "timezone": "UTC",
-        "runTemplate": { "projectId": "project-1", "providerId": provider,
-                         "prompt": "review", "model": "other" }
-    })
-}
-
-#[tokio::test]
-async fn unsupported_schedule_models_can_be_kept_on_rename_or_pause_but_not_enabled_or_changed() {
-    for provider in ["amp", "continue"] {
-        let (root, state, _, _) = fixture(vec![]).await;
-        prepare_project(&root, &state).await;
-        let form = schedule_runtime::ScheduleForm::default();
-        let mut body = schedule_model_body(provider);
-        // An older writer could save this model. Both clients echo it on edits.
-        let request: SchedulePutRequestV1 = serde_json::from_value(body.clone()).unwrap();
-        state.store.put_schedule(&request, 60_000).await.unwrap();
-        for (revision, name, enabled) in [
-            (1, "Renamed", true),
-            (2, "Renamed", false),
-            (3, "Paused review", false),
-        ] {
-            body["expectedRevision"] = json!(revision);
-            body["idempotencyKey"] = json!(format!("edit-{revision}"));
-            body["enabled"] = json!(enabled);
-            body["name"] = json!(name);
-            let saved = schedule_runtime::invoke(&state, form, "schedule.put", &body)
-                .await
-                .unwrap();
-            assert_eq!(saved["schedule"]["name"], name);
-            assert_eq!(saved["schedule"]["enabled"], enabled);
-            assert_eq!(saved["schedule"]["runTemplate"]["model"], "other");
-        }
-        body["expectedRevision"] = json!(4);
-        for (key, enabled, model) in [("enable", true, "other"), ("change", false, "new")] {
-            let mut edit = body.clone();
-            edit["idempotencyKey"] = json!(key);
-            edit["enabled"] = json!(enabled);
-            edit["runTemplate"]["model"] = json!(model);
-            let error = schedule_runtime::invoke(&state, form, "schedule.put", &edit)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                error.code, "model_selection_unsupported",
-                "{provider} {key}"
-            );
-        }
-        schedule_runtime::invoke(
-            &state,
-            form,
-            "schedule.delete",
-            &json!({
-                "schemaVersion": 1, "scheduleId": "configured", "expectedRevision": 4,
-                "idempotencyKey": "delete"
-            }),
-        )
+        "runTemplate": {"projectId": "project-1", "providerId": "codebuff", "prompt": "Review"},
+    });
+    let form = ScheduleForm::default();
+    let error = invoke(&state, form, "schedule.put", &body)
         .await
-        .unwrap();
-    }
-}
-
-#[tokio::test]
-async fn schedule_model_is_checked_on_create_even_when_disabled() {
-    for provider in ["amp", "continue", "opencode"] {
-        let (root, state, _, _) = fixture(vec![]).await;
-        prepare_project(&root, &state).await;
-        let form = schedule_runtime::ScheduleForm::default();
-        let mut body = schedule_model_body(provider);
-        body["enabled"] = json!(false);
-        let result = schedule_runtime::invoke(&state, form, "schedule.put", &body).await;
-        if provider == "opencode" {
-            result.unwrap(); // A fresh launch accepts a model even when resume does not.
-        } else {
-            assert_eq!(
-                result.unwrap_err().code,
-                "model_selection_unsupported",
-                "{provider}"
-            );
-            body["runTemplate"]["model"] = Value::Null;
-            schedule_runtime::invoke(&state, form, "schedule.put", &body)
-                .await
-                .unwrap();
-        }
-    }
-}
-
-#[tokio::test]
-async fn legacy_schedule_model_failure_keeps_the_preflight_reason() {
-    for provider in ["amp", "continue"] {
-        let (root, mut state, launcher, _) = fixture(vec![]).await;
-        prepare_project(&root, &state).await;
-        state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-            provider,
-            "/bin/true",
-            false,
-        ));
-        let request: SchedulePutRequestV1 =
-            serde_json::from_value(schedule_model_body(provider)).unwrap();
-        state.store.put_schedule(&request, 60_000).await.unwrap();
-        schedule_runtime::tick(&state, 120_000).await.unwrap();
-        let rows = state.store.schedule_occurrences(None, 1).await.unwrap();
-        assert_eq!(
-            rows[0].error_code.as_deref(),
-            Some("model_selection_unsupported"),
-            "{provider}"
-        );
-        assert!(launcher.requests().is_empty());
-    }
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "Codebuff shut down on December 1, 2026. Choose another agent."
+    );
+    assert_eq!(
+        error.details.unwrap()["reasonCode"],
+        "provider_service_ended"
+    );
+    let request: SchedulePutRequestV1 = serde_json::from_value(body.clone()).unwrap();
+    assert!(
+        state
+            .store
+            .schedule(&request.schedule_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    state.store.put_schedule(&request, 60_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let runs = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(
+        runs[0].error_code.as_deref(),
+        Some("provider_service_ended.codebuff")
+    );
+    assert!(runs[0].operation_id.is_none());
+    body["expectedRevision"] = json!(1);
+    body["idempotencyKey"] = json!("edit-closed");
+    body["enabled"] = json!(false);
+    body["name"] = json!("Archived");
+    let edited = invoke(&state, form, "schedule.put", &body).await.unwrap();
+    assert_eq!(edited["schedule"]["enabled"], false);
+    assert_eq!(edited["schedule"]["name"], "Archived");
+    invoke(&state, form, "schedule.delete", &json!({
+        "schemaVersion": 1, "scheduleId": "closed", "expectedRevision": 2, "idempotencyKey": "delete-closed"
+    })).await.unwrap();
+    assert!(launcher.requests().is_empty());
 }

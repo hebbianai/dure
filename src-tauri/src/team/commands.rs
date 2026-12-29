@@ -619,10 +619,12 @@ fn shown_message(shown: Shown) -> Value {
         Shown::Removed { message } => (message, "removed"),
     };
     // Its signature and device were checked here; the window has no use
-    // for them.
+    // for them. No signature covers suggested replies, so a host could put
+    // its own words in the person's mouth: a team's message has none.
     let message = Message {
         signed: None,
         device: None,
+        choices: Vec::new(),
         ..message
     };
     let mut written = serde_json::to_value(&message).unwrap_or_default();

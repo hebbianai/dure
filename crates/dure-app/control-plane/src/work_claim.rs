@@ -26,6 +26,8 @@ struct Release {
     schema_version: u16,
     repository: String,
     holder: String,
+    #[serde(default)]
+    issue: Option<String>,
 }
 
 fn request_invalid(detail: &str) -> BackendDispatchError {
@@ -117,13 +119,21 @@ pub(crate) async fn invoke(
             }
             let released = state
                 .store
-                .release_work_claim(&request.repository, &request.holder)
+                .release_work_claims(
+                    &request.repository,
+                    &request.holder,
+                    request.issue.as_deref(),
+                )
                 .await
                 .map_err(store_error)?;
-            if released.is_some() {
+            if !released.is_empty() {
                 state.pull_requests.run_changed();
             }
-            Ok(json!({ "schemaVersion": 1, "released": released }))
+            let mut answer = json!({ "schemaVersion": 1, "released": released.first() });
+            if released.len() > 1 {
+                answer["releasedClaims"] = json!(released);
+            }
+            Ok(answer)
         }
         _ => Err("backend_operation_unsupported".into()),
     }

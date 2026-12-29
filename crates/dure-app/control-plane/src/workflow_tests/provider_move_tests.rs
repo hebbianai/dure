@@ -36,7 +36,7 @@ pub(crate) struct ChatRuntime {
     pub(crate) stops: AtomicUsize,
     pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
-    fail_once_published: AtomicBool,
+    pub(crate) fail_once_published: AtomicBool,
     /// This host has no program of the provider.
     missing: AtomicBool,
 }
@@ -108,7 +108,7 @@ impl ChatRuntime {
 
 impl StructuredProviderRuntime for ChatRuntime {
     fn starts_moved_conversations(&self) -> bool {
-        self.provider == "codex"
+        true
     }
     fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
         if self.missing.load(Ordering::SeqCst) {
@@ -256,7 +256,6 @@ pub(crate) fn company(id: &str) -> Option<ProviderOrganizationV1> {
 
 /// Has `state` read both providers' logins as one person's own, from the
 /// account folders under `root`.
-#[cfg(unix)]
 pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) -> Arc<Trust> {
     let trust = Trust::given();
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -389,7 +388,7 @@ pub(crate) async fn selected_provider(state: &ServiceState) -> String {
 }
 
 /// What the person asked, in the Claude conversation.
-async fn the_person_asked(state: &ServiceState, text: &str) {
+pub(crate) async fn the_person_asked(state: &ServiceState, text: &str) {
     let asked = AgentTimelineItemBodyV1::Message {
         role: AgentTimelineMessageRoleV1::User,
         markdown: text.into(),
@@ -440,6 +439,7 @@ pub(crate) async fn record_in_claude(
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -720,6 +720,7 @@ async fn a_terminal_goes_on_with_no_other_provider() {
 /// conversation, but before the move committed, finishes it on Codex when
 /// it starts again, and never stops the source a second time.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     fixture
@@ -840,6 +841,7 @@ pub(crate) async fn stopped_at_a_limit_with_codex_allowed(
 /// sent again, since the handover goes on with it, also when the backend
 /// ended before the handover was given.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     for cut in [false, true] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1136,23 +1138,28 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
     assert!(!takes(&selection));
 }
 
-/// A person may move a terminal back to Claude Code. Recovery doesn't, so that no
+/// A person may move an agent back to Claude Code. Recovery doesn't, so that no
 /// agent goes to and fro between two providers at their limits.
 #[tokio::test]
 async fn recovery_moves_no_agent_back_to_claude() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let selection = fixture.state.store.agent_runtime_selection(&agent()).await;
     let mut selection = selection.unwrap().unwrap();
-    selection.interaction_profile = AgentInteractionProfileV1::NativeCli;
     let claude_login = selection.execution_profile.clone();
     let takes = |selection: &AgentRuntimeSelectionV1, provider: &str, login| {
         let provider = ProviderIdV1::new(provider).unwrap();
         agent_runtime_transition_apply::takes_agent(&fixture.state, selection, &provider, login)
     };
-    assert!(takes(&selection, "codex", &fixture.codex_login));
-    selection.provider_id = ProviderIdV1::new("codex").unwrap();
-    selection.execution_profile = fixture.codex_login.clone();
-    assert!(!takes(&selection, "claude", &claude_login));
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    for view in [NativeCli, StructuredProtocol] {
+        selection.interaction_profile = view;
+        selection.provider_id = ProviderIdV1::new("claude").unwrap();
+        selection.execution_profile = claude_login.clone();
+        assert!(takes(&selection, "codex", &fixture.codex_login));
+        selection.provider_id = ProviderIdV1::new("codex").unwrap();
+        selection.execution_profile = fixture.codex_login.clone();
+        assert!(!takes(&selection, "claude", &claude_login));
+    }
 }
 
 pub(crate) async fn folder_questions(state: &ServiceState) -> Vec<Value> {

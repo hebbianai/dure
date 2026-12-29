@@ -106,12 +106,7 @@ export type TeamCommand =
 	  }
 	| { do: "delete"; conversation: ConversationId; seq: number; target: TeamTarget; thread?: number }
 	| { do: "react"; conversation: ConversationId; seq: number; emoji: string; on: boolean }
-	| { do: "mark_read"; conversation: ConversationId; seq: number }
-	/** Brings one of this backend's agents, by its id here, into a personal
-	 * workspace: the host answers with its principal there. */
-	| { do: "register_agent"; agent: string; managers: readonly PrincipalId[] }
-	/** Puts an agent that is in the workspace into a channel. */
-	| { do: "seat_agent"; conversation: ConversationId; agent: PrincipalId; withManagers: boolean };
+	| { do: "mark_read"; conversation: ConversationId; seq: number };
 
 /** The message the window shows, by what its author signed: the host's
  * number only says where to look. The device client takes it apart from
@@ -225,7 +220,6 @@ export type TeamReply =
 	| { reply: "done" }
 	| { reply: "conversation"; id: ConversationId }
 	| { reply: "posted"; seq: number; notDelivered: readonly TeamNotDelivered[] }
-	| { reply: "agent"; principal: PrincipalId }
 	| { reply: "unknown" };
 
 /** A host's refusal, as the notice the view says it with. */
@@ -431,8 +425,6 @@ function readReply(value: unknown): TeamReply | TeamRefused {
 			return count(doc.seq)
 				? { reply: "posted", seq: doc.seq, notDelivered: each(doc.notDelivered, readNotDelivered) }
 				: UNREADABLE;
-		case "agent":
-			return text(doc.principal) ? { reply: "agent", principal: doc.principal } : UNREADABLE;
 		case undefined:
 			return UNREADABLE;
 		default:

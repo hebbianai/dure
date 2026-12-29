@@ -1,13 +1,17 @@
+import { agentLines, tokens as total } from "./account-model-use.mjs";
 import { cellWidth, fitCells } from "./session-tui-model.mjs";
 import { backendCapabilityUnsupported, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
+import { isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 
 const CAPABILITY = "account_usage.by_agent.v1";
 const COMPARE = "account_usage.by_agent.compare.v1";
+const MODELS = "account_usage.by_agent.models.v1";
 const sources = { itself: "itself", forks: "its forks", unknown: "unknown" };
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
-const total = (row) => row.input + row.cached + (row.cacheWrite ?? 0) + row.output;
+const validAgent = (id, name) => id === null ? name === null : isDureDomainIdV1(id) &&
+  typeof name === "string" && !/\p{Cc}/u.test(name);
 
 function breakdownOf(row) {
   const parts = {};
@@ -29,14 +33,50 @@ function usageRow(row, provider, account) {
     output, firstAtMs, lastAtMs, uncertain } = row ?? {};
   if (!["claude", "codex"].includes(providerId) || (provider && providerId !== provider) ||
       (account && accountId !== account) || !(accountId === null || isDureDomainIdV1(accountId)) ||
-      !(agentId === null ? agentName === null : isDureDomainIdV1(agentId) &&
-        typeof agentName === "string" && !/\p{Cc}/u.test(agentName)) ||
+      !validAgent(agentId, agentName) ||
       ![calls, input, cached, output, firstAtMs, lastAtMs].every(count) || firstAtMs > lastAtMs ||
       !(cacheWrite === null || count(cacheWrite)) || typeof uncertain !== "boolean") return null;
   const breakdown = row.breakdown === undefined ? undefined : breakdownOf(row);
   if (breakdown === null) return null;
   return { providerId, accountId, agentId, agentName, calls, input, cached, cacheWrite, output,
     firstAtMs, lastAtMs, uncertain, breakdown };
+}
+
+function agentsOf(raw, providerId) {
+  if (!Array.isArray(raw)) return null;
+  const agents = [];
+  const ids = new Set();
+  const totals = new Map();
+  for (const rawAgent of raw) {
+    const { agentId, agentName, loginCount, uncertain, models: list } = rawAgent ?? {};
+    if (!validAgent(agentId, agentName) || ids.has(agentId) || !count(loginCount) ||
+        typeof uncertain !== "boolean" || !Array.isArray(list) || !list.length) return null;
+    ids.add(agentId);
+    const models = [];
+    const seen = new Set();
+    for (const entry of list) {
+      const { providerId: source, model, modelTokens, calls, input, cached, cacheWrite, output } = entry ?? {};
+      if (!["claude", "codex"].includes(source) || (providerId && source !== providerId) ||
+          !(model === null ? modelTokens === null :
+            isProviderModelSelection(model) && count(modelTokens)) ||
+          ![calls, input, cached, output].every(count) || !(cacheWrite === null || count(cacheWrite))) return null;
+      const breakdown = entry.breakdown && breakdownOf(entry);
+      const key = JSON.stringify([source, model]);
+      if (!breakdown || seen.has(key)) return null;
+      seen.add(key);
+      const row = { providerId: source, model, modelTokens, calls, input, cached, cacheWrite, output, breakdown };
+      if (model !== null) {
+        const sum = totals.get(key) ?? { reported: modelTokens, measured: 0 };
+        if (sum.reported !== modelTokens) return null;
+        sum.measured += total(row);
+        totals.set(key, sum);
+      }
+      models.push(row);
+    }
+    agents.push({ agentId, agentName, loginCount, uncertain, models });
+  }
+  for (const { reported, measured } of totals.values()) if (reported !== measured) return null;
+  return agents;
 }
 
 function table(pairs, index, complete) {
@@ -62,10 +102,9 @@ function table(pairs, index, complete) {
   });
 }
 
-function formatUsage(rows, hours, backend, providerId, { complete, resumable, unknownAccountCalls, previous }, legacy) {
+function loginLines(windows, complete, previous, hours, backend) {
   const lines = [];
   const groups = new Map();
-  const windows = previous ? [rows, previous.rows] : [rows];
   for (const [index, entries] of windows.entries()) {
     for (const row of entries) {
       const title = `${row.providerId} · ${row.accountId ?? "Unknown account"}`;
@@ -83,6 +122,14 @@ function formatUsage(rows, hours, backend, providerId, { complete, resumable, un
     lines.push(heading("last"), ...table(agents.values(), 0, complete), "");
     if (previous) lines.push(heading("previous"), ...table(agents.values(), 1, previous.complete), "");
   }
+  return lines;
+}
+
+function formatUsage(rows, hours, backend, providerId, result, legacy, olderModels) {
+  const { complete, resumable, unknownAccountCalls, previous } = result;
+  const windows = previous ? [rows, previous.rows] : [rows];
+  const lines = result.agents ? agentLines(result, hours, backend) : loginLines(windows, complete, previous, hours, backend);
+  if (olderModels && !legacy && hasRows(result)) lines.push("Grouping by agent and model needs a newer backend.");
   if (legacy) lines.push("The usage split and comparison need a newer backend.");
   if (previous && !previous.complete) lines.push(`The previous ${hours}h could not be read completely.`);
   if (previous?.unknownAccountCalls) {
@@ -109,7 +156,7 @@ function formatUsage(rows, hours, backend, providerId, { complete, resumable, un
   return lines.join("\n");
 }
 
-function windowOf(result, providerId, accountId) {
+function windowOf(result, providerId, accountId, models) {
   // Older hosts can return complete figures without the continuation flag.
   const { complete, resumable = false, fromMs, toMs } = result ?? {};
   const unknownAccountCalls = accountId ? result?.unknownAccountCalls : undefined;
@@ -117,14 +164,16 @@ function windowOf(result, providerId, accountId) {
   if (typeof complete !== "boolean" || typeof resumable !== "boolean" ||
       (complete && resumable) || !count(fromMs) || !count(toMs) || fromMs > toMs ||
       (unknownAccountCalls !== undefined && !count(unknownAccountCalls)) || !rows || rows.includes(null)) return null;
-  return { fromMs, toMs, complete, resumable, rows, unknownAccountCalls };
+  const agents = models ? agentsOf(result.agents, providerId) : undefined;
+  if (agents === null) return null;
+  return { fromMs, toMs, complete, resumable, rows, unknownAccountCalls, agents };
 }
 
-function snapshot(result, providerId, accountId, compare) {
+function snapshot(result, providerId, accountId, compare, models) {
   if (result?.schemaVersion !== 1) return null;
-  const current = windowOf(result, providerId, accountId);
+  const current = windowOf(result, providerId, accountId, models);
   if (!current || !compare) return current;
-  const previous = windowOf(result.previous, providerId, accountId);
+  const previous = windowOf(result.previous, providerId, accountId, models);
   if (!previous || previous.toMs !== current.fromMs - 1 ||
       current.fromMs - previous.fromMs !== current.toMs - current.fromMs) return null;
   return { ...current, previous };
@@ -142,13 +191,17 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
   const unsupported = backendCapabilityUnsupported(backend, CAPABILITY, "show usage by agent");
   if (unsupported) return refuse(unsupported);
   let extended = backend.profile.expected.capabilities.includes(COMPARE);
+  let models = extended && !accountId && backend.profile.expected.capabilities.includes(MODELS);
   const deadline = now() + 30_000;
   let best;
   for (;;) {
     const remaining = Math.max(1, deadline - now());
     const deadlineMs = Math.min(backend.transportOptions?.deadlineMs ?? remaining, remaining);
+    const requiredCapabilities = [CAPABILITY];
+    if (extended) requiredCapabilities.push(COMPARE);
+    if (models) requiredCapabilities.push(MODELS);
     const request = {
-      operation: "account_usage.by_agent", requiredCapabilities: extended ? [CAPABILITY, COMPARE] : [CAPABILITY],
+      operation: "account_usage.by_agent", requiredCapabilities,
       body: { schemaVersion: 1, hours, ...(providerId && { providerId }), ...(accountId && { accountId }),
         ...(extended && compare && { compare: true }) },
     };
@@ -159,13 +212,14 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
       });
     } catch (error) {
       if (!best && extended && CAPABILITY_MISSING.has(error?.code)) {
-        extended = false;
+        if (models) models = false;
+        else extended = false;
         continue;
       }
       if (best && error?.code === "backend_transport_timeout") break;
       throw error;
     }
-    const next = snapshot(response.result, providerId, accountId, extended && compare);
+    const next = snapshot(response.result, providerId, accountId, extended && compare, models);
     if (!next) return refuse({ code: "backend_transport_malformed_response", message: "The backend returned invalid usage figures." });
     // Each response covers the whole window so far. A busy cache can
     // return no rows while an earlier request already found calls.
@@ -179,7 +233,7 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
     (a.accountId ?? "").localeCompare(b.accountId ?? "") || total(b) - total(a) || b.calls - a.calls);
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.usage", backend: backend.profile.id,
     ...best })
-    : formatUsage(rows, hours, backend.profile.id, providerId, best, !extended && (compare || rows.length)));
+    : formatUsage(rows, hours, backend.profile.id, providerId, best, !extended && (compare || rows.length), !accountId && !models));
   return true;
 }
 

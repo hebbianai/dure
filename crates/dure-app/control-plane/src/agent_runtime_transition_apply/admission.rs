@@ -429,6 +429,10 @@ async fn load_or_admit(
         }
         // A move to another provider (#2857).
         let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
+        if activation != TargetActivation::Deferred {
+            crate::agent_spawn_preview::require_active_provider(provider.as_str())?;
+        }
         if cloud && target_provider.is_some() {
             return Err(cloud_move_refusal());
         }
@@ -506,8 +510,18 @@ async fn load_or_admit(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
         let profile = &target_execution_profile;
+        let switching_account =
+            target_provider.is_some() || target_execution_profile != source.execution_profile;
+        if switching_account || (cloud && source_already_stopped) {
+            crate::project_accounts::check_agent_account_switch(
+                state,
+                &source.agent_id,
+                provider,
+                profile,
+            )
+            .await?;
+        }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
         if state
@@ -998,6 +1012,14 @@ async fn load_or_admit(
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
+        // Hibernation stops the source and records its conversation. A
+        // closed provider has no launch plan to check until a wake is asked for.
+        if activation == TargetActivation::Deferred
+            && dure_provider_adapter::provider_shutdown_message(target_provider_id.as_str())
+                .is_some()
+        {
+            return Ok(None);
+        }
         if cloud {
             crate::managed_structured_runtime::cloud::preflight_resume(
                 state,
@@ -1569,7 +1591,7 @@ pub(super) async fn preflight_transition_target(
             }
             native::preflight_target(
                 state,
-                source,
+                target_provider,
                 effective_launch,
                 effective_permission,
                 provider_conversation_ref.as_option(),

@@ -264,6 +264,7 @@ impl TerminalReplay {
         self.launch_requires_editor
             && self.published_agent_runtime_state.is_none()
             && !self.startup_dialog_open()
+            && !self.omp_dialog_due(now)
             && observed.lifecycle == AgentRuntimeLifecycle::Running
             && !(observed.activity == AgentRuntimeActivity::Working
                 && self.program_work_rest(now).is_some())

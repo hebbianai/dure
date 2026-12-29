@@ -11,13 +11,13 @@ import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
-const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
+const ACCOUNT_PROVIDERS = ACTIVE_PROVIDER_IDS.filter((providerId) => PROVIDERS[providerId].configEnv);
 
 export const ACCOUNTS_HELP = `dure accounts — manage provider logins and show their usage on a backend host
 
@@ -78,8 +78,12 @@ not running and omits the current holder's latest turn). Unknown times and
 models are null.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
-the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
-first by total tokens. Input excludes cached reads. --json also includes
+the last 24 hours, or --hours 1 to 720. Newer hosts group agents across
+logins. Each model shows the agent's share of recorded tokens on that
+model and the fraction due to forks. Raw token counts cannot predict plan
+consumption. --account shows one login. JSON includes the combined view in
+agents and the login detail in rows.
+Input excludes cached reads. --json also includes
 cache writes when reported, exact counts and the first and last call times.
 Where the logs distinguish them, each agent's total includes its own calls
 and those of its forks. Unknown origins stay in the total. A registered

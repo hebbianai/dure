@@ -89,11 +89,8 @@ function ConversationRow({
 	onSelect(): void;
 }) {
 	const { snapshot } = useTeamChannels();
-	const { organization } = useChannelsSelection();
 	const { conversation, unread, mentions } = listed;
 	const partner = dmPartner(snapshot, conversation);
-	// In the person's own workspace a conversation of two is with an agent.
-	const unnamed = organization?.personal ? "agent" : "someone";
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	return (
 		<button
@@ -109,12 +106,12 @@ function ConversationRow({
 			onClick={onSelect}
 		>
 			{conversation.kind === "dm" ? (
-				<TeamAvatar principal={partner} unnamed={unnamed} size={16} />
+				<TeamAvatar principal={partner} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<span className="min-w-0 flex-1 truncate">
-				<TeamName name={conversationTitle(snapshot, conversation)} unnamed={unnamed} />
+				<TeamName name={conversationTitle(snapshot, conversation)} />
 				{unread > 0 && <span className="sr-only">, {t("team.sidebar.unread")}</span>}
 			</span>
 			{mentions > 0 && (
@@ -289,11 +286,9 @@ function ConversationSection({
 	);
 }
 
-/** The Channels view's sidebar column: the workspace switcher with the
- * person's own first, then the organization's channels and direct
- * conversations, each with what is unread and how often the person is
- * mentioned there. `menu` adds to the switcher's menu and `rows` go above
- * the conversations, for whoever mounts the view to compose in. */
+/** The team's workspace switcher, channels and direct conversations.
+ * Each conversation shows its unread and mention counts. The caller can
+ * add entries to the switcher's menu and rows above the conversations. */
 export function TeamChannelsPane({
 	className,
 	paused = false,
@@ -387,33 +382,29 @@ export function TeamChannelsPane({
 							)}
 							{rows(channels)}
 						</ConversationSection>
-						{/* In the personal workspace, while it has none: nothing goes
-						    there yet (#2651). */}
-						{!(organization.personal && dms.length === 0 && !dmNotice) && (
-							<ConversationSection
-								label={t("team.sidebar.directMessages")}
-								action={
-									may.openDirectMessage && (
-										<StartDirectMessage
-											organization={organization.id}
-											onRefused={(notice) => setDmNotice(organization.id, notice)}
-											onOpened={(conversation, here) => {
-												if (!here) return;
-												setDmNotice(organization.id, undefined);
-												select(conversation);
-											}}
-										/>
-									)
-								}
-							>
-								{dmNotice && (
-									<div className="px-2 pb-1">
-										<TeamInlineNotice notice={dmNotice} />
-									</div>
-								)}
-								{rows(dms)}
-							</ConversationSection>
-						)}
+						<ConversationSection
+							label={t("team.sidebar.directMessages")}
+							action={
+								may.openDirectMessage && (
+									<StartDirectMessage
+										organization={organization.id}
+										onRefused={(notice) => setDmNotice(organization.id, notice)}
+										onOpened={(conversation, here) => {
+											if (!here) return;
+											setDmNotice(organization.id, undefined);
+											select(conversation);
+										}}
+									/>
+								)
+							}
+						>
+							{dmNotice && (
+								<div className="px-2 pb-1">
+									<TeamInlineNotice notice={dmNotice} />
+								</div>
+							)}
+							{rows(dms)}
+						</ConversationSection>
 					</div>
 				)}
 			</SidebarScrollArea>

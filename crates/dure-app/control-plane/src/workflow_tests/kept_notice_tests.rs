@@ -991,7 +991,7 @@ async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out(
     let inside = repository.join("apps").join("web");
     std::fs::create_dir_all(&inside).unwrap();
     run_git(&repository, &["init", "--initial-branch=main"]);
-    let unnamed = root.path().join("notes ");
+    let unnamed = root.path().join("notes\u{a0}");
     std::fs::create_dir(&unnamed).unwrap();
     let choice = json!({
         "response": {

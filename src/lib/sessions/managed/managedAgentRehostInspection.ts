@@ -1,3 +1,4 @@
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { resolvePaneById, resolvePaneReference } from "@/lib/workspace/dock";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
@@ -61,6 +62,7 @@ class ManagedConversationIdentityRequiredError extends PaneCommandError {
  * rehost and fresh-start inspections. */
 export function resolveLocalManagedAgentTarget(name: string) {
 	const target = resolveManagedAgentTarget(name);
+	requireActiveProvider(target.agent.provider);
 	const state = useStore.getState();
 	const project = state.projects.find(
 		(candidate) => candidate.id === target.agent.projectId,

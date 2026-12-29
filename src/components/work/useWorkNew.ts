@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { useEffect } from "react";
 import { useCloudChoice, withCloudChoice } from "./useCloudChoice";
 import { useCloudEnvironments } from "./useCloudEnvironments";
@@ -17,13 +18,13 @@ import {
 } from "@/lib/agents/agentInstalls";
 import { firstLocalChatDownloadNoticeKey } from "@/lib/agents/agentSpawnRuntime";
 import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
 import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import { startsInTerminal, workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { useBackendLaunchPermission } from "@/lib/settings/backendLaunchFeatures";
 import {
 	appAccountChoices,
 	registryLoginChoices,
@@ -51,7 +52,7 @@ export function useWorkNew(observe = true) {
 	const hosts = useStore((state) => state.sshHosts);
 	const inspectChosenFolder = useStore((state) => state.inspectChosenFolder);
 	const uiPrefs = useStore((state) => state.uiPrefs);
-	const preferred = uiPrefs.defaultProvider;
+	const preferred = uiPrefs.defaultProvider && isActiveProvider(uiPrefs.defaultProvider) ? uiPrefs.defaultProvider : undefined;
 	const activeAccounts = useStore((state) => state.activeAccounts);
 	const installed = useStore((state) => state.installedAgents);
 	const installedDetected = useStore((state) => state.installedAgentsDetected);
@@ -59,9 +60,9 @@ export function useWorkNew(observe = true) {
 	const providers = useVisibleProviders();
 	const conversations = useWorkConversations();
 	const provider = resolveDefaultProvider(
-		preferred && cannotRunHere(preferred, { hostId: null }) ? undefined : preferred,
+		preferred,
 		available,
-		installed.filter((id) => !cannotRunHere(id, { hostId: null })),
+		installed,
 	);
 	const initialProject =
 		projects.find(
@@ -152,6 +153,19 @@ export function useWorkNew(observe = true) {
 		choices, backend.row, backend.run, hostsCanHaveBackends(),
 	);
 	const profile = choices.hostId ? (backendSetup ? undefined : backend.profileId) : "local";
+	const remoteProfile =
+		observe &&
+		state.open &&
+		choices.hostId &&
+		!choices.cloud &&
+		profile &&
+		profile !== "local"
+			? profile
+			: undefined;
+	const backendPermission = useBackendLaunchPermission(
+		remoteProfile,
+		choices.provider,
+	);
 	const logins = useBackendLogins(profile, choices.provider, {
 		open: state.open,
 		observe: true,
@@ -279,6 +293,7 @@ export function useWorkNew(observe = true) {
 		backendSetup,
 		setupFinished,
 		profile,
+		backendPermission,
 		conversations,
 		projects,
 		hosts,

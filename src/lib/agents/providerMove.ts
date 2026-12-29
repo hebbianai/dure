@@ -1,5 +1,5 @@
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
@@ -20,7 +20,9 @@ export function providerMoveTarget(
 	// Terminals move only between the providers that also take one.
 	if (terminal && !PROVIDERS[provider].takesMovedTerminal) return undefined;
 	const takes = terminal ? "takesMovedTerminal" : "takesMovedChat";
-	return PROVIDER_IDS.find((id) => id !== provider && PROVIDERS[id][takes] === true);
+	const others = ACTIVE_PROVIDER_IDS.filter((id) => id !== provider && PROVIDERS[id][takes] === true);
+	// Codex took moved agents first, so older backends know the way there.
+	return others.includes("codex") ? "codex" : others[0];
 }
 
 /** Whether an agent on `provider` that waits for its limit's reset may have a
@@ -35,13 +37,29 @@ export function providerMoveFailureReason(error: string): string {
 }
 
 const TERMINAL_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.v1";
-/** A backend that lacks it moves terminals to Codex alone. */
+/** Backends that lack these move agents to Codex alone. */
+const MOVE_TO_CLAUDE_CAPABILITY = "agent_runtime.transition.provider_move.to_claude.v1";
 const TERMINAL_MOVE_TO_CLAUDE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.to_claude.v1";
 
-/** Whether `profileId`'s backend moves an agent in a terminal to `target`'s
- * terminal; not when that can't be read. */
-export async function backendMovesTerminals(profileId: string, target: Provider): Promise<boolean> {
-	const capability = target === "claude" ? TERMINAL_MOVE_TO_CLAUDE_CAPABILITY : TERMINAL_MOVE_CAPABILITY;
+/** What a backend declares when it moves an agent to `target` in the view it
+ * has. None for a Chat to Codex, the first such move: a backend without it
+ * refuses the press and says why. */
+function moveCapability(target: Provider, terminal: boolean): string | undefined {
+	if (terminal) return target === "claude" ? TERMINAL_MOVE_TO_CLAUDE_CAPABILITY : TERMINAL_MOVE_CAPABILITY;
+	return target === "claude" ? MOVE_TO_CLAUDE_CAPABILITY : undefined;
+}
+
+/** Whether a move of an agent to `target` is offered only once
+ * `backendMovesAgent` said that its backend makes it. */
+export function asksBackendForMove(target: Provider, terminal: boolean): boolean {
+	return moveCapability(target, terminal) !== undefined;
+}
+
+/** Whether `profileId`'s backend moves an agent to `target` in the view it
+ * has; not when that can't be read. */
+export async function backendMovesAgent(profileId: string, target: Provider, terminal: boolean): Promise<boolean> {
+	const capability = moveCapability(target, terminal);
+	if (capability === undefined) return true;
 	try {
 		return backendProfileDeclares(profileId, await listDureBackendProfilesIfAny(), capability);
 	} catch {

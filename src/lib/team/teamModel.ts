@@ -683,11 +683,10 @@ export type TeamOutcome<Taken extends object = object> =
 	| { taken: false; notice: TeamNotice };
 
 /** What a change tells beside that it was taken: the conversation it
- * opened, whom a post did not reach, or an agent's principal. */
+ * opened or whom a post did not reach. */
 export interface TeamChangeTaken {
 	conversation?: ConversationId;
 	notDelivered?: readonly TeamNotDelivered[];
-	principal?: PrincipalId;
 }
 
 /** A new channel as the core's `CreateChannel` command takes it. The
@@ -766,11 +765,6 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		channel: TeamChannelDraft,
 	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
-	/** Brings these agents of this computer's backend, by their ids there,
-	 * into a channel of the personal workspace (#2651), each into the
-	 * workspace first. Elsewhere it is refused as unsupported; a source with
-	 * no personal workspace may leave it out. */
-	addAgents?(conversation: ConversationKey, agents: readonly string[]): Promise<TeamOutcome>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(
 		organization: OrganizationId,
