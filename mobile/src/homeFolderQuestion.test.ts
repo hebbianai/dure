@@ -337,6 +337,17 @@ describe("answering from home", () => {
 		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(problem && t(problem));
 	});
 
+	it.each([
+		["home.folderAsk.trust", "home.folderAsk.moveNotTrusted"],
+		["home.folderAsk.dontTrust", "home.folderAsk.moveNotCancelled"],
+	])("says of a move that it still waits, after %s failed", async (button, problem) => {
+		native.hubOpen.mockResolvedValue(probe([{ ...asked, moves: true }]));
+		outcome("refused");
+		await open();
+		await press(button);
+		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(t(problem));
+	});
+
 	it("asks again when an answered start comes back to wait", async () => {
 		outcome("trusted");
 		const read = async (questions: HubFolderQuestion[], forMs = 3_000) => {

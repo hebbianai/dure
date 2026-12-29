@@ -990,6 +990,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.schedulePaused": "你没有信任 {folder}，因此计划 {schedule} 已暂停。",
 	"agents.folderTrust.startedFromPhone": "你已在 {phone} 上信任 {folder}，因此 {agent} 已启动。",
 	"agents.folderTrust.stillUntrusted": "{provider} 仍不信任 {folder}，因此智能体继续等待。",
+	"agents.folderTrust.moveStillWaits": "{provider} 仍不信任 {folder}，因此转移继续等待。",
 	"agents.folderTrust.startFailed": "你已信任该文件夹，但 {agent} 无法启动。",
 	"agents.folderTrust.forMove": "{agent} 移到 {provider} 前，需要你的回答",
 	"agents.folderTrust.notMoved": "你没有信任 {folder}，因此 {agent} 没有移到 {provider}。",

@@ -991,6 +991,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.schedulePaused": "{folder} を信頼しなかったため、スケジュール {schedule} を一時停止しました。",
 	"agents.folderTrust.startedFromPhone": "{phone} で {folder} を信頼したため、{agent} を開始しました。",
 	"agents.folderTrust.stillUntrusted": "{provider} はまだ {folder} を信頼していないため、エージェントは待機を続けます。",
+	"agents.folderTrust.moveStillWaits": "{provider} はまだ {folder} を信頼していないため、移動は待機を続けます。",
 	"agents.folderTrust.startFailed": "フォルダーは信頼されましたが、{agent} を開始できませんでした。",
 	"agents.folderTrust.forMove": "{agent} の {provider} への移動は、あなたの回答を待っています",
 	"agents.folderTrust.notMoved": "{folder} を信頼しなかったため、{agent} は {provider} に移動しませんでした。",

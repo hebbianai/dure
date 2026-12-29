@@ -993,6 +993,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.schedulePaused": "{folder} 폴더를 신뢰하지 않아 {schedule} 일정을 일시정지했습니다.",
 	"agents.folderTrust.startedFromPhone": "{phone}에서 {folder} 폴더를 신뢰해 {agent} 에이전트를 시작했습니다.",
 	"agents.folderTrust.stillUntrusted": "{provider}가 아직 {folder} 폴더를 신뢰하지 않아 에이전트가 계속 기다립니다.",
+	"agents.folderTrust.moveStillWaits": "{provider}가 아직 {folder} 폴더를 신뢰하지 않아 이동이 계속 기다립니다.",
 	"agents.folderTrust.startFailed": "폴더는 신뢰했지만 {agent} 에이전트를 시작하지 못했습니다.",
 	"agents.folderTrust.forMove": "{agent} 에이전트의 {provider} 이동이 답을 기다립니다",
 	"agents.folderTrust.notMoved": "{folder} 폴더를 신뢰하지 않아 {agent} 에이전트를 옮기지 않았습니다.",

@@ -1014,6 +1014,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.folderTrust.schedulePaused": "The schedule {schedule} is paused, because you didn't trust {folder}.",
 	"agents.folderTrust.startedFromPhone": "{agent} started, because you trusted {folder} on {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} still doesn't trust {folder}, so the agent keeps waiting.",
+	"agents.folderTrust.moveStillWaits": "{provider} still doesn't trust {folder}, so the move keeps waiting.",
 	"agents.folderTrust.startFailed": "You trusted the folder, but {agent} couldn't start.",
 	"agents.folderTrust.forMove": "{agent}'s move to {provider} waits for your answer",
 	"agents.folderTrust.notMoved": "{agent} didn't move to {provider}, because you didn't trust {folder}.",

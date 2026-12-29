@@ -301,7 +301,9 @@ export function followTrust(
 	}: { provider: string; folder: string; agent: string; moves?: boolean; profile?: string },
 ): void {
 	if (outcome.kind === "still_untrusted")
-		showErrorToast(t("agents.folderTrust.stillUntrusted", { provider, folder }));
+		showErrorToast(
+			t(moves ? "agents.folderTrust.moveStillWaits" : "agents.folderTrust.stillUntrusted", { provider, folder }),
+		);
 	else if (outcome.kind === "failed")
 		showErrorToast(
 			moves

@@ -103,7 +103,13 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 					return {
 						after: {
 							state: "failed",
-							problem: trust ? "home.folderAsk.notTrusted" : "home.folderAsk.notEnded",
+							problem: question.moves
+								? trust
+									? "home.folderAsk.moveNotTrusted"
+									: "home.folderAsk.moveNotCancelled"
+								: trust
+									? "home.folderAsk.notTrusted"
+									: "home.folderAsk.notEnded",
 						},
 						readAgain: true,
 					};

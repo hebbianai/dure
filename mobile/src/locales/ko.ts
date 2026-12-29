@@ -588,6 +588,8 @@ export const ko: Record<string, string> = {
   "home.folderAsk.notTrusted": "Dure가 이 폴더를 신뢰하도록 하지 못해 에이전트가 계속 기다립니다. 컴퓨터에서 답하세요.",
   "home.folderAsk.unconfirmed": "제때 답을 확인하지 못했습니다. 이 질문이 남아 있으면 다시 답하세요.",
   "home.folderAsk.notEnded": "Dure가 이 시작을 끝내지 못했습니다. 컴퓨터에서 답하세요.",
+  "home.folderAsk.moveNotTrusted": "Dure가 이 폴더를 신뢰하도록 하지 못해 이동이 계속 기다립니다. 컴퓨터에서 답하세요.",
+  "home.folderAsk.moveNotCancelled": "Dure가 이 이동을 취소하지 못했습니다. 컴퓨터에서 답하세요.",
   "home.folderAsk.ownerReason": "이 폴더를 신뢰하려면 본인 확인이 필요합니다",
   "home.folderAsk.noOwnerCheck": "이 폰에 암호를 설정해야 여기서 폴더를 신뢰할 수 있습니다. 아니면 컴퓨터에서 답하세요.",
   "home.folderAsk.ownerCancelled": "확인을 취소해 폴더를 신뢰하지 않았습니다.",

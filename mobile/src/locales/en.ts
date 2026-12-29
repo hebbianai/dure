@@ -1064,6 +1064,8 @@ export const en: Record<string, string> = {
   "home.folderAsk.notTrusted": "Dure couldn't trust this folder, so the agent still waits. Answer on the computer.",
   "home.folderAsk.unconfirmed": "Dure couldn't confirm your answer in time. If this question stays, answer again.",
   "home.folderAsk.notEnded": "Dure couldn't end this start. Answer on the computer.",
+  "home.folderAsk.moveNotTrusted": "Dure couldn't trust this folder, so the move still waits. Answer on the computer.",
+  "home.folderAsk.moveNotCancelled": "Dure couldn't cancel this move. Answer on the computer.",
   "home.folderAsk.ownerReason": "Confirm it's you to trust this folder",
   "home.folderAsk.noOwnerCheck": "Set a passcode on this phone to trust folders here, or answer on the computer.",
   "home.folderAsk.ownerCancelled": "The check was cancelled, so the folder wasn't trusted.",

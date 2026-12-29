@@ -990,6 +990,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.schedulePaused": "La planification {schedule} est en pause, car vous n'avez pas fait confiance à {folder}.",
 	"agents.folderTrust.startedFromPhone": "{agent} a démarré, car vous avez fait confiance à {folder} depuis {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} ne fait toujours pas confiance à {folder} ; l'agent continue donc d'attendre.",
+	"agents.folderTrust.moveStillWaits": "{provider} ne fait toujours pas confiance à {folder} ; le passage continue donc d'attendre.",
 	"agents.folderTrust.startFailed": "Vous avez fait confiance au dossier, mais {agent} n'a pas pu démarrer.",
 	"agents.folderTrust.forMove": "Le passage de {agent} à {provider} attend votre réponse",
 	"agents.folderTrust.notMoved": "{agent} n'est pas passé à {provider}, car vous n'avez pas fait confiance à {folder}.",
