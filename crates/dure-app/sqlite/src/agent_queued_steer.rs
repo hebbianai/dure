@@ -241,7 +241,8 @@ async fn is_refused_fallback_on(
     };
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
-         WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed')",
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND state = 'failed' AND provider_receipt_json IS NOT NULL)",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(original)

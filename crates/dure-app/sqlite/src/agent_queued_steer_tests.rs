@@ -1196,13 +1196,42 @@ async fn an_unconfirmed_and_a_deleted_message_stay_out_of_the_pile_and_the_perso
     );
     assert_eq!(first.effect.intent.input, "Stop and answer me first.");
 
-    // Next steer delivers ONLY messages 1 and 4 together in order.
+    // Once that person turn finishes, the next turn receives ONLY messages 1
+    // (Sent) and 4 (RemoteMessage) together in order; unconfirmed #2 and
+    // deleted #3 stay excluded.
+    store
+        .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: runtime(2),
+                sequence: 1,
+            },
+            source_fingerprint: "turn-2-done".into(),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("turn-2-done").unwrap(),
+                    turn_id: Some(turn2.turn_id.clone()),
+                    client_message_id: Some(turn2.client_message_id.clone()),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                        detail: None,
+                    },
+                    created_at_ms: base_ms + 10_003,
+                },
+            }],
+            recorded_at_ms: base_ms + 10_003,
+        })
+        .await
+        .unwrap();
+
     let batch = store
-        .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_003)
+        .prepare_queued_agent_turn(&session, &runtime(2), base_ms + 10_004)
         .await
         .unwrap()
         .unwrap();
-    let text = &batch.effect.intent.input;
+    let text = &batch.intent.input;
     assert!(text.contains("report #001"), "{text}");
     assert!(text.contains("from remote-lead, "), "{text}");
     assert!(text.contains("remote report #004"), "{text}");
@@ -1219,7 +1248,7 @@ async fn an_unconfirmed_and_a_deleted_message_stay_out_of_the_pile_and_the_perso
     // Nothing else is eligible (unconfirmed #2 stays excluded forever).
     assert!(
         store
-            .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_004)
+            .claim_queued_agent_steer(&session, &runtime(2), base_ms + 10_005)
             .await
             .unwrap()
             .is_none()
