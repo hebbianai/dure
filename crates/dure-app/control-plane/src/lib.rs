@@ -93,7 +93,14 @@ pub mod claude_process_relay;
 pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
-pub mod claude_timeline_bridge;
+pub mod claude_timeline_bridge {
+    mod turn_settings;
+    include!("claude_timeline_bridge.rs");
+
+    #[cfg(test)]
+    #[path = "outcome_tests.rs"]
+    mod tests;
+}
 #[cfg(windows)]
 pub mod cli_command;
 mod codex_app_server_protocol;
