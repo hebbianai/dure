@@ -219,6 +219,19 @@ it("names the agent in a place as its Work row does", async () => {
 	expect(own.textContent).not.toContain("launch-name");
 });
 
+it("explains Goose's own rules inside the permission choice", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "goose";
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+	fireEvent.keyDown(item(t("agents.chat.permissionLabel"))!, { key: "Enter" });
+	const option = await screen.findByRole("menuitemradio", { name: new RegExp(launchPermissionLabel("require_approvals")) });
+	const hint = t("agents.permission.withoutAsking", { agent: "Goose" });
+	expect(option.textContent).toContain(hint);
+	expect(screen.getByText(hint).classList.contains("whitespace-normal")).toBe(true);
+	expect(screen.queryByText(launchPermissionLabel("bypass_approvals"))).toBeNull();
+});
+
 it("shows permission descriptions and danger tone for bypass_approvals in both trigger summary and submenu", async () => {
 	const state = newState(false, { kind: "own" });
 	state.choices.permission = "bypass_approvals";
@@ -245,7 +258,7 @@ it("shows permission descriptions and danger tone for bypass_approvals in both t
 			name: new RegExp(launchPermissionLabel(permission)),
 		});
 		expect(radio.textContent).toContain(
-			launchPermissionDescription(permission),
+			launchPermissionDescription(permission, state.choices.provider),
 		);
 		if (permission === "bypass_approvals") {
 			expect(radio.className).toContain("text-destructive");

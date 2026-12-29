@@ -26,8 +26,8 @@ use dure_app::{
     AGENT_START_QUEUE_REMOVE_OPERATION as REMOVE_OPERATION,
     AGENT_START_QUEUE_REORDER_OPERATION as REORDER_OPERATION,
     AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION, AgentExecutionProfileV1,
-    AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchPermissionModeV1,
+    AgentIdV1, AgentSpawnJournalStore, ProviderIdV1, ProviderLaunchDefaultV1,
+    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
 };
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde_json::{Value, json};
@@ -1329,4 +1329,510 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
         .await
         .unwrap();
     assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn get_and_remove_return_restore_payload_for_undo_and_single_field_recovery() {
+    let (root, state, _, _) = queue_backend(vec![]).await;
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(
+        &state,
+        [AgentIdV1::new("agent-busy-restore").unwrap()].into(),
+    );
+
+    let attachment = root.path().join("a.txt");
+    std::fs::write(&attachment, "trace").unwrap();
+    let mut start = start_body("q-restore-1", "codex", "Keep every field on undo");
+    start["name"] = json!("steady-owl");
+    start["attachments"] = json!([attachment.to_string_lossy()]);
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-restore-1",
+            "start": start,
+            "notify": "attention",
+            "noRecovery": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Raise provider default to BypassApprovals after enqueue: restore must NOT widen
+    // the saved RequireApprovals permission when Undo or account/model recovery runs.
+    let codex = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-widen-after-enqueue".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    let detail = call(
+        &state,
+        GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    let restore = &detail["item"]["restore"];
+    assert_eq!(restore["permissionInherited"], true);
+    assert_eq!(restore["start"]["permissionOverride"], "require_approvals");
+    assert_eq!(restore["start"]["note"], "Keep every field on undo");
+    assert_eq!(restore["start"]["name"], "steady-owl");
+    assert_eq!(restore["notify"], "attention");
+    assert_eq!(restore["noRecovery"], true);
+
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["restore"], *restore);
+
+    // Undo re-enqueues using the returned restore payload with a fresh idempotency key
+    // and keeps the original require_approvals mode instead of widening to BypassApprovals.
+    let mut restored_start = removed["restore"]["start"].clone();
+    restored_start["idempotencyKey"] = json!("q-restore-1-undo");
+    let re_enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-restore-1-undo",
+            "start": restored_start,
+            "source": removed["restore"]["source"],
+            "notify": removed["restore"]["notify"],
+            "noRecovery": removed["restore"]["noRecovery"],
+            "ephemeral": removed["restore"]["ephemeral"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(re_enqueued["item"]["title"], "steady-owl");
+    assert_eq!(re_enqueued["item"]["position"], 1);
+    assert_eq!(re_enqueued["item"]["permissionMode"], "require_approvals");
+}
+
+#[tokio::test]
+async fn start_now_after_folder_trust_block_retries_and_opens_folder_question() {
+    struct UntrustedFolderPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for UntrustedFolderPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn takes_folder_trust(
+            &self,
+            _provider_id: &ProviderIdV1,
+            _directory: Option<&Path>,
+        ) -> bool {
+            true
+        }
+
+        fn workspace_trusted(
+            &self,
+            _provider_id: &ProviderIdV1,
+            _directory: Option<&Path>,
+            _workspace: &Path,
+        ) -> Result<bool, &'static str> {
+            Ok(false)
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![
+        LaunchOutcome::Fail(crate::folder_questions::DECLINED),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(UntrustedFolderPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
+    let folder = root.path().join("untrusted-project");
+    fs::create_dir_all(&folder).unwrap();
+    let folder_str = folder.canonicalize().unwrap().to_str().unwrap().to_owned();
+
+    let mut start = start_body("q-folder-trust-1", "claude", "Check untrusted folder");
+    start["place"] = json!({ "kind": "folder", "path": folder_str });
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-folder-trust-1",
+            "start": start,
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Without an app following folder questions, the first launch fails with
+    // folder declined; automatic ticks hold it with trustRequired + canStartNow.
+    agent_start_queue::tick(&state, 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    agent_start_queue::tick(&state, 30_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "folder_unavailable"
+    );
+    assert_eq!(listed["items"][0]["waitReason"]["trustRequired"], true);
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+
+    // Once the desktop app follows folder questions, pressing Start now retries
+    // with a fresh attempt key and opens Dure's own folder trust question (#4448).
+    let _app = state.folder_questions.changes().feed();
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        started["started"]["receipt"]["recovery"]["error_code"],
+        crate::folder_questions::WAITING
+    );
+    let questions = crate::folder_questions::list(&state, &json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(questions["questions"].as_array().unwrap().len(), 1);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn start_now_retries_after_terminal_launch_failure_and_disables_when_retries_exhausted() {
+    let (_root, state, launcher, _) = queue_backend(vec![
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-terminal-fail-retry",
+            "start": start_body("q-terminal-fail-retry", "codex", "Retry after failed launch"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // First tick fails and the run terminates (AgentSpawnJournalStateV1::Failed);
+    // automatic ticks must hold it without looping.
+    agent_start_queue::tick(&state, 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let receipt0 = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("q-terminal-fail-retry")
+        .await
+        .unwrap()
+        .unwrap();
+    crate::agent_spawn_discard::discard_as(
+        &state,
+        &authority,
+        &receipt0.operation_id,
+        "runtime_boot_failed",
+    )
+    .await
+    .unwrap();
+    let failed_receipt = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("q-terminal-fail-retry")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed_receipt.state,
+        dure_app::AgentSpawnJournalStateV1::Failed
+    );
+    agent_start_queue::tick(&state, 30_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "start_blocked");
+    assert_eq!(listed["items"][0]["waitReason"]["fromLaunch"], true);
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+
+    // Manual Start now allocates a fresh retry attempt key (-r1) and succeeds.
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert!(started["started"]["receipt"]["plan"]["agentId"].is_string());
+    assert_eq!(launcher.requests().len(), 2);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+
+    // Once all 9 attempts (0..=8) terminate in Failed, canStartNow turns off
+    // and further Start now presses refuse before touching the launcher.
+    let (_root2, state2, launcher2, _) = queue_backend(vec![
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+        LaunchOutcome::Fail("runtime_boot_failed"),
+    ])
+    .await;
+    let authority2 = BackendRequestAuthority {
+        backend_id: state2.descriptor.backend_id.clone(),
+        generation: state2.descriptor.generation.clone(),
+    };
+    let enqueued2 = call(
+        &state2,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-terminal-fail-exhaust",
+            "start": start_body("q-terminal-fail-exhaust", "codex", "Exhaust retries"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id2 = enqueued2["item"]["queueId"].as_str().unwrap().to_owned();
+    for attempt in 0..9 {
+        let err = call(
+            &state2,
+            START_NOW_OPERATION,
+            json!({ "schemaVersion": 1, "queueId": queue_id2 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "agent_start_queue_start_blocked");
+        let attempt_key = if attempt == 0 {
+            "q-terminal-fail-exhaust".to_owned()
+        } else {
+            format!("q-terminal-fail-exhaust-r{attempt}")
+        };
+        let receipt = state2
+            .store
+            .agent_spawn_receipt_by_idempotency_key(&attempt_key)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::agent_spawn_discard::discard_as(
+            &state2,
+            &authority2,
+            &receipt.operation_id,
+            "runtime_boot_failed",
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(launcher2.requests().len(), 9);
+    let exhausted = call(&state2, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(exhausted["items"][0]["waitReason"]["kind"], "start_blocked");
+    assert_eq!(exhausted["items"][0]["canStartNow"], false);
+
+    let refused = call(
+        &state2,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id2 }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_start_queue_start_blocked");
+    assert_eq!(launcher2.requests().len(), 9);
+}
+
+#[tokio::test]
+async fn undo_and_field_recovery_preserve_inherited_permission_when_default_tightens() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let codex = ProviderIdV1::new("codex").unwrap();
+
+    // Queue while busy under an inherited BypassApprovals default.
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(
+        &state,
+        [AgentIdV1::new("agent-busy-inherit").unwrap()].into(),
+    );
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-wide-inherit".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo",
+            "start": start_body("q-inherit-undo", "codex", "Stay inherited after undo"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // Remove and Undo with permissionInherited: true while default is still BypassApprovals.
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["restore"]["permissionInherited"], true);
+    assert_eq!(
+        removed["restore"]["start"]["permissionOverride"],
+        "bypass_approvals"
+    );
+
+    let mut restored_start = removed["restore"]["start"].clone();
+    restored_start["idempotencyKey"] = json!("q-inherit-undo-restored");
+    let restored = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo-restored",
+            "start": restored_start,
+            "permissionInherited": true,
+            "source": removed["restore"]["source"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored["item"]["permissionMode"], "bypass_approvals");
+
+    // Tighten default to RequireApprovals and free room: the restored row must still be
+    // held as permission_removed instead of starting with bypass_approvals.
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "defaults-tighten-after-undo".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+    set_working_terminals(&state, BTreeSet::new());
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "permission_removed"
+    );
+    assert_eq!(listed["items"][0]["canStartNow"], false);
+
+    // Late Try again with the saved bypass_approvals + permissionInherited: true is also held.
+    let mut late_start = removed["restore"]["start"].clone();
+    late_start["idempotencyKey"] = json!("q-inherit-undo-late");
+    let late = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-inherit-undo-late",
+            "start": late_start,
+            "permissionInherited": true,
+            "source": removed["restore"]["source"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late["item"]["waitReason"]["kind"], "permission_removed");
+    assert_eq!(late["item"]["canStartNow"], false);
+
+    agent_start_queue::tick(&state, 300).await.unwrap();
+    assert!(launcher.requests().is_empty());
 }

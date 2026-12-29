@@ -196,6 +196,7 @@ impl HostReader for ProviderConversations {
 
     fn read(&mut self, state: &ServiceState, reading: &HostReading) {
         state.compactions.terminal(reading);
+        state.agent_unfinished.observe_terminal(reading);
     }
 
     fn finish(&mut self, _: bool) {}
@@ -491,6 +492,7 @@ impl HostPass {
         for reader in readers.iter_mut() {
             reader.finish(outcome.is_ok());
         }
+        state.agent_unfinished.sweep_due_rests();
         outcome
     }
 
@@ -1237,8 +1239,12 @@ fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
         state.host_absences.clear(&target.authority);
     }
     for target in &probed.gone {
-        turns |= !state.host_absences.archives(&target.authority);
+        let newly_gone = !state.host_absences.archives(&target.authority);
+        turns |= newly_gone;
         state.host_absences.record(&target.authority);
+        if newly_gone {
+            state.agent_unfinished.runtime_changed(&target.agent_id);
+        }
     }
     if turns {
         state.phone_hub.personal_progress.invalidate();
