@@ -2,7 +2,7 @@ import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agent
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { buildQuickDispatchPrompt, quickDispatchPromptByteLength } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { safeOpaqueId } from "@/lib/payloadGuards";
@@ -83,7 +83,7 @@ function resumeFailure(cause: unknown): TeamNotice {
 		if (cause.reason === "executable_not_found") return { reason: "terminal.resume_failed", startDetail: failure.detail };
 	}
 	return routeNotice(hmuxStructuredTerminalAttachError(cause)?.code ?? failure.detail) ??
-		{ reason: "terminal.resume_failed", startDetail: serverSignInNeeded(cause) };
+		{ reason: "terminal.resume_failed", startDetail: serverStartFailure(cause) };
 }
 
 /** Only the Host can confirm the exit and commit the next generation.
