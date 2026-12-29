@@ -724,6 +724,8 @@ export const ko: Record<string, string> = {
   "team.notDelivered.sendAgain": "다시 보내기",
   "talk.delivery.unconfirmed": "이 메시지가 {agent}에게 전해졌는지 확인할 수 없습니다. 필요하면 다시 보내세요.",
   "talk.delivery.other": "아직 {agent}에게 전해지지 않았습니다.",
+  "talk.delivery.limitMenu": "Antigravity 한도 메뉴가 닫힐 때까지 기다립니다",
+  "talk.delivery.limitMenuWithReset": "Antigravity 한도 메뉴가 닫힐 때까지 기다립니다(한도는 {time}에 초기화됩니다)",
   "home.row.continuesAt": "{time}에 이어서 진행",
   "agents.row.waitsForProvider": "프로바이더에 연결되기를 기다리는 중",
   "agents.recovery.fault.connectionLost": "연결이 끊겼습니다.",

@@ -132,6 +132,7 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.

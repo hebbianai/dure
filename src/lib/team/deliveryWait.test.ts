@@ -1,7 +1,21 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { editGoesToAgent, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "./deliveryWait";
+import type { TeamMessage } from "@/lib/team/teamModel";
+import {
+	DELIVERY_LIMIT_MENU,
+	editGoesToAgent,
+	followDeliveryWait,
+	hasDeliveryWait,
+	hasUnansweredReceipt,
+} from "./deliveryWait";
 
 afterEach(() => vi.useRealTimers());
+
+it("counts Antigravity's limit-menu hold as a delivery wait", () => {
+	const msg = (reason: string) =>
+		({ notDelivered: [{ agent: "prn-a", reason }] }) as unknown as TeamMessage;
+	expect(hasDeliveryWait([msg(DELIVERY_LIMIT_MENU)])).toBe(true);
+	expect(hasDeliveryWait([msg("delivery.write_failed")])).toBe(false);
+});
 
 it("reads only a visible waiting page, without overlapping, and stops after release", async () => {
 	vi.useFakeTimers();
@@ -39,7 +53,7 @@ it("only promises edits for routed messages, including temporary holds", () => {
 	};
 	for (const receipt of ["read", "answered"] as const) expect(editGoesToAgent({ ...message, receipt })).toBe(false);
 	const routed = { ...message, agentDelivery: { previouslyTaken: false } };
-	for (const reason of ["agent.step", "agent.approval", "agent.question", "delivery.waiting"]) {
+	for (const reason of ["agent.step", "agent.approval", "agent.question", "delivery.waiting", DELIVERY_LIMIT_MENU]) {
 		expect(editGoesToAgent({ ...routed, notDelivered: [{ agent: "ray", reason }] })).toBe(true);
 	}
 	for (const receipt of ["none", "waits"] as const) expect(editGoesToAgent({ ...routed, receipt })).toBe(false);

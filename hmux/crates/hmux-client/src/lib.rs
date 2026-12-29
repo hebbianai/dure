@@ -43,6 +43,8 @@ mod held_process;
 mod host_socket_owner;
 #[cfg(all(unix, feature = "local-runtime"))]
 mod legacy_terminate;
+#[cfg(feature = "local-runtime")]
+mod limit_menu;
 mod local_session;
 #[cfg(feature = "local-runtime")]
 mod managed_authorization;
@@ -274,7 +276,8 @@ pub use hmux_session_protocol::{
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure};
 pub use hmux_session_protocol::{
-    FrameBody, MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, SESSION_RETIREMENT_ADMIN_CAPABILITY,
+    DismissLimitMenuRefusal, FrameBody, LIMIT_MENU_DISMISS_CAPABILITY,
+    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, SESSION_RETIREMENT_ADMIN_CAPABILITY,
     SESSION_RETIREMENT_CAPABILITY, ScreenSnapshotProfile, ScreenSnapshotRequest, SessionFence,
     SessionRetirementAction, SessionRetirementReceipt, SessionRetirementReceiptReason,
     SessionRetirementReceiptState, UNPRESENTED_CREATION_ABANDON_CAPABILITY,
@@ -294,6 +297,8 @@ mod boot_identity;
 pub use boot_identity::local_boot_identity;
 #[cfg(feature = "local-runtime")]
 pub use claude_hook_report::{ClaudeHookReceipt, ManagedClaudeHookReporter};
+#[cfg(feature = "local-runtime")]
+pub use limit_menu::{LimitMenuDismissOutcome, dismiss_local_limit_menu};
 pub use local_session::LocalSession;
 #[cfg(feature = "local-runtime")]
 pub use managed_attach::ManagedSessionAttacher;

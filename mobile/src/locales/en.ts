@@ -1256,6 +1256,8 @@ export const en: Record<string, string> = {
   "team.notDelivered.writeFailed": "{agent} didn't get this: Dure couldn't type it into its terminal. Send it again.",
   "team.notDelivered.sendAgain": "Send again",
   "talk.delivery.other": "{agent} has not received this message yet.",
+  "talk.delivery.limitMenu": "Waits until Antigravity's limit menu is closed",
+  "talk.delivery.limitMenuWithReset": "Waits until Antigravity's limit menu is closed (the limit resets at {time})",
   "talk.account.chosen": "Dure chose the account “{name}”.",
   "talk.account.left": "Dure chose the account “{name}”: {left}% left this week.",
   "talk.account.week": "Dure chose the account “{name}”: {left}% left this week, resets in {time}.",
