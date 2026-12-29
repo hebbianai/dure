@@ -410,6 +410,8 @@ export const work: Record<string, string> = {
 	"work.queue.action.moveToFront": "移到最前",
 	"work.queue.action.takeOut": "移出队列",
 	"work.queue.detail.positionAdded": "排队第 {position} 位 · {added} 添加",
+	"work.queue.detail.positionAddedOnServer":
+		"{server} 排队第 {position} 位 · {added} 添加",
 	"work.queue.detail.permission": "权限",
 	"work.queue.detail.task": "任务",
 	"work.queue.recovery.accountHint": "仅更改账号，任务内容、文件夹和其他设置保持不变。",

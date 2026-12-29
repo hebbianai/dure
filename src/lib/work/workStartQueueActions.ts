@@ -1,15 +1,15 @@
 import { t } from "@/lib/i18n";
 import {
-	enqueueAgentStart,
 	listQueuedAgentStarts,
 	parseQueuedStartWaitReason,
 	removeQueuedAgentStart,
 	reorderQueuedAgentStart,
 	startQueuedAgentNow,
+	enqueueAgentStart,
 	type QueuedStartDetail,
-	type QueuedStartRestore,
 } from "@/lib/ipc/dureAgentStartQueue";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
 import { showErrorToast, showToast } from "@/lib/toast";
@@ -23,10 +23,14 @@ import {
 	type QueuedWorkEntry,
 } from "./workStartQueue";
 import { refreshWorkStartQueue } from "./workStartQueueRuntime";
-import { useWorkStartQueueStore } from "./workStartQueueStore";
+import {
+	type PendingQueueRestore,
+	useWorkStartQueueStore,
+} from "./workStartQueueStore";
 import { useWorkNewStore } from "./workNewStore";
 
 const UNDO_TOAST_MS = 8_000;
+const inFlightRestoreIds = new Set<string>();
 
 /** Selects a queued item in Work, closing Work New so its detail pane shows. */
 export function selectQueuedWorkItem(key: string): void {
@@ -142,42 +146,102 @@ async function restoreQueuePosition(
 	}
 }
 
-async function restoreRemovedQueuedWorkItem(
-	profileId: string,
-	restore: QueuedStartRestore,
-	previousPosition: number,
-	title: string,
-): Promise<void> {
-	try {
-		const freshKey = crypto.randomUUID();
-		const request = patchQueuedStartRestore(
-			restore,
-			{ kind: "undo" },
-			freshKey,
-		);
-		const outcome = await enqueueAgentStart(
-			profileId,
-			request,
-			routeAuthorityFor(profileId),
-		);
-		if (outcome.kind === "queued") {
-			await restoreQueuePosition(
-				profileId,
-				outcome.item.queueId,
-				previousPosition,
-				outcome.item.position,
-				outcome.routeAuthority,
-			);
-		}
-		refreshWorkStartQueue(profileId);
-		showToast(t("work.queue.toast.restored", { title }));
-	} catch (error) {
-		showErrorToast(error instanceof Error ? error.message : String(error));
+function successToastKey(patch: QueuedStartFieldPatch): string {
+	switch (patch.kind) {
+		case "undo":
+			return "work.queue.toast.restored";
+		case "account":
+			return "work.queue.toast.accountChanged";
+		case "model":
+			return "work.queue.toast.modelChanged";
+		case "permission":
+			return "work.queue.toast.permissionChanged";
 	}
 }
 
+async function attemptPendingRestore(
+	pending: PendingQueueRestore,
+	explicitRouteAuthority?: DureBackendRouteAuthorityV1,
+): Promise<{ readonly ok: boolean; readonly queueId: string | null }> {
+	if (inFlightRestoreIds.has(pending.id)) {
+		return { ok: false, queueId: null };
+	}
+	inFlightRestoreIds.add(pending.id);
+	try {
+		const request = patchQueuedStartRestore(
+			pending.restore,
+			pending.patch,
+			pending.id,
+		);
+		const outcome = await enqueueAgentStart(
+			pending.profileId,
+			request,
+			explicitRouteAuthority ?? routeAuthorityFor(pending.profileId),
+		);
+		useWorkStartQueueStore.getState().removePendingRestore(pending.id);
+		if (outcome.kind === "queued") {
+			await restoreQueuePosition(
+				pending.profileId,
+				outcome.item.queueId,
+				pending.previousPosition,
+				outcome.item.position,
+				outcome.routeAuthority,
+			);
+			if (pending.patch.kind === "undo") {
+				refreshWorkStartQueue(pending.profileId);
+			} else {
+				await syncProfileSnapshot(pending.profileId);
+				const nextKey = queueItemKey(pending.profileId, outcome.item.queueId);
+				useWorkStartQueueStore.getState().select(nextKey);
+			}
+			showToast(
+				t(successToastKey(pending.patch), { title: pending.title }),
+			);
+			return { ok: true, queueId: outcome.item.queueId };
+		}
+		refreshWorkStartQueue(pending.profileId);
+		useWorkStartQueueStore.getState().clearSelection();
+		showToast(t("work.queue.toast.started", { title: pending.title }));
+		return { ok: true, queueId: null };
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		useWorkStartQueueStore.getState().upsertPendingRestore({
+			...pending,
+			error: message,
+		});
+		showErrorToast(message, {
+			action: {
+				label: t("common.retry"),
+				run: () => void retryPendingQueueRestore(pending.id),
+			},
+		});
+		return { ok: false, queueId: null };
+	} finally {
+		inFlightRestoreIds.delete(pending.id);
+	}
+}
+
+/** Retries a failed Undo or single-field replacement using the exact same
+ * `idempotencyKey` (`id`) and saved task payload until confirmed. */
+export async function retryPendingQueueRestore(id: string): Promise<boolean> {
+	const pending = useWorkStartQueueStore
+		.getState()
+		.pendingRestores.find((item) => item.id === id);
+	if (!pending) return false;
+	const result = await attemptPendingRestore(pending);
+	return result.ok;
+}
+
+/** Discards an unconfirmed Undo or single-field replacement when the user
+ * explicitly chooses not to retry it. */
+export function discardPendingQueueRestore(id: string): void {
+	useWorkStartQueueStore.getState().removePendingRestore(id);
+}
+
 /** Removes a queued item and offers Undo in the confirmation toast when the
- * backend returned a restore payload (#4858 design review point #7). */
+ * backend returned a restore payload (#4858 design review point #7). Keeps a
+ * stable idempotency key and preserves the task text on failure so retries
+ * never lose text or queue duplicates. */
 export async function removeQueuedWorkItemWithUndo(
 	entry: QueuedWorkEntry,
 ): Promise<boolean> {
@@ -192,19 +256,26 @@ export async function removeQueuedWorkItemWithUndo(
 		refreshWorkStartQueue(entry.profileId);
 		const restore = removed.restore;
 		if (restore) {
-			let undone = false;
+			const undoId = crypto.randomUUID();
+			let started = false;
 			showToast(t("work.queue.toast.removed", { title: entry.item.title }), {
 				ms: UNDO_TOAST_MS,
 				action: {
 					label: t("work.queue.undo"),
 					run: () => {
-						if (undone) return;
-						undone = true;
-						void restoreRemovedQueuedWorkItem(
-							entry.profileId,
-							restore,
-							entry.item.position,
-							entry.item.title,
+						if (started) return;
+						started = true;
+						void attemptPendingRestore(
+							{
+								id: undoId,
+								profileId: entry.profileId,
+								title: entry.item.title,
+								previousPosition: entry.item.position,
+								restore,
+								patch: { kind: "undo" },
+								error: "",
+							},
+							removed.routeAuthority,
 						);
 					},
 				},
@@ -239,9 +310,10 @@ async function syncProfileSnapshot(profileId: string): Promise<void> {
 }
 
 /** Replaces a single unavailable field (account, model, or permission) on a
- * queued start while keeping the rest of the saved task intact (#4858 design
- * review point #3). Enqueues the replacement FIRST so the task is never lost if
- * enqueueing fails, then removes the old row. */
+ * queued start while keeping the rest of the saved task intact (#4858).
+ * Removes the old entry FIRST so ownership is settled and the task can never
+ * run twice; if re-enqueue fails, the task text and stable idempotency key stay
+ * preserved in `pendingRestores` with Try again until confirmed. */
 export async function replaceQueuedWorkItemField(
 	profileId: string,
 	detail: QueuedStartDetail,
@@ -251,56 +323,31 @@ export async function replaceQueuedWorkItemField(
 		showErrorToast(t("work.queue.recoveryUnavailable"));
 		return null;
 	}
+	let removed: Awaited<ReturnType<typeof removeQueuedAgentStart>>;
 	try {
-		const freshKey = crypto.randomUUID();
-		const request = patchQueuedStartRestore(detail.restore, patch, freshKey);
-		const outcome = await enqueueAgentStart(
-			profileId,
-			request,
-			routeAuthorityFor(profileId),
-		);
-		await removeQueuedAgentStart(
+		removed = await removeQueuedAgentStart(
 			profileId,
 			detail.queueId,
-			outcome.routeAuthority,
-		).catch((error: unknown) => {
-			if (
-				error instanceof DureBackendRequestError &&
-				error.code === "agent_start_queue_not_found"
-			) {
-				return;
-			}
-			throw error;
-		});
-		if (outcome.kind === "queued") {
-			// Removing the old entry shifted the replacement down by 1 if it sat behind it.
-			const currentAfterRemove = Math.max(1, outcome.item.position - 1);
-			await restoreQueuePosition(
-				profileId,
-				outcome.item.queueId,
-				detail.position,
-				currentAfterRemove,
-				outcome.routeAuthority,
-			);
-			await syncProfileSnapshot(profileId);
-			const nextKey = queueItemKey(profileId, outcome.item.queueId);
-			useWorkStartQueueStore.getState().select(nextKey);
-			const toastKey =
-				patch.kind === "account"
-					? "work.queue.toast.accountChanged"
-					: patch.kind === "model"
-						? "work.queue.toast.modelChanged"
-						: "work.queue.toast.permissionChanged";
-			showToast(t(toastKey, { title: detail.title }));
-			return outcome.item.queueId;
-		}
-		refreshWorkStartQueue(profileId);
-		useWorkStartQueueStore.getState().clearSelection();
-		showToast(t("work.queue.toast.started", { title: detail.title }));
-		return null;
+			routeAuthorityFor(profileId),
+		);
 	} catch (error) {
 		refreshWorkStartQueue(profileId);
 		showErrorToast(error instanceof Error ? error.message : String(error));
 		return null;
 	}
+	const restore = removed.restore ?? detail.restore;
+	const replaceId = crypto.randomUUID();
+	const result = await attemptPendingRestore(
+		{
+			id: replaceId,
+			profileId,
+			title: detail.title,
+			previousPosition: detail.position,
+			restore,
+			patch,
+			error: "",
+		},
+		removed.routeAuthority,
+	);
+	return result.queueId;
 }

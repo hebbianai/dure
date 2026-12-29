@@ -71,7 +71,8 @@ export function useWorkNewQueueAction(
 	const queueByProfile = useWorkStartQueueStore((store) => store.byProfile);
 
 	useEffect(() => {
-		if (state.profile) watchWorkStartQueueProfile(state.profile);
+		if (!state.profile) return;
+		return watchWorkStartQueueProfile(state.profile);
 	}, [state.profile]);
 
 	const queueSupported =
@@ -96,20 +97,39 @@ export function useWorkNewQueueAction(
 		queueingRef.current = true;
 		setQueueing(true);
 		onFailure(undefined, undefined, undefined);
-		const request: StartNewAgentRequest = {
+		const normalizedChoices = {
 			...state.choices,
 			...(state.isRepo ? {} : { checkouts: undefined }),
-			requestId: crypto.randomUUID(),
+		};
+		const fingerprint = JSON.stringify({
+			choices: normalizedChoices,
+			body: current.body,
+			files: current.files,
+		});
+		const store = useWorkStartQueueStore.getState();
+		const requestId =
+			store.pendingDraftQueueKey?.fingerprint === fingerprint
+				? store.pendingDraftQueueKey.requestId
+				: crypto.randomUUID();
+		store.setPendingDraftQueueKey({ fingerprint, requestId });
+		const request: StartNewAgentRequest = {
+			...normalizedChoices,
+			requestId,
 			body: current.body,
 			files: current.files,
 		};
 		try {
 			const result = await queue(request);
+			useWorkStartQueueStore.getState().setPendingDraftQueueKey(null);
 			markOnboardingDismissed();
-			useComposerDrafts
-				.getState()
-				.change(NEW_AGENT_DRAFT, () => ({ body: "", files: [], sending: false }));
-			if (state.choices.name) state.change({ name: null });
+			useComposerDrafts.getState().change(NEW_AGENT_DRAFT, (latest) =>
+				latest.body === request.body && latest.files === request.files
+					? { body: "", files: [], sending: false }
+					: { sending: false },
+			);
+			if (request.name && state.choices.name === request.name) {
+				state.change({ name: null });
+			}
 			if (result.outcome.kind === "queued") {
 				showToast(
 					t("work.queue.toast.queued", {
@@ -154,5 +174,9 @@ export function useWorkNewQueueAction(
 		</Button>
 	) : undefined;
 
-	return { queueing, button };
+	return {
+		queueing,
+		isQueueing: () => queueingRef.current,
+		button,
+	};
 }

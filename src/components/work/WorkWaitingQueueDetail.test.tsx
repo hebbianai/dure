@@ -255,4 +255,39 @@ describe("WorkWaitingQueueDetail", () => {
 		);
 		await waitFor(() => expect(onRemove).toHaveBeenCalledTimes(1));
 	});
+
+	it("names the remote server in the detail header in English and Korean", () => {
+		const detail = makeDetail({ position: 1 });
+		const remoteEntry: QueuedWorkEntry = {
+			key: queueItemKey("ssh-build-box", detail.queueId),
+			profileId: "ssh-build-box",
+			item: detail,
+		};
+		const { container, rerender } = render(
+			<WorkWaitingQueueDetail
+				entry={remoteEntry}
+				initialDetail={detail}
+				nowMs={nowMs}
+				serverName="build-box"
+			/>,
+		);
+		expect(
+			container.querySelector('[data-slot="work-queue-detail-meta"]')
+				?.textContent,
+		).toBe(`#1 in line on build-box · Added ${dayAndClockIn("en", createdMs, nowMs)}`);
+
+		setLang("ko");
+		rerender(
+			<WorkWaitingQueueDetail
+				entry={remoteEntry}
+				initialDetail={detail}
+				nowMs={nowMs}
+				serverName="build-box"
+			/>,
+		);
+		expect(
+			container.querySelector('[data-slot="work-queue-detail-meta"]')
+				?.textContent,
+		).toBe(`build-box 대기 #1 · ${dayAndClockIn("ko", createdMs, nowMs)} 추가`);
+	});
 });

@@ -410,6 +410,8 @@ export const work: Record<string, string> = {
 	"work.queue.action.moveToFront": "先頭へ移動",
 	"work.queue.action.takeOut": "取り出す",
 	"work.queue.detail.positionAdded": "待機 #{position} · {added} に追加",
+	"work.queue.detail.positionAddedOnServer":
+		"{server} の待機 #{position} · {added} に追加",
 	"work.queue.detail.permission": "権限",
 	"work.queue.detail.task": "タスク",
 	"work.queue.recovery.accountHint": "アカウントだけを変更します。タスク内容、フォルダー、その他の設定は維持されます。",

@@ -198,4 +198,173 @@ describe("WorkNewComposer Start when there is room", () => {
 			screen.queryByRole("button", { name: t("work.new.startWhenRoom") }),
 		).toBeNull();
 	});
+
+	it("blocks Enter/launch and locks editing while queueing so a task cannot start twice or lose edits", async () => {
+		let resolveQueue!: (value: unknown) => void;
+		const queue = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveQueue = resolve;
+				}),
+		);
+		const launch = vi.fn();
+
+		render(<WorkNewComposer queue={queue as never} launch={launch} />);
+
+		const textarea = screen.getByPlaceholderText(
+			t("work.new.placeholder"),
+		) as HTMLTextAreaElement;
+		const queueButton = screen.getByRole("button", {
+			name: t("work.new.startWhenRoom"),
+		}) as HTMLButtonElement;
+
+		fireEvent.click(queueButton);
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
+
+		// Composer is locked while queueing, and pressing Enter must NOT trigger launch.
+		expect(textarea.readOnly).toBe(true);
+		fireEvent.keyDown(textarea, { key: "Enter" });
+		fireEvent.change(textarea, { target: { value: "Extra text while queueing" } });
+		expect(launch).not.toHaveBeenCalled();
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+			"Investigate flaky test",
+		);
+
+		resolveQueue({
+			profileId: "local",
+			outcome: {
+				kind: "queued",
+				item: {
+					queueId: "queue-1",
+					idempotencyKey: "key-1",
+					position: 1,
+					title: "custom-task-name",
+					projectName: null,
+					providerId: "claude",
+					accountName: null,
+					model: null,
+					effort: null,
+					permissionMode: null,
+					notePreview: "Investigate flaky test",
+					createdAtMs: 1_000,
+					updatedAtMs: 1_000,
+					waitReason: null,
+					canStartNow: true,
+					unreadable: false,
+				},
+				room: {
+					workingAgents: 4,
+					maxWorking: 4,
+					configuredMaxWorking: null,
+					autoMaxWorking: 4,
+					loadLevel: "normal",
+					memoryLevel: "normal",
+				},
+				routeAuthority: route,
+			},
+		});
+		await waitFor(() =>
+			expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+				"",
+			),
+		);
+		expect(launch).not.toHaveBeenCalled();
+	});
+
+	it("reuses the same requestId on a second press after a lost answer, and allocates a fresh key when the draft changes", async () => {
+		const queue = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("transport lost"))
+			.mockResolvedValueOnce({
+				profileId: "local",
+				outcome: {
+					kind: "queued",
+					item: {
+						queueId: "queue-1",
+						idempotencyKey: "same-key",
+						position: 1,
+						title: "custom-task-name",
+						projectName: null,
+						providerId: "claude",
+						accountName: null,
+						model: null,
+						effort: null,
+						permissionMode: null,
+						notePreview: "Investigate flaky test",
+						createdAtMs: 1_000,
+						updatedAtMs: 1_000,
+						waitReason: null,
+						canStartNow: true,
+						unreadable: false,
+					},
+					room: {
+						workingAgents: 4,
+						maxWorking: 4,
+						configuredMaxWorking: null,
+						autoMaxWorking: 4,
+						loadLevel: "normal",
+						memoryLevel: "normal",
+					},
+					routeAuthority: route,
+				},
+			})
+			.mockResolvedValueOnce({
+				profileId: "local",
+				outcome: {
+					kind: "queued",
+					item: {
+						queueId: "queue-2",
+						idempotencyKey: "second-key",
+						position: 2,
+						title: "Second task",
+						projectName: null,
+						providerId: "claude",
+						accountName: null,
+						model: null,
+						effort: null,
+						permissionMode: null,
+						notePreview: "Second task",
+						createdAtMs: 2_000,
+						updatedAtMs: 2_000,
+						waitReason: null,
+						canStartNow: true,
+						unreadable: false,
+					},
+					room: {
+						workingAgents: 4,
+						maxWorking: 4,
+						configuredMaxWorking: null,
+						autoMaxWorking: 4,
+						loadLevel: "normal",
+						memoryLevel: "normal",
+					},
+					routeAuthority: route,
+				},
+			});
+
+		render(<WorkNewComposer queue={queue} />);
+		const queueButton = screen.getByRole("button", {
+			name: t("work.new.startWhenRoom"),
+		});
+
+		fireEvent.click(queueButton);
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
+		await waitFor(() =>
+			expect((queueButton as HTMLButtonElement).disabled).toBe(false),
+		);
+
+		// Second press after lost answer with identical draft reuses the exact same requestId.
+		fireEvent.click(queueButton);
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+		const firstId = queue.mock.calls[0][0].requestId;
+		const secondId = queue.mock.calls[1][0].requestId;
+		expect(secondId).toBe(firstId);
+
+		// New draft gets a fresh requestId.
+		const textarea = screen.getByPlaceholderText(t("work.new.placeholder"));
+		fireEvent.change(textarea, { target: { value: "Second task" } });
+		fireEvent.click(queueButton);
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(3));
+		expect(queue.mock.calls[2][0].requestId).not.toBe(firstId);
+	});
 });

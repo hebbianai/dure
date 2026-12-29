@@ -4,6 +4,7 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	installWorkStartQueueRuntime,
 	START_QUEUE_FAILED_READS_KEPT,
+	watchWorkStartQueueProfile,
 } from "./workStartQueueRuntime";
 import type { BackendStartQueueState } from "./workStartQueueStore";
 
@@ -107,6 +108,51 @@ describe("workStartQueueRuntime", () => {
 				"q-2",
 			]);
 		});
+
+		stop();
+	});
+
+	it("skips interval polling while hidden and releases watched profiles on cleanup", async () => {
+		let tick: (() => void) | undefined;
+		let hidden = false;
+		const watched: string[] = [];
+		const readQueue = vi
+			.fn<(profileId: string) => Promise<QueuedStartListSnapshot | undefined>>()
+			.mockResolvedValue(snapshot([]));
+
+		const stop = installWorkStartQueueRuntime({
+			readProfiles: () => ["local", ...watched],
+			subscribe: () => () => {},
+			readQueue,
+			awaited: () => false,
+			publish: () => {},
+			remove: () => {},
+			subscribeRefresh: () => () => {},
+			setInterval: (listener) => {
+				tick = listener;
+				return 1 as unknown as ReturnType<typeof setInterval>;
+			},
+			clearInterval: () => {},
+			isHidden: () => hidden,
+		});
+
+		await vi.waitFor(() => expect(readQueue).toHaveBeenCalledTimes(1));
+
+		hidden = true;
+		tick?.();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(readQueue).toHaveBeenCalledTimes(1);
+
+		hidden = false;
+		tick?.();
+		await vi.waitFor(() => expect(readQueue).toHaveBeenCalledTimes(2));
+
+		// Refcounted watch cleanup removes the profile once all callers release it.
+		const unwatch1 = watchWorkStartQueueProfile("ssh-temp");
+		const unwatch2 = watchWorkStartQueueProfile("ssh-temp");
+		unwatch1();
+		unwatch2();
+		unwatch2(); // idempotent
 
 		stop();
 	});

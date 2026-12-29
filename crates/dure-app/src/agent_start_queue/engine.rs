@@ -1109,7 +1109,7 @@ async fn check_item_eligibility<H: QueuedStartHost>(
     probe: ProbePolicy,
     manual_start_now: bool,
 ) -> Result<(), QueuedStartWaitReasonV1> {
-    if let Ok(Some(existing)) = find_terminal_or_active_receipt(
+    if let Ok(Some((existing, attempt))) = find_terminal_or_active_receipt(
         host.store(),
         &item.idempotency_key,
         host.config().folder_waiting_code,
@@ -1117,18 +1117,18 @@ async fn check_item_eligibility<H: QueuedStartHost>(
     .await
         && existing.state == AgentSpawnJournalStateV1::Failed
     {
-        let code = queued_receipt_failure_code(&existing);
-        if is_folder_trust_code(&code, host.config().folder_declined_code) {
-            if !manual_start_now {
+        let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
+        if !(manual_start_now && retry_available) {
+            let code = queued_receipt_failure_code(&existing);
+            if is_folder_trust_code(&code, host.config().folder_declined_code) {
                 return Err(QueuedStartWaitReasonV1::FolderUnavailable {
                     trust_required: true,
-                    from_launch: true,
+                    from_launch: retry_available,
                 });
             }
-        } else {
             return Err(QueuedStartWaitReasonV1::StartBlocked {
                 code,
-                from_launch: false,
+                from_launch: retry_available,
             });
         }
     }
@@ -1325,7 +1325,7 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
 
-    if let Some(existing) = find_terminal_or_active_receipt(
+    if let Some((existing, _)) = find_terminal_or_active_receipt(
         host.store(),
         &incoming.idempotency_key,
         host.config().folder_waiting_code,
@@ -1459,6 +1459,7 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
         return Err(host.map_error(QueueError::NotFound));
     };
     let current_room = computer_room(host).await;
+    let defaults = host.store().provider_launch_defaults().await.ok();
     let now = current_now_ms().unwrap_or(0);
     let projected = match entry {
         QueuedStartEntryV1::Ready(item) => {
@@ -1468,7 +1469,7 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
                 item.wait_reason.as_ref(),
                 now,
             );
-            project_queued_start_detail(item, index + 1, live_reason.as_ref())
+            project_queued_start_detail(item, index + 1, live_reason.as_ref(), defaults.as_ref())
         }
         QueuedStartEntryV1::Unreadable(unreadable) => {
             project_unreadable_queued_start_detail(unreadable, index + 1)
@@ -1612,11 +1613,12 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
     else {
         return Err(host.map_error(QueueError::NotFound));
     };
+    let defaults = host.store().provider_launch_defaults().await.ok();
     let (queue_id, projected, restore) = match &removed {
         QueuedStartEntryV1::Ready(item) => (
             item.queue_id.clone(),
             project_queued_start_summary(item, 0, item.wait_reason.as_ref()),
-            Some(project_queued_start_restore(item)),
+            Some(project_queued_start_restore(item, defaults.as_ref())),
         ),
         QueuedStartEntryV1::Unreadable(unreadable) => (
             unreadable.queue_id.clone(),
@@ -1667,7 +1669,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
     listed: &QueuedStartRecordV1,
     observed_at_ms: i64,
 ) -> bool {
-    let Ok(Some(existing)) = find_terminal_or_active_receipt(
+    let Ok(Some((existing, attempt))) = find_terminal_or_active_receipt(
         host.store(),
         &listed.idempotency_key,
         host.config().folder_waiting_code,
@@ -1694,16 +1696,17 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
             true
         }
         AgentSpawnJournalStateV1::Failed => {
+            let retry_available = attempt < MAX_DYNAMIC_RETRY_ATTEMPTS;
             let code = queued_receipt_failure_code(&existing);
             let reason = if is_folder_trust_code(&code, host.config().folder_declined_code) {
                 QueuedStartWaitReasonV1::FolderUnavailable {
                     trust_required: true,
-                    from_launch: true,
+                    from_launch: retry_available,
                 }
             } else {
                 QueuedStartWaitReasonV1::StartBlocked {
                     code,
-                    from_launch: false,
+                    from_launch: retry_available,
                 }
             };
             if listed.wait_reason.as_ref() != Some(&reason) {
@@ -1914,7 +1917,7 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
     store: &S,
     base_key: &str,
     folder_waiting_code: &str,
-) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+) -> Result<Option<(AgentSpawnJournalReceiptV1, usize)>, DomainStoreErrorV1> {
     let mut latest = None;
     for attempt in 0..=MAX_DYNAMIC_RETRY_ATTEMPTS {
         let key = attempt_idempotency_key(base_key, attempt);
@@ -1927,9 +1930,9 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
         ) || (receipt.state == AgentSpawnJournalStateV1::RetryRequired
             && queued_receipt_failure_code(&receipt) == folder_waiting_code)
         {
-            return Ok(Some(receipt));
+            return Ok(Some((receipt, attempt)));
         }
-        latest = Some(receipt);
+        latest = Some((receipt, attempt));
     }
     Ok(latest)
 }
@@ -1944,11 +1947,10 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
     store: &S,
     item: &QueuedStartRecordV1,
     folder_waiting_code: &str,
-    folder_declined_code: &str,
-    retry_folder_trust: bool,
+    manual_start_now: bool,
 ) -> Result<AttemptKeyResolution, DomainStoreErrorV1> {
     let dynamic = item.request.is_dynamic_account_or_provider();
-    let max = if dynamic || retry_folder_trust {
+    let max = if dynamic || manual_start_now {
         MAX_DYNAMIC_RETRY_ATTEMPTS
     } else {
         0
@@ -1976,10 +1978,7 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
             }
             AgentSpawnJournalStateV1::Failed => {
                 let code = queued_receipt_failure_code(&receipt);
-                if retry_folder_trust
-                    && is_folder_trust_code(&code, folder_declined_code)
-                    && attempt < max
-                {
+                if manual_start_now && attempt < max {
                     continue;
                 }
                 return Ok(AttemptKeyResolution::TerminalFailed(code));
@@ -2003,7 +2002,6 @@ async fn execute_queued_start<H: QueuedStartHost>(
         host.store(),
         item,
         host.config().folder_waiting_code,
-        host.config().folder_declined_code,
         manual_start_now,
     )
     .await

@@ -410,6 +410,8 @@ export const work: Record<string, string> = {
 	"work.queue.action.moveToFront": "맨 앞으로",
 	"work.queue.action.takeOut": "대기열에서 빼기",
 	"work.queue.detail.positionAdded": "대기 #{position} · {added} 추가",
+	"work.queue.detail.positionAddedOnServer":
+		"{server} 대기 #{position} · {added} 추가",
 	"work.queue.detail.permission": "권한",
 	"work.queue.detail.task": "작업",
 	"work.queue.recovery.accountHint": "계정만 바꿉니다. 작업 내용, 폴더, 나머지 설정은 그대로 유지됩니다.",

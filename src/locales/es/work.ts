@@ -410,6 +410,8 @@ export const work: Record<string, string> = {
 	"work.queue.action.moveToFront": "Mover al frente",
 	"work.queue.action.takeOut": "Quitar",
 	"work.queue.detail.positionAdded": "N.º {position} en cola · Añadido {added}",
+	"work.queue.detail.positionAddedOnServer":
+		"N.º {position} en cola en {server} · Añadido {added}",
 	"work.queue.detail.permission": "Permiso",
 	"work.queue.detail.task": "Tarea",
 	"work.queue.recovery.accountHint": "Cambia solo la cuenta. Tu tarea, carpeta y demás ajustes se conservan.",

@@ -9,18 +9,23 @@ import { cn } from "@/lib/utils";
 import {
 	canStartQueuedItemNow,
 	formatQueueWaitReason,
+	groupQueuedWorkEntries,
 	queueRecoveryKind,
 	type QueuedWorkEntry,
 } from "@/lib/work/workStartQueue";
 import {
+	discardPendingQueueRestore,
 	removeQueuedWorkItemWithUndo,
 	reorderQueuedWorkItem,
+	retryPendingQueueRestore,
 	selectQueuedWorkItem,
 	startQueuedWorkItemNow,
 } from "@/lib/work/workStartQueueActions";
+import type { PendingQueueRestore } from "@/lib/work/workStartQueueStore";
 
 export interface WorkWaitingQueueBandProps {
 	readonly entries: readonly QueuedWorkEntry[];
+	readonly pendingRestores?: readonly PendingQueueRestore[];
 	readonly selectedKey: string | null;
 	readonly collapsed: boolean;
 	readonly nowMs: number;
@@ -31,6 +36,8 @@ export interface WorkWaitingQueueBandProps {
 	readonly onStartNow?: (entry: QueuedWorkEntry) => Promise<boolean>;
 	readonly onMoveUp?: (entry: QueuedWorkEntry) => Promise<boolean>;
 	readonly onRemove?: (entry: QueuedWorkEntry) => Promise<boolean>;
+	readonly onRetryRestore?: (id: string) => Promise<boolean>;
+	readonly onDiscardRestore?: (id: string) => void;
 }
 
 function needsActionMark(entry: QueuedWorkEntry): boolean {
@@ -49,6 +56,7 @@ function needsActionMark(entry: QueuedWorkEntry): boolean {
  * focus, or selection in the top-right title slot. */
 export function WorkWaitingQueueBand({
 	entries,
+	pendingRestores = [],
 	selectedKey,
 	collapsed,
 	nowMs,
@@ -59,12 +67,16 @@ export function WorkWaitingQueueBand({
 	onStartNow = startQueuedWorkItemNow,
 	onMoveUp = (entry) => reorderQueuedWorkItem(entry, "up"),
 	onRemove = removeQueuedWorkItemWithUndo,
+	onRetryRestore = retryPendingQueueRestore,
+	onDiscardRestore = discardPendingQueueRestore,
 }: WorkWaitingQueueBandProps) {
 	const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(
 		() => new Set(),
 	);
 
-	if (entries.length === 0) return null;
+	if (entries.length === 0 && pendingRestores.length === 0) return null;
+
+	const groups = groupQueuedWorkEntries(entries, serverNameOf);
 
 	const runRowAction = async (
 		key: string,
@@ -92,30 +104,104 @@ export function WorkWaitingQueueBand({
 			data-slot="work-waiting-queue-band"
 			className="mb-1.5"
 		>
-			<div className="group/label flex items-center gap-1 px-2.5 pb-0.5">
-				<button
-					type="button"
-					aria-expanded={!collapsed}
-					onClick={onToggleCollapsed}
-					className={cn(
-						"flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left text-[11px] font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring",
-						sidebarSectionLabelTone(),
-					)}
+			{entries.length > 0 && (
+				<div className="group/label flex items-center gap-1 px-2.5 pb-0.5">
+					<button
+						type="button"
+						aria-expanded={!collapsed}
+						onClick={onToggleCollapsed}
+						className={cn(
+							"flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left text-[11px] font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							sidebarSectionLabelTone(),
+						)}
+					>
+						<span className="truncate">{t("work.queue.bandTitle")}</span>
+						<span className="shrink-0 font-normal text-muted-foreground/70 tabular-nums">
+							· {entries.length}
+						</span>
+						<DisclosureChevron
+							hint
+							open={!collapsed}
+							className="text-muted-foreground/70"
+						/>
+					</button>
+				</div>
+			)}
+			{pendingRestores.length > 0 && (
+				<ul
+					data-slot="work-queue-pending-restores"
+					className="mb-1 flex flex-col gap-1 px-2"
 				>
-					<span className="truncate">{t("work.queue.bandTitle")}</span>
-					<span className="shrink-0 font-normal text-muted-foreground/70 tabular-nums">
-						· {entries.length}
-					</span>
-					<DisclosureChevron
-						hint
-						open={!collapsed}
-						className="text-muted-foreground/70"
-					/>
-				</button>
-			</div>
-			{!collapsed && (
-				<ul className="flex flex-col gap-px px-1.5">
-					{entries.map((entry) => {
+					{pendingRestores.map((pending) => {
+						const busy = busyKeys.has(pending.id);
+						return (
+							<li
+								key={pending.id}
+								data-slot="work-queue-pending-restore"
+								className="flex flex-col gap-1.5 rounded-md border border-status-warn/30 bg-status-warn/5 px-2.5 py-2"
+							>
+								<div className="flex items-start gap-1.5">
+									<TriangleAlert
+										aria-hidden="true"
+										className="mt-0.5 size-3.5 shrink-0 text-status-warn"
+									/>
+									<div className="min-w-0 flex-1">
+										<p className="m-0 truncate text-xs font-medium text-foreground">
+											{pending.title}
+										</p>
+										<p className="m-0 text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">
+											<WholeWords text={pending.error} />
+										</p>
+									</div>
+								</div>
+								<div className="flex items-center gap-1.5 pl-5">
+									<Button
+										type="button"
+										variant="outline"
+										size="xs"
+										disabled={busy}
+										onClick={() =>
+											void runRowAction(pending.id, () =>
+												onRetryRestore(pending.id),
+											)
+										}
+									>
+										{t("common.retry")}
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="xs"
+										disabled={busy}
+										onClick={() => onDiscardRestore(pending.id)}
+									>
+										{t("common.close")}
+									</Button>
+								</div>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+			{!collapsed &&
+				groups.map((group, groupIndex) => (
+					<div key={group.profileId} data-slot="work-queue-place-group">
+						{group.heading !== null && (
+							<div
+								data-slot="work-queue-place-heading"
+								className={cn(
+									"truncate px-3.5 pb-0.5 text-[11px] font-medium text-muted-foreground/75",
+									groupIndex > 0 && "mt-1.5",
+								)}
+							>
+								{group.heading}
+							</div>
+						)}
+						<ul
+							aria-label={group.heading ?? undefined}
+							className="flex flex-col gap-px px-1.5"
+						>
+							{group.entries.map((entry) => {
 						const { item } = entry;
 						const selected = entry.key === selectedKey;
 						const busy = busyKeys.has(entry.key);
@@ -259,8 +345,9 @@ export function WorkWaitingQueueBand({
 							</li>
 						);
 					})}
-				</ul>
-			)}
+						</ul>
+					</div>
+				))}
 		</div>
 	);
 }

@@ -311,11 +311,6 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		}),
 	});
 	const pictureOf = useDraftAttachmentPictures(shown.files);
-	useAreaFileDrops((files) => {
-		if (draft.sending || state.attempt || cloud) return;
-		input.current?.focus();
-		attachments.take(files);
-	});
 	// Keep the meter’s warning even on a backend without account previews.
 	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
 	const terminal = useWorkNewTerminal(state, draft, attachments.pending, openFolderPicker, (message) => {
@@ -336,11 +331,18 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		sending: draft.sending,
 		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor); setError(message); if (cause === undefined) setInstalled(undefined); },
 	});
+	const composerLocked = draft.sending || queueAction.queueing || Boolean(state.attempt);
+	useAreaFileDrops((files) => {
+		if (composerLocked || queueAction.isQueueing() || cloud) return;
+		input.current?.focus();
+		attachments.take(files);
+	});
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
 			cannotStart ||
 			current.sending ||
+			queueAction.isQueueing() ||
 			folderOpen ||
 			pickingFolderRef.current ||
 			(!shown.body.trim() && !shown.files.length) ||
@@ -412,7 +414,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	}, [state.attempt?.requestId]);
 	const moveToLead = async () => {
 		const lead = state.lead;
-		if (!lead || draft.sending || state.attempt) return;
+		if (!lead || composerLocked || queueAction.isQueueing()) return;
 		const profile = lead.direct?.source.profile ?? lead.agent?.profile;
 		if (!profile) return;
 		changeDraft({ sending: true });
@@ -463,7 +465,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 								{(state.project || state.choices.folderPath) && (
 									<button
 										type="button"
-										disabled={draft.sending || Boolean(state.attempt)}
+										disabled={composerLocked}
 										onClick={() =>
 											changeDraft({
 												body: [draft.body, t("work.new.explain")]
@@ -477,14 +479,14 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 								)}
 								<button
 									type="button"
-									disabled={draft.sending || Boolean(state.attempt) || pickingFolder}
+									disabled={composerLocked || pickingFolder}
 									onClick={() => void openFolderPicker()}
 								>
 									{t("work.new.chooseFolder")}
 								</button>
 								<button
 									type="button"
-									disabled={draft.sending || Boolean(state.attempt)}
+									disabled={composerLocked}
 									onClick={() => setServerOpen(true)}
 								>
 									{t("work.new.useServer")}
@@ -612,7 +614,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 								<button
 									type="button"
 									className="font-medium text-foreground"
-									disabled={draft.sending || Boolean(state.attempt)}
+									disabled={composerLocked}
 									onClick={() => void moveToLead()}
 								>
 									{t("work.new.writeToLead", { name: leadName })}
@@ -635,7 +637,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							<DropdownMenuTrigger asChild>
 								<button
 									type="button"
-									disabled={draft.sending || Boolean(state.attempt)}
+									disabled={composerLocked}
 									className="flex items-center gap-1 rounded-md px-1 py-1 hover:bg-glass-tint-hover"
 								>
 									<Folder aria-hidden="true" className="size-3.5" />
@@ -721,7 +723,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							<button
 								type="button"
 								className="text-meta text-muted-foreground"
-								disabled={draft.sending || Boolean(state.attempt)}
+								disabled={composerLocked}
 								onClick={() => setEditingName(true)}
 							>
 								{state.choices.name?.trim()
@@ -735,21 +737,19 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					<ChatComposerAttachments
 						attachments={shown.files}
 						pictureOf={pictureOf}
-						onRemove={
-							draft.sending || state.attempt ? undefined : attachments.remove
-						}
+						onRemove={composerLocked ? undefined : attachments.remove}
 					/>
 				}
 				input={{
 					ref: input,
 					autoFocus,
 					value: shown.body,
-					readOnly: draft.sending || Boolean(state.attempt),
+					readOnly: composerLocked,
 					placeholder: t("work.new.placeholder"),
-					onValueChange: (body) => changeDraft({ body }),
-					...(!cloud && !draft.sending && !state.attempt
-						? attachments.inputProps
-						: {}),
+					onValueChange: (body) => {
+						if (!queueAction.isQueueing()) changeDraft({ body });
+					},
+					...(!cloud && !composerLocked ? attachments.inputProps : {}),
 					onKeyDown: (event) => {
 						if (event.key === "Escape") {
 							event.preventDefault();
@@ -762,7 +762,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 						{!cloud && (
 							<IconButton
 								title={t("team.composer.attach")}
-								disabled={draft.sending || Boolean(state.attempt)}
+								disabled={composerLocked}
 								onClick={() => fileInput.current?.click()}
 							>
 								<Paperclip aria-hidden="true" />
@@ -774,7 +774,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							type="file"
 							ref={fileInput}
 							onChange={(event) => {
-								if (draft.sending || state.attempt) return;
+								if (composerLocked || queueAction.isQueueing()) return;
 								attachments.take([...(event.currentTarget.files ?? [])]);
 								event.currentTarget.value = "";
 							}}
@@ -782,7 +782,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 						<WorkNewRunLine
 							state={state}
 							checking={checking}
-							disabled={draft.sending || Boolean(state.attempt)}
+							disabled={composerLocked}
 							error={
 								state.limited
 									? t("work.new.limit")

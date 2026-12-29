@@ -410,6 +410,8 @@ export const work: Record<string, string> = {
 	"work.queue.action.moveToFront": "Placer en tête",
 	"work.queue.action.takeOut": "Retirer",
 	"work.queue.detail.positionAdded": "n° {position} en file · Ajouté {added}",
+	"work.queue.detail.positionAddedOnServer":
+		"n° {position} en file sur {server} · Ajouté {added}",
 	"work.queue.detail.permission": "Autorisation",
 	"work.queue.detail.task": "Tâche",
 	"work.queue.recovery.accountHint": "Change uniquement le compte. Votre tâche, dossier et autres réglages restent inchangés.",

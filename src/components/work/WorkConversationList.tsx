@@ -58,6 +58,9 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
 	const selectedQueueKey = useWorkStartQueueStore((state) => state.selectedKey);
 	const queueCollapsed = useWorkStartQueueStore((state) => state.collapsed);
+	const pendingRestores = useWorkStartQueueStore(
+		(state) => state.pendingRestores,
+	);
 	const toggleQueueCollapsed = useWorkStartQueueStore(
 		(state) => state.toggleCollapsed,
 	);
@@ -150,12 +153,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const unread = startTold && here !== "ready" && here !== "old";
 	const failedHere = unread && !backendStarting && (here === "unreachable" || here === "busy") && here;
 	const hasHidden = !found && projected.hidden.length > 0;
+	const hasQueueBandContent =
+		visibleQueuedEntries.length > 0 || pendingRestores.length > 0;
 	const isTrulyEmpty =
 		!found &&
 		projected.visibleCount === 0 &&
 		!hasHidden &&
 		!isFilteredEmpty &&
-		visibleQueuedEntries.length === 0;
+		!hasQueueBandContent;
 
 	// A row dropped on a group: into a section, or out of one on its own
 	// project's group. Connection/Pinned/Recents groups ignore drops.
@@ -329,9 +334,10 @@ export function WorkConversationList({ className }: { className?: string }) {
 						</>
 					) : (
 						<>
-							{visibleQueuedEntries.length > 0 && (
+							{hasQueueBandContent && (
 								<WorkWaitingQueueBand
 									entries={visibleQueuedEntries}
+									pendingRestores={pendingRestores}
 									selectedKey={activeQueueSelectedKey}
 									collapsed={queueCollapsed}
 									nowMs={nowMs}
@@ -340,7 +346,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									onToggleCollapsed={toggleQueueCollapsed}
 								/>
 							)}
-							{visibleQueuedEntries.length > 0 && hasContentBelowQueue && (
+							{hasQueueBandContent && hasContentBelowQueue && (
 								<SidebarHairline />
 							)}
 							{projected.urgent.length > 0 && (

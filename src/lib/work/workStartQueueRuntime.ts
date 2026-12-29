@@ -25,21 +25,33 @@ export const START_QUEUE_FAILED_READS_KEPT = 2;
 
 type RefreshListener = (profileId?: string) => void;
 const refreshListeners = new Set<RefreshListener>();
-const extraWatchedProfiles = new Set<string>();
+const extraWatchedProfiles = new Map<string, number>();
 
-/** Refreshes the start queue snapshot on `profileId` (or every watched profile).
- * Passing a profile id also ensures that profile is watched while Work inspects it. */
+/** Refreshes the start queue snapshot on `profileId` (or every watched profile). */
 export function refreshWorkStartQueue(profileId?: string): void {
-	if (profileId) extraWatchedProfiles.add(profileId);
 	for (const listener of refreshListeners) listener(profileId);
 }
 
-/** Ensures a backend profile (such as a server chosen in Work New) is queried
- * for `agent_spawn.queue.v1` support and waiting starts. */
-export function watchWorkStartQueueProfile(profileId: string): void {
-	if (extraWatchedProfiles.has(profileId)) return;
-	extraWatchedProfiles.add(profileId);
-	for (const listener of refreshListeners) listener(profileId);
+/** Keeps a backend profile (such as a server chosen in Work New) watched for
+ * `agent_spawn.queue.v1` support while mounted; returns a cleanup that releases
+ * this watch once no longer needed. */
+export function watchWorkStartQueueProfile(profileId: string): () => void {
+	const count = extraWatchedProfiles.get(profileId) ?? 0;
+	extraWatchedProfiles.set(profileId, count + 1);
+	if (count === 0) {
+		for (const listener of refreshListeners) listener(profileId);
+	}
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		const remaining = (extraWatchedProfiles.get(profileId) ?? 0) - 1;
+		if (remaining <= 0) {
+			extraWatchedProfiles.delete(profileId);
+		} else {
+			extraWatchedProfiles.set(profileId, remaining);
+		}
+	};
 }
 
 export interface WorkStartQueueRuntimeDependencies {
@@ -57,6 +69,7 @@ export interface WorkStartQueueRuntimeDependencies {
 		intervalMs: number,
 	) => ReturnType<typeof setInterval>;
 	clearInterval: (timer: ReturnType<typeof setInterval>) => void;
+	isHidden?: () => boolean;
 }
 
 const defaultDependencies: WorkStartQueueRuntimeDependencies = {
@@ -66,7 +79,15 @@ const defaultDependencies: WorkStartQueueRuntimeDependencies = {
 			{ agents },
 			directConversations().getState().sources,
 		);
-		for (const extra of extraWatchedProfiles) profiles.add(extra);
+		for (const [extra, count] of extraWatchedProfiles) {
+			if (count > 0) profiles.add(extra);
+		}
+		const byProfile = useWorkStartQueueStore.getState().byProfile;
+		for (const [profileId, snapshot] of Object.entries(byProfile)) {
+			if (snapshot.supported && snapshot.items.length > 0) {
+				profiles.add(profileId);
+			}
+		}
 		return [...profiles].sort();
 	},
 	subscribe: (listener) => {
@@ -84,9 +105,18 @@ const defaultDependencies: WorkStartQueueRuntimeDependencies = {
 			);
 			if (freed) listener();
 		});
+		const onVisibilityChange = () => {
+			if (typeof document !== "undefined" && !document.hidden) listener();
+		};
+		if (typeof document !== "undefined") {
+			document.addEventListener("visibilitychange", onVisibilityChange);
+		}
 		return () => {
 			stopStore();
 			stopAttention();
+			if (typeof document !== "undefined") {
+				document.removeEventListener("visibilitychange", onVisibilityChange);
+			}
 		};
 	},
 	readQueue: (profileId) => listQueuedAgentStarts(profileId),
@@ -105,6 +135,7 @@ const defaultDependencies: WorkStartQueueRuntimeDependencies = {
 	},
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
+	isHidden: () => typeof document !== "undefined" && document.hidden,
 };
 
 interface ProfileReport {
@@ -191,7 +222,9 @@ export function installWorkStartQueueRuntime(
 
 	const stopSubscribe = deps.subscribe(refreshAll);
 	const stopRefresh = deps.subscribeRefresh(request);
-	const timer = deps.setInterval(refreshAll, START_QUEUE_REFRESH_MS);
+	const timer = deps.setInterval(() => {
+		if (!deps.isHidden?.()) refreshAll();
+	}, START_QUEUE_REFRESH_MS);
 	refreshAll();
 
 	return () => {

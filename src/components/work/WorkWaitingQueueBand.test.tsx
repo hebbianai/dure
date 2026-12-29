@@ -176,4 +176,113 @@ describe("WorkWaitingQueueBand", () => {
 		);
 		expect(screen.queryByText("Task 1")).toBeNull();
 	});
+
+	it("groups rows by place with local first and quiet server sub-headings only when multiple places wait", () => {
+		const localOne = makeEntry("q-local-1", 1, null, true);
+		const localTwo = makeEntry("q-local-2", 2, null, true);
+		const remoteOne: QueuedWorkEntry = {
+			...makeEntry("q-remote-1", 1, null, true),
+			key: queueItemKey("ssh-build-box", "q-remote-1"),
+			profileId: "ssh-build-box",
+			item: {
+				...makeEntry("q-remote-1", 1, null, true).item,
+				title: "Remote build",
+			},
+		};
+		const serverNameOf = (entry: QueuedWorkEntry) =>
+			entry.profileId === "ssh-build-box" ? "build-box" : null;
+
+		const { container, rerender } = render(
+			<WorkWaitingQueueBand
+				entries={[localOne, localTwo]}
+				selectedKey={null}
+				collapsed={false}
+				nowMs={nowMs}
+				lang="en"
+				serverNameOf={serverNameOf}
+				onToggleCollapsed={vi.fn()}
+			/>,
+		);
+		expect(
+			container.querySelectorAll('[data-slot="work-queue-place-heading"]'),
+		).toHaveLength(0);
+
+		rerender(
+			<WorkWaitingQueueBand
+				entries={[remoteOne, localOne, localTwo]}
+				selectedKey={null}
+				collapsed={false}
+				nowMs={nowMs}
+				lang="en"
+				serverNameOf={serverNameOf}
+				onToggleCollapsed={vi.fn()}
+			/>,
+		);
+		const headings = container.querySelectorAll(
+			'[data-slot="work-queue-place-heading"]',
+		);
+		expect(headings).toHaveLength(1);
+		expect(headings[0].textContent).toBe("build-box");
+
+		const groups = container.querySelectorAll(
+			'[data-slot="work-queue-place-group"]',
+		);
+		expect(groups).toHaveLength(2);
+		expect(groups[0].textContent).toContain("Task 1");
+		expect(groups[0].textContent).toContain("Task 2");
+		expect(groups[0].textContent).not.toContain("build-box");
+		expect(groups[1].textContent).toContain("build-box");
+		expect(groups[1].textContent).toContain("Remote build");
+	});
+
+	it("renders failed Undo/replacement pending restores even when no queued entries remain", async () => {
+		const onRetryRestore = vi.fn().mockResolvedValue(true);
+		const onDiscardRestore = vi.fn();
+		const { container } = render(
+			<WorkWaitingQueueBand
+				entries={[]}
+				pendingRestores={[
+					{
+						id: "undo-key-1",
+						profileId: "local",
+						title: "Keep my prompt safe",
+						previousPosition: 1,
+						restore: {
+							start: {
+								schemaVersion: 1,
+								idempotencyKey: "old-key",
+								note: "Keep my prompt safe",
+								place: { kind: "no_project" },
+								providerId: "claude",
+							},
+							permissionInherited: true,
+							source: "desktop_or_cli",
+							notify: null,
+							noRecovery: false,
+							ephemeral: false,
+						},
+						patch: { kind: "undo" },
+						error: "Backend unreachable",
+					},
+				]}
+				selectedKey={null}
+				collapsed={false}
+				nowMs={nowMs}
+				lang="en"
+				onToggleCollapsed={vi.fn()}
+				onRetryRestore={onRetryRestore}
+				onDiscardRestore={onDiscardRestore}
+			/>,
+		);
+		expect(screen.getByText("Keep my prompt safe")).toBeTruthy();
+		expect(container.textContent).toContain("Backend unreachable");
+
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		await waitFor(() =>
+			expect(onRetryRestore).toHaveBeenCalledWith("undo-key-1"),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(onDiscardRestore).toHaveBeenCalledWith("undo-key-1");
+	});
 });

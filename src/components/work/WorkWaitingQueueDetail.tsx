@@ -335,10 +335,16 @@ export function WorkWaitingQueueDetail({
 					data-slot="work-queue-detail-meta"
 					className="shrink-0 text-meta text-muted-foreground tabular-nums"
 				>
-					{t("work.queue.detail.positionAdded", {
-						position: detail.position,
-						added: addedText,
-					})}
+					{serverName
+						? t("work.queue.detail.positionAddedOnServer", {
+								position: detail.position,
+								server: serverName,
+								added: addedText,
+							})
+						: t("work.queue.detail.positionAdded", {
+								position: detail.position,
+								added: addedText,
+							})}
 				</span>
 			</header>
 			<div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">

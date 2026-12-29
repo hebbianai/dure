@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type {
 	ComputerRoom,
+	QueuedStartRestore,
 	QueuedStartSummary,
 } from "@/lib/ipc/dureAgentStartQueue";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -8,6 +9,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	parseQueueItemKey,
 	queueItemKey,
+	type QueuedStartFieldPatch,
 	type QueuedWorkEntry,
 } from "./workStartQueue";
 
@@ -18,16 +20,39 @@ export interface BackendStartQueueState {
 	readonly routeAuthority?: DureBackendRouteAuthorityV1;
 }
 
+/** A removed or replaced task whose re-enqueue has not been confirmed yet.
+ * Keeps the task text, full restore payload, and stable `idempotencyKey` (`id`)
+ * until re-enqueue succeeds or the user explicitly dismisses it. */
+export interface PendingQueueRestore {
+	readonly id: string;
+	readonly profileId: string;
+	readonly title: string;
+	readonly previousPosition: number;
+	readonly restore: QueuedStartRestore;
+	readonly patch: QueuedStartFieldPatch;
+	readonly error: string;
+}
+
+interface PendingDraftQueueKey {
+	readonly fingerprint: string;
+	readonly requestId: string;
+}
+
 interface WorkStartQueueState {
 	byProfile: Readonly<Record<string, BackendStartQueueState>>;
 	selectedKey: string | null;
 	collapsed: boolean;
+	pendingRestores: readonly PendingQueueRestore[];
+	pendingDraftQueueKey: PendingDraftQueueKey | null;
 	setProfileSnapshot(profileId: string, snapshot: BackendStartQueueState): void;
 	removeProfile(profileId: string): void;
 	select(key: string | null): void;
 	clearSelection(): void;
 	setCollapsed(collapsed: boolean): void;
 	toggleCollapsed(): void;
+	upsertPendingRestore(pending: PendingQueueRestore): void;
+	removePendingRestore(id: string): void;
+	setPendingDraftQueueKey(next: PendingDraftQueueKey | null): void;
 	reset(): void;
 }
 
@@ -35,6 +60,8 @@ const initialState = {
 	byProfile: {} as Readonly<Record<string, BackendStartQueueState>>,
 	selectedKey: null as string | null,
 	collapsed: false,
+	pendingRestores: [] as readonly PendingQueueRestore[],
+	pendingDraftQueueKey: null as PendingDraftQueueKey | null,
 };
 
 /** Per-backend new-agent start queue snapshot and Work selection state.
@@ -77,6 +104,27 @@ export const useWorkStartQueueStore = create<WorkStartQueueState>((set) => ({
 		set((state) => (state.selectedKey === null ? state : { selectedKey: null })),
 	setCollapsed: (collapsed) => set({ collapsed }),
 	toggleCollapsed: () => set((state) => ({ collapsed: !state.collapsed })),
+	upsertPendingRestore: (pending) =>
+		set((state) => {
+			const index = state.pendingRestores.findIndex(
+				(item) => item.id === pending.id,
+			);
+			if (index < 0) {
+				return { pendingRestores: [...state.pendingRestores, pending] };
+			}
+			const next = [...state.pendingRestores];
+			next[index] = pending;
+			return { pendingRestores: next };
+		}),
+	removePendingRestore: (id) =>
+		set((state) => {
+			if (!state.pendingRestores.some((item) => item.id === id)) return state;
+			return {
+				pendingRestores: state.pendingRestores.filter((item) => item.id !== id),
+			};
+		}),
+	setPendingDraftQueueKey: (pendingDraftQueueKey) =>
+		set({ pendingDraftQueueKey }),
 	reset: () => set(initialState),
 }));
 

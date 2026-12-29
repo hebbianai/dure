@@ -9,6 +9,7 @@ import {
 	canStartQueuedItemNow,
 	formatQueueAddedTime,
 	formatQueueWaitReason,
+	groupQueuedWorkEntries,
 	normalizeWorkingAgentsLimit,
 	parseQueueItemKey,
 	patchQueuedStartRestore,
@@ -136,7 +137,7 @@ describe("workStartQueue domain helpers", () => {
 				}),
 			),
 		).toBe(false);
-		// Transient launch failures remain retryable via Start now.
+		// Retryable launch failures and not_installed allow Start now; permanent blocks keep it off.
 		expect(
 			canStartQueuedItemNow(
 				summary({
@@ -149,6 +150,54 @@ describe("workStartQueue domain helpers", () => {
 				}),
 			),
 		).toBe(true);
+		expect(
+			canStartQueuedItemNow(
+				summary({
+					waitReason: {
+						kind: "start_blocked",
+						code: "not_installed",
+						fromLaunch: false,
+					},
+					canStartNow: true,
+				}),
+			),
+		).toBe(true);
+		expect(
+			canStartQueuedItemNow(
+				summary({
+					waitReason: {
+						kind: "start_blocked",
+						code: "unsupported_plan",
+						fromLaunch: false,
+					},
+					canStartNow: true,
+				}),
+			),
+		).toBe(false);
+		expect(
+			canStartQueuedItemNow(
+				summary({
+					waitReason: {
+						kind: "folder_unavailable",
+						trustRequired: true,
+						fromLaunch: true,
+					},
+					canStartNow: true,
+				}),
+			),
+		).toBe(true);
+		expect(
+			canStartQueuedItemNow(
+				summary({
+					waitReason: {
+						kind: "folder_unavailable",
+						trustRequired: true,
+						fromLaunch: false,
+					},
+					canStartNow: true,
+				}),
+			),
+		).toBe(false);
 		expect(canStartQueuedItemNow(summary({ unreadable: true }))).toBe(false);
 	});
 
@@ -334,6 +383,13 @@ describe("workStartQueue domain helpers", () => {
 		expect(accountPatched.notify).toBe("attention");
 		expect(accountPatched.noRecovery).toBe(true);
 
+		const undoPatched = patchQueuedStartRestore(
+			restore,
+			{ kind: "undo" },
+			"fresh-key-0",
+		);
+		expect(undoPatched.start.permissionOverride).toBe("auto_edit");
+
 		const modelPatched = patchQueuedStartRestore(
 			restore,
 			{ kind: "model", model: "opus" },
@@ -341,6 +397,7 @@ describe("workStartQueue domain helpers", () => {
 		);
 		expect(modelPatched.start.model).toBe("opus");
 		expect(modelPatched.start.effort).toBeUndefined();
+		expect(modelPatched.start.permissionOverride).toBe("auto_edit");
 		expect(modelPatched.start.executionProfile).toEqual(
 			restore.start.executionProfile,
 		);
@@ -366,5 +423,66 @@ describe("workStartQueue domain helpers", () => {
 		expect(queueMatchesSearch(entry, "dure")).toBe(true);
 		expect(queueMatchesSearch(entry, "Claude")).toBe(true);
 		expect(queueMatchesSearch(entry, "unit tests")).toBe(true);
+	});
+
+	it("groups queued entries by place with local first and headings only when multiple places wait", () => {
+		const local1 = {
+			key: queueItemKey("local", "q-1"),
+			profileId: "local",
+			item: summary({ queueId: "q-1", position: 1 }),
+		};
+		const local2 = {
+			key: queueItemKey("local", "q-2"),
+			profileId: "local",
+			item: summary({ queueId: "q-2", position: 2 }),
+		};
+		const remote1 = {
+			key: queueItemKey("ssh-build-box", "q-s1"),
+			profileId: "ssh-build-box",
+			item: summary({ queueId: "q-s1", position: 1 }),
+		};
+		const remote2 = {
+			key: queueItemKey("ssh-gpu-box", "q-g1"),
+			profileId: "ssh-gpu-box",
+			item: summary({ queueId: "q-g1", position: 1 }),
+		};
+		const serverNameOf = (entry: { profileId: string }) =>
+			entry.profileId === "ssh-build-box"
+				? "build-box"
+				: entry.profileId === "ssh-gpu-box"
+					? "gpu-box"
+					: null;
+
+		expect(groupQueuedWorkEntries([], serverNameOf)).toEqual([]);
+		expect(groupQueuedWorkEntries([local1, local2], serverNameOf)).toEqual([
+			{ profileId: "local", heading: null, entries: [local1, local2] },
+		]);
+		expect(groupQueuedWorkEntries([remote1], serverNameOf)).toEqual([
+			{ profileId: "ssh-build-box", heading: null, entries: [remote1] },
+		]);
+		expect(
+			groupQueuedWorkEntries([remote1, local1, local2], serverNameOf),
+		).toEqual([
+			{ profileId: "local", heading: null, entries: [local1, local2] },
+			{
+				profileId: "ssh-build-box",
+				heading: "build-box",
+				entries: [remote1],
+			},
+		]);
+		expect(
+			groupQueuedWorkEntries([remote1, remote2], serverNameOf),
+		).toEqual([
+			{
+				profileId: "ssh-build-box",
+				heading: "build-box",
+				entries: [remote1],
+			},
+			{
+				profileId: "ssh-gpu-box",
+				heading: "gpu-box",
+				entries: [remote2],
+			},
+		]);
 	});
 });

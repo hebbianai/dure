@@ -411,6 +411,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.queue.action.moveToFront": "Move to front",
 	"work.queue.action.takeOut": "Take out",
 	"work.queue.detail.positionAdded": "#{position} in line · Added {added}",
+	"work.queue.detail.positionAddedOnServer":
+		"#{position} in line on {server} · Added {added}",
 	"work.queue.detail.permission": "Permission",
 	"work.queue.detail.task": "Task",
 	"work.queue.recovery.accountHint": "Changes only the account. Your task, folder, and other settings stay.",

@@ -37,10 +37,13 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 import {
+	discardPendingQueueRestore,
 	removeQueuedWorkItemWithUndo,
 	replaceQueuedWorkItemField,
+	retryPendingQueueRestore,
 	startQueuedWorkItemNow,
 } from "./workStartQueueActions";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
 const route = testDureBackendRouteAuthority("local", "gen-1", "local");
 
@@ -148,29 +151,169 @@ describe("workStartQueueActions", () => {
 		);
 	});
 
-	it("enqueues replacement BEFORE removing old item during field recovery and keeps old item if enqueue fails", async () => {
+	it("preserves task text on failed Undo and retries with the exact same idempotencyKey", async () => {
+		mocks.removeQueuedAgentStart.mockResolvedValue({
+			queueId: "queue-1",
+			removed: summary,
+			restore,
+			routeAuthority: route,
+		});
+		mocks.enqueueAgentStart.mockRejectedValueOnce(
+			new Error("connection dropped"),
+		);
+
+		await removeQueuedWorkItemWithUndo(entry);
+		const [, undoToastOptions] = mocks.showToast.mock.calls[0];
+		undoToastOptions.action.run();
+
+		await vi.waitFor(() =>
+			expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(1),
+		);
+		const saved = useWorkStartQueueStore.getState().pendingRestores[0];
+		expect(saved.title).toBe(summary.title);
+		expect(saved.restore.start.note).toBe("Run smoke suite");
+		expect(saved.error).toBe("connection dropped");
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			"connection dropped",
+			expect.objectContaining({
+				action: expect.objectContaining({ label: t("common.retry") }),
+			}),
+		);
+		const firstKey = mocks.enqueueAgentStart.mock.calls[0][1].idempotencyKey;
+		expect(saved.id).toBe(firstKey);
+
+		// Retrying uses the exact same idempotencyKey and clears pendingRestores on success.
+		mocks.enqueueAgentStart.mockResolvedValueOnce({
+			kind: "queued",
+			item: { ...summary, queueId: "queue-restored", position: 1 },
+			room: {
+				workingAgents: 4,
+				maxWorking: 4,
+				configuredMaxWorking: null,
+				autoMaxWorking: 4,
+				loadLevel: "normal",
+				memoryLevel: "normal",
+			},
+			routeAuthority: route,
+		});
+		const retried = await retryPendingQueueRestore(saved.id);
+		expect(retried).toBe(true);
+		expect(mocks.enqueueAgentStart).toHaveBeenCalledTimes(2);
+		expect(mocks.enqueueAgentStart.mock.calls[1][1].idempotencyKey).toBe(
+			firstKey,
+		);
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(0);
+
+		// Explicit discard removes an unconfirmed restore.
+		useWorkStartQueueStore.getState().upsertPendingRestore(saved);
+		discardPendingQueueRestore(saved.id);
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(0);
+	});
+
+	it("removes old item BEFORE enqueuing replacement so it cannot run twice, and preserves task with same key if enqueue fails", async () => {
 		const detail: QueuedStartDetail = {
 			...summary,
 			note: "Run smoke suite",
 			restore,
 		};
 
-		mocks.enqueueAgentStart.mockRejectedValueOnce(new Error("queue full"));
+		// If the old entry already started or is currently starting, do NOT enqueue a replacement.
+		for (const code of [
+			"agent_start_queue_not_found",
+			"agent_start_queue_starting",
+		]) {
+			vi.clearAllMocks();
+			mocks.removeQueuedAgentStart.mockRejectedValueOnce(
+				new DureBackendRequestError(code, "already claimed", {
+					kind: "operation",
+					disposition: "terminal",
+				}),
+			);
+			const skipped = await replaceQueuedWorkItemField("local", detail, {
+				kind: "model",
+				model: "opus",
+			});
+			expect(skipped).toBeNull();
+			expect(mocks.enqueueAgentStart).not.toHaveBeenCalled();
+			expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(0);
+		}
+
+		// If remove succeeds and enqueue fails (e.g. lost answer), keep the task in pendingRestores
+		// and reuse the exact same idempotencyKey on Try again.
+		vi.clearAllMocks();
+		mocks.removeQueuedAgentStart.mockResolvedValueOnce({
+			queueId: "queue-1",
+			removed: summary,
+			restore,
+			routeAuthority: route,
+		});
+		mocks.enqueueAgentStart.mockRejectedValueOnce(new Error("answer lost"));
+
 		const failed = await replaceQueuedWorkItemField("local", detail, {
 			kind: "model",
 			model: "opus",
 		});
 		expect(failed).toBeNull();
-		expect(mocks.removeQueuedAgentStart).not.toHaveBeenCalled();
-		expect(mocks.showErrorToast).toHaveBeenCalledWith("queue full");
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(1);
+		const pending = useWorkStartQueueStore.getState().pendingRestores[0];
+		const replaceKey = mocks.enqueueAgentStart.mock.calls[0][1].idempotencyKey;
+		expect(pending.id).toBe(replaceKey);
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			"answer lost",
+			expect.objectContaining({
+				action: expect.objectContaining({ label: t("common.retry") }),
+			}),
+		);
 
-		// On success, enqueue runs first, then old row is removed, and new key is selected.
+		mocks.enqueueAgentStart.mockResolvedValueOnce({
+			kind: "queued",
+			item: { ...summary, queueId: "queue-2", position: 1, model: "opus" },
+			room: {
+				workingAgents: 4,
+				maxWorking: 4,
+				configuredMaxWorking: null,
+				autoMaxWorking: 4,
+				loadLevel: "normal",
+				memoryLevel: "normal",
+			},
+			routeAuthority: route,
+		});
+		mocks.listQueuedAgentStarts.mockResolvedValueOnce({
+			items: [{ ...summary, queueId: "queue-2", position: 1, model: "opus" }],
+			room: {
+				workingAgents: 4,
+				maxWorking: 4,
+				configuredMaxWorking: null,
+				autoMaxWorking: 4,
+				loadLevel: "normal",
+				memoryLevel: "normal",
+			},
+			routeAuthority: route,
+		});
+		const retried = await retryPendingQueueRestore(pending.id);
+		expect(retried).toBe(true);
+		expect(mocks.enqueueAgentStart.mock.calls[1][1].idempotencyKey).toBe(
+			replaceKey,
+		);
+		expect(useWorkStartQueueStore.getState().pendingRestores).toHaveLength(0);
+
+		// Normal path: remove runs first, then enqueue, then new key is selected.
+		vi.clearAllMocks();
 		const callOrder: string[] = [];
+		mocks.removeQueuedAgentStart.mockImplementationOnce(async () => {
+			callOrder.push("remove");
+			return {
+				queueId: "queue-1",
+				removed: summary,
+				restore,
+				routeAuthority: route,
+			};
+		});
 		mocks.enqueueAgentStart.mockImplementationOnce(async () => {
 			callOrder.push("enqueue");
 			return {
 				kind: "queued",
-				item: { ...summary, queueId: "queue-2", position: 1 },
+				item: { ...summary, queueId: "queue-3", position: 1 },
 				room: {
 					workingAgents: 4,
 					maxWorking: 4,
@@ -182,18 +325,8 @@ describe("workStartQueueActions", () => {
 				routeAuthority: route,
 			};
 		});
-		mocks.removeQueuedAgentStart.mockImplementationOnce(async () => {
-			callOrder.push("remove");
-			return {
-				queueId: "queue-1",
-				removed: summary,
-				restore,
-				routeAuthority: route,
-			};
-		});
-
 		mocks.listQueuedAgentStarts.mockResolvedValueOnce({
-			items: [{ ...summary, queueId: "queue-2", position: 1, model: "opus" }],
+			items: [{ ...summary, queueId: "queue-3", position: 1, model: "opus" }],
 			room: {
 				workingAgents: 4,
 				maxWorking: 4,
@@ -209,14 +342,14 @@ describe("workStartQueueActions", () => {
 			kind: "model",
 			model: "opus",
 		});
-		expect(replacedId).toBe("queue-2");
-		expect(callOrder).toEqual(["enqueue", "remove"]);
+		expect(replacedId).toBe("queue-3");
+		expect(callOrder).toEqual(["remove", "enqueue"]);
 		expect(useWorkStartQueueStore.getState().selectedKey).toBe(
-			queueItemKey("local", "queue-2"),
+			queueItemKey("local", "queue-3"),
 		);
 		expect(
 			useWorkStartQueueStore.getState().byProfile.local?.items[0]?.queueId,
-		).toBe("queue-2");
+		).toBe("queue-3");
 		expect(mocks.showToast).toHaveBeenCalledWith(
 			t("work.queue.toast.modelChanged", { title: detail.title }),
 		);

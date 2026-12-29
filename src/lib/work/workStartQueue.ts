@@ -83,6 +83,50 @@ export function queuedEntryServerName(
 	return sshHosts.find((host) => host.id === profileId)?.name ?? profileId;
 }
 
+interface QueuedWorkPlaceGroup {
+	readonly profileId: string;
+	readonly heading: string | null;
+	readonly entries: readonly QueuedWorkEntry[];
+}
+
+/** Groups waiting starts by place so each machine's `#1, #2, …` line stays clear.
+ * When only one place has waiting starts, returns a single group with no heading.
+ * When more than one place has waiting starts, this computer comes first with no
+ * heading, followed by each remote server under its display name. */
+export function groupQueuedWorkEntries(
+	entries: readonly QueuedWorkEntry[],
+	serverNameOf?: (entry: QueuedWorkEntry) => string | null,
+): readonly QueuedWorkPlaceGroup[] {
+	if (entries.length === 0) return [];
+	const byProfile = new Map<string, QueuedWorkEntry[]>();
+	for (const entry of entries) {
+		const bucket = byProfile.get(entry.profileId);
+		if (bucket) {
+			bucket.push(entry);
+		} else {
+			byProfile.set(entry.profileId, [entry]);
+		}
+	}
+	const profiles = [...byProfile.keys()].sort((a, b) => {
+		if (a === LOCAL_BACKEND_PROFILE) return -1;
+		if (b === LOCAL_BACKEND_PROFILE) return 1;
+		return 0;
+	});
+	const multiplePlaces = profiles.length > 1;
+	return profiles.map((profileId) => {
+		const groupEntries = byProfile.get(profileId) ?? [];
+		const heading =
+			multiplePlaces && profileId !== LOCAL_BACKEND_PROFILE
+				? (serverNameOf?.(groupEntries[0]) ?? profileId)
+				: null;
+		return {
+			profileId,
+			heading,
+			entries: groupEntries,
+		};
+	});
+}
+
 /** Whether Start now is enabled for a queued item:
  * - Enabled when waiting only for room on this computer (or no wait reason).
  * - Enabled when folder trust needs the person's answer (Start now opens Dure's
@@ -105,13 +149,14 @@ export function canStartQueuedItemNow(
 		case "unknown":
 			return false;
 		case "folder_unavailable":
-			return reason.trustRequired
-				? item.canStartNow
-				: item.canStartNow && reason.fromLaunch;
+			return item.canStartNow && reason.fromLaunch;
 		case "start_blocked":
-			return reason.code === "agent_start_queue_unreadable_row"
-				? false
-				: item.canStartNow;
+			return (
+				item.canStartNow &&
+				(reason.fromLaunch ||
+					reason.code === "not_installed" ||
+					reason.code === "agent_spawn_no_provider_room")
+			);
 		case "sign_in_required":
 			return item.canStartNow && reason.fromLaunch;
 	}
