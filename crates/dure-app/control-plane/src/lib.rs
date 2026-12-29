@@ -109,6 +109,7 @@ pub mod codex_connection_driver;
 mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
+mod control_plane_error;
 mod conversation_folder;
 mod dispatch_deadlines;
 mod exact_path;
@@ -313,6 +314,7 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
+pub use control_plane_error::ControlPlaneError;
 pub(crate) use file_access::may_run;
 use file_access::{made_or_opened, owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
@@ -450,77 +452,6 @@ pub struct ControlPlanePreflightV1 {
 pub struct GatewayOptions {
     pub socket_path: PathBuf,
     pub expected_generation: String,
-}
-
-#[derive(Debug)]
-pub enum ControlPlaneError {
-    Io(io::Error),
-    Invalid(&'static str),
-    Message(String),
-    /// The gateway was sent to a backend generation that no longer runs
-    /// there: another generation of that backend replaced it.
-    BackendReplaced,
-    /// The backend and this command don't take each other on Windows, where
-    /// one runs as administrator and the other does not.
-    OtherRights,
-    /// A generation runs under another process, which holds its lock: the
-    /// one a serve was started for (#2119), or the source of a staged
-    /// activation that has to have stopped (#1995).
-    GenerationRunning,
-    /// Another process held the descriptor transition for longer than this
-    /// command waits.
-    TransitionBusy,
-}
-
-impl ControlPlaneError {
-    /// The status a command that failed with this error exits with.
-    pub fn exit_status(&self) -> i32 {
-        match self {
-            Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
-            Self::OtherRights => dure_app_protocol::BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1,
-            Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
-            Self::Io(_) | Self::Invalid(_) | Self::Message(_) | Self::TransitionBusy => 1,
-        }
-    }
-}
-
-impl std::fmt::Display for ControlPlaneError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(error) => error.fmt(formatter),
-            Self::Invalid(message) => formatter.write_str(message),
-            Self::Message(message) => formatter.write_str(message),
-            Self::BackendReplaced => {
-                formatter.write_str("gateway backend generation does not match")
-            }
-            Self::OtherRights => {
-                dure_backend_client::local_stream::PeerRefused::OtherRights.fmt(formatter)
-            }
-            Self::GenerationRunning => {
-                formatter.write_str("control-plane generation is already running")
-            }
-            Self::TransitionBusy => {
-                formatter.write_str("another control-plane transition is under way")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ControlPlaneError {}
-
-impl From<NotOwnerOnly> for ControlPlaneError {
-    fn from(error: NotOwnerOnly) -> Self {
-        match error {
-            NotOwnerOnly::Io(error) => Self::Io(error),
-            NotOwnerOnly::Refused(reason) => Self::Invalid(reason),
-        }
-    }
-}
-
-impl From<io::Error> for ControlPlaneError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1210,80 +1141,6 @@ pub fn decode_gateway_socket_hex(value: &str) -> Result<PathBuf, ControlPlaneErr
         ));
     }
     Ok(path)
-}
-
-impl BackendDispatchError {
-    /// Nothing is known to have changed: the same request may be sent again.
-    fn retry_same(code: &str, message: &str) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            details: None,
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-
-    fn deadline_exceeded() -> Self {
-        Self::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )
-    }
-
-    fn terminal(code: &str) -> Self {
-        Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
-    }
-
-    /// Whether its message is a sentence for the person. Any other begins with
-    /// the code, and may name the reason behind it.
-    fn is_worded(&self) -> bool {
-        !self.message.starts_with(&self.code)
-    }
-
-    /// Its code, with the reason where the message names one.
-    fn into_coded(self) -> String {
-        if self.is_worded() {
-            self.code
-        } else {
-            self.message
-        }
-    }
-
-    fn with_message(mut self, message: &str) -> Self {
-        self.message = message.into();
-        self
-    }
-
-    fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
-        self.disposition = disposition;
-        self
-    }
-
-    fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
-        self
-    }
-
-    /// A provider refused to plan a launch. Its typed failure code names the
-    /// check (integration, executable, permission, model) for the caller.
-    fn provider_preflight(code: &str, reason: &str) -> Self {
-        Self {
-            code: code.into(),
-            message: format!("provider preflight check failed: {reason}"),
-            details: Some(json!({ "reasonCode": reason })),
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-
-    fn stale_as_terminal(mut self) -> Self {
-        if matches!(
-            self.disposition,
-            BackendFailureDispositionV1::Unassigned | BackendFailureDispositionV1::StaleGeneration
-        ) {
-            self.disposition = BackendFailureDispositionV1::Terminal;
-        }
-        self
-    }
 }
 
 /// A login a switch would launch on and can't prepare, refused before
