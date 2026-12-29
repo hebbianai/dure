@@ -3335,6 +3335,10 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
     fixture.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     fixture.prepare_account().await;
+    // The launcher looks for a login's earlier notes in this process's home, not
+    // in the fixture's. A login with a memory folder of its own has none to find.
+    let notes = json!({ "autoMemoryDirectory": "/notes" }).to_string();
+    fs::write(fixture.account.join("settings.local.json"), notes).unwrap();
     let (state, agent_id) = (&fixture.state, &fixture.agent_id);
     let store = &state.store;
     let on_claude = store.agent_runtime_selection(agent_id).await.unwrap();
