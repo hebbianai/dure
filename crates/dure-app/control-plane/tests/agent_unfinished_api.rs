@@ -5,23 +5,29 @@
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
 
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentExecutionProfileV1,
-    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore as _, AgentGoalWriter, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
-    AgentInteractionSessionIdV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
-    AgentProviderConversationPlanV1, AgentProviderEventCommitV1, AgentProviderEventIdentityV1,
-    AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
+    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
+    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentGoalPutRequestV1, AgentGoalStatusV1,
+    AgentGoalStore as _, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
+    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderConversationPlanV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1,
+    AgentRecordV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1,
+    AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore as _,
     AgentRuntimeReplacementV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1 as Lc,
-    AgentTimelineMessageRoleV1 as Role, AgentTimelineMutationV1, AgentTimelineStore as _,
-    AgentTurnIdV1, DomainStore as _, OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
-    ProviderPermissionModeV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore as _, AgentTimelineEpochV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1 as Lc, AgentTimelineMessageRoleV1 as Role,
+    AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1, DomainStore as _,
+    OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
+    PullRequestEventKindV1, PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
+    WorkspaceIdV1, WorkspaceRecordV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_backend_client::local_stream::{LocalStream, connect_to_own};
@@ -710,6 +716,207 @@ async fn chat_rest_exclusions_and_dismissal_across_hibernate_and_exit() {
             .await
             .is_empty()
     );
+
+    server.stop().await;
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn explicit_stop_reports_only_with_dirty_worktree_and_excludes_pr_merged() {
+    let server = ServerHarness::start().await;
+    let now = now_ms();
+    let git_tmp = tempfile::tempdir().unwrap();
+    let origin = git_tmp.path().join("origin.git");
+    let repo = git_tmp.path().join("repo");
+    let worktree = git_tmp.path().join("wt-dirty");
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    run_git(&origin, &["init", "--bare"]);
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    std::fs::write(repo.join("tracked.txt"), "initial\n").unwrap();
+    run_git(&repo, &["add", "tracked.txt"]);
+    run_git(&repo, &["commit", "-m", "initial"]);
+    run_git(&repo, &["push", "-u", "origin", "main"]);
+    let base_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "agent/unfinished-dirty",
+            worktree.to_str().unwrap(),
+            &base_sha,
+        ],
+    );
+
+    let project_id = ProjectIdV1::new("proj-stop-wt").unwrap();
+    let workspace_id = WorkspaceIdV1::new("ws-stop-wt").unwrap();
+    let agent_id = AgentIdV1::new("agent-stop-wt").unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    server
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: repo.to_string_lossy().into_owned(),
+            display_name: "StopWT".into(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .await
+        .unwrap();
+    server
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: worktree.to_string_lossy().into_owned(),
+            base_commit_sha: Some(base_sha),
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .await
+        .unwrap();
+    server
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id,
+            provider_id: provider_id.clone(),
+            display_name: "Stopped".into(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .await
+        .unwrap();
+    let selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: provider_id.clone(),
+        interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: now,
+    };
+    server
+        .store
+        .initialize_agent_runtime_selection(&selection)
+        .await
+        .unwrap();
+    let binding = AgentInteractionBindingV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("int-stop-wt").unwrap(),
+        agent_id: agent_id.clone(),
+        provider_id,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: Some("conv-stop-wt".into()),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-stop".into(),
+            provider_epoch: "provider-stop".into(),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-stop").unwrap(),
+        binding_revision: 1,
+        history_complete: true,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    server
+        .store
+        .create_agent_interaction(&binding)
+        .await
+        .unwrap();
+    let close = server
+        .store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: OperationIdV1::new("api-stop-wt").unwrap(),
+            idempotency_key: "api-stop-wt-key".into(),
+            source: selection,
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            stopped_transition: None,
+            requested_at_ms: now,
+        })
+        .await
+        .unwrap();
+    server
+        .store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: close.intent.operation_id,
+            expected_journal_revision: close.journal_revision,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: now,
+        })
+        .await
+        .unwrap();
+
+    // Clean dedicated worktree -> not unfinished.
+    assert!(server.list(&["agent-stop-wt"]).await.is_empty());
+
+    // Tracked uncommitted edit -> trigger: stopped, cause: null, 1 uncommitted file.
+    std::fs::write(worktree.join("tracked.txt"), "changed-by-agent\n").unwrap();
+    let dirty = server.list(&["agent-stop-wt"]).await;
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0]["trigger"], "stopped");
+    assert!(dirty[0]["cause"].is_null());
+    assert_eq!(dirty[0]["worktree"]["uncommittedFiles"], 1);
+    assert_eq!(dirty[0]["worktree"]["unpushedCommits"], 0);
+
+    // Committing without pushing -> 1 unpushed commit on branch.
+    run_git(&worktree, &["add", "tracked.txt"]);
+    run_git(&worktree, &["commit", "-m", "agent commit"]);
+    let unpushed = server.list(&["agent-stop-wt"]).await;
+    assert_eq!(unpushed.len(), 1);
+    assert_eq!(unpushed[0]["worktree"]["uncommittedFiles"], 0);
+    assert_eq!(unpushed[0]["worktree"]["unpushedCommits"], 1);
+    assert_eq!(unpushed[0]["worktree"]["branch"], "agent/unfinished-dirty");
+
+    // Recording pr.merged excludes the agent completely.
+    server
+        .store
+        .record_pull_request_events(&[PullRequestEventV1::observed(
+            PullRequestEventKindV1::Merged,
+            PullRequestRefV1 {
+                repository: "example/repo".into(),
+                number: 42,
+                url: "https://github.com/example/repo/pull/42".into(),
+                head_branch: "agent/unfinished-dirty".into(),
+            },
+            PullRequestEventSubjectV1 {
+                agent_id,
+                run: OperationIdV1::new("run-stop-wt").unwrap(),
+            },
+            now,
+            now,
+        )])
+        .await
+        .unwrap();
+    assert!(server.list(&["agent-stop-wt"]).await.is_empty());
 
     server.stop().await;
 }
