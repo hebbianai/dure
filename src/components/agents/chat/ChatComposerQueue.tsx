@@ -1,5 +1,15 @@
 import { CornerUpLeft, X, Zap } from "lucide-react";
-import { type RefObject, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	Component,
+	createRef,
+	type ReactNode,
+	type RefObject,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import { useChatCompaction, useQuietProgressNowMs } from "@/components/team/useAgentNow";
@@ -12,8 +22,9 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import { composerQueue } from "@/lib/agents/chat/composerQueue";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import { restedFor } from "@/lib/agents/restedFor";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { compactDuration } from "@/lib/ui/moment";
+import { rememberRowPosition } from "@/lib/ui/rememberRowPosition";
 
 function QueueSummary({
 	count,
@@ -26,9 +37,51 @@ function QueueSummary({
 	if (since === undefined || since > now) return t("agents.chat.queuedWaiting", { count });
 	const duration = compactDuration(
 		restedFor(since, now) ?? [[Math.floor((now - since) / 1000), "second"]],
-		currentLang() === "en" ? "narrow" : "short",
 	);
 	return t("agents.chat.queuedWaitingFor", { count, duration });
+}
+
+type QueueListProps = {
+	labelId?: string;
+	rows: ReturnType<typeof composerQueue>["rows"];
+	children: ReactNode;
+};
+
+// React takes this snapshot before removing any rows. Restore it during
+// layout, before paint, without measuring on every scroll or keystroke.
+class QueueList extends Component<QueueListProps> {
+	private list = createRef<HTMLDivElement>();
+
+	getSnapshotBeforeUpdate(previous: QueueListProps) {
+		const list = this.list.current;
+		if (previous.rows === this.props.rows || !list || list.scrollTop <= 0) return null;
+		return rememberRowPosition(list);
+	}
+
+	componentDidUpdate(
+		_previous: QueueListProps,
+		_state: unknown,
+		restore: ReturnType<typeof rememberRowPosition> | null,
+	) {
+		restore?.();
+	}
+
+	render() {
+		const { labelId, children } = this.props;
+		return (
+			<div
+				ref={this.list}
+				role={labelId ? "region" : undefined}
+				aria-labelledby={labelId}
+				tabIndex={labelId ? 0 : undefined}
+				className={labelId
+					? "flex max-h-28 flex-col gap-1 overflow-y-auto overscroll-contain [overflow-anchor:none] rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 [&>*]:shrink-0"
+					: "contents"}
+			>
+				{children}
+			</div>
+		);
+	}
 }
 
 export function ChatComposerQueue({
@@ -103,12 +156,13 @@ export function ChatComposerQueue({
 					type="button"
 					variant="ghost"
 					size="xs"
+					wrap
 					className="min-w-0 justify-start px-1"
 					aria-expanded={open}
 					onClick={() => setOpen(!open)}
 				>
 					<DisclosureChevron open={open} />
-					<span className="truncate text-meta @sm/chat:text-xs">
+					<span className="text-balance">
 						<QueueSummary
 							count={session.queuedMoreAfter == null ? String(rows.length) : `${rows.length}+`}
 							since={since}
@@ -119,14 +173,10 @@ export function ChatComposerQueue({
 			{/* Retire the focusable region when switching to inline rows.
 			    Removing tabIndex alone can strand focus on the page. */}
 			{visibleRows.length > 0 && (
-				<div
+				<QueueList
 					key={collapsible ? "scroll" : "inline"}
-					role={collapsible ? "region" : undefined}
-					aria-labelledby={collapsible ? labelId : undefined}
-					tabIndex={collapsible ? 0 : undefined}
-					className={collapsible
-						? "flex max-h-28 flex-col gap-1 overflow-y-auto overscroll-contain rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 [&>*]:shrink-0"
-						: "contents"}
+					labelId={collapsible ? labelId : undefined}
+					rows={rows}
 				>
 					{visibleRows.map((input) =>
 						input.notice ? (
@@ -188,8 +238,12 @@ export function ChatComposerQueue({
 							{t("agents.chat.queuedMore")}
 						</Button>
 					)}
-				</div>
+				</QueueList>
 			)}
+			{/* The action is an icon control (owner call 2026-08-31 —
+			    a sentence-long button dominated the row); its fast
+			    tooltip carries the full "interrupt and send now"
+			    label, and the hint keeps truncating first. */}
 			{session.queuedMessages.length > 0 && (
 				<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
 					<Titled title={queuedHint}>

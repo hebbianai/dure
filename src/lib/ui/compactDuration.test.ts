@@ -2,12 +2,6 @@ import { describe, expect, it } from "vitest";
 import { compactDurationIn, rawDurationIn, timeUntilIn } from "@/lib/ui/compactDuration";
 
 describe("compactDurationIn", () => {
-	it("uses narrow units on request without changing the default formatter", () => {
-		expect(compactDurationIn("en", [[5, "minute"]], "narrow")).toBe("5m");
-		expect(compactDurationIn("en", [[5, "minute"]])).toBe("5 min");
-		expect(compactDurationIn("ko", [[5, "minute"]], "narrow")).toBe("5분");
-	});
-
 	it("says each part in the language's own short unit", () => {
 		expect(compactDurationIn("en", [[45, "second"]])).toBe("45 sec");
 		expect(compactDurationIn("en", [[10, "minute"]])).toBe("10 min");

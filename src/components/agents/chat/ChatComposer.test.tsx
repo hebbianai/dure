@@ -605,6 +605,27 @@ describe("ChatComposer waiting messages", () => {
 		expect(value.send).not.toHaveBeenCalled();
 	});
 
+	it("lets a long queue summary wrap at the usual size without cutting off the wait", () => {
+		const value = waiting(120);
+		value.queuedMoreAfter = 120;
+		const page = value.page!;
+		page.rows = [{
+			...page.rows[0]!,
+			item: {
+				...page.rows[0]!.item,
+				clientMessageId: "q-0",
+				body: { type: "queued_input", state: "queued" },
+				createdAtMs: Date.now() - 12 * 3_600_000,
+			},
+		}];
+		render(<ChatComposer session={value} disabled={false} />);
+		const line = screen.getByRole("button", { name: "120+ messages waiting, the oldest for 12 hr" });
+		expect([...line.classList]).toEqual(
+			expect.arrayContaining(["h-auto", "text-left", "whitespace-normal", "text-xs"]),
+		);
+		expect(line.querySelector(".truncate, .text-meta")).toBeNull();
+	});
+
 	it("keeps notices visible when closed and counts a pending edit just once", () => {
 		const value = waiting(12);
 		value.pendingQueueEdits = [{ clientMessageId: "q-1", preview: "Restoring" }];
@@ -642,6 +663,34 @@ describe("ChatComposer waiting messages", () => {
 		expect(document.activeElement).toBe(screen.getByRole("textbox"));
 	});
 
+	it("holds the first visible row when messages above it leave and return", () => {
+		const value = waiting(12);
+		const view = (start: number) => (
+			<ChatComposer session={{ ...value, queuedMessages: value.queuedMessages.slice(start) }} disabled={false} />
+		);
+		const { rerender } = render(view(0));
+		fireEvent.click(screen.getByRole("button", { name: "12 messages waiting" }));
+		const list = screen.getByRole("region", { name: "12 messages waiting" });
+		list.getBoundingClientRect = () => new DOMRect(0, 100, 280, 112);
+		for (const row of list.children) {
+			row.getBoundingClientRect = () => {
+				const index = [...list.children].indexOf(row);
+				return new DOMRect(0, 100 + index * 24 - list.scrollTop, 280, 20);
+			};
+		}
+		// The fifth row is partially visible, with seven pixels above the list.
+		fireEvent.scroll(list, { target: { scrollTop: 103 } });
+		rerender(view(2));
+		expect(list.scrollTop).toBe(55);
+		rerender(view(0));
+		expect(list.scrollTop).toBe(103);
+		fireEvent.scroll(list, { target: { scrollTop: 0 } });
+		rerender(view(2));
+		rerender(view(0));
+		expect(list.scrollTop).toBe(0);
+		expect(list.classList.contains("[overflow-anchor:none]")).toBe(true);
+	});
+
 	it.each(["summary", "list"])("keeps focus from the %s and the open choice across the three-row boundary", (from) => {
 		const view = (count: number) => <ChatComposer session={waiting(count)} disabled={false} />;
 		const { rerender } = render(view(4));
@@ -676,9 +725,9 @@ describe("ChatComposer waiting messages", () => {
 			},
 		}));
 		render(<ChatComposer session={value} disabled={false} />);
-		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 5m" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 5 min" })).toBeTruthy();
 		act(() => vi.advanceTimersByTime(61_000));
-		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 6m" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 6 min" })).toBeTruthy();
 	});
 
 	it("uses the oldest queued input's timeline time only when known, in the current language", () => {
