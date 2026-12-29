@@ -313,6 +313,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.copy": "이미지 복사",
 	"agents.chat.image.saveFailed": "이미지를 저장하지 못했습니다",
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
+	"agents.chat.queuedWaiting": "메시지 {count}개 대기 중",
+	"agents.chat.queuedWaitingFor": "메시지 {count}개 대기 중, 가장 오래된 메시지는 {duration}째",
 	"agents.chat.queuedUntilRunning": "이 세션이 다시 실행되면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
 	"agents.chat.contextUsed": "컨텍스트 {percent}% 사용",

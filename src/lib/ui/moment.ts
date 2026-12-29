@@ -24,8 +24,8 @@ export function momentLabel(ms: number, nowMs: number): string {
 }
 
 /** `compactDurationIn` the reader's language. */
-export function compactDuration(parts: readonly DurationPart[]): string {
-	return compactDurationIn(currentLang(), parts);
+export function compactDuration(parts: readonly DurationPart[], display: "short" | "narrow" = "short"): string {
+	return compactDurationIn(currentLang(), parts, display);
 }
 
 /** `timeUntilIn` the reader's language, from now. */

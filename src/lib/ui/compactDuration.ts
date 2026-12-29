@@ -5,16 +5,17 @@
 // React, so the phone's build can share it.
 
 type DurationUnit = "day" | "hour" | "minute" | "second";
+type UnitDisplay = "short" | "narrow";
 export type DurationPart = readonly [value: number, unit: DurationUnit];
 
-/** One formatter per language and unit: a list asks for one per row. */
+/** One formatter per language, unit and width: a list asks for one per row. */
 const formats = new Map<string, Intl.NumberFormat>();
 
-function unitIn(language: string, unit: DurationUnit): Intl.NumberFormat {
-	const key = `${language}\u0000${unit}`;
+function unitIn(language: string, unit: DurationUnit, unitDisplay: UnitDisplay): Intl.NumberFormat {
+	const key = `${language}\u0000${unit}\u0000${unitDisplay}`;
 	let format = formats.get(key);
 	if (!format) {
-		format = new Intl.NumberFormat(language, { style: "unit", unit, unitDisplay: "short", useGrouping: false });
+		format = new Intl.NumberFormat(language, { style: "unit", unit, unitDisplay, useGrouping: false });
 		formats.set(key, format);
 	}
 	return format;
@@ -23,14 +24,14 @@ function unitIn(language: string, unit: DurationUnit): Intl.NumberFormat {
 /** `parts`, the largest first, in `language`, a space between them. A part
  * that is zero is left out ("1 hr", not "1 hr 0 min"); when all are, the last
  * one says so ("0 sec"). */
-export function compactDurationIn(language: string, parts: readonly DurationPart[]): string {
-	return durationPartsIn(language, parts).join(" ");
+export function compactDurationIn(language: string, parts: readonly DurationPart[], display: UnitDisplay = "short"): string {
+	return durationPartsIn(language, parts, display).join(" ");
 }
 
-function durationPartsIn(language: string, parts: readonly DurationPart[]): string[] {
+function durationPartsIn(language: string, parts: readonly DurationPart[], display: UnitDisplay = "short"): string[] {
 	const counted = parts.filter(([value]) => value !== 0);
 	const said = counted.length > 0 ? counted : parts.slice(-1);
-	return said.map(([value, unit]) => unitIn(language, unit).format(value));
+	return said.map(([value, unit]) => unitIn(language, unit, display).format(value));
 }
 
 /** What is left until `atMs`: whole days from two days on, then whole hours, at least one. */

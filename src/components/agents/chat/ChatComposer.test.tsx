@@ -531,6 +531,178 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 	});
 });
 
+describe("ChatComposer waiting messages", () => {
+	beforeEach(() => {
+		const language = currentLang();
+		setLang("en");
+		onTestFinished(() => setLang(language));
+	});
+	afterEach(() => cleanup());
+
+	function waiting(count: number) {
+		const value = session("claude");
+		value.activeTurn = { turnId: "turn", clientMessageId: "running" };
+		value.queuedMessages = Array.from({ length: count }, (_, i) => ({
+			clientMessageId: `q-${i}`,
+			sequence: i + 1,
+			preview: `Follow up ${i}`,
+		}));
+		return value;
+	}
+
+	it.each([0, 1, 3])("shows %i messages inline without a disclosure", (count) => {
+		render(<ChatComposer session={waiting(count)} disabled={false} />);
+		expect(screen.queryAllByText(/^Follow up/)).toHaveLength(count);
+		expect(screen.queryByRole("button", { name: /messages waiting/ })).toBeNull();
+		expect(!!screen.queryByText(t("agents.chat.queuedHint"))).toBe(count > 0);
+	});
+
+	it.each([4, 120])("opens and scrolls %i messages without acting on the session", (count) => {
+		const value = waiting(count);
+		value.queueMessage = vi.fn(async () => {});
+		const onKeyDown = vi.fn();
+		render(
+			<div onKeyDown={onKeyDown}>
+				<ChatComposer session={value} disabled={false} />
+			</div>,
+		);
+		const line = screen.getByRole("button", { name: `${count} messages waiting`, expanded: false });
+		expect(screen.queryByText("Follow up 0")).toBeNull();
+		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("agents.chat.queuedInterruptSend") })).toBeTruthy();
+		fireEvent.click(line);
+		expect(line.getAttribute("aria-expanded")).toBe("true");
+		const list = screen.getByRole("region", { name: line.textContent! });
+		expect(list.tabIndex).toBe(0);
+		expect(within(list).getAllByText(/^Follow up/)).toHaveLength(count);
+		list.focus();
+		fireEvent.scroll(list, { target: { scrollTop: 40 } });
+		fireEvent.keyDown(list, { key: "Escape" });
+		expect(document.activeElement).toBe(line);
+		expect(line.getAttribute("aria-expanded")).toBe("false");
+		fireEvent.keyDown(line, { key: "Escape" });
+		expect(onKeyDown).not.toHaveBeenCalled();
+		fireEvent.click(line);
+		fireEvent.click(line);
+		expect(screen.queryByText("Follow up 0")).toBeNull();
+		for (const action of Object.values(value).filter(vi.isMockFunction)) {
+			expect(action).not.toHaveBeenCalled();
+		}
+	});
+
+	it("counts only loaded rows and fetches another page only on Load more", () => {
+		const value = waiting(64);
+		value.queuedMoreAfter = 207;
+		render(<ChatComposer session={value} disabled={false} />);
+		const more = { name: t("agents.chat.queuedMore") };
+		expect(screen.queryByRole("button", more)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "64+ messages waiting" }));
+		const list = screen.getByRole("region", { name: "64+ messages waiting" });
+		fireEvent.scroll(list);
+		expect(value.loadMoreQueued).not.toHaveBeenCalled();
+		fireEvent.click(within(list).getByRole("button", more));
+		expect(value.loadMoreQueued).toHaveBeenCalledOnce();
+		expect(value.send).not.toHaveBeenCalled();
+	});
+
+	it("keeps notices visible when closed and counts a pending edit just once", () => {
+		const value = waiting(12);
+		value.pendingQueueEdits = [{ clientMessageId: "q-1", preview: "Restoring" }];
+		value.queuedMessages[10]!.notice = { kind: "account_move", revision: "1" };
+		render(<ChatComposer session={value} disabled={false} />);
+		const dismiss = { name: t("agents.chat.notice.dismiss") };
+		const line = screen.getByRole("button", { name: "12 messages waiting", expanded: false });
+		expect(screen.getByRole("button", dismiss)).toBeTruthy();
+		fireEvent.click(line);
+		expect(screen.getByText(t("agents.chat.queuedEditPending"))).toBeTruthy();
+		expect(screen.getByText("Restoring")).toBeTruthy();
+		expect(screen.queryByText("Follow up 1")).toBeNull();
+		expect(screen.getAllByRole("button", dismiss)).toHaveLength(1);
+		fireEvent.click(screen.getAllByRole("button", { name: t("agents.chat.queuedEdit") })[0]!);
+		expect(value.dequeueMessage).toHaveBeenCalledWith("q-1", expect.any(Function));
+		fireEvent.click(screen.getAllByRole("button", { name: t("agents.chat.queuedRemove") })[1]!);
+		expect(value.dequeueMessage).toHaveBeenCalledWith("q-0");
+		fireEvent.click(line);
+		fireEvent.click(screen.getByRole("button", dismiss));
+		expect(value.dequeueMessage).toHaveBeenCalledWith("q-10");
+	});
+
+	it("keeps the open list in place as rows change and returns focus to the input when it empties", () => {
+		const view = (count: number) => <ChatComposer session={waiting(count)} disabled={false} />;
+		const { rerender } = render(view(12));
+		fireEvent.click(screen.getByRole("button", { name: "12 messages waiting" }));
+		const list = screen.getByRole("region", { name: "12 messages waiting" });
+		list.scrollTop = 72;
+		rerender(view(14));
+		rerender(view(11));
+		expect(screen.getByRole("region", { name: "11 messages waiting" })).toBe(list);
+		expect(list.scrollTop).toBe(72);
+		within(list).getAllByRole("button")[0]!.focus();
+		rerender(view(0));
+		expect(document.activeElement).toBe(screen.getByRole("textbox"));
+	});
+
+	it.each(["summary", "list"])("keeps focus from the %s and the open choice across the three-row boundary", (from) => {
+		const view = (count: number) => <ChatComposer session={waiting(count)} disabled={false} />;
+		const { rerender } = render(view(4));
+		const line = screen.getByRole("button", { name: "4 messages waiting" });
+		fireEvent.click(line);
+		const target = from === "summary" ? line : screen.getByRole("region", { name: "4 messages waiting" });
+		target.focus();
+		expect(document.activeElement).toBe(target);
+		rerender(view(3));
+		expect(screen.queryByRole("button", { name: /messages waiting/ })).toBeNull();
+		expect(screen.getAllByText(/^Follow up/)).toHaveLength(3);
+		expect(document.activeElement).toBe(screen.getByRole("textbox"));
+		rerender(view(4));
+		expect(screen.getByRole("button", { name: "4 messages waiting", expanded: true })).toBeTruthy();
+		expect(document.activeElement).toBe(screen.getByRole("textbox"));
+	});
+
+	it("updates the oldest wait on the shared clock even if a newer input took first place", () => {
+		vi.useFakeTimers();
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const value = waiting(12);
+		const page = value.page!;
+		page.rows = ["q-1", "q-0"].map((clientMessageId, index) => ({
+			cursor: { epoch: "timeline-1", sequence: index + 1 },
+			item: {
+				...page.rows[0]!.item,
+				clientMessageId,
+				body: { type: "queued_input", state: "queued" },
+				createdAtMs: Date.now() - (5 - index) * 60_000,
+			},
+		}));
+		render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 5m" })).toBeTruthy();
+		act(() => vi.advanceTimersByTime(61_000));
+		expect(screen.getByRole("button", { name: "12 messages waiting, the oldest for 6m" })).toBeTruthy();
+	});
+
+	it("uses the oldest queued input's timeline time only when known, in the current language", () => {
+		setLang("ko");
+		const value = waiting(12);
+		const page = value.page!;
+		const queued = (id: string, minutes: number): AgentTimelineRowV1 => ({
+			...page.rows[0]!,
+			item: {
+				...page.rows[0]!.item,
+				clientMessageId: id,
+				body: { type: "queued_input", state: "queued" },
+				createdAtMs: Date.now() - minutes * 60_000,
+			},
+		});
+		page.rows = [queued("gone", 20), queued("q-1", 2)];
+		const { rerender } = render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByRole("button", { name: "메시지 12개 대기 중" })).toBeTruthy();
+		page.rows = [queued("q-0", 5), ...page.rows];
+		rerender(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByRole("button", { name: "메시지 12개 대기 중, 가장 오래된 메시지는 5분째" })).toBeTruthy();
+	});
+});
+
 describe("ChatComposer queueing", () => {
 	afterEach(() => cleanup());
 	it("keeps a canceled input recoverable when its edit finishes after a pane move", async () => {
