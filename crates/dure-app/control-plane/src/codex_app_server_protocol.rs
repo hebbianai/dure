@@ -118,7 +118,8 @@ const HISTORY_PAGE_ITEMS: u64 = 64;
 mod developer_instructions;
 mod thread_history;
 pub(crate) use developer_instructions::{
-    config_read_params, configured_developer_instructions, join_developer_instructions,
+    ATTACHED_FILES, config_read_params, configured_developer_instructions,
+    join_developer_instructions,
 };
 pub(crate) use thread_history::{thread_turns_paged, whole_thread_params};
 

@@ -273,7 +273,7 @@ async fn activity_at(store: &SqliteDomainStore, activity: &AgentActivityV1) -> O
 /// The conversation a chat agent's reading is of.
 #[derive(Clone, Debug)]
 pub(super) struct Conversation {
-    interaction_session_id: AgentInteractionSessionIdV1,
+    pub(super) interaction_session_id: AgentInteractionSessionIdV1,
     timeline_epoch: AgentTimelineEpochV1,
 }
 

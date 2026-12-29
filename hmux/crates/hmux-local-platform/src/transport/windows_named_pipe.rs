@@ -10,13 +10,15 @@ use super::{
     FrameReader, FrameWriter, PayloadOutcome, TransportError, TransportInterrupt,
     drive_read_payload,
 };
-use crate::local_peer_identity::verify_named_pipe_same_user;
+use crate::local_peer_identity::{named_pipe_client_is_restricted, verify_named_pipe_same_user};
 use crate::peer_attestation::{ColocatedSameUserPeer, SessionScope};
 use crate::windows_security::PrivateSecurityDescriptor;
 use hmux_session_protocol::{DecodedFrame, FrameCodec};
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
+};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -39,9 +41,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
-    SetNamedPipeHandleState, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
@@ -56,6 +58,8 @@ struct PipeShared {
     handle: OwnedHandle,
     interrupt_event: OwnedHandle,
     interrupted: AtomicBool,
+    /// The first byte was read.
+    spoken: AtomicBool,
 }
 
 impl PipeShared {
@@ -64,6 +68,7 @@ impl PipeShared {
             handle,
             interrupt_event: create_event("create Hmux named-pipe interrupt event")?,
             interrupted: AtomicBool::new(false),
+            spoken: AtomicBool::new(false),
         }))
     }
 
@@ -146,10 +151,11 @@ impl WindowsNamedPipeTransport {
     }
 }
 
-/// Owns the server name and one pending instance at all times.
+/// Owns the server name, and always one end nobody was given: a name without
+/// an end is free for any program.
 pub struct WindowsNamedPipeListener {
     encoded_address: Vec<u16>,
-    pending: Option<OwnedHandle>,
+    pending: OwnedHandle,
     interrupt: Arc<ListenerInterrupt>,
 }
 
@@ -159,7 +165,7 @@ impl WindowsNamedPipeListener {
         let pending = create_pipe_instance(&encoded_address, true)?;
         Ok(Self {
             encoded_address,
-            pending: Some(pending),
+            pending,
             interrupt: Arc::new(ListenerInterrupt {
                 event: create_event("create Hmux named-pipe listener interrupt event")?,
                 interrupted: AtomicBool::new(false),
@@ -176,38 +182,57 @@ impl WindowsNamedPipeListener {
         &mut self,
         deadline: Option<Instant>,
     ) -> Result<AcceptedWindowsNamedPipe, TransportError> {
-        if self.interrupt.interrupted.load(Ordering::Acquire) {
-            return Err(TransportError::Interrupted);
-        }
-        let pending = self.pending.take().ok_or_else(|| {
-            io_error(
-                "accept Hmux named-pipe client",
-                io::Error::new(io::ErrorKind::NotConnected, "listener has no pending pipe"),
-            )
-        })?;
-        match connect_pipe_instance(&pending, &self.interrupt, deadline) {
-            Ok(()) => {
-                self.pending = Some(create_pipe_instance(&self.encoded_address, false)?);
-                Ok(AcceptedWindowsNamedPipe {
-                    transport: WindowsNamedPipeTransport {
-                        shared: PipeShared::new(pending)?,
-                    },
-                })
+        loop {
+            if self.interrupt.interrupted.load(Ordering::Acquire) {
+                return Err(TransportError::Interrupted);
             }
-            // A client may have opened this instance as the wait ended. It
-            // stays, and the next call accepts that client.
-            Err(TransportError::FirstByteTimeout) => {
-                self.pending = Some(pending);
-                Err(TransportError::FirstByteTimeout)
-            }
-            Err(error) => {
-                if !self.interrupt.interrupted.load(Ordering::Acquire) {
-                    self.pending = Some(create_pipe_instance(&self.encoded_address, false)?);
+            match connect_pipe_instance(&self.pending, &self.interrupt, deadline) {
+                Ok(()) => return self.hand_out(),
+                Err(error) if client_left(&error) => {
+                    disconnect(&self.pending);
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(TransportError::FirstByteTimeout);
+                    }
                 }
-                Err(error)
+                // A client may have opened this end as the wait ended. The next
+                // call accepts that client.
+                Err(error @ (TransportError::FirstByteTimeout | TransportError::Interrupted)) => {
+                    return Err(error);
+                }
+                Err(error) => {
+                    if let Ok(further) = create_pipe_instance(&self.encoded_address, false) {
+                        self.pending = further;
+                    }
+                    return Err(error);
+                }
             }
         }
     }
+
+    /// Gives away the end a client took, once there is another one. Without
+    /// room for that, this client has to go.
+    fn hand_out(&mut self) -> Result<AcceptedWindowsNamedPipe, TransportError> {
+        let further = create_pipe_instance(&self.encoded_address, false)
+            .inspect_err(|_| disconnect(&self.pending))?;
+        let connected = std::mem::replace(&mut self.pending, further);
+        Ok(AcceptedWindowsNamedPipe {
+            transport: WindowsNamedPipeTransport {
+                shared: PipeShared::new(connected)?,
+            },
+        })
+    }
+}
+
+/// Whether a client opened the end and left before it was accepted.
+fn client_left(error: &TransportError) -> bool {
+    matches!(error, TransportError::Io { source, .. }
+        if source.raw_os_error() == i32::try_from(ERROR_NO_DATA).ok())
+}
+
+/// Makes `end` ready for another client.
+fn disconnect(end: &OwnedHandle) {
+    // SAFETY: the handle is a live server end, and no operation runs on it.
+    unsafe { DisconnectNamedPipe(end.as_raw_handle().cast()) };
 }
 
 struct ListenerInterrupt {
@@ -231,6 +256,21 @@ pub struct AcceptedWindowsNamedPipe {
 }
 
 impl AcceptedWindowsNamedPipe {
+    /// Whether to refuse this client without waiting for its first byte
+    /// ([`named_pipe_client_is_restricted`]).
+    #[must_use]
+    pub fn is_restricted(&self) -> bool {
+        named_pipe_client_is_restricted(self.transport.shared.handle.as_raw_handle())
+    }
+
+    /// Ends the wait for this client's first frame.
+    #[must_use]
+    pub fn interrupt_handle(&self) -> Arc<WindowsNamedPipeInterrupt> {
+        Arc::new(WindowsNamedPipeInterrupt {
+            shared: Arc::clone(&self.transport.shared),
+        })
+    }
+
     /// Reads the first complete frame under one absolute admission deadline.
     /// The resulting transport still cannot be used until kernel attestation.
     pub fn read_first_frame_before(
@@ -311,6 +351,15 @@ impl VerifiedWindowsNamedPipe {
 
 pub struct WindowsNamedPipeInterrupt {
     shared: Arc<PipeShared>,
+}
+
+impl WindowsNamedPipeInterrupt {
+    /// Whether the other end has sent anything yet, read or not.
+    #[must_use]
+    pub fn has_spoken(&self) -> bool {
+        self.shared.spoken.load(Ordering::Acquire)
+            || unread_bytes(self.shared.handle.as_handle()).is_ok_and(|unread| unread > 0)
+    }
 }
 
 impl TransportInterrupt for WindowsNamedPipeInterrupt {
@@ -407,6 +456,7 @@ impl FrameReader for WindowsNamedPipeFrameReader {
             source,
         })? {
             OperationOutcome::Bytes(1) => {
+                self.shared.spoken.store(true, Ordering::Release);
                 self.prefetched = Some(byte[0]);
                 self.prefetched_at = Some(Instant::now());
                 Ok(())
@@ -1436,6 +1486,54 @@ mod tests {
             0,
             "clients closed without an answer"
         );
+    }
+
+    #[test]
+    fn a_client_that_left_again_ends_no_accept() {
+        let address = address("came-and-went");
+        let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
+        for _ in 0..3 {
+            drop(open_client_end(&address).unwrap());
+            assert!(matches!(
+                listener.accept_before(Some(Instant::now() + Duration::from_millis(5))),
+                Err(TransportError::FirstByteTimeout)
+            ));
+        }
+        drop(open_client_end(&address).unwrap());
+        let client = thread::spawn(move || {
+            WindowsNamedPipeTransport::connect_before(
+                &address,
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+        });
+        listener
+            .accept_before(Some(Instant::now() + Duration::from_secs(2)))
+            .unwrap();
+        client.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_client_has_spoken_from_its_first_byte_on() {
+        let address = address("spoken");
+        let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
+        let client = WindowsNamedPipeTransport::connect_before(&address, None).unwrap();
+        let accepted = listener.accept_before(None).unwrap();
+        let heard = accepted.interrupt_handle();
+        assert!(!heard.has_spoken());
+
+        let (_reader, mut writer, _interrupt) = client.into_parts();
+        writer
+            .write_frame(&codec().encode(&frame(1, "hello")).unwrap())
+            .unwrap();
+        assert!(heard.has_spoken());
+        let first = accepted.read_first_frame_before(
+            &codec(),
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(2),
+        );
+        assert!(first.is_ok());
+        // Nothing is left to read.
+        assert!(heard.has_spoken());
     }
 
     #[test]

@@ -155,7 +155,11 @@ fn answer_at(
         attachments: paths,
         ..request
     };
-    let result = sink.prompt(request, permission);
+    let result = sink.prompt(
+        request,
+        permission,
+        crate::conversation::PromptSource::Composer,
+    );
     if matches!(
         result.state,
         AgentPromptState::WrittenToPty | AgentPromptState::Unknown
@@ -307,6 +311,7 @@ mod tests {
             &self,
             request: PromptRequest,
             _: &crate::permission::PhonePermission,
+            _: crate::conversation::PromptSource,
         ) -> HubAgentPromptResult {
             let bytes = request
                 .attachments

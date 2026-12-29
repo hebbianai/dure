@@ -5,7 +5,7 @@
 import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { draftMentions } from "@/lib/team/mentionQuery";
 import { messageQuote } from "@/lib/team/messageQuote";
-import type { ConversationKey, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamChannelsActions, TeamMessage, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** A post this device keeps until the host answers it. */
@@ -16,6 +16,14 @@ const NOT_SENT = "not_sent";
 export interface ComposerSent {
 	taken: boolean;
 	kept: boolean;
+}
+
+/** A kept post already has a line above the composer. Only a refusal
+ * leaves the words or the suggested replies available to send again. */
+export async function settlePost(send: () => Promise<TeamOutcome>) {
+	const outcome = await settle(send);
+	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
+	return { taken: outcome.taken, kept, notice: kept ? undefined : outcome.notice };
 }
 
 /** Sends the draft at `place` into `conversation`, unless it is on its way
@@ -56,19 +64,16 @@ export async function sendComposerDraft(
 	// shows no other.
 	const quoted = answers && messageQuote(messages(), answers.seq);
 	const replyTo = quoted?.is === "words" ? quoted.seq : undefined;
-	const outcome = await settle(() =>
+	const { taken, kept, notice } = await settlePost(() =>
 		post(conversation, { body, mentions: draftMentions(body, chosen), files, answers: replyTo }, threadRoot),
 	);
-	// One this device keeps is listed above the box, with why: nothing more
-	// is said in it.
-	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-	const clears = outcome.taken || kept;
+	const clears = taken || kept;
 	change(place, (now) => ({
 		sending: false,
-		notice: kept ? undefined : outcome.notice,
+		notice,
 		...(clears
 			? { body: "", chosen: [], files: now.files.filter((file) => !files.includes(file)), answers: undefined }
 			: {}),
 	}));
-	return { taken: outcome.taken, kept };
+	return { taken, kept };
 }

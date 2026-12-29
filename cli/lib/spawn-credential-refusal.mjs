@@ -17,6 +17,9 @@ const reviewedAccountRefusal = Symbol("reviewed account refusal");
 /** Codex's answer that it has no login it can use for a chat: none is stored,
  * or Codex can no longer renew the stored one. */
 export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
+export const MULTIPLE_ACCOUNTS_UNSUPPORTED = "credential_multiple_accounts_unsupported";
+export const ONE_SIGN_IN_ON_WINDOWS =
+  "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now.";
 
 // The backend refused the request: the login of a provider that keeps it in
 // the account's folder, settings files that can't be written, or a mistake in
@@ -28,6 +31,7 @@ const BLOCKED_LINK = "The account folder has its own files, folders or links whe
   "Start a new Run with --account NEW_ID and omit --idempotency-key or use a new key.";
 
 const ACCOUNT_REFUSALS = {
+  [MULTIPLE_ACCOUNTS_UNSUPPORTED]: `${ONE_SIGN_IN_ON_WINDOWS} Run the command again without --account.`,
   credential_overlay_wrong_type: BLOCKED_LINK,
   credential_overlay_wrong_target: BLOCKED_LINK,
   credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +

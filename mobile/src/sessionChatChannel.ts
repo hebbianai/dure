@@ -34,12 +34,13 @@ export function sessionChatChannel(
     move: (next: HubProbeSession, current: () => boolean) => Promise<boolean>;
   },
 ): Pick<ChatViewOptions,
-  "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" |
+  "replyKey" | "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" |
   "answerQuestion" | "readImage" | "watch" | "follow" | "load"> {
   if (source.kind === "ssh") return serverChatChannel(source.id, () => deps.current() ?? session);
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const agentId = session.presentation?.agentId;
   return {
+    replyKey: { hubId: source.place, agentId: session.session_id },
     fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT, deps.viewed()),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     watch: session.chat_watch === true

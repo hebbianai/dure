@@ -175,7 +175,7 @@ mod tests {
     use super::*;
     use crate::owner_write_access::SystemAccounts;
     #[cfg(unix)]
-    use crate::owner_write_access::tests::Accounts;
+    use crate::owner_write_access::account_fixture::Accounts;
 
     /// Going on while the start still waits doesn't make another folder at that
     /// path the one the person was asked about; a refused answer does.

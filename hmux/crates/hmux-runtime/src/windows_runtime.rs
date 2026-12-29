@@ -70,7 +70,9 @@ use hmux_host::terminal_replay::{
     ReplayResult, TerminalReplayLimits, WorkingDirectoryObservation,
 };
 use hmux_local_platform::peer_attestation::SessionScope;
-use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
+use hmux_local_platform::transport::windows_named_pipe::{
+    AcceptedWindowsNamedPipe, WindowsNamedPipeInterrupt, WindowsNamedPipeListener,
+};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND, MANAGED_ATTACH_BROKER_SUBCOMMAND,
@@ -103,7 +105,7 @@ use hmux_runtime_contract::{
     terminal_capability_request_is_consistent,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -111,7 +113,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -132,6 +134,8 @@ const READY_TIMEOUT: Duration = hmux_client::HOST_START_TIMEOUT;
 const READY_POLL: Duration = Duration::from_millis(25);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const CLIENT_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3);
+/// Clients that may keep the Host waiting for their first frame at once.
+const MAX_UNPROVEN_CLIENTS: usize = 16;
 const FRAME_COMPLETION_TIMEOUT: Duration = Duration::from_secs(64);
 const CLIENT_QUEUE_CAPACITY: usize = 2_048;
 const PROVIDER_WAIT_POLL: Duration = Duration::from_millis(20);
@@ -2718,11 +2722,63 @@ impl WindowsServerState {
     }
 }
 
+/// The clients that the Host doesn't know yet, the oldest first.
+#[derive(Default)]
+struct UnprovenClients(Mutex<VecDeque<Arc<WindowsNamedPipeInterrupt>>>);
+
+impl UnprovenClients {
+    /// One more than may wait ends the wait for the oldest that has said
+    /// nothing, or for the oldest of all.
+    fn enter(self: &Arc<Self>, pipe: Arc<WindowsNamedPipeInterrupt>) -> UnprovenClient {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.len() >= MAX_UNPROVEN_CLIENTS {
+            let silent = waiting.iter().position(|client| !client.has_spoken());
+            if let Some(client) = waiting.remove(silent.unwrap_or(0)) {
+                client.interrupt();
+            }
+        }
+        waiting.push_back(Arc::clone(&pipe));
+        drop(waiting);
+        UnprovenClient {
+            waiting: Arc::clone(self),
+            pipe,
+        }
+    }
+}
+
+/// One of them, until it is dropped.
+struct UnprovenClient {
+    waiting: Arc<UnprovenClients>,
+    pipe: Arc<WindowsNamedPipeInterrupt>,
+}
+
+impl UnprovenClient {
+    /// False if it had to give way to another.
+    fn leave(&self) -> bool {
+        let mut waiting = self
+            .waiting
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = waiting.len();
+        waiting.retain(|other| !Arc::ptr_eq(other, &self.pipe));
+        waiting.len() < before
+    }
+}
+
+impl Drop for UnprovenClient {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
 fn accept_loop(
     mut listener: WindowsNamedPipeListener,
     state: Arc<WindowsServerState>,
     token: String,
 ) {
+    let unproven = Arc::new(UnprovenClients::default());
+    let mut refused_one = false;
     while !state.stopping.load(Ordering::Acquire) {
         let accepted =
             match listener.accept_before(Some(Instant::now() + Duration::from_millis(250))) {
@@ -2737,41 +2793,64 @@ fn accept_loop(
                     continue;
                 }
             };
-        let codec = FrameCodec::new(FrameLimits::default());
-        let (first, attestable) = match accepted.read_first_frame_before(
-            &codec,
-            Instant::now() + CLIENT_ADMISSION_TIMEOUT,
-            FRAME_COMPLETION_TIMEOUT,
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                log_connection_failure("first frame", &error);
-                continue;
+        if accepted.is_restricted() {
+            // Once is enough: they may come without end.
+            if !std::mem::replace(&mut refused_one, true) {
+                log_connection_failure("client check", &"its token is restricted");
             }
-        };
-        let scope = SessionScope::new(
-            state.fence.workspace_id.clone(),
-            state.fence.session_id.clone(),
-            state.fence.host_instance_id.clone(),
-        );
-        let verified = match attestable.verify_same_user(scope) {
-            Ok(verified) => verified,
-            Err(error) => {
-                log_connection_failure("same-user check", &error);
-                continue;
-            }
-        };
-        let (reader, writer, interrupt, _peer) = verified.into_parts();
-        let interrupt: Arc<dyn TransportInterrupt> = interrupt;
-        let transport = ClientTransport::new(reader, writer, interrupt);
+            continue;
+        }
+        let client = unproven.enter(accepted.interrupt_handle());
         let client_state = Arc::clone(&state);
         let client_token = token.clone();
-        thread::spawn(move || {
-            if let Err(error) = serve_client(first, transport, client_state, &client_token) {
-                log_connection_failure("serving", &error);
+        let started = thread::Builder::new().spawn(move || {
+            let admitted = admit_client(accepted, &client_state);
+            let stayed = client.leave();
+            match admitted {
+                Ok(_) if !stayed => {
+                    log_connection_failure("first frame", &TransportError::Interrupted);
+                }
+                Ok((first, transport)) => {
+                    if let Err(error) = serve_client(first, transport, client_state, &client_token)
+                    {
+                        log_connection_failure("serving", &error);
+                    }
+                }
+                Err((stage, error)) => log_connection_failure(stage, &error),
             }
         });
+        if let Err(error) = started {
+            log_connection_failure("starting to serve", &error);
+        }
     }
+}
+
+/// At which step it ended, and why.
+type NotAdmitted = (&'static str, DynError);
+
+/// Waits for the client's first frame, and only then finds out who it is.
+fn admit_client(
+    accepted: AcceptedWindowsNamedPipe,
+    state: &WindowsServerState,
+) -> std::result::Result<(hmux_host::local_protocol::DecodedFrame, ClientTransport), NotAdmitted> {
+    let (first, attestable) = accepted
+        .read_first_frame_before(
+            &FrameCodec::new(FrameLimits::default()),
+            Instant::now() + CLIENT_ADMISSION_TIMEOUT,
+            FRAME_COMPLETION_TIMEOUT,
+        )
+        .map_err(|error| ("first frame", error.into()))?;
+    let scope = SessionScope::new(
+        state.fence.workspace_id.clone(),
+        state.fence.session_id.clone(),
+        state.fence.host_instance_id.clone(),
+    );
+    let verified = attestable
+        .verify_same_user(scope)
+        .map_err(|error| ("same-user check", error.into()))?;
+    let (reader, writer, interrupt, _peer) = verified.into_parts();
+    let interrupt: Arc<dyn TransportInterrupt> = interrupt;
+    Ok((first, ClientTransport::new(reader, writer, interrupt)))
 }
 
 /// Standard error is `HMUX_RUNTIME_LOG` when that is set (`host_stderr`).
@@ -3875,6 +3954,47 @@ fn managed_hosts_offer_runtime_state_only() {
             .iter()
             .any(|c| c == "agent_runtime_state_only_v1")
     );
+}
+
+#[cfg(test)]
+mod unproven_client_tests {
+    use super::*;
+    use hmux_local_platform::transport::FrameWriter as _;
+    use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeTransport;
+
+    #[test]
+    fn the_oldest_silent_client_gives_way_and_one_that_spoke_stays() {
+        let address = PathBuf::from(format!(r"\\.\pipe\hmux-unproven-{}", std::process::id()));
+        let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
+        let waiting = Arc::new(UnprovenClients::default());
+        let mut connect = |speaks: bool| {
+            let client = WindowsNamedPipeTransport::connect_before(&address, None).unwrap();
+            let accepted = listener.accept_before(None).unwrap();
+            let (reader, mut writer, _) = client.into_parts();
+            if speaks {
+                writer.write_frame(&[1]).unwrap();
+            }
+            (waiting.enter(accepted.interrupt_handle()), reader, writer)
+        };
+        let spoke = connect(true);
+        let silent = connect(false);
+        let rest: Vec<_> = (2..MAX_UNPROVEN_CLIENTS).map(|_| connect(false)).collect();
+
+        let one_more = connect(false);
+        assert!(!silent.0.leave());
+        assert!(spoke.0.leave());
+        assert!(rest.iter().all(|client| client.0.leave()));
+        assert!(one_more.0.leave());
+
+        // One whose thread never started leaves too.
+        drop(connect(true));
+        assert!(waiting.0.lock().unwrap().is_empty());
+
+        // Where all have spoken, it is the oldest.
+        let all: Vec<_> = (0..=MAX_UNPROVEN_CLIENTS).map(|_| connect(true)).collect();
+        assert!(!all[0].0.leave());
+        assert!(all[1..].iter().all(|client| client.0.leave()));
+    }
 }
 
 #[cfg(test)]

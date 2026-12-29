@@ -120,6 +120,8 @@ kinds! {
     ConversationImageV1 => Read,
     ConversationAttachmentV1 => Read,
     AgentPromptV1 => Write,
+    AgentAlertPromptV1 => Write,
+    AgentChatAlertSendV1 => Write,
     AgentPromptV2 => Write,
     AgentBackgroundWorkV1 => Read,
     ConversationWatchV1 => Read,
@@ -223,7 +225,23 @@ impl ConversationSink for Sides {
         unreachable!("no example reads")
     }
 
-    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
+    fn prompt(
+        &self,
+        request: PromptRequest,
+        permission: &PhonePermission,
+        source: crate::conversation::PromptSource,
+    ) -> HubAgentPromptResult {
+        if request.text == "next" {
+            assert_eq!(source, crate::conversation::PromptSource::Alert);
+            assert!(!request.keep_during_handover);
+            if request.expected_terminal_epoch != "epoch" {
+                return HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "replaced");
+            }
+            if permission.holds() {
+                self.write(request.text, permission);
+                return HubAgentPromptResult::written(request.expected_terminal_epoch, "7");
+            }
+        }
         self.write(request.text, permission);
         HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
     }
@@ -649,6 +667,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             },
             &[],
         ),
+        with(HubRequest::AgentAlertPromptV1 {
+            box_id: BOX_ID.into(),workspace_id:id("workspace"),session_id:id("session"),
+            expected_terminal_epoch:id("epoch"),text:id("next").into(),notice:id("t.0123456789abcdef0123456789abcdef"),
+        },&[]),
+        with(HubRequest::AgentChatAlertSendV1 {
+            box_id:BOX_ID.into(),agent_id:id("agent"),action_id:id("press"),interaction_session_id:id("chat"),text:id("a message").into(),
+        },&[]),
         with(
             HubRequest::AgentPromptV2 {
                 box_id: BOX_ID.into(),
@@ -821,6 +846,129 @@ fn every_kind_that_writes_has_an_example() {
     assert_eq!(shown, writes);
 }
 
+fn late_press(hub: &TestHub, index: usize) -> dure_hub_protocol::conversation::AgentPromptState {
+    let request = serde_json::from_value(json!({"kind":"agent_alert_prompt_v1","box_id":BOX_ID,
+        "workspace_id":"workspace","session_id":"session","expected_terminal_epoch":"epoch",
+        "notice":format!("t.{index:032x}"),"text":"next"}))
+    .unwrap();
+    dure_hub_protocol::conversation::read_prompt(&mut hub.ask_as(hub.token(), request))
+        .unwrap()
+        .state
+}
+
+#[test]
+fn an_unseen_press_survives_expiry_and_eviction() {
+    use dure_hub_protocol::conversation::AgentPromptState;
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    let sides = Arc::new(Sides::default());
+    let hub = TestHub::start(|services| {
+        services
+            .keeping_notices(store.clone())
+            .serving_conversations(sides.clone())
+    });
+    let now = std::time::Instant::now();
+    let keep = |index: usize, at| {
+        store.keep_answer(
+            &format!("t.{index:032x}"),
+            serde_json::from_value(
+                json!({"hub_notice_version":1,"status":"found","key":"session","text":"Done",
+        "reply":{"terminalEpoch":"epoch"}}),
+            )
+            .unwrap(),
+            vec![hub.phone_id().into()],
+            at,
+        )
+    };
+    keep(0, now - std::time::Duration::from_secs(660));
+    let expired = late_press(&hub, 0);
+    for i in 1..=65 {
+        keep(i, now);
+    }
+    let evicted = late_press(&hub, 1);
+    assert_eq!([expired, evicted], [AgentPromptState::WrittenToPty; 2]);
+    assert_eq!(sides.written(), ["next", "next"]);
+}
+
+#[test]
+fn restarting_forgets_the_notice_but_remembers_the_press() {
+    use dure_hub_protocol::conversation::AgentPromptState;
+    let root = Arc::new(tempfile::tempdir().unwrap());
+    let sides = Arc::new(Sides::default());
+    let start = || {
+        TestHub::start_in(root.clone(), |services| {
+            services.serving_conversations(sides.clone())
+        })
+    };
+    let phone = start().phone_id().to_owned();
+    let hub = start();
+    assert_eq!(hub.phone_id(), phone);
+    assert_eq!(late_press(&hub, 2), AgentPromptState::WrittenToPty);
+    drop(hub);
+    let saved = std::fs::read_to_string(root.path().join("terminal-replies.json")).unwrap();
+    assert!(!saved.contains("next"));
+    let hub = start();
+    assert_eq!(late_press(&hub, 2), AgentPromptState::Unknown);
+    assert_eq!(late_press(&hub, 3), AgentPromptState::WrittenToPty);
+    assert_eq!(sides.written(), ["next", "next"]);
+}
+
+#[test]
+fn a_broken_press_record_refuses_without_writing() {
+    use dure_hub_protocol::conversation::AgentPromptState;
+    let sides = Arc::new(Sides::default());
+    let hub = TestHub::start(|services| services.serving_conversations(sides.clone()));
+    let path = hub.registry().root().join("terminal-replies.json");
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(late_press(&hub, 2), AgentPromptState::Refused);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    assert_eq!(late_press(&hub, 3), AgentPromptState::Refused);
+    assert!(sides.written().is_empty());
+}
+
+#[test]
+fn answer_reply_claims_one_terminal_write_even_if_the_receipt_was_lost() {
+    use dure_hub_protocol::conversation::{AgentPromptState, read_prompt};
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    let sides = Arc::new(Sides::default());
+    let hub = TestHub::start(|services| {
+        services
+            .keeping_notices(store.clone())
+            .serving_conversations(sides.clone())
+    });
+    let id = "t.0123456789abcdef0123456789abcdef";
+    let answer = serde_json::from_value(
+        json!({"hub_notice_version":1,"status":"found","key":"session","text":"Done",
+        "reply":{"terminalEpoch":"epoch"}}),
+    )
+    .unwrap();
+    store.keep_answer(
+        id,
+        answer,
+        vec![hub.phone_id().into()],
+        std::time::Instant::now(),
+    );
+    let press = |id: &str, epoch| {
+        let request =
+            serde_json::from_value(json!({"kind":"agent_alert_prompt_v1","box_id":BOX_ID,
+            "workspace_id":"workspace","session_id":"session","expected_terminal_epoch":epoch,
+            "notice":id,"text":"next"}))
+            .unwrap();
+        read_prompt(&mut hub.ask_as(hub.token(), request)).unwrap()
+    };
+    assert_eq!(
+        press("t.1123456789abcdef0123456789abcdef", "other").state,
+        AgentPromptState::Refused
+    );
+    assert!(sides.written().is_empty());
+    assert_eq!(press(id, "epoch").state, AgentPromptState::WrittenToPty);
+    assert_eq!(sides.written(), ["next"]);
+    assert_eq!(press(id, "epoch").state, AgentPromptState::Unknown);
+    store.clear();
+    assert_eq!(press(id, "epoch").state, AgentPromptState::Unknown);
+    assert!(sides.written().is_empty());
+}
+
 #[test]
 fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     let home = tempfile::tempdir().unwrap();
@@ -983,7 +1131,10 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         .decide_answers(&other.device_id, false)
         .unwrap();
     assert!(ask_as(&other.token, question()).is_empty());
-    for example in examples(home.path()) {
+    for mut example in examples(home.path()) {
+        if let HubRequest::AgentAlertPromptV1 { notice, .. } = &mut example.0 {
+            *notice = "t.2123456789abcdef0123456789abcdef".into();
+        }
         let answers = KINDS.contains(&(kind(&example.0), Does::Answer));
         assert_eq!(ask_as(&other.token, example).len(), usize::from(!answers));
     }
@@ -992,7 +1143,11 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         .unwrap();
     assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
     hub.connections().permit_nothing(true);
-    for example in examples(home.path()) {
+    for mut example in examples(home.path()) {
+        if let HubRequest::AgentAlertPromptV1 { notice, .. } = &mut example.0 {
+            // Exercise permission on a fresh press, without a prior reservation.
+            *notice = "t.1123456789abcdef0123456789abcdef".into();
+        }
         let kind = kind(&example.0);
         assert_eq!(
             ask(example),

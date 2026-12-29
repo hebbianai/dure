@@ -103,7 +103,7 @@ export function spawnReuseProblem(opts, { positionalPrompt }) {
     [opts.skipPermissions === true, "--skip-permissions"], [opts.permissionOverride !== undefined, "--permission-override"],
     [opts.setupCommand !== undefined, "--setup-command"], [opts.runtime !== undefined, "--runtime"],
     [opts.notifyBatch !== undefined, "--notify-batch"], [opts.sendDelivery !== undefined, "--send-delivery"], [opts.backendSpecified === true, "--backend"],
-    [opts.account !== undefined, "--account"], [opts.noRecovery === true, "--no-recovery"], [opts.ephemeral === true, "--ephemeral"], [opts.whenRoom === true, "--when-room"],
+    [opts.account !== undefined, "--account"], [opts.noRecovery === true, "--no-recovery"], [opts.ephemeral === true, "--ephemeral"], [opts.whenRoom === true, "--when-room"], [opts.now === true, "--now"],
     [opts.model !== undefined, "--model"], [opts.effort !== undefined, "--effort"],
     [opts.parent !== undefined, "--parent"], [opts.parentWorkspace !== undefined, "--parent-workspace"], [opts.noParent === true, "--no-parent"],
   ].filter(([given]) => given).map(([, flag]) => flag);

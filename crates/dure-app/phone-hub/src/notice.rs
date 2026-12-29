@@ -9,8 +9,8 @@
 //! pastes, by its device (`session_file::PasteBudget`). The bound on all of them together is the hub's
 //! ([`HUB_PACE`], and its day, kept by the backend).
 
-use dure_hub_protocol::notice::HubNoticeAnswer;
-use std::collections::{HashMap, VecDeque};
+use dure_hub_protocol::notice::{HubNoticeAnswer, is_answer_notice};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -225,6 +225,152 @@ impl SenderBudgets {
             None => Duration::ZERO,
         }
     }
+}
+
+const MAX_PRESSES: usize = 4096;
+const REMEMBER_MS: u64 = 48 * 60 * 60 * 1000;
+
+/// Only the digest of the authenticated device and notice, and when the
+/// write was reserved. A notice may have expired long before its first press.
+/// Never make room by dropping a recent reservation: a lost receipt can be
+/// followed by another delivery, even to a different hub process.
+pub(super) fn claim_terminal(
+    registry: &crate::devices::DeviceRegistry,
+    id: &str,
+    phone: &str,
+    now: u64,
+) -> Result<bool, ()> {
+    if !is_answer_notice(id) {
+        return Err(());
+    }
+    let _lock = registry
+        .writer_until(Instant::now() + Duration::from_secs(2))
+        .map_err(|_| ())?
+        .ok_or(())?;
+    let path = registry.root().join("terminal-replies.json");
+    let mut claims = read_terminal_claims(&path, now)?;
+    claims.retain(|_, at| now.saturating_sub(*at) < REMEMBER_MS);
+    let key = crate::devices::token_digest(&format!("{phone}:{}", id.to_ascii_lowercase()));
+    if claims.contains_key(&key) {
+        return Ok(false);
+    }
+    if claims.len() >= MAX_PRESSES {
+        return Err(());
+    }
+    claims.insert(key, now);
+    let bytes = serde_json::to_vec(&claims).map_err(|_| ())?;
+    registry.write_private(&path, &bytes).map_err(|_| ())?;
+    Ok(true)
+}
+
+// The registry writer lock covers reading, setting aside and replacing the file.
+// Until the last possible reservation expires, an unreadable record must block writes.
+fn read_terminal_claims(path: &std::path::Path, now: u64) -> Result<BTreeMap<String, u64>, ()> {
+    use std::io::{ErrorKind, Read};
+    const LIMIT: u64 = MAX_PRESSES as u64 * 96;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(_) => return Err(()),
+    };
+    let mut bytes = Vec::new();
+    (&file)
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.len() as u64 <= LIMIT
+        && let Ok(claims) = serde_json::from_slice::<BTreeMap<String, u64>>(&bytes)
+        && claims.len() <= MAX_PRESSES
+        && claims.keys().all(|key| {
+            key.len() == 64
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    {
+        return Ok(claims);
+    }
+    let metadata = file.metadata().map_err(|_| ())?;
+    let modified = metadata
+        .modified()
+        .map_err(|_| ())?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ())?;
+    if !metadata.is_file()
+        || Duration::from_millis(now).saturating_sub(modified) <= Duration::from_millis(REMEMBER_MS)
+    {
+        return Err(());
+    }
+    drop(file);
+    let aside = (1..1000)
+        .map(|n| path.with_extension(format!("json.unreadable-{n}")))
+        .find(|p| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == ErrorKind::NotFound))
+        .ok_or(())?;
+    std::fs::rename(path, aside).map_err(|_| ())?;
+    crate::trouble::report(
+        crate::trouble::HubTrouble::TerminalRepliesSetAside,
+        None,
+        &"retention period elapsed",
+    );
+    Ok(BTreeMap::new())
+}
+
+#[test]
+fn only_expired_damaged_terminal_records_are_set_aside_and_reported_once() {
+    use crate::trouble::take_reported;
+    use std::time::UNIX_EPOCH;
+    let id = "t.0123456789abcdef0123456789abcdef";
+    let oversized = vec![b'x'; MAX_PRESSES * 96 + 1];
+    for broken in [
+        b"{private".as_slice(),
+        br#"{"bad":123}"#,
+        oversized.as_slice(),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let registry = crate::devices::DeviceRegistry::new(root.path());
+        let path = root.path().join("terminal-replies.json");
+        std::fs::write(&path, broken).unwrap();
+        let modified = Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + modified)
+            .unwrap();
+        let claim = |age| claim_terminal(&registry, id, "phone", 1_700_000_000_000 + age);
+        assert_eq!(claim(REMEMBER_MS), Err(()));
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
+        assert!(take_reported().is_empty());
+        assert_eq!(claim(REMEMBER_MS + 1), Ok(true));
+        let reports = take_reported();
+        assert_eq!(reports.len(), 1);
+        assert!(!reports[0].0.to_string().contains("private"));
+        assert_eq!(
+            std::fs::read(path.with_extension("json.unreadable-1")).unwrap(),
+            broken
+        );
+        assert_eq!(claim(REMEMBER_MS + 2), Ok(false));
+        assert!(take_reported().is_empty());
+    }
+}
+
+#[test]
+fn terminal_claims_distinguish_phones_and_never_evict_a_recent_press() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = crate::devices::DeviceRegistry::new(root.path());
+    let id = "t.0123456789abcdef0123456789abcdef";
+    let claim = |phone, now| claim_terminal(&registry, id, phone, now);
+    assert_eq!(claim("one", 1), Ok(true));
+    assert_eq!(claim("two", 2), Ok(true));
+    let two_days = 48 * 60 * 60 * 1000;
+    assert_eq!(claim("one", two_days), Ok(false));
+    assert_eq!(claim("one", two_days + 2), Ok(true));
+    let path = root.path().join("terminal-replies.json");
+    let full = (0..MAX_PRESSES)
+        .map(|n| (format!("{n:064x}"), two_days))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    std::fs::write(path, serde_json::to_vec(&full).unwrap()).unwrap();
+    assert_eq!(claim("three", two_days + 1), Err(()));
 }
 
 /// One notice a phone may read, in memory only.

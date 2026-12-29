@@ -59,6 +59,7 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
+  restoreReply?: () => void;
   /** Follows what home lists: a resting transcript whether its computer is there, a
    * conversation what its agent asks, whether it works and what its last turn failed on,
    * a Chat agent's chat when the limit that stopped it resets, or when it goes on by itself. */
@@ -214,6 +215,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
         : undefined;
     let shown = false;
     const view = createAgentChatView({
+      replyKey: { hubId: source.place, agentId: session.session_id },
       load: { hubId: source.id, target, fresh: async () => {
         await deps.resume?.refresh();
         const hub = hubNow(screen, deps);
@@ -418,6 +420,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         { back, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
       );
     },
+    restoreReply: () => kept?.chat.restoreReply?.(),
     giveFirst(key: string): void {
       if (kept?.key === key) kept.chat.giveFirst?.();
     },

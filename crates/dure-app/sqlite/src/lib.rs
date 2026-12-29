@@ -989,17 +989,31 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn recover_agent_turn_effects<'a>(
+    fn recover_agent_turn_effects_with_idle<'a>(
         &'a self,
         binding: &'a dure_app::AgentInteractionBindingV1,
         at_ms: i64,
         queues_steers: bool,
+        provider_idle: bool,
     ) -> DomainStoreFuture<'a, ()> {
         Box::pin(agent_timeline::recover_turn_effects(
             &self.pool,
             binding,
             at_ms,
             queues_steers,
+            provider_idle,
+        ))
+    }
+
+    fn has_abandoned_queued_start<'a>(
+        &'a self,
+        binding: &'a dure_app::AgentInteractionBindingV1,
+        client_message_id: &'a dure_app::AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(agent_timeline::has_abandoned_queued_start(
+            &self.pool,
+            binding,
+            client_message_id,
         ))
     }
 
