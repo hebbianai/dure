@@ -4,7 +4,7 @@
 // ends, anywhere, its card goes on every surface, as in Chat. With no
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -29,7 +29,7 @@ import {
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { FailedTurnBar } from "@/components/team/TeamAgentNow";
-import { useAppAgentNow } from "@/components/team/useAgentNow";
+import { useAppAgentNow, useUnlistedChatActivity } from "@/components/team/useAgentNow";
 import { signsInOnItsHost } from "@/components/work/WorkAccount";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
@@ -57,6 +57,10 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { goesOnElsewhere } from "@/lib/agents/providerMove";
+import {
+	structuredActivityDisplayState,
+	unlistedChatProfile,
+} from "@/lib/agents/structuredAgentRuntime";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -64,6 +68,7 @@ import type { Agent } from "@/types";
 
 export function WorkAgentAsks({
 	agent,
+	unlisted,
 	title,
 	line,
 	onOpenTerminal,
@@ -72,6 +77,9 @@ export function WorkAgentAsks({
 	 * conversation's to show; absent for one the app doesn't run, and while
 	 * its work beside shows the card, which keeps the line. */
 	agent?: Agent;
+	/** A Work conversation whose agent isn't in the app's own list yet: its
+	 * backend's chat activity feed still names its session and open requests. */
+	unlisted?: { readonly profile: string; readonly agentId: string };
 	/** What the conversation calls the agent, for its terminal's window. */
 	title?: string;
 	/** The line of what the agent does now. */
@@ -81,7 +89,13 @@ export function WorkAgentAsks({
 	 * while that terminal shows already: the card offers no way there. */
 	onOpenTerminal?: (() => void) | null;
 }) {
-	if (!agent) return line;
+	if (!agent) return unlisted ? (
+		<UnlistedChatAgentAsks
+			profile={unlisted.profile}
+			agentId={unlisted.agentId}
+			line={line}
+		/>
+	) : line;
 	const target = agentSessionWindowTarget(agent);
 	const own = !target ? line : target.kind === "chat" ? (
 		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
@@ -219,7 +233,37 @@ function ChatAgentAsks({
 	if (isFailedDisplayState(state) || waits)
 		return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} onlyOffered={waits} />;
 	return ASKS.has(state) ? (
-		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
+		<ChatAgentSessionAsks agentId={agent.id} profile={profile} line={line} />
+	) : (
+		line
+	);
+}
+
+/** An unlisted headless Chat agent's request, read through the same session
+ * and card as a listed Chat agent once its backend's activity feed reports
+ * that it waits on its person. */
+function UnlistedChatAgentAsks({
+	profile,
+	agentId,
+	line,
+}: {
+	profile: string;
+	agentId: string;
+	line: ReactNode;
+}) {
+	const activity = useUnlistedChatActivity(profile, agentId);
+	const interactionSessionId = activity?.interactionSessionId;
+	const chatProfile = useMemo(
+		() =>
+			interactionSessionId === undefined
+				? undefined
+				: unlistedChatProfile(profile, { interactionSessionId }),
+		[profile, interactionSessionId],
+	);
+	if (!activity || !chatProfile) return line;
+	const state = structuredActivityDisplayState(activity);
+	return ASKS.has(state) ? (
+		<ChatAgentSessionAsks agentId={agentId} profile={chatProfile} line={line} />
 	) : (
 		line
 	);
@@ -418,15 +462,15 @@ function FailedTurnCard({
 }
 
 function ChatAgentSessionAsks({
-	agent,
+	agentId,
 	profile,
 	line,
 }: {
-	agent: Agent;
+	agentId: string;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
 }) {
-	const session = useAgentChatSession(agent.id, profile);
+	const session = useAgentChatSession(agentId, profile);
 	const pending = session.page?.pendingRequests ?? [];
 	if (pending.length === 0) return line;
 	return (

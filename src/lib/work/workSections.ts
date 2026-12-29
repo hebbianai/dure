@@ -137,7 +137,7 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 	// A message of which nobody knows whether it arrived must not stay unseen
 	// (#4301) while its agent could take it: a stopped one's row holds nothing.
 	const unconfirmed = unconfirmedWaits(agent, direct);
-	const attention = agent?.needsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0 || unconfirmed;
+	const attention = agent?.needsPerson || row.unlistedNeedsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0 || unconfirmed;
 	// A phone's cached conversation, or the desktop's after a restart, has no failure annotation yet.
 	const cached = !agent && direct && !direct.failedStart && mark !== undefined;
 	return {

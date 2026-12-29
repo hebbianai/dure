@@ -1646,4 +1646,57 @@ describe("N12: post-start worktree path visibility and copy", () => {
 			document.querySelector('[data-slot="work-new-started-worktree"]'),
 		).toBeNull();
 	});
+
+	it("shows the waiting line for an unlisted headless Chat agent waiting for approval (#5195)", () => {
+		const headless = agent("headless", {
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-headless",
+			},
+		});
+		const row: WorkRow = { ...directRow(headless), agent: undefined };
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					headless: {
+						agentId: "headless",
+						interactionSessionId: "interaction-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		render(
+			<TeamChannelsProvider source={directSource(headless, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="team-agent-now"]')?.textContent).toContain(
+			t("agents.status.approvalRequired"),
+		);
+
+		// A departed unlisted agent (`here === false`) ignores stale backend chat activity.
+		cleanup();
+		const departedRow: WorkRow = {
+			...row,
+			direct: {
+				...row.direct!,
+				with: [{ principal: "p", kind: "agent", agentId: "headless", here: false }],
+			},
+		};
+		render(
+			<TeamChannelsProvider source={directSource(headless, "dm")}>
+				<WorkDirectConversation row={departedRow} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="team-agent-now"]')).toBeNull();
+	});
 });
