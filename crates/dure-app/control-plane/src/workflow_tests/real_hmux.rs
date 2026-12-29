@@ -14,12 +14,16 @@ impl RealHmux {
         let guardian = PathBuf::from(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").expect(
             "run this smoke through scripts/run-hmux-tests.mjs so fixture cleanup is supervised",
         ));
-        assert!(root.path().canonicalize().unwrap().starts_with(guardian));
-        let runtime = PathBuf::from(std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap())
-            .canonicalize()
-            .unwrap();
-        let cli = PathBuf::from(std::env::var_os("DURE_QA_HMUX_BIN").unwrap())
-            .canonicalize()
+        assert!(
+            dunce::canonicalize(root.path())
+                .unwrap()
+                .starts_with(guardian)
+        );
+        let runtime = dunce::canonicalize(PathBuf::from(
+            std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap(),
+        ))
+        .unwrap();
+        let cli = dunce::canonicalize(PathBuf::from(std::env::var_os("DURE_QA_HMUX_BIN").unwrap()))
             .unwrap();
         // Keep discovery evidence until the outer guardian has retired every
         // exact Host generation, including when a test panics during launch.

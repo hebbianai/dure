@@ -177,9 +177,7 @@ async fn a_phone_keeps_the_persons_note_and_reply_when_they_choose_reports_to() 
             &state.projects_catalog_path,
             "phone-project".into(),
             "Phone project".into(),
-            folder
-                .path()
-                .canonicalize()
+            dunce::canonicalize(folder.path())
                 .unwrap()
                 .to_str()
                 .unwrap()

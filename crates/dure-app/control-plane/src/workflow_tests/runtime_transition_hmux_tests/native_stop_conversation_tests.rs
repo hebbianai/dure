@@ -200,10 +200,11 @@ async fn close_broken_ready_generation(retain_host: bool, provider_alive: bool) 
     bind_source_conversation(&state, &agent_id, &source, None).await;
     let before = hmux.session(&source);
     let signal = |process: &hmux_client::ProcessDescriptor, signal: &str| {
-        let identity_module = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../scripts/lib/process-identity.mjs")
-            .canonicalize()
-            .unwrap();
+        let identity_module = dunce::canonicalize(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../scripts/lib/process-identity.mjs"),
+        )
+        .unwrap();
         let result = std::process::Command::new("node")
             .args(["--input-type=module", "-e", r#"
                 import assert from 'node:assert/strict';

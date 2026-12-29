@@ -147,6 +147,7 @@ it("offers resume only for the current unexpected exit on a capable computer", (
     last_conversation: true, resume_session: true, presentation: { agentId: "agent" },
   };
   expect(resumableAgentId(ended)).toBe("agent");
+  expect(resumableAgentId({ ...ended, provider_id: "codebuff" })).toBeUndefined();
   for (const difference of [
     { resume_session: undefined }, { ready: true }, { agent_chat: true }, { last_conversation: false },
     { presentation: { ...ended.presentation, restingSinceMs: 100 } }, { presentation: undefined },

@@ -1,3 +1,4 @@
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { type ProviderPreflight, providerPreflight } from "@/lib/ipc";
 import {
 	PROVIDERS,
@@ -14,6 +15,7 @@ export class ProviderPreflightError extends Error {
 }
 
 export function providerExecutable(provider: Provider): string {
+	requireActiveProvider(provider);
 	const executable = PROVIDERS[provider].cmd.trim().split(/\s+/, 1)[0];
 	if (!executable)
 		throw new Error(`Provider ${provider} has no executable command`);

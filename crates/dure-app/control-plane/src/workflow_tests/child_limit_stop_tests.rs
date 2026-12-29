@@ -113,7 +113,9 @@ impl LimitedChild {
         let (context, _) = prepare_exact_session_run(&state).await;
         if provider == "claude" {
             state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-                provider, "/bin/sh", false,
+                provider,
+                crate::fixture_programs::shell().to_str().unwrap(),
+                false,
             ));
         }
         let (child, repository) = spawn_child_linked_to(

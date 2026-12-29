@@ -2,6 +2,11 @@
 import { createDockview, type SerializedDockview } from "dockview-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rollbackCreatedAgentRegistration } from "@/lib/agents/agentRegistrationRollback";
+import {
+	agentRemovalRegistrationIdentity,
+	parseManagedAgentRemovalRegistrationIdentity,
+	sameAgentRemovalTarget,
+} from "@/lib/agents/agentRemovalRegistration";
 import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
 import {
 	normalizePersistedState,
@@ -481,4 +486,22 @@ describe("durable current-reference removal", () => {
 			);
 		},
 	);
+});
+
+it("removes a saved Codebuff registration and pane after shutdown", async () => {
+	const saved = { ...former, provider: "codebuff" as const };
+	const baseline = state({ a: layout() });
+	baseline.agents = [saved, current];
+	await install(baseline);
+	const identity = parseManagedAgentRemovalRegistrationIdentity(agentRemovalRegistrationIdentity(saved));
+	expect(identity).toBeDefined();
+	await expect(removeAgentProjectionDurably({
+		agents: [{
+			agentId: saved.id,
+			panelIds: [paneId],
+			applies: (candidate) => sameAgentRemovalTarget(candidate, identity!),
+		}],
+	})).resolves.toBe(true);
+	expect(readState().agents.map(({ id }) => id)).toEqual([current.id]);
+	expectRestored(readState().layouts.a, ["sibling"]);
 });

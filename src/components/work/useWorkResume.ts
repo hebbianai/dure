@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { useCallback, useEffect, useState } from "react";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
@@ -89,7 +90,7 @@ export function useWorkResume(agent: Agent | undefined) {
 		})();
 	}, [agent, pending, action]);
 	return {
-		...(agent && !restart && continuation.state === "none" ? { resume } : {}),
+		...(agent && isActiveProvider(agent.provider) && !restart && continuation.state === "none" ? { resume } : {}),
 		resuming: pending !== undefined,
 		label: action,
 	};

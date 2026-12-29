@@ -277,7 +277,11 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
         &state.projects_catalog_path,
         "review-project".into(),
         "Example".into(),
-        repo.path().canonicalize().unwrap().to_str().unwrap().into(),
+        dunce::canonicalize(repo.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
     )
     .unwrap();
     let authority = BackendRequestAuthority {
@@ -359,6 +363,7 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
     }
 }
 
+// A reader answers only on Linux and macOS.
 #[cfg(unix)]
 #[tokio::test]
 async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_live_head() {
