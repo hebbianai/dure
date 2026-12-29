@@ -159,6 +159,8 @@ export interface ProviderSpec {
   /** The provider's Chat starts a conversation of its own for an agent that
    * goes on from another provider's Chat as the same agent (#2857). */
   takesMovedChat?: boolean;
+  /** The same of a terminal, whose agent goes on in the provider's own. */
+  takesMovedTerminal?: boolean;
   short?: string;
 }
 
