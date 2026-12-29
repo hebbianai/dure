@@ -386,7 +386,9 @@ async fn given_back(deleted: bool, held: bool) -> Seen {
 /// The turn that took the message fails at a usage limit. What Retry sends
 /// is read from the failure. The recovery that continues such a turn at the
 /// reset reads the same message from the same rows: the store's own test
-/// has that way (`a_recovery_gives_no_message_its_sender_deleted_while_it_waited`).
+/// has that way (`a_recovery_gives_no_message_its_sender_deleted_while_it_waited`),
+/// and the failed turn that took a notice with several messages inside it
+/// (`a_failed_turn_gives_no_notice_again_that_holds_a_deleted_message`).
 async fn failed_turn(deleted: bool) -> Seen {
     let (mut listed, seq) = written().await;
     let queue = listed.chat.queue().await;

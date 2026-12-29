@@ -4824,7 +4824,8 @@ pub(crate) async fn latest_failure_on(
 /// The message the failed turn answered (`FAILED_INPUT_SQL`), for the
 /// failure row at `sequence` that names `turn_id` and `client_message_id`.
 /// A message its sender deleted since is not it, the failure's own neither
-/// (#5119): what a failed turn offers for sending again, and what a recovery
+/// (#5119), and neither is Dure's notice of a cut turn that holds such a
+/// message: what a failed turn offers for sending again, and what a recovery
 /// gives its agent again, is the newest that still stands, or nothing.
 async fn failed_input_on(
     connection: &mut SqliteConnection,
@@ -4848,14 +4849,10 @@ async fn failed_input_on(
         let Some((markdown, id, at)) = taken else {
             return Ok(None);
         };
-        let deleted = if let Some(id) = id
-            && let Ok(id) = AgentClientMessageIdV1::new(id)
-        {
-            crate::agent_deleted_messages::said_on(connection, binding, &id).await?
-        } else {
-            false
-        };
-        if !deleted {
+        let id = id.as_deref();
+        let gone =
+            crate::agent_deleted_messages::holds_deleted_on(connection, binding, id, &markdown);
+        if !gone.await? {
             return Ok(Some(markdown));
         }
         before = at;

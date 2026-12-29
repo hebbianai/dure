@@ -21,7 +21,7 @@ use sqlx::SqliteConnection;
 
 use crate::SqliteDomainStore;
 use crate::agent_timeline::{append_item_on, binding_on, stable_item_id};
-use crate::error::map_sqlx;
+use crate::error::{map_sqlx, serialization};
 
 impl SqliteDomainStore {
     /// Says in the agent's conversation that the sender of `original`
@@ -100,7 +100,7 @@ fn said_id(
 
 /// Whether the conversation says that the sender of the message `id`
 /// deleted it.
-pub(crate) async fn said_on(
+async fn said_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     id: &AgentClientMessageIdV1,
@@ -114,6 +114,57 @@ pub(crate) async fn said_on(
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_deleted_agent_message", error))
+}
+
+/// Whether `input`, which a turn took under `id`, is not given again: its
+/// sender deleted it, or it is Dure's notice of a cut turn with several
+/// messages inside it, of which a sender deleted one. Such a notice is one
+/// input, and nothing takes a message's words out of what a turn took: what
+/// would give it again gives nothing (#3633). What a failed turn offers for
+/// sending again and what a recovery gives its agent ask this of each input.
+///
+/// The notice names no message, so a message is known there by its words,
+/// as where a waiting notice is put together again.
+pub(crate) async fn holds_deleted_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    id: Option<&str>,
+    input: &str,
+) -> Result<bool, DomainStoreErrorV1> {
+    if let Some(id) = id
+        && let Ok(id) = AgentClientMessageIdV1::new(id)
+        && said_on(connection, binding, &id).await?
+    {
+        return Ok(true);
+    }
+    let given = dure_app::cut_notice_messages(input);
+    if given.len() < 2 {
+        return Ok(false);
+    }
+    let given = serde_json::to_string(&given)
+        .map_err(|error| serialization("messages of a notice", error))?;
+    let sent = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT client_message_id \
+         FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+           AND client_message_id IS NOT NULL \
+           AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user' \
+           AND json_extract(body_json, '$.markdown') IN (SELECT value FROM json_each(?3))",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(given)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_deleted_agent_message", error))?;
+    for id in sent {
+        if let Ok(id) = AgentClientMessageIdV1::new(id)
+            && said_on(connection, binding, &id).await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Says in the conversation that the sender of `held`, input a turn took,

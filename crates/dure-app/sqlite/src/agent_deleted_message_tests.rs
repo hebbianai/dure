@@ -386,3 +386,37 @@ async fn a_failed_turn_names_no_message_its_sender_deleted() {
         }
     }
 }
+
+/// A turn took Dure's notice of a cut with several messages inside it, and
+/// failed. The notice is one input, and nothing takes a message's words out
+/// of what a turn took: once the sender of one of its messages deletes that
+/// message, the failed turn offers nothing for sending again, and a recovery
+/// gives the agent nothing of it (#3633). Until then it is the whole notice.
+#[tokio::test]
+async fn a_failed_turn_gives_no_notice_again_that_holds_a_deleted_message() {
+    for deleted in ["client-message-steered", "client-message-1"] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("deleted-in-failed-notice.sqlite")).await;
+        let session = session();
+        let (whole, _) = notice_of_a_cut_waits(&store, None, false, false).await;
+        let next = runtime(2);
+        let given = store.prepare_queued_agent_turn(&session, &next, 190);
+        given.await.unwrap().expect("the notice starts a turn");
+        acknowledge(&store, 2, "client-message-1-queued").await;
+        let failed = AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("usage_limit".into()),
+        };
+        let notice = Some(("client-message-1-queued", "client-message-1-queued"));
+        host_records_of(&store, 2, 2, notice, failed).await;
+        let answered = async || tail(&store).await.latest_failure.unwrap().user_input;
+        assert_eq!(answered().await, Some(whole.input.clone()), "{deleted}");
+
+        let gone = id(deleted);
+        let withdrawn = store.withdraw_held_agent_input(&session, &gone, 200);
+        withdrawn.await.unwrap();
+        let said = store.say_agent_input_deleted(&session, &gone, 200);
+        assert!(said.await.unwrap(), "{deleted}");
+        assert_eq!(answered().await, None, "{deleted}");
+    }
+}

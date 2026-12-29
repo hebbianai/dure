@@ -1021,13 +1021,13 @@ async fn input_on(
                 .fetch_all(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?;
             let mut stands = None;
             for (input, id) in admitted {
-                let deleted = match dure_app::AgentClientMessageIdV1::new(id) {
-                    Ok(id) => {
-                        crate::agent_deleted_messages::said_on(connection, binding, &id).await?
-                    }
-                    Err(_) => false,
-                };
-                if !deleted {
+                let gone = crate::agent_deleted_messages::holds_deleted_on(
+                    connection,
+                    binding,
+                    Some(&id),
+                    &input,
+                );
+                if !gone.await? {
                     stands = Some(input);
                     break;
                 }
