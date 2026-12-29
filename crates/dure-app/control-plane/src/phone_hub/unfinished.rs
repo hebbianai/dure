@@ -12,7 +12,7 @@ use dure_hub_protocol::catalog::{SessionUnfinished, SessionUnfinishedWorktree};
 use dure_phone_hub::agent_unfinished::AgentUnfinishedNotices;
 use dure_phone_hub::permission::PhonePermission;
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 impl AgentUnfinishedNotices for BackendChats {
     fn list(&self, agent_ids: &[String], within: Duration) -> HashMap<String, SessionUnfinished> {
@@ -28,17 +28,10 @@ impl AgentUnfinishedNotices for BackendChats {
         if ids.is_empty() {
             return HashMap::new();
         }
-        let deadline = Instant::now() + (within / 2).max(Duration::from_millis(250));
         self.wait(within, async move {
             let mut out = HashMap::new();
             for chunk in ids.chunks(agent_unfinished::MAX_AGENTS) {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                let Ok(entries) =
-                    agent_unfinished::list_for_agents(&backend, chunk, remaining).await
-                else {
+                let Ok(entries) = agent_unfinished::list_cached(&backend, chunk).await else {
                     continue;
                 };
                 for entry in entries {

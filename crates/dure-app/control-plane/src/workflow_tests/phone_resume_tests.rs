@@ -682,3 +682,267 @@ async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
     assert_eq!(launcher.requests().len(), 2);
     backend.phone_hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
+async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refuses_after_dismissal()
+{
+    use dure_app::AgentSpawnJournalStore as _;
+    let setup_ended_unfinished = || async {
+        let (root, dest, mut state, launcher) =
+            super::project_move_tests::setup_provider_running(
+                vec![advanced()],
+                "codex",
+                AgentInteractionProfileV1::NativeCli,
+                None,
+                CONVERSATION,
+            )
+            .await;
+        // Record the initial spawn receipt with a prompt so exiting with 0 completed turns
+        // qualifies as an unfinished `ended` / `no_completed_turn` notice.
+        let agent_id = AgentIdV1::new(AGENT).unwrap();
+        let agent_rec = state.store.agent(&agent_id).await.unwrap().unwrap();
+        let workspace = state
+            .store
+            .workspace(&agent_rec.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = now_ms().unwrap();
+        let spawn_op = OperationIdV1::new("run-ended-unfinished").unwrap();
+        let plan = dure_app::create_agent_spawn_plan_v1(dure_app::AgentSpawnPlanDraftV1 {
+            schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+            operation_id: spawn_op.clone(),
+            authority: dure_app::AgentSpawnAuthorityV1 {
+                backend_id: state.descriptor.backend_id.clone(),
+                backend_generation: state.descriptor.generation.clone(),
+                project_id: workspace.project_id.clone(),
+                root_id: "root_0123456789abcdef0123456789abcdef".into(),
+                repository_id: "repo_fedcba9876543210fedcba9876543210".into(),
+            },
+            request: dure_app::AgentSpawnPreviewRequestV1 {
+                schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+                idempotency_key: "phone-resume-ended-unfinished".into(),
+                project_id: workspace.project_id.clone(),
+                provider_id: agent_rec.provider_id.clone(),
+                execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+                agent_name: "coordinator-1".into(),
+                worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot,
+                provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::fresh(),
+                permission_mode: dure_app::AgentSpawnPermissionModeV1::Default,
+                prompt_digest: Some(dure_app::AgentSpawnPromptDigestV1::sha256(
+                    "Finish the task",
+                )),
+                setup_command: None,
+                model: None,
+                effort: None,
+                interaction_preference: None,
+                parent: None,
+                parent_agent: None,
+                parent_client: None,
+                send_delivery: None,
+                agent_name_supplied: false,
+            },
+            agent_id: agent_id.clone(),
+            workspace_id: workspace.workspace_id.clone(),
+            launch: dure_app::AgentSpawnLaunchPlanV1::NativeCli {
+                session_id: target().session_id,
+                runtime: dure_app::AgentSpawnRuntimePlanV1 {
+                    runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                    required_capabilities: vec![
+                        dure_app::CapabilityIdV1::new("session.create").unwrap(),
+                    ],
+                },
+            },
+            provider_launch_defaults: None,
+        })
+        .unwrap();
+        for (seq, body) in [
+            (
+                1,
+                dure_app::AgentSpawnJournalEventBodyV1::Planned {
+                    plan: Box::new(plan.clone()),
+                },
+            ),
+            (
+                2,
+                dure_app::AgentSpawnJournalEventBodyV1::StagePrepared {
+                    attempt: 1,
+                    inputs: dure_app::AgentSpawnStageInputsV1::Worktree {
+                        workspace_id: plan.workspace_id.clone(),
+                        project_root_id: plan.authority.root_id.clone(),
+                        repository_id: plan.authority.repository_id.clone(),
+                        policy: plan.request.worktree.clone(),
+                    },
+                },
+            ),
+            (
+                3,
+                dure_app::AgentSpawnJournalEventBodyV1::StageCommitted {
+                    attempt: 1,
+                    evidence: dure_app::AgentSpawnStageEvidenceV1::Worktree {
+                        workspace_id: plan.workspace_id.clone(),
+                        disposition: dure_app::AgentSpawnStageDispositionV1::AdoptedExisting,
+                        lease: None,
+                    },
+                },
+            ),
+            (
+                4,
+                dure_app::AgentSpawnJournalEventBodyV1::StagePrepared {
+                    attempt: 1,
+                    inputs: dure_app::AgentSpawnStageInputsV1::RuntimeLaunch {
+                        agent_id: plan.agent_id.clone(),
+                        workspace_id: plan.workspace_id.clone(),
+                        session_id: target().session_id,
+                        runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                        provider_id: plan.request.provider_id.clone(),
+                        provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
+                        permission_mode: plan.request.permission_mode.clone(),
+                        setup_command: None,
+                        model: None,
+                        effort: None,
+                    },
+                },
+            ),
+            (
+                5,
+                dure_app::AgentSpawnJournalEventBodyV1::StageCommitted {
+                    attempt: 1,
+                    evidence: dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch {
+                        launch_idempotency_key: Some(format!(
+                            "spawn-runtime:{}",
+                            plan.operation_id.as_str()
+                        )),
+                        session: WorkflowSessionGenerationV1 {
+                            session_id: target().session_id,
+                            workspace_id: plan.workspace_id.as_str().into(),
+                            provider_id: plan.request.provider_id.clone(),
+                            runner_principal: "coordinator-runner".into(),
+                            runner_instance: "coordinator-instance".into(),
+                            channel_epoch: "1".into(),
+                            host_instance_id: "coordinator-host".into(),
+                            terminal_epoch: target().terminal_epoch,
+                        },
+                        initial_prompt_accepted: false,
+                        startup_gate: None,
+                    },
+                },
+            ),
+            (
+                6,
+                dure_app::AgentSpawnJournalEventBodyV1::StagePrepared {
+                    attempt: 1,
+                    inputs: dure_app::AgentSpawnStageInputsV1::PromptDelivery {
+                        session_id: target().session_id,
+                        prompt_digest: plan.request.prompt_digest.clone().unwrap(),
+                    },
+                },
+            ),
+            (
+                7,
+                dure_app::AgentSpawnJournalEventBodyV1::StageCommitted {
+                    attempt: 1,
+                    evidence: dure_app::AgentSpawnStageEvidenceV1::PromptDelivery {
+                        session_id: target().session_id,
+                        delivery_id: "delivery-unfinished-1".into(),
+                    },
+                },
+            ),
+            (8, dure_app::AgentSpawnJournalEventBodyV1::Succeeded),
+        ] {
+            state
+                .store
+                .append_agent_spawn_event(&dure_app::AgentSpawnJournalEventV1 {
+                    event_id: dure_app::OperationEventIdV1::new(format!("ev-unfinished-{seq}"))
+                        .unwrap(),
+                    operation_id: spawn_op.clone(),
+                    sequence: seq,
+                    plan_token: plan.plan_token.clone(),
+                    body,
+                    recorded_at_ms: now + i64::from(seq),
+                })
+                .await
+                .unwrap();
+        }
+        let dir = &state.hmux_identity.discovery_root;
+        // Exited cleanly with zero completed turns and NO failure capsule -> unfinished (`ended` / `no_completed_turn`).
+        let mut source = super::project_move_tests::source_inspection("codex", "exited", None);
+        source["output_seq"] = json!("9");
+        source["agentRuntimeState"] = json!({
+            "terminal_epoch": target().terminal_epoch,
+            "revision": "1",
+            "observed_through_output_seq": "9",
+            "lifecycle": "exited",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "source": "provider_event",
+            "turn_completed_count": "0"
+        });
+        fs::write(
+            dir.join("session-coordinator-session.json"),
+            source.to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("session-replacement.json"),
+            ready_hmux_session_json(&session("codex"), CONVERSATION, None, Some(2)).to_string(),
+        )
+        .unwrap();
+        make_fixture_mutation_authority(&mut state);
+        (root, dest, state, launcher)
+    };
+
+    // Undismissed ended unfinished terminal (without failure) resumes cleanly.
+    let (_root, _dest, state, launcher) = setup_ended_unfinished().await;
+    let (backend, phone) = hosted(state).await;
+    assert_eq!(
+        ask(&phone).await,
+        ResumeOutcome::Resumed {
+            session_id: NEW.into()
+        }
+    );
+    assert_eq!(launcher.requests().len(), 1);
+    backend.phone_hub.shutdown().await;
+
+    // Once that episode is dismissed, the same ended terminal is refused.
+    let (_root2, _dest2, state2, launcher2) = setup_ended_unfinished().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let observed = crate::agent_runtime_projection::read_from(&state2.store, &agent)
+        .await
+        .unwrap();
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = observed
+    else {
+        panic!("expected stable native terminal binding");
+    };
+    let dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority.as_ref()
+    else {
+        panic!("expected native cli authority");
+    };
+    let inspection =
+        crate::agent_final_response::inspect_terminal(&state2, &selection, authority)
+            .await
+            .unwrap()
+            .expect("expected hmux inspection");
+    let entry = crate::agent_unfinished::evaluate(
+        &state2,
+        &agent,
+        Some(&inspection),
+        crate::now_ms().unwrap(),
+    )
+    .await
+    .unwrap()
+    .expect("expected active unfinished notice before dismissal");
+    assert_eq!(entry.trigger, dure_app::AgentUnfinishedTriggerV1::Ended);
+    crate::agent_unfinished::dismiss_episode(&state2, agent, entry.episode)
+        .await
+        .unwrap();
+    let (backend2, phone2) = hosted(state2).await;
+    assert_eq!(ask(&phone2).await, ResumeOutcome::Refused);
+    assert!(launcher2.requests().is_empty());
+    backend2.phone_hub.shutdown().await;
+}

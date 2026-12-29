@@ -31,7 +31,7 @@ import { currentLanguage, t } from "./i18n";
 import { createRequestPresses, type RequestPresses } from "./requestPress";
 import { resumeProblemText, resumeSessionOnly } from "./sessionResume";
 import { drawParts } from "./textParts";
-import type { UnfinishedChoices } from "./unfinishedChoices";
+import type { GoOnFailure, GoOnIds, UnfinishedChoices } from "./unfinishedChoices";
 import { renderUnfinishedCard } from "./unfinishedNotice";
 import { projectWork, type WorkItem, type WorkList, workItems, workRowState } from "./workList";
 import {
@@ -293,34 +293,45 @@ function renderTalkUnfinished(
 
 	const onGoOn = canGoOn
 		? () => {
-				const run = async (actionId: string): Promise<string | undefined> => {
+				const run = async ({ resumeId, postId }: GoOnIds): Promise<GoOnFailure | undefined> => {
 					if (needsResume && source.kind === "hub" && agentId) {
 						const resumed = await resumeSessionOnly(
 							{ id: source.hubId, boxId: source.session.box_id },
 							source.session,
 							agentId,
-							actionId,
+							resumeId,
 						);
 						if ("problem" in resumed) {
 							if (resumed.problem === "refused") void app.refreshHubs?.().catch(() => {});
-							return resumeProblemText(resumed.problem);
+							return {
+								failed: resumeProblemText(resumed.problem),
+								clearResumeId: !resumed.lost,
+							};
 						}
 						if (resumed.outcome === "removed") {
 							void app.refreshHubs?.().catch(() => {});
-							return t("agentChat.refused.agentNotFound");
+							return {
+								failed: t("agentChat.refused.agentNotFound"),
+								clearResumeId: true,
+							};
 						}
 						void app.refreshHubs?.().catch(() => {});
 					}
-					const result = await post(t("agents.chat.recovery.goOnMessage"), actionId);
-					if (result && needsResume) {
-						app.notifyProblem?.(result.why);
+					const result = await post(t("agents.chat.recovery.goOnMessage"), postId);
+					if (result) {
+						if (needsResume) app.notifyProblem?.(result.why);
+						return {
+							failed: result.why,
+							clearPostId: result.unsure ? false : "if_not_unsure",
+							postUnsure: result.unsure,
+						};
 					}
-					return result?.why;
+					return undefined;
 				};
 				if (choices) {
 					void choices.runGoOn(requestKey, run);
 				} else {
-					void run(newActionId());
+					void run({ resumeId: newActionId(), postId: newActionId() });
 				}
 			}
 		: undefined;

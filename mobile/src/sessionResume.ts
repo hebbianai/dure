@@ -50,20 +50,24 @@ function invokeResume(
   });
 }
 
-/** Resumes an ended/stopped terminal generation without navigating away from
- * the current screen (used by unfinished "Go on" before posting the prompt).
- * Callers pass a stable `actionId` across retries for idempotency. */
+/** Resumes an ended terminal generation without navigating away from the
+ * current screen (used by unfinished "Go on" before posting the prompt).
+ * Callers keep `actionId` when `lost` is true and mint a fresh one after a
+ * definite `failed` or `refused` answer. */
 export async function resumeSessionOnly(
   target: { id: string; boxId: string },
   session: RemoteSession,
   agentId: string,
   actionId: string = newActionId(),
-): Promise<{ readonly outcome: "resumed" | "removed" } | { readonly problem: ResumeProblem }> {
+): Promise<
+  | { readonly outcome: "resumed" | "removed" }
+  | { readonly problem: ResumeProblem; readonly lost?: true }
+> {
   let answer: ResumeAnswer;
   try {
     answer = await invokeResume(target, session, agentId, actionId);
   } catch {
-    return { problem: "failed" };
+    return { problem: "failed", lost: true };
   }
   if (answer.outcome === "refused") return { problem: "refused" };
   if (answer.outcome === "failed") return { problem: failedProblem(answer.reason) };

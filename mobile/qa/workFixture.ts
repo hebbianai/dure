@@ -522,7 +522,6 @@ export function unfinishedPatch(now: number, few = false): Readonly<Record<strin
 		"docs-lead": {
 			state: "exited",
 			ended: true,
-			resumeSession: true,
 			minutes: 6,
 			unfinished: {
 				episode: "rest:term:docs-lead:1",

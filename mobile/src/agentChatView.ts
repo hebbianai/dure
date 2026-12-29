@@ -89,7 +89,8 @@ import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer } 
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
-import { createTalkAskArea } from "./talkAskArea";
+import type { GoOnFailure } from "./unfinishedChoices";
+import { createAgentChatUnfinishedArea } from "./unfinishedNotice";
 
 export interface AgentChatViewOptions extends LoadOptions {
   readonly agentName?: string;
@@ -123,7 +124,7 @@ export interface AgentChatViewOptions extends LoadOptions {
    * conversation is read, and the agent is asked for nothing. */
   readonly closed?: HTMLElement;
   /** Quiet unfinished-agent bar above the composer when idle with no higher-priority state (#4859). */
-  readonly unfinished?: (sendGoOn: (actionId: string) => Promise<string | undefined>) => HTMLElement | undefined;
+  readonly unfinished?: (sendGoOn: (actionId: string) => Promise<GoOnFailure | undefined>) => HTMLElement | undefined;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -223,33 +224,20 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   older.type = "button";
   const cards = element("div", "agent-chat__cards");
   const unfinishedArea = options.unfinished
-    ? createTalkAskArea({
-        card: () => {
-          if (
-            !timeline ||
-            timeline.turn ||
-            fallback ||
-            options.closed ||
-            sending !== undefined ||
-            timeline.pending.length > 0 ||
-            standingFailure(timeline) !== undefined ||
-            load.active()
-          ) {
-            return undefined;
-          }
-          return options.unfinished?.(async (id) => {
-            const result = await sendMessage(t("agents.chat.recovery.goOnMessage"), id);
-            if (disposed) return undefined;
-            const err = notice ? noticeText(notice) : !result ? noticeText(actionError("send")) : undefined;
-            // The unfinished card renders `err` inline as its own alert; clear the
-            // view-level banner notice so the same error is not shown twice.
-            if (err) notice = undefined;
-            paint();
-            void refresh();
-            return err;
-          });
+    ? createAgentChatUnfinishedArea({
+        canShow: () =>
+          !!timeline && !timeline.turn && !fallback && !options.closed &&
+          sending === undefined && timeline.pending.length === 0 &&
+          standingFailure(timeline) === undefined && !load.active(),
+        render: options.unfinished,
+        sendGoOn: (id) => sendMessage(t("agents.chat.recovery.goOnMessage"), id),
+        formatNotice: noticeText,
+        afterSend: (failed) => {
+          if (disposed) return;
+          if (failed) notice = undefined;
+          paint();
+          void refresh();
         },
-        aboutChanged: () => {},
         resized: () => followEnd(),
       })
     : undefined;
@@ -738,7 +726,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string, id = actionId(), original?: string) => {
+  const sendMessage = async (
+    text: string,
+    id = actionId(),
+    original?: string,
+  ): Promise<{ readonly result?: AgentChatActionAnswer; readonly said?: AgentChatNotice }> => {
     let result: AgentChatActionAnswer | undefined;
     let said: AgentChatNotice | undefined;
     sending = text;
@@ -763,7 +755,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       sending = undefined;
       resending = undefined;
     }
-    if (disposed) return result;
+    if (disposed) return { result, said };
     if (original) {
       // Only a provider rejection leaves a refused receipt. A missing
       // answer or a refusal before the write retries the same press.
@@ -772,7 +764,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (said?.giveBack) problems.set(original, noticeText(said));
       else if (!result) problems.set(original, noticeText(actionError("send")));
     } else notice = said;
-    return result;
+    return { result, said };
   };
   async function sendAgain(original: string): Promise<void> {
     if (!timeline || disposed || options.closed || load.moving()) return;
@@ -798,7 +790,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
     if (!canSend(pushMessage(changes))) return;
     const { id, text } = options.cloudAnswers.press(changes, actionId);
-    options.cloudAnswers.settle(changes, await sendMessage(text, id));
+    options.cloudAnswers.settle(changes, (await sendMessage(text, id)).result);
     if (disposed) return;
     paint();
     void refresh();

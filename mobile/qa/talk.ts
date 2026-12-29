@@ -659,7 +659,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 			? {
 					unfinished: {
 						episode: "rest:term:agent-login:1",
-						trigger: "stopped" as const,
+						trigger: "ended" as const,
 						worktree: {
 							uncommittedFiles: 4,
 							unpushedCommits: 1,

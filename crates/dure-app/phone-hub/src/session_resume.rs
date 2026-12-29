@@ -79,7 +79,7 @@ mod tests {
     fn unfinished() -> SessionUnfinished {
         SessionUnfinished {
             episode: "rest:term:ep1:1".into(),
-            trigger: "stopped".into(),
+            trigger: "ended".into(),
             worktree: None,
             cause: Some("no_completed_turn".into()),
             last_sentence: None,

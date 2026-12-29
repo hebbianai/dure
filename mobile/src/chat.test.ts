@@ -162,7 +162,7 @@ it("offers resume only for the current unexpected exit on a capable computer", (
         agentId: "agent-1",
         unfinished: {
           episode: "rest:term:ep1:1",
-          trigger: "stopped",
+          trigger: "ended",
           observedAtMs: 1_700_000_000_000,
           dismissable: true,
         },

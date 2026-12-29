@@ -11,6 +11,7 @@
 import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
 import { providerShutdown } from "@/lib/agents/providerCatalog";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
+import { readHostReply } from "@/lib/team/client/contract";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { parseSessionUnfinished } from "@/lib/work/unfinishedCopy";
@@ -32,6 +33,7 @@ import { closedLine, createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
 import { resumeAction, resumeProblemText, resumeSessionOnly, type ResumeNavigation } from "./sessionResume";
 import { createRequestPresses } from "./requestPress";
+import type { GoOnFailure, GoOnIds } from "./unfinishedChoices";
 import { presentationAllowsUnfinished, renderUnfinishedCard } from "./unfinishedNotice";
 
 const sessionUnfinishedPresses = createRequestPresses();
@@ -43,17 +45,22 @@ async function postGoOnToPlace(
   placeId: string,
   agentId: string,
   clientId: string,
-): Promise<string | undefined> {
+): Promise<GoOnFailure | undefined> {
   try {
     const openAns = await personalCommands.hubPersonalCommand(placeId, { do: "open", agentId });
     const opened = readPersonal(openAns, ({ conversation }) => ({ conversation }));
     if ("refused" in opened) {
-      return opened.refused.reason === "computer.agent_unknown"
-        ? t("agentChat.refused.agentNotFound")
-        : t("agentChat.refused.unavailable");
+      const unsure = UNSURE.has(opened.refused.reason);
+      return {
+        failed:
+          opened.refused.reason === "computer.agent_unknown"
+            ? t("agentChat.refused.agentNotFound")
+            : t("agentChat.refused.unavailable"),
+        clearPostId: unsure ? false : "if_not_unsure",
+      };
     }
     if (typeof opened.conversation !== "string" || !opened.conversation) {
-      return t("agentChat.refused.unavailable");
+      return { failed: t("agentChat.refused.unavailable"), clearPostId: "if_not_unsure" };
     }
     const postAns = await personalCommands.hubPersonalCommand(placeId, {
       do: "post",
@@ -61,18 +68,23 @@ async function postGoOnToPlace(
       body: t("agents.chat.recovery.goOnMessage"),
       clientId,
     });
-    const posted = readPersonal(postAns, () => true);
-    if (typeof posted === "object" && posted !== null && "refused" in posted) {
-      return t("agentChat.refused.unavailable");
+    const posted = readPersonal(postAns, (document) => readHostReply(document.reply));
+    if ("refused" in posted) {
+      const unsure = UNSURE.has(posted.refused.reason);
+      return {
+        failed: t("agentChat.refused.unavailable"),
+        clearPostId: unsure ? false : "if_not_unsure",
+        postUnsure: unsure,
+      };
     }
     return undefined;
   } catch {
-    return t("agentChat.notReached");
+    return { failed: t("agentChat.notReached"), clearPostId: false, postUnsure: true };
   }
 }
 import { currentLanguage, t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
-import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal, talkAgent } from "./personalCommands";
+import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import type { PlaceReach } from "./personalInbox";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
@@ -317,7 +329,7 @@ function sessionUnfinishedCard(
   screen: SessionChat,
   deps: ChatOnlyDeps,
   fallbackAgentId: string | undefined,
-  runGoOn?: (actionId: string) => Promise<string | undefined>,
+  runGoOn?: (ids: GoOnIds) => Promise<GoOnFailure | undefined>,
 ): HTMLElement | undefined {
   const active = activeSessionUnfinished(screen, deps, fallbackAgentId);
   if (!active) return undefined;
@@ -338,7 +350,7 @@ function sessionUnfinishedCard(
     onGoOn: runGoOn
       ? () => {
           if (choices) void choices.runGoOn(requestKey, runGoOn);
-          else void runGoOn(newActionId());
+          else void runGoOn({ resumeId: newActionId(), postId: newActionId() });
         }
       : undefined,
   });
@@ -415,7 +427,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
       unfinished: (sendGoOn) =>
         shutdown || chatForReading(session)
           ? undefined
-          : sessionUnfinishedCard(screen, deps, target.agentId, sendGoOn),
+          : sessionUnfinishedCard(screen, deps, target.agentId, ({ postId }) => sendGoOn(postId)),
       watch: offers.chat_watch === true ? (notice, load) => ipc.hubAgentChatWatch(source.id, target, notice, load) : undefined,
     });
     return {
@@ -440,7 +452,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
       ? resumeAction(source, session, footerAgent, deps.resume, deps.asks)
       : undefined;
   let shown = false;
-  const endedUnfinishedGoOn = (): ((actionId: string) => Promise<string | undefined>) | undefined => {
+  const endedUnfinishedGoOn = (): ((ids: GoOnIds) => Promise<GoOnFailure | undefined>) | undefined => {
     if (shutdown) return undefined;
     const live = sessionNow(screen, deps);
     const agentId = live.presentation?.agentId ?? offers.presentation?.agentId;
@@ -450,29 +462,32 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
     const write = restingSinceMs !== undefined && agentId ? restingWrite(screen, deps) : undefined;
     const liveResumable = resumableAgentId(live);
     if (!write && !liveResumable) return undefined;
-    return async (actionId: string): Promise<string | undefined> => {
+    return async ({ resumeId, postId }: GoOnIds): Promise<GoOnFailure | undefined> => {
       if (write && agentId) {
-        const postError = await postGoOnToPlace(place.id, agentId, actionId);
+        const postError = await postGoOnToPlace(place.id, agentId, postId);
         if (postError) return postError;
         await write.open();
         return undefined;
       }
       if (liveResumable) {
-        const resumed = await resumeSessionOnly(source, live, liveResumable, actionId);
+        const resumed = await resumeSessionOnly(source, live, liveResumable, resumeId);
         if ("problem" in resumed) {
           if (resumed.problem === "refused") void deps.resume?.refresh().catch(() => {});
-          return resumeProblemText(resumed.problem);
+          return {
+            failed: resumeProblemText(resumed.problem),
+            clearResumeId: !resumed.lost,
+          };
         }
         if (resumed.outcome === "removed") {
           deps.resume?.leave();
           return undefined;
         }
-        const postError = await postGoOnToPlace(place.id, liveResumable, actionId);
+        void deps.resume?.refresh().catch(() => {});
+        const postError = await postGoOnToPlace(place.id, liveResumable, postId);
         if (postError) {
-          deps.asks?.notifyProblem?.(postError);
+          deps.asks?.notifyProblem?.(postError.failed);
           return postError;
         }
-        void deps.resume?.refresh().catch(() => {});
         if (deps.write) {
           await deps.write(place.id, liveResumable, {
             name: sessionTitle(live),

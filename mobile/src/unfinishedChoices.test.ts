@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	createUnfinishedChoices,
 	type DismissUnfinishedAnswer,
+	type GoOnIds,
 } from "./unfinishedChoices";
 
 function setup(
@@ -45,7 +46,7 @@ describe("unfinishedChoices (#4859)", () => {
 		expect(dismiss).toHaveBeenCalledTimes(1);
 	});
 
-	it("records failure states and allows retrying dismissal and Go on", async () => {
+	it("keeps IDs on lost/unsure failures and mints fresh IDs after definite resume or post failures", async () => {
 		const { choices, dismiss, readAgain } = setup(async () => {
 			throw new Error("offline");
 		});
@@ -59,21 +60,61 @@ describe("unfinishedChoices (#4859)", () => {
 		await choices.dismiss("hub-1", "agent-1", "ep-1");
 		expect(choices.isDismissed("hub-1", "agent-1", "ep-1")).toBe(true);
 
-		// Go on records failure and reuses the same actionId across retries until it succeeds.
-		const seenIds: string[] = [];
-		await choices.runGoOn("k1", async (actionId) => {
-			seenIds.push(actionId);
-			return "Resume failed";
+		const seen: GoOnIds[] = [];
+		// Lost answer (no clear flags): keeps both resumeId and postId.
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Lost answer" };
 		});
-		expect(choices.goOnState("k1")).toEqual({ failed: "Resume failed" });
+		expect(choices.goOnState("k1")).toEqual({ failed: "Lost answer" });
 
-		await choices.runGoOn("k1", async (actionId) => {
-			seenIds.push(actionId);
+		// Definite resume failure (`clearResumeId: true`): previous IDs were reused here,
+		// and the next attempt mints a fresh resumeId while preserving postId.
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Resume failed", clearResumeId: true };
+		});
+		expect(seen[1]).toEqual(seen[0]);
+
+		// Definite post failure after resume succeeded (`clearPostId: "if_not_unsure"`):
+		// resumeId is new, postId is still the same, and the next attempt keeps the
+		// succeeded resumeId while minting a fresh postId.
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Post refused", clearPostId: "if_not_unsure" };
+		});
+		expect(seen[2]!.resumeId).not.toBe(seen[1]!.resumeId);
+		expect(seen[2]!.postId).toBe(seen[1]!.postId);
+
+		// Once a post attempt is marked `postUnsure`, a subsequent offline or pre-write
+		// refusal (`"if_not_unsure"`) MUST keep the same postId to avoid duplicate posts,
+		// while a `"definite"` backend rejection still mints a fresh postId.
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Lost post answer", clearPostId: false, postUnsure: true };
+		});
+		expect(seen[3]!.resumeId).toBe(seen[2]!.resumeId);
+		expect(seen[3]!.postId).not.toBe(seen[2]!.postId);
+
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Offline retry", clearPostId: "if_not_unsure" };
+		});
+		expect(seen[4]!.postId).toBe(seen[3]!.postId);
+
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
+			return { failed: "Rejected by provider", clearPostId: "definite" };
+		});
+		expect(seen[5]!.postId).toBe(seen[3]!.postId);
+
+		// Final retry succeeds: resumeId stayed identical (already resumed), postId is fresh.
+		await choices.runGoOn("k1", async (ids) => {
+			seen.push(ids);
 			return undefined;
 		});
-		expect(seenIds).toHaveLength(2);
-		expect(seenIds[0]).toBeTruthy();
-		expect(seenIds[1]).toBe(seenIds[0]);
+		expect(seen[6]!.resumeId).toBe(seen[2]!.resumeId);
+		expect(seen[6]!.postId).not.toBe(seen[5]!.postId);
 		expect(choices.goOnState("k1")).toBe("sent");
 		expect(readAgain).toHaveBeenCalledTimes(3);
 	});
