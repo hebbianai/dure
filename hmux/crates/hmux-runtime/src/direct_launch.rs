@@ -202,9 +202,7 @@ mod tests {
                         argv.extend(["--".into(), "a & b".into()]);
                         let launch =
                             windows_program(agent.as_str(), Path::new(launcher), &argv[1..]);
-                        // Dure starts no script of Codex's npm package.
-                        let recognized = agent != Codex || command[0] == exe;
-                        assert_eq!(launch.agent, recognized.then_some(agent), "{argv:?}");
+                        assert_eq!(launch.agent, Some(agent), "{argv:?}");
                         assert_eq!(
                             launch.cursor_environment(),
                             (agent == Pi).then_some(("PI_HARDWARE_CURSOR", "1"))

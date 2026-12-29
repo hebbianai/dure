@@ -4,12 +4,17 @@ use super::{
 };
 use crate::windows_security::{
     OwnedSid, WindowsSecurityError, WindowsTokenFacts, copy_sid, current_process_sid,
-    current_process_token_facts, current_thread_token_facts, process_token_facts,
+    current_process_token_facts, current_thread_token_facts, open_process,
+    open_process_token_facts, process_started, process_token_facts,
 };
 use std::io;
-use std::os::windows::io::RawHandle;
-use std::ptr::null_mut;
+use std::os::windows::io::{
+    AsHandle as _, AsRawSocket as _, BorrowedHandle, BorrowedSocket, OwnedHandle, RawHandle,
+};
+use std::ptr::{null, null_mut};
+use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Networking::WinSock::{SIO_AF_UNIX_GETPEERPID, WSAIoctl};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
@@ -112,6 +117,87 @@ pub fn verify_named_pipe_server_same_user(
         .map_err(peer_error)?;
     let verified = verify_windows_peer(actual, &expected)?;
     Ok(KernelPeerCredential::from_kernel(verified))
+}
+
+/// The process at the other end of a connected `AF_UNIX` socket, which was
+/// found to be this account's. Its number stays its own while this lives.
+pub struct UnixSocketPeer {
+    process: OwnedHandle,
+}
+
+impl UnixSocketPeer {
+    #[must_use]
+    pub fn process(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
+}
+
+/// The process at the other end of a connected `AF_UNIX` socket runs as this
+/// account, with the same rights and all of them.
+///
+/// The system names the process by a number, which it can give out again once
+/// that process ended. So the process is opened first, has to keep the number
+/// while it is open, and has to be older than `connected`, a time at which the
+/// connection was there. A folder that keeps other accounts out has to hold
+/// the socket as well: this doesn't look at it.
+pub fn verify_unix_socket_same_user(
+    socket: BorrowedSocket<'_>,
+    connected: SystemTime,
+) -> Result<UnixSocketPeer, PeerIdentityError> {
+    let process_id = unix_socket_peer_process(socket)?;
+    let process = open_process(process_id).map_err(peer_error)?;
+    if unix_socket_peer_process(socket)? != process_id
+        || process_started(&process).map_err(peer_error)? > connected
+    {
+        return Err(PeerIdentityError::InvalidKernelResponse {
+            operation: PEER_PROCESS,
+        });
+    }
+    let (facts, restricted) = open_process_token_facts(&process).map_err(peer_error)?;
+    let expected = current_process_token_facts()
+        .and_then(windows_peer_facts)
+        .map_err(peer_error)?;
+    verify_windows_peer(windows_peer_facts(facts).map_err(peer_error)?, &expected)?;
+    if restricted {
+        return Err(PeerIdentityError::SecurityPostureMismatch);
+    }
+    Ok(UnixSocketPeer { process })
+}
+
+const PEER_PROCESS: &str = "SIO_AF_UNIX_GETPEERPID";
+
+fn unix_socket_peer_process(socket: BorrowedSocket<'_>) -> Result<u32, PeerIdentityError> {
+    let mut process_id = 0_u32;
+    let mut returned = 0_u32;
+    // SAFETY: the socket is borrowed for the call, which writes one u32 into
+    // process_id and the number of bytes into returned, and waits for nothing.
+    let failed = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as _,
+            SIO_AF_UNIX_GETPEERPID,
+            null(),
+            0,
+            (&raw mut process_id).cast(),
+            size_of::<u32>() as u32,
+            &raw mut returned,
+            null_mut(),
+            None,
+        )
+    } != 0;
+    if failed {
+        // Winsock keeps its last error where the system does.
+        return Err(PeerIdentityError::Os {
+            operation: PEER_PROCESS,
+            source: io::Error::last_os_error(),
+        });
+    }
+    // Some versions of Windows name the process and report no bytes for it.
+    if process_id == 0 {
+        return Err(PeerIdentityError::InvalidKernelResponse {
+            operation: PEER_PROCESS,
+        });
+    }
+    Ok(process_id)
 }
 
 /// Who owns the pipe behind an open end, which [`create_server_end`] sets.

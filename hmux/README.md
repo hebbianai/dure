@@ -12,6 +12,7 @@ import and attribution remain in [SOURCE_PROVENANCE.md](SOURCE_PROVENANCE.md).
 | Workspace, dependencies and toolchain | [Cargo.toml](Cargo.toml) |
 | Shared session and terminal contracts | [session protocol](crates/hmux-session-protocol/src/lib.rs), [terminal protocol](crates/terminal-state-protocol/) |
 | Host execution and terminal state | [runtime](crates/hmux-runtime/src/), [Host](crates/hmux-host/src/) |
+| Sessions on macOS started through launchd | [session starter](crates/hmux-session-starter/src/lib.rs) |
 | Client and reference CLI | [client](crates/hmux-client/src/), [CLI](crates/hmux-cli/src/) |
 | Product build and behavior QA | [package scripts](../package.json), [QA runners](../scripts/qa/) |
 

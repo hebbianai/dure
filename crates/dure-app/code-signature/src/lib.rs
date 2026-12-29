@@ -18,6 +18,23 @@ use security_framework::os::macos::code_signing::{
 
 pub type AuditToken = [u32; 8];
 
+/// The code requirement of what Dure's team released: Developer ID and this
+/// team, and with an identifier only that one program.
+#[macro_export]
+macro_rules! released {
+    () => {
+        concat!(
+            "anchor apple generic",
+            " and certificate 1[field.1.2.840.113635.100.6.2.6]",
+            " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
+            " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
+        )
+    };
+    ($identifier:literal) => {
+        concat!("identifier \"", $identifier, "\" and ", $crate::released!())
+    };
+}
+
 /// `kSecCSDynamicInformation`: what the kernel holds about a running process.
 const DYNAMIC_INFORMATION: u32 = 1 << 3;
 /// `CS_RUNTIME` and `CS_DEBUGGED` of the kernel's status flags.

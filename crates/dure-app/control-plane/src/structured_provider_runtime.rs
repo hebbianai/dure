@@ -868,6 +868,11 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
     }
 
+    /// A new Claude conversation goes on with the Agent's work (#2857).
+    fn starts_moved_conversations(&self) -> bool {
+        true
+    }
+
     /// The SDK host counts each Query's background tasks.
     fn reports_background_work(&self) -> bool {
         true
