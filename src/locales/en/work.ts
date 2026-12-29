@@ -48,6 +48,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.search.old": "{computer} needs a Dure update before its messages can be searched.",
 	"work.search.part": "{computer} has too many conversations to search them all.",
 	"work.search.started": "started {when}",
+	"work.search.lastMessage": "last message {when}",
 	"work.search.more": "Only the newest matches are shown. Add a word to narrow them down.",
 	"work.conversations.openBeside": "Open beside",
 	"work.conversations.noRoomBeside": "No room beside. Close one first.",
