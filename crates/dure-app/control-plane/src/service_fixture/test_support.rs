@@ -79,6 +79,12 @@ pub async fn bind_fixture_worker_context(state: &Service, active: &DelegateOnceR
     super::bind_fixture_worker_context(&state.0, active).await
 }
 
+pub async fn try_native_rehost(state: &Service, body: Value) -> Result<Value, String> {
+    dispatch(&state.0, &rehost::native_rehost_request(&state.0, body))
+        .await
+        .map_err(|error| error.code)
+}
+
 pub async fn resume_native(state: &Service, body: Value) -> Result<Value, impl std::fmt::Debug> {
     dispatch(&state.0, &rehost::native_resume_request(&state.0, body)).await
 }
@@ -121,17 +127,6 @@ pub fn write_ready_hmux_session(
     rehost::write_ready_hmux_session(&state.0, session, conversation_id)
 }
 
-pub async fn assert_rehost_state_rejected(state: &Service, agent_id: &str) {
-    rehost::assert_rehost_state_rejected(&state.0, agent_id).await
-}
-
-pub async fn initialize_structured_agent(
-    state: &Service,
-    agent_id: &str,
-) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
-    rehost::initialize_structured_agent(&state.0, agent_id).await
-}
-
 pub async fn stop_native_runtime(
     state: &Service,
     agent_id: &AgentIdV1,
@@ -151,17 +146,4 @@ pub async fn start_native_runtime_transition(
     WorkflowSessionGenerationV1,
 ) {
     rehost::start_native_runtime_transition(&state.0, source, source_authority, fixture).await
-}
-
-pub async fn commit_native_runtime_transition(
-    state: &Service,
-    source: &AgentRuntimeSelectionV1,
-    source_authority: &AgentCheckpointBindingAuthorityV1,
-    fixture: NativeTransitionFixture<'_>,
-) -> (
-    AgentRuntimeSelectionV1,
-    AgentCheckpointBindingAuthorityV1,
-    WorkflowSessionGenerationV1,
-) {
-    rehost::commit_native_runtime_transition(&state.0, source, source_authority, fixture).await
 }

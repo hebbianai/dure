@@ -297,39 +297,6 @@ pub(crate) async fn start_native_runtime_transition(
     (started, target_authority, target_session)
 }
 
-pub(crate) async fn commit_native_runtime_transition(
-    state: &ServiceState,
-    source: &AgentRuntimeSelectionV1,
-    source_authority: &AgentCheckpointBindingAuthorityV1,
-    fixture: NativeTransitionFixture<'_>,
-) -> (
-    AgentRuntimeSelectionV1,
-    AgentCheckpointBindingAuthorityV1,
-    WorkflowSessionGenerationV1,
-) {
-    let (started, target_authority, target_session) =
-        start_native_runtime_transition(state, source, source_authority, fixture).await;
-    let committed = state
-        .store
-        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
-            schema_version: 1,
-            operation_id: started.intent.operation_id.clone(),
-            expected_journal_revision: started.journal_revision,
-            advance: AgentRuntimeTransitionAdvanceV1::Committed,
-            advanced_at_ms: fixture.requested_at_ms + 3,
-        })
-        .await
-        .unwrap();
-    (
-        committed
-            .intent
-            .target_selection_at(committed.updated_at_ms)
-            .unwrap(),
-        target_authority,
-        target_session,
-    )
-}
-
 pub(crate) fn native_rehost_request(state: &ServiceState, body: Value) -> BackendRequest {
     BackendRequest {
         schema_version: 1,
@@ -398,98 +365,6 @@ pub fn generation_json(
     })
 }
 
-fn rejected_state_body(agent_id: &str) -> Value {
-    json!({
-        "schemaVersion": 1,
-        "agentId": agent_id,
-        "operationId": format!("native-rehost-{agent_id}"),
-        "providerId": "codex",
-        "targetCredential": { "kind": "provider_default" },
-        "source": generation_json(
-            "source-session",
-            "source-runner",
-            "source-instance",
-            "1",
-            "source-host",
-            "source-terminal",
-        ),
-        "target": generation_json(
-            "target-session",
-            "target-runner",
-            "target-instance",
-            "2",
-            "target-host",
-            "target-terminal",
-        ),
-    })
-}
-
-pub(crate) async fn initialize_structured_agent(
-    state: &ServiceState,
-    agent_id: &str,
-) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
-    let agent_id = AgentIdV1::new(agent_id).unwrap();
-    let provider_id = ProviderIdV1::new("codex").unwrap();
-    state
-        .store
-        .upsert_agent(&AgentRecordV1 {
-            agent_id: agent_id.clone(),
-            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-            provider_id: provider_id.clone(),
-            display_name: "Rejected native rehost state".into(),
-            created_at_ms: 1,
-            updated_at_ms: 10,
-        })
-        .await
-        .unwrap();
-    let selection = AgentRuntimeSelectionV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        provider_id: provider_id.clone(),
-        interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        permission_mode: ProviderPermissionModeV1::Default,
-        model: None,
-        effort: None,
-        revision: 1,
-        selected_by_operation_id: None,
-        updated_at_ms: 10,
-    };
-    state
-        .store
-        .initialize_agent_runtime_selection(&selection)
-        .await
-        .unwrap();
-    let identity_suffix = agent_id.as_str().to_string();
-    let binding = AgentInteractionBindingV1 {
-        schema_version: 1,
-        interaction_session_id: AgentInteractionSessionIdV1::new(format!(
-            "interaction-{}",
-            agent_id.as_str()
-        ))
-        .unwrap(),
-        agent_id,
-        provider_id,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        provider_conversation_ref: Some(format!("conversation-{identity_suffix}")),
-        runtime: AgentProviderRuntimeFenceV1 {
-            runtime_generation: format!("runtime-{identity_suffix}"),
-            provider_epoch: format!("provider-{identity_suffix}"),
-        },
-        timeline_epoch: AgentTimelineEpochV1::new(format!("timeline-{identity_suffix}")).unwrap(),
-        binding_revision: 1,
-        history_complete: true,
-        created_at_ms: 10,
-        updated_at_ms: 10,
-    };
-    state
-        .store
-        .create_agent_interaction(&binding)
-        .await
-        .unwrap();
-    (selection, binding)
-}
-
 pub(crate) async fn stop_native_runtime(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -547,14 +422,4 @@ pub(crate) async fn stop_native_runtime(
         .await
         .unwrap();
     (source, close_operation)
-}
-
-pub(crate) async fn assert_rehost_state_rejected(state: &ServiceState, agent_id: &str) {
-    let error = dispatch(
-        state,
-        &native_rehost_request(state, rejected_state_body(agent_id)),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, "agent_runtime_native_rehost_conflict");
 }

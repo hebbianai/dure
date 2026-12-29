@@ -2,23 +2,156 @@ use std::fs;
 
 use agent_orchestration::domain::InteractionTarget;
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeCloseStore, AgentRuntimeReplacementAuthorityUpdateV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTargetFailureKindV1,
-    AgentRuntimeTargetFailureV1, AgentRuntimeTransitionAdvanceRequestV1,
-    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentTimelineEpochV1, AgentTimelineStore, DispatchIdV1,
-    DomainStore, OperationIdV1, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, TaskIdV1,
-    WorkflowSessionGenerationV1, WorkflowStore, WorkspaceIdV1,
+    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseStateV1, AgentRuntimeCloseStore,
+    AgentRuntimeReplacementAuthorityUpdateV1, AgentRuntimeReplacementAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
+    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineEpochV1, AgentTimelineStore, DispatchIdV1, DomainStore, OperationIdV1,
+    ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, TaskIdV1, WorkflowSessionGenerationV1,
+    WorkflowStore, WorkspaceIdV1,
 };
 use dure_app_sqlite::{
     OrchestrationDispatchGenerationV1, OrchestrationDispatchSessionRebindRequestV1,
 };
 use dure_control_plane::test_support::*;
 use hmux_client::PermissionMode as HmuxPermissionMode;
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn rejected_state_body(agent_id: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "agentId": agent_id,
+        "operationId": format!("native-rehost-{agent_id}"),
+        "providerId": "codex",
+        "targetCredential": { "kind": "provider_default" },
+        "source": generation_json(
+            "source-session",
+            "source-runner",
+            "source-instance",
+            "1",
+            "source-host",
+            "source-terminal",
+        ),
+        "target": generation_json(
+            "target-session",
+            "target-runner",
+            "target-instance",
+            "2",
+            "target-host",
+            "target-terminal",
+        ),
+    })
+}
+
+async fn assert_rehost_state_rejected(state: &Service, agent_id: &str) {
+    let error = try_native_rehost(state, rejected_state_body(agent_id))
+        .await
+        .unwrap_err();
+    assert_eq!(error, "agent_runtime_native_rehost_conflict");
+}
+
+async fn initialize_structured_agent(
+    state: &Service,
+    agent_id: &str,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    let agent_id = AgentIdV1::new(agent_id).unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    state
+        .store()
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Rejected native rehost state".into(),
+            created_at_ms: 1,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: provider_id.clone(),
+        interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store()
+        .initialize_agent_runtime_selection(&selection)
+        .await
+        .unwrap();
+    let identity_suffix = agent_id.as_str().to_string();
+    let binding = AgentInteractionBindingV1 {
+        schema_version: 1,
+        interaction_session_id: AgentInteractionSessionIdV1::new(format!(
+            "interaction-{}",
+            agent_id.as_str()
+        ))
+        .unwrap(),
+        agent_id,
+        provider_id,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: Some(format!("conversation-{identity_suffix}")),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: format!("runtime-{identity_suffix}"),
+            provider_epoch: format!("provider-{identity_suffix}"),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new(format!("timeline-{identity_suffix}")).unwrap(),
+        binding_revision: 1,
+        history_complete: true,
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    };
+    state
+        .store()
+        .create_agent_interaction(&binding)
+        .await
+        .unwrap();
+    (selection, binding)
+}
+
+async fn commit_native_runtime_transition(
+    state: &Service,
+    source: &AgentRuntimeSelectionV1,
+    source_authority: &AgentCheckpointBindingAuthorityV1,
+    fixture: NativeTransitionFixture<'_>,
+) -> (
+    AgentRuntimeSelectionV1,
+    AgentCheckpointBindingAuthorityV1,
+    WorkflowSessionGenerationV1,
+) {
+    let (started, target_authority, target_session) =
+        start_native_runtime_transition(state, source, source_authority, fixture).await;
+    let committed = state
+        .store()
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: started.intent.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::Committed,
+            advanced_at_ms: fixture.requested_at_ms + 3,
+        })
+        .await
+        .unwrap();
+    (
+        committed
+            .intent
+            .target_selection_at(committed.updated_at_ms)
+            .unwrap(),
+        target_authority,
+        target_session,
+    )
+}
 
 #[tokio::test]
 async fn native_rehost_rejects_unmanaged_structured_transitioning_and_closed_states() {

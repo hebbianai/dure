@@ -1,4 +1,8 @@
 use super::*;
+use dure_app::{
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
+    AgentTimelineEpochV1, AgentTimelineStore,
+};
 
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,

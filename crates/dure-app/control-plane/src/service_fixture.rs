@@ -17,13 +17,12 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentInteractionProfileV1, AgentRecordV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentTimelineEpochV1,
-    ContributionIdV2, DelegateOnceTaskSpecV1, OperationIdV1, ProjectRecordV1,
-    SessionBindingRecordV1, WorkflowCoordinatorBindingV1, WorkflowLimitMenuDismissFutureV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, ContributionIdV2,
+    DelegateOnceTaskSpecV1, OperationIdV1, ProjectRecordV1, SessionBindingRecordV1,
+    WorkflowCoordinatorBindingV1, WorkflowLimitMenuDismissFutureV1,
     WorkflowLimitMenuDismissOutcomeV1, WorkflowPromptActivityFailureV1,
     WorkflowPromptActivityFutureV1, WorkflowPromptDeliveryEvidenceV1,
     WorkflowPromptDeliveryFailureV1, WorkflowPromptDeliveryFutureV1,
@@ -36,9 +35,11 @@ use dure_app::{
     AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTargetFailureKindV1,
     AgentRuntimeTargetFailureV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
 };
-use dure_app::{AgentRuntimeCloseStore, AgentRuntimeTransitionStore, AgentTimelineStore};
+use dure_app::{AgentRuntimeCloseStore, AgentRuntimeTransitionStore};
+#[cfg(test)]
+use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
 use hmux_client::recovery_journal::managed_create_ledger::{
-    ManagedCreateLedgerState, managed_rehost_recipe, reserve, reserve_with_rehost_recipe,
+    ManagedCreateLedgerState, reserve, reserve_with_rehost_recipe,
 };
 use hmux_client::{
     MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
