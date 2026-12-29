@@ -332,6 +332,8 @@ describe("an SSH backend profile that follows its alias", () => {
 
     expect(error.code).toBe("backend_transport_ssh_route_refused");
     expect(error.message).toContain("no longer has an address for \u201cmoved\u201d");
+    expect(error.message).toContain("Restore the SSH alias and run dure profiles test ID.");
+    expect(error.message).toContain("dure profiles add NEW_ID --host APP_SSH_HOST_ID.");
     expect(error.details.routeCode).toBe("hmux_ssh_alias_lost");
   });
 

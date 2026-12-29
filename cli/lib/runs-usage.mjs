@@ -6,6 +6,8 @@
 
 import { parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { formatCommandRows, rowsNamed } from "./command-help.mjs";
+import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
 
 /** The actions of `dure runs` that take one agent, or none for `list`. */
@@ -53,18 +55,8 @@ const first = (checks) => {
   return undefined;
 };
 
-/** The usage lines of `action` in the help: its forms, each with the lines
- * it runs on into. */
-function formsOf(help, action) {
-  const named = action === "follow-checks" ? "follow-pr" : action;
-  const forms = [];
-  let taking = false;
-  for (const line of help.slice(0, help.indexOf("\n\n")).split("\n")) {
-    const form = /^  dure runs (\S+)/.exec(line);
-    taking = form ? form[1] === named : taking && /^ {10,}\S/.test(line);
-    if (taking) forms.push(line);
-  }
-  return forms;
+function formsOf(action) {
+  return formatCommandRows(rowsNamed(RUNS_COMMANDS, action === "follow-checks" ? "follow-pr" : action));
 }
 
 /** What is wrong with `dure runs resume --conversation`. */
@@ -185,9 +177,9 @@ const asRead = (name) => (name === "without-background-work" ? "withoutWork" : n
 
 /** The message of a `dure runs` that can't be read. `values` are its options,
  * by the names they are typed with or as the command reads them; `words` the
- * rest, `help` the whole help and `switchValues` the words each action with
+ * rest and `switchValues` the words each action with
  * a value takes. */
-export function runsUsage(values, words, help, switchValues = {}) {
+export function runsUsage(values, words, switchValues = {}) {
   const read = (name) => values[name] ?? values[asRead(name)];
   const given = (name) => read(name) !== undefined && read(name) !== false;
   const [action] = words;
@@ -201,6 +193,6 @@ export function runsUsage(values, words, help, switchValues = {}) {
     () => Object.hasOwn(REVIEW_OPTIONS, action) && (reviewProblem(given, values, action) ?? `This dure runs ${action} can't be read.`),
     () => actionProblem(given, read, words, switchValues),
   ]) ?? `This dure runs ${action} can't be read.`;
-  const forms = known || given("conversation") ? formsOf(help, given("conversation") ? "resume" : action) : [];
-  return [problem, ...(forms.length > 0 ? ["", ...forms] : []), "", "dure runs --help has the rest."].join("\n");
+  const forms = known || given("conversation") ? formsOf(given("conversation") ? "resume" : action) : "";
+  return [problem, ...(forms ? ["", forms] : []), "", RUNS_COMMANDS.footer].join("\n");
 }
