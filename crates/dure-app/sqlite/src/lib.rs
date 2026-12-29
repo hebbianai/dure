@@ -116,6 +116,7 @@ pub mod slow_statements;
 mod stored_projection;
 mod tool_call_input;
 mod work_claims;
+pub use work_claims::{ClaimRun, ClaimRuntime};
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
@@ -143,7 +144,7 @@ pub use orchestration::{
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},
-    wake_retries::QueuedOrchestrationWakeV1,
+    wake_retries::{QueuedOrchestrationWakeV1, WakeDigest},
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.

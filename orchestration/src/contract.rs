@@ -380,6 +380,11 @@ pub const REPLACED_WAKE_REASON: &str = "superseded_by_replacement";
 /// of its own unless that read leaves it unread.
 pub const UNREAD_WAKE_REASON: &str = "earlier_wake_unread";
 
+/// Intentional holds wait for an inbox read or a recipient's digest.
+/// Neither means that the Host has refused a prompt.
+pub const BATCH_WAKE_REASON: &str = "batched_until_digest";
+pub const QUIET_WAKE_REASON: &str = "quiet_until_next_wake";
+
 /// The earlier process may have taken this message. Only a person can
 /// choose to send it again. No automatic claim or digest may do so.
 pub const UNCONFIRMED_WAKE_REASON: &str = "delivery_unconfirmed";
@@ -393,6 +398,13 @@ pub fn superseded_wake_reason(by: crate::domain::Supersession) -> &'static str {
 }
 
 impl DeliveryWakeReceipt {
+    pub fn intentional_hold(&self) -> bool {
+        self.state == DeliveryWakeState::QueuedUntilNextTurn
+            && self.reason_code.as_ref().is_some_and(|reason| {
+                matches!(reason.as_str(), BATCH_WAKE_REASON | QUIET_WAKE_REASON)
+            })
+    }
+
     /// Whether a newer Message that superseded this delivery's carries its
     /// wake.
     pub fn superseded(&self) -> bool {
@@ -400,7 +412,7 @@ impl DeliveryWakeReceipt {
             && self.reason_code.as_ref().is_some_and(|reason| {
                 matches!(
                     reason.as_str(),
-                    SUPERSEDED_WAKE_REASON | REPLACED_WAKE_REASON
+                    SUPERSEDED_WAKE_REASON | REPLACED_WAKE_REASON | "withdrawn"
                 )
             })
     }
@@ -457,6 +469,11 @@ pub enum DeliveryWakeTransition {
     /// `through`, so it also stands for the held wakes of the other Messages
     /// that backlog counted.
     TriggeredDigest {
+        effect_ref: WakeEffectRef,
+        through: EventCursor,
+    },
+    /// A scheduled digest covers only unread, intentionally held messages.
+    TriggeredBatch {
         effect_ref: WakeEffectRef,
         through: EventCursor,
     },
@@ -868,9 +885,9 @@ impl DeliveryWakeTransition {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
             Self::Request | Self::Claim => Ok(()),
-            Self::Triggered { effect_ref } | Self::TriggeredDigest { effect_ref, .. } => {
-                effect_ref.validate()
-            }
+            Self::Triggered { effect_ref }
+            | Self::TriggeredBatch { effect_ref, .. }
+            | Self::TriggeredDigest { effect_ref, .. } => effect_ref.validate(),
             Self::QueuedUntilNextTurn { reason_code } => reason_code.validate(),
         }
     }

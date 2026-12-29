@@ -30,14 +30,23 @@ pub struct RecentAgentStart {
 
 /// Start at the unique planned event. Even a missing or malformed receipt
 /// can then be distinguished from an agent which has no Run.
-pub(crate) const RECENT_AGENT_START: &str = r#"
-    SELECT CASE WHEN json_valid(r.receipt_json) AND r.plan_token = e.plan_token
+macro_rules! valid_start_receipt {
+    () => {
+        r#"json_valid(r.receipt_json) AND r.plan_token = e.plan_token
         AND r.planned_agent_id = e.agent_id
         AND r.state = json_extract(r.receipt_json, '$.state')
         AND (r.state != 'failed' OR json_type(r.receipt_json, '$.terminalCode') = 'text')
         AND r.updated_at_ms = json_extract(r.receipt_json, '$.updatedAtMs')
         AND r.last_sequence = json_extract(r.receipt_json, '$.lastSequence')
-        AND r.operation_id = json_extract(r.receipt_json, '$.operationId')
+        AND r.operation_id = json_extract(r.receipt_json, '$.operationId')"#
+    };
+}
+pub(crate) use valid_start_receipt;
+
+pub(crate) const RECENT_AGENT_START: &str = concat!(
+    "SELECT CASE WHEN ",
+    valid_start_receipt!(),
+    r#"
     THEN json_object(
         'backend_id', json_extract(r.receipt_json, '$.plan.authority.backendId'),
         'state', r.state, 'updated_at_ms', r.updated_at_ms,
@@ -50,7 +59,8 @@ pub(crate) const RECENT_AGENT_START: &str = r#"
         ) THEN 'true' ELSE 'false' END)
     ) END
     FROM agent_spawn_events e LEFT JOIN agent_spawn_receipts r ON r.operation_id = e.operation_id
-    WHERE e.agent_id = ?1"#;
+    WHERE e.agent_id = ?1"#
+);
 
 impl SqliteDomainStore {
     /// Only the first plan can establish this fact. NULL leaves old starts

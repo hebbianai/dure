@@ -472,6 +472,7 @@ impl OrchestrationDispatchContextRequestV1 {
 
 #[derive(Clone)]
 pub(crate) struct WorkflowInteractionStore {
+    initial_hold: Option<WakeReasonCode>,
     pool: SqlitePool,
     /// The domain store's schedule for a write start that found the lock held.
     busy_retry_delays: &'static [Duration],
@@ -481,6 +482,7 @@ impl WorkflowInteractionStore {
     pub(crate) fn new(pool: SqlitePool, busy_retry_delays: &'static [Duration]) -> Self {
         Self {
             pool,
+            initial_hold: None,
             busy_retry_delays,
         }
     }
@@ -629,7 +631,7 @@ impl Store for WorkflowInteractionStore {
         let authority = request.interaction.common().target.authority.clone();
         Box::pin(async move {
             self.mutate(&authority, Scope::Open(&request), |state| {
-                state.open(request.clone(), fingerprint)
+                state.open_with_hold(request.clone(), fingerprint, self.initial_hold.clone())
             })
             .await
         })
@@ -2210,6 +2212,7 @@ fn rebind_worker_session_state(
                     wake.state == DeliveryWakeState::QueuedUntilNextTurn
                         && !wake.superseded()
                         && !wake.rides_with_earlier_wake()
+                        && !wake.intentional_hold()
                         && !wake.reason_code.as_ref().is_some_and(|reason| {
                             reason.as_str()
                                 == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON

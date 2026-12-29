@@ -3,7 +3,7 @@ import type {
 	ProviderConversationRecord,
 	ProviderConversationTurn,
 } from "@/lib/agents/providerConversationDiscovery";
-import { normalizeSlashPath } from "@/lib/files/paths";
+import { normalizeSlashPath, pathInFolder, pathKey } from "@/lib/files/paths";
 import { repositoryNameFromRemote } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Agent, AgentActivity, Project, Provider } from "@/types";
@@ -85,16 +85,7 @@ function normalized(value: string): string {
 }
 
 function samePath(left: string, right: string): boolean {
-	return normalizeSlashPath(left) === normalizeSlashPath(right);
-}
-
-function containsPath(root: string, candidate: string): boolean {
-	const normalizedRoot = normalizeSlashPath(root).replace(/\/$/, "");
-	const normalizedCandidate = normalizeSlashPath(candidate);
-	return (
-		normalizedCandidate === normalizedRoot ||
-		normalizedCandidate.startsWith(`${normalizedRoot}/`)
-	);
+	return pathKey(left) === pathKey(right);
 }
 
 function pathName(value: string): string {
@@ -250,12 +241,10 @@ function knownWorkspaceRoot(
 			.map((project) => project.path),
 	]
 		.filter((path): path is string => Boolean(path))
-		.filter((path) => containsPath(path, entry.cwd));
+		.filter((path) => pathInFolder(entry.cwd, path));
 	return (
-		candidates.sort(
-			(left, right) =>
-				normalizeSlashPath(right).length - normalizeSlashPath(left).length,
-		)[0] ?? entry.cwd
+		candidates.sort((left, right) => pathKey(right).length - pathKey(left).length)[0] ??
+		entry.cwd
 	);
 }
 

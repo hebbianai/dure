@@ -114,7 +114,7 @@ pub(super) async fn invoke(
                 error
             }
         })?;
-    Ok(batch_receipt_value(receipt))
+    Ok(batch_receipt_value(state, receipt))
 }
 
 pub(super) async fn invoke_route(
@@ -130,7 +130,7 @@ pub(super) async fn invoke_route(
             Ok(receipt) => json!({
                 "outcome": "read",
                 "correlationId": batch.correlation_id,
-                "receipt": batch_receipt_value(receipt),
+                "receipt": batch_receipt_value(state,receipt),
             }),
             Err(error) => {
                 let invalid = matches!(&error, ServiceError::Invalid { .. });
@@ -154,16 +154,19 @@ pub(super) async fn invoke_route(
     }))
 }
 
-fn batch_receipt_value(receipt: ReadEventsBatchReceipt) -> Value {
+fn batch_receipt_value(state: &ServiceState, receipt: ReadEventsBatchReceipt) -> Value {
     let results = receipt
         .results
         .into_iter()
         .map(|item| match item.outcome {
-            ReadEventsBatchItemOutcome::Read(receipt) => json!({
-                "outcome": "read",
-                "correlationId": item.correlation_id,
-                "receipt": receipt,
-            }),
+            ReadEventsBatchItemOutcome::Read(receipt) => {
+                super::orchestration_event_inspection::announce_read(state, &receipt.deliveries);
+                json!({
+                    "outcome": "read",
+                    "correlationId": item.correlation_id,
+                    "receipt": receipt,
+                })
+            }
             ReadEventsBatchItemOutcome::Failed(error) => json!({
                 "outcome": "failed",
                 "correlationId": item.correlation_id,

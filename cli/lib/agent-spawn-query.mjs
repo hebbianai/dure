@@ -1,4 +1,5 @@
-import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
+import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
+import { previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
 import { startHandle, startPayload, startRequest, launchSupport } from "./agent-start-query.mjs";
 import {
@@ -29,7 +30,6 @@ import {
 import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 import { resolveSpawnReportPermission } from "./spawn-permission.mjs";
 
-const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS = 2_500;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
 // Preview can journal a plan. Apply provisions a worktree and launches a
@@ -1172,46 +1172,8 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
 });
 
 
-function promptDigest(prompt) {
-  return typeof prompt === "string" && prompt.length > 0
-    ? `sha256:${createHash("sha256").update(prompt).digest("hex")}`
-    : null;
-}
-
-function previewRequest(options) {
-  return {
-    schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
-    idempotencyKey: options.idempotencyKey,
-    ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
-    ...(options.projectPath === undefined
-      ? {}
-      : { projectPath: options.projectPath }),
-    providerId: options.providerId,
-    ...(options.model === undefined ? {} : { model: options.model }),
-    ...(options.effort === undefined ? {} : { effort: options.effort }),
-    ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
-    ...(options.interactionPreference === undefined ? {} : { interactionPreference: options.interactionPreference }),
-    ...(options.providerConversationRef === undefined ? {} : { providerConversationRef: options.providerConversationRef }),
-    ...options.parentFields,
-    ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
-    agentName: options.agentName,
-    ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
-    worktree: options.worktree,
-    ...(options.permissionOverride !== undefined && { permissionOverride: options.permissionOverride }),
-    ...(options.includePresentationProject
-      ? { includePresentationProject: true }
-      : {}),
-    ...(options.includeStartFolder
-      ? { includeStartFolder: true }
-      : {}),
-    promptDigest: promptDigest(options.prompt),
-    ...(options.setupCommand === undefined
-      ? {}
-      : { setupCommand: options.setupCommand }),
-  };
-}
-
 export async function collectAgentSpawnQuery({
+  notifyBatchMs,
   action,
   newAgent = false,
   implicitProject = false,
@@ -1225,7 +1187,7 @@ export async function collectAgentSpawnQuery({
   permissionOverride, handOff,
   model,
   effort,
-  executionProfile,
+  executionProfile, explicitAccount = false,
   includePresentationProject,
   includeStartFolder,
   interactionPreference,
@@ -1313,7 +1275,7 @@ export async function collectAgentSpawnQuery({
   }
   const profile = backend?.profile;
   const failure = (error) => backendFailureReport(action, error, profile, startedAt, effectiveDeadlineMs,
-    (detail) => spawnFailureDetail(detail, request));
+    (detail) => spawnFailureDetail(detail, request, profile, { explicitAccount }));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = launchSupport(profile, starts, request, accountChoice, unattended, startedByAgent, handOff);
@@ -1354,6 +1316,10 @@ export async function collectAgentSpawnQuery({
     deadlineMs: effectiveDeadlineMs,
     maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
   };
+  if (isPreview && notifyBatchMs !== undefined) {
+    envelope.body = { ...body, notifyBatchMs };
+    envelope.requiredCapabilities = [...envelope.requiredCapabilities, WAKE_POLICY];
+  }
   const send = () => requestBackend(target, envelope, options);
   let response;
   try {

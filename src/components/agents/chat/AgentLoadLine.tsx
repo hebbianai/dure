@@ -17,6 +17,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { WorkDigest } from "@/components/work/WorkDigest";
 import { WaitBar } from "@/components/team/WaitBar";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
@@ -351,6 +352,7 @@ export function AgentLoadLine(props: LineProps) {
 	const { waiting, unconfirmed } = load.fact?.messages ?? {};
 	return (
 		<>
+			{load.fact?.digest && <WorkDigest {...load.fact.digest} indented={indented} />}
 			{unconfirmed && (
 				<UnconfirmedMessage
 					agentId={agentId}

@@ -134,6 +134,10 @@ fn of_this_account(uid: u32) -> Result<(), PeerRefused> {
 /// copy of it; on Windows tokio's own read buffer may. A line that ends early
 /// was cut at the limit, or its client left.
 pub use platform::first_line;
+/// Whether the other end is open and has sent nothing that is still unread on
+/// `stream`, without waiting. On Windows a byte that is only just arriving
+/// may be missed.
+pub use platform::nothing_waits;
 /// Whether the other end closed `stream`. One that only finished sending is
 /// still there.
 pub use platform::other_end_left;

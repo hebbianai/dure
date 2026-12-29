@@ -17,17 +17,23 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dure_app::{ProjectAllowedAccountsRecordV1, ProjectIdV1};
+use dure_app::{AgentIdV1, ProjectAllowedAccountsRecordV1, ProjectIdV1, ProviderIdV1};
 use dure_private_files::{
     Entry, assert_owner_directory, ensure_owner_subdirectory, open_without_following, replace_file,
     sync_folder,
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const DIRECTORY_NAME: &str = "project-accounts";
+const PERMITS_DIRECTORY_NAME: &str = "project-accounts-permits";
 /// Upper bound for a single project's account set file (256 entries fit well
 /// within 64 KiB).
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
+const MAX_PERMIT_BYTES: u64 = 8 * 1024;
+/// Maximum lifetime for a local one-time manual-move permit (5 minutes).
+pub const MANUAL_MOVE_PERMIT_TTL_MS: i64 = 5 * 60 * 1000;
+const MANUAL_MOVE_CLOCK_SKEW_MS: i64 = 60 * 1000;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -400,6 +406,173 @@ fn write_private_atomic(
     Ok(())
 }
 
+/// Exact target bound to a local one-time manual-move permit written by the
+/// desktop app's main window after the person confirms moving an agent outside
+/// a project's allowed account set.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ManualMovePermitTargetV1 {
+    Account {
+        #[serde(rename = "providerId")]
+        provider_id: ProviderIdV1,
+        #[serde(rename = "accountId")]
+        account_id: String,
+    },
+    Project {
+        #[serde(rename = "projectId")]
+        project_id: ProjectIdV1,
+    },
+}
+
+/// One-time private permit written by the desktop app's main window on this
+/// computer to authorize one exact manual move outside a project's account set.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectAccountsManualMovePermitV1 {
+    pub schema_version: u16,
+    pub agent_id: AgentIdV1,
+    pub target: ManualMovePermitTargetV1,
+    pub issued_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+fn valid_permit_token(token: &str) -> bool {
+    (32..=128).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn manual_move_permit_path(dure_home: &Path, token: &str) -> PathBuf {
+    let digest = Sha256::digest(token.as_bytes());
+    dure_home
+        .join(PERMITS_DIRECTORY_NAME)
+        .join(format!("{digest:x}.json"))
+}
+
+/// Writes an owner-only one-time local manual-move permit under `dure_home`
+/// and sweeps any expired permits in the same folder.
+pub fn write_manual_move_permit(
+    dure_home: &Path,
+    token: &str,
+    permit: &ProjectAccountsManualMovePermitV1,
+) -> Result<(), ProjectAccountsStorageErrorV1> {
+    if !valid_permit_token(token)
+        || permit.schema_version != 1
+        || permit.expires_at_ms <= permit.issued_at_ms
+        || permit.expires_at_ms.saturating_sub(permit.issued_at_ms) > MANUAL_MOVE_PERMIT_TTL_MS
+    {
+        return Err(ProjectAccountsStorageErrorV1::Invalid(
+            "manual move permit is invalid".into(),
+        ));
+    }
+    let dir = ensure_owner_subdirectory(dure_home, PERMITS_DIRECTORY_NAME)
+        .map_err(|error| ProjectAccountsStorageErrorV1::WriteFailed(error.to_string()))?;
+    sweep_expired_permits(&dir, permit.issued_at_ms);
+    let path = manual_move_permit_path(dure_home, token);
+    let mut bytes = serde_json::to_vec(permit)
+        .map_err(|error| ProjectAccountsStorageErrorV1::WriteFailed(error.to_string()))?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_PERMIT_BYTES {
+        return Err(ProjectAccountsStorageErrorV1::Invalid(
+            "manual move permit exceeds size limit".into(),
+        ));
+    }
+    write_private_atomic(&dir, &path, &bytes)
+}
+
+/// Verifies a local one-time manual-move permit against the exact agent and
+/// target. When `consume` is true, removes the permit file on match so it
+/// cannot be replayed.
+pub fn verify_manual_move_permit(
+    dure_home: &Path,
+    token: &str,
+    agent_id: &AgentIdV1,
+    expected_target: &ManualMovePermitTargetV1,
+    now_ms: i64,
+    consume: bool,
+) -> Result<bool, ProjectAccountsStorageErrorV1> {
+    if !valid_permit_token(token) {
+        return Ok(false);
+    }
+    let dir = dure_home.join(PERMITS_DIRECTORY_NAME);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Ok(false);
+            }
+            if assert_owner_directory(&dir).is_err() {
+                return Ok(false);
+            }
+        }
+        Err(_) => return Ok(false),
+    }
+    let path = manual_move_permit_path(dure_home, token);
+    let Some(permit) = read_permit_file(&path) else {
+        return Ok(false);
+    };
+    let fresh = permit.schema_version == 1
+        && permit.expires_at_ms > permit.issued_at_ms
+        && permit.expires_at_ms.saturating_sub(permit.issued_at_ms) <= MANUAL_MOVE_PERMIT_TTL_MS
+        && permit.issued_at_ms <= now_ms.saturating_add(MANUAL_MOVE_CLOCK_SKEW_MS)
+        && now_ms <= permit.expires_at_ms;
+    if !fresh {
+        let _ = fs::remove_file(&path);
+        return Ok(false);
+    }
+    if permit.agent_id != *agent_id || permit.target != *expected_target {
+        return Ok(false);
+    }
+    if consume {
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                let _ = sync_folder(&dir);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(ProjectAccountsStorageErrorV1::WriteFailed(
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn read_permit_file(path: &Path) -> Option<ProjectAccountsManualMovePermitV1> {
+    let mut file = open_without_following(path, OpenOptions::new().read(true)).ok()?;
+    let entry = Entry::of(&file).ok()?;
+    let before = entry.metadata();
+    if !before.is_file()
+        || entry.way_out().is_some()
+        || !entry.is_this_accounts()
+        || !is_strictly_private(&entry)
+        || before.len() > MAX_PERMIT_BYTES
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(before.len() as usize);
+    (&mut file)
+        .take(MAX_PERMIT_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn sweep_expired_permits(dir: &Path, now_ms: i64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(64) {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Some(permit) = read_permit_file(&path)
+            && now_ms > permit.expires_at_ms
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn create_private_temp(path: &Path) -> io::Result<fs::File> {
     OpenOptions::new()
@@ -442,7 +615,7 @@ mod tests {
 
     #[test]
     fn has_any_answers_false_when_missing_or_empty_and_refuses_untrusted_folder() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::TrustRoot::new().unwrap();
         let home = dir.path();
         assert!(!has_any_project_accounts(home).unwrap());
 
@@ -623,5 +796,63 @@ mod tests {
             write_project_accounts(home, &record("proj-symlink", Vec::new())),
             Err(ProjectAccountsStorageErrorV1::WriteFailed(_))
         ));
+    }
+
+    #[test]
+    fn manual_move_permit_matches_exact_target_expires_and_consumes_once() {
+        let root = crate::TrustRoot::new().unwrap();
+        let home = root.path();
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let other_agent = AgentIdV1::new("agent-2").unwrap();
+        let target = ManualMovePermitTargetV1::Account {
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            account_id: "work-1".into(),
+        };
+        let other_target = ManualMovePermitTargetV1::Account {
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            account_id: "other".into(),
+        };
+        let token = "0123456789abcdef0123456789abcdef";
+        let now = 1_700_000_000_000;
+        let permit = ProjectAccountsManualMovePermitV1 {
+            schema_version: 1,
+            agent_id: agent.clone(),
+            target: target.clone(),
+            issued_at_ms: now,
+            expires_at_ms: now + MANUAL_MOVE_PERMIT_TTL_MS,
+        };
+        write_manual_move_permit(home, token, &permit).unwrap();
+
+        // Wrong agent or target never matches.
+        assert!(
+            !verify_manual_move_permit(home, token, &other_agent, &target, now, false).unwrap()
+        );
+        assert!(
+            !verify_manual_move_permit(home, token, &agent, &other_target, now, false).unwrap()
+        );
+        // Preview check (consume = false) succeeds and leaves the permit intact.
+        assert!(
+            verify_manual_move_permit(home, token, &agent, &target, now + 1000, false).unwrap()
+        );
+        // Apply check (consume = true) succeeds once, then replay returns false.
+        assert!(verify_manual_move_permit(home, token, &agent, &target, now + 1000, true).unwrap());
+        assert!(
+            !verify_manual_move_permit(home, token, &agent, &target, now + 1000, true).unwrap()
+        );
+
+        // Expired permit is rejected and removed.
+        let token2 = "fedcba9876543210fedcba9876543210";
+        write_manual_move_permit(home, token2, &permit).unwrap();
+        assert!(
+            !verify_manual_move_permit(
+                home,
+                token2,
+                &agent,
+                &target,
+                now + MANUAL_MOVE_PERMIT_TTL_MS + 1,
+                false
+            )
+            .unwrap()
+        );
     }
 }

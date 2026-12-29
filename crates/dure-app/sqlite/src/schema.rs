@@ -2248,6 +2248,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_claims::ADD_PROOF_UPDATED_AT,
     crate::work_claims::ADD_OTHER_ISSUES,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::orchestration::wake_retries::CREATE_WAKE_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
     crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
@@ -4553,7 +4554,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             125 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    125,
+                    126,
+                    &[crate::orchestration::wake_retries::CREATE_WAKE_POLICIES],
+                    "migrate_v125_to_v126",
+                )
+                .await?;
+            }
+            126 => {
                 let mut statements = vec![
+                    crate::orchestration::wake_retries::CREATE_WAKE_POLICIES,
                     crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
                     crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
                     crate::agent_manager_choices::ONE_NOTICE_PARENT,
@@ -4565,10 +4579,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    125,
                     126,
+                    127,
                     &statements,
-                    "migrate_v125_to_v126",
+                    "migrate_v126_to_v127",
                 )
                 .await?;
             }

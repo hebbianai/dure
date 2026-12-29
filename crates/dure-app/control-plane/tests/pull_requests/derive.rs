@@ -25,6 +25,7 @@ mod tests {
             }
             .into(),
             created_at: created.into(),
+            merge_commit: None,
             merged_at: merged.map(Into::into),
             closed_at: closed.map(Into::into),
             timeline_items: Default::default(),

@@ -513,6 +513,10 @@ UPDATE work_claims SET other_issues_json = json_object(
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
 
 -- step 125 -> 126
+INSERT INTO agent_wake_policies (agent_id, batch_ms)
+VALUES ('agent-1', 600000);
+
+-- step 126 -> 127
 INSERT INTO agent_notice_parents (agent_id, parent_id, active, last_question)
 VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
 UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';

@@ -1370,6 +1370,7 @@ async fn deliver_outcome(
                     &context,
                     &mut [delivery],
                     now,
+                    true,
                 )
                 .await?;
             } else {
@@ -1663,9 +1664,10 @@ async fn send_message(
     (title, markdown): (String, String),
 ) -> Result<(), BackendDispatchError> {
     let from = requests::sender(&child.agent_id, operation_id, observed.outcome);
-    child.check_requests |= from.is_some();
+    let waiting = from.is_some() && observed.outcome != ChildOutcomeV1::Error;
+    child.check_requests |= waiting;
     let mut id = interaction_id(operation_id, parent, &observed.marker);
-    if from.is_some() {
+    if waiting {
         let revision = state
             .store
             .settled_request_revision(&id)
