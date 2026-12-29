@@ -48,8 +48,8 @@ pub(super) async fn admit(
             ),
             AgentInteractionProfileV1::NativeCli => (
                 "agent_runtime_native_profile_unavailable",
-                "A terminal agent goes on with another provider only from Claude Code to Codex \
-                 so far. Nothing was stopped or changed.",
+                "A terminal agent goes on with another provider only between Claude Code and \
+                 Codex so far. Nothing was stopped or changed.",
             ),
         };
         return Err(crate::BackendDispatchError::terminal(code).with_message(message));
@@ -274,7 +274,7 @@ pub(super) async fn admit_conversation(
 }
 
 /// Whether `provider` takes the Agent of `source` in the view it has. Between
-/// terminals that is Claude Code to Codex alone so far.
+/// terminals that is Claude Code and Codex alone so far.
 fn starts_moved_agents(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -282,7 +282,10 @@ fn starts_moved_agents(
 ) -> bool {
     match source.interaction_profile {
         AgentInteractionProfileV1::NativeCli => {
-            source.provider_id.as_str() == "claude" && provider.as_str() == "codex"
+            matches!(
+                (source.provider_id.as_str(), provider.as_str()),
+                ("claude", "codex") | ("codex", "claude")
+            )
         }
         AgentInteractionProfileV1::StructuredProtocol => state
             .structured_runtimes
@@ -291,17 +294,20 @@ fn starts_moved_agents(
     }
 }
 
-/// Whether `provider` can go on with the Agent `source` runs on `login`: its
-/// Chat takes a moved Agent, and has the Agent's permission mode or a
+/// Whether recovery can move the Agent of `source` to `provider` on `login` by
+/// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too.
+/// organizations too. It leaves Claude alone so far, though a person may move
+/// an Agent back: nothing yet keeps one from going to and fro between two
+/// providers at their limits.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    starts_moved_agents(state, source, provider)
+    source.provider_id.as_str() == "claude"
+        && starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
 

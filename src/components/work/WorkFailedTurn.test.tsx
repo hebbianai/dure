@@ -42,7 +42,7 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
-	movesTerminals: vi.fn(async (_profileId: string) => true),
+	movesTerminals: vi.fn(async (_profileId: string, _target: string) => true),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
 	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
@@ -736,6 +736,28 @@ it("goes on with Codex in one press where no Claude account has room, and says t
 	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-codex", { targetProviderId: "codex" });
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.goOnWithMoving", { provider: "Codex" }) })).toBeTruthy();
 	expect(screen.queryByText(t("agents.row.switchingAccount"))).toBeNull();
+});
+
+it("goes on with Claude Code in one press from a Codex terminal, where the backend takes that way (#2857)", async () => {
+	const onCodex: Agent = { ...terminal, provider: "codex", credentialId: "acc-codex" };
+	const toClaude = t("agents.chat.recovery.goOnWith", { provider: "Claude Code" });
+	const claudeHasRoom = () => {
+		codexHasRoom();
+		usage = [read("acc-team", 10), read("acc-codex", 100)];
+	};
+	calls.move.mockReturnValue(new Promise(() => {}));
+	claudeHasRoom();
+	calls.movesTerminals.mockResolvedValueOnce(false);
+	failedInTerminal("usage_limit", true, 13_110, onCodex);
+	await act(async () => {});
+	await act(async () => {});
+	expect(calls.movesTerminals).toHaveBeenLastCalledWith(expect.anything(), "claude");
+	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
+	cleanup();
+	failedInTerminal("usage_limit", true, 13_111, onCodex);
+	await screen.findByRole("button", { name: toClaude });
+	await press(toClaude);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-team", { targetProviderId: "claude" });
 });
 
 it("offers Codex too while the agent waits for the reset, and keeps its line without one (#2857)", async () => {

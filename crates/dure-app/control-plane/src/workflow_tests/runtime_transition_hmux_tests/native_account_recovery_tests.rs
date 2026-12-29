@@ -3317,6 +3317,151 @@ async fn a_terminal_whose_folder_codex_may_not_trust_stays_until_answered_uses_r
     fixture.close("provider-folder").await;
 }
 
+/// The agent that went on in Codex's terminal goes back to Claude's by its
+/// person's own act (#2857): in a conversation of its own, told once what was
+/// done on Codex, while the one it had on Claude first stays as it was. Codex's
+/// terminal runs on while its conversation can't be read or Claude may not trust
+/// the folder, and recovery never moves it, whatever a policy names.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
+    use super::super::provider_move_tests::{answer, folder_questions, use_personal_logins};
+    const THREAD: &str = "019b6a3c-5d1e-7f20-9a41-3c5d7e9f1b22";
+
+    let mut fixture = claude_at_a_limit("provider-back", 3 * 60 * 60 * 1000).await;
+    let to_codex = codex_to_go_on_with(&mut fixture).await;
+    let accounts = fixture.account.parent().unwrap().to_owned();
+    let trust = use_personal_logins(&mut fixture.state, accounts.parent().unwrap());
+    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    fixture.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let store = &state.store;
+    let on_claude = store.agent_runtime_selection(agent_id).await.unwrap();
+    let claude_login = on_claude.unwrap().execution_profile;
+    fixture.write_records(&[asked_for_semicolons()]);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex())
+        .await
+        .unwrap();
+    let codex = latest_session(&fixture.hmux);
+    let running = fixture.hmux.session(&codex);
+    state_reporter::report_conversation(
+        &fixture.hmux,
+        &codex,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+        Some(THREAD),
+    );
+    state_reporter::report_turn_failure(&fixture.hmux, &codex, Some(AgentTurnFailure::UsageLimit));
+    let stays = || {
+        assert!(fixture.hmux.session(&codex).same_generation(&running));
+        assert_eq!(fixture.hmux.requests().len(), 2);
+    };
+    let to_claude = || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(2),
+        target_execution_profile: Some(claude_login.clone()),
+        target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+        ..to_codex()
+    };
+
+    let unread = agent_runtime_transition_apply::apply(state, "back-unread", to_claude())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code, "agent_runtime_provider_conversation_unavailable",
+        "{unread:?}"
+    );
+    stays();
+    let sessions = accounts.join("codex-work").join("sessions");
+    if let Ok(shared) = fs::read_link(&sessions) {
+        fs::create_dir_all(shared).unwrap();
+    }
+    let day = sessions.join("2026/12/29");
+    fs::create_dir_all(&day).unwrap();
+    let message = |role: &str, kind: &str, text: &str| {
+        json!({ "timestamp": iso_now(), "type": "response_item", "payload": { "type": "message",
+            "role": role, "content": [{ "type": kind, "text": text }] } })
+    };
+    let records = [
+        json!({ "timestamp": iso_now(), "type": "session_meta", "payload": { "id": THREAD } }),
+        message("user", "input_text", "Now add a header row."),
+        message("assistant", "output_text", "The header row is in."),
+    ];
+    let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+    let rollout = format!("rollout-2026-12-29T00-00-00-{THREAD}.jsonl");
+    fs::write(day.join(rollout), lines).unwrap();
+
+    let Some(claude_account) = store
+        .provider_credential_profiles(&ProviderIdV1::new("claude").unwrap())
+        .await
+        .unwrap()
+        .pop()
+    else {
+        unreachable!("the fixture's login")
+    };
+    let policy = ProviderRecoveryPolicyPutV1 {
+        schema_version: 1,
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        expected_revision: 0,
+        idempotency_key: "codex-terminals".into(),
+        enabled: false,
+        accounts: Vec::new(),
+        continue_after_reset: false,
+        groups: Vec::new(),
+        go_on_with: None,
+        terminals_go_on_with: Some(vec![ProviderRecoveryAccountV1 {
+            name: "Claude".into(),
+            profile: claude_account,
+        }]),
+    };
+    store
+        .put_provider_recovery_policy(&policy, now_ms().unwrap())
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let _ = agent_recovery::advance(state, agent_id).await;
+        stays();
+    }
+
+    trust.given.store(false, Ordering::SeqCst);
+    let refused = agent_runtime_transition_apply::apply(state, "back-untrusted", to_claude())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, crate::folder_questions::WAITING);
+    stays();
+    let asked = folder_questions(state).await;
+    assert_eq!(asked[0]["providerId"], "claude");
+    trust.given.store(true, Ordering::SeqCst);
+    assert_eq!(answer(state, &asked[0], "go_on").await, "completed");
+    RealHmux::assert_exited(&running).await;
+
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].provider_id.as_str(), "claude");
+    assert_ne!(
+        requests[2].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION)
+    );
+    let typed = prompts.requests();
+    assert_eq!(typed.len(), 2);
+    assert_eq!(typed[1].session.provider_id.as_str(), "claude");
+    assert_eq!(
+        typed[1].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    for told in [
+        "Until now it ran on Codex; the person moved it to Claude Code.",
+        "Now add a header row.",
+        "The header row is in.",
+    ] {
+        assert!(typed[1].handoff.contains(told), "{}", typed[1].handoff);
+    }
+    let first = fixture.account.join("projects").join("-work-project");
+    let first = fs::read_to_string(first.join(format!("{CONVERSATION}.jsonl"))).unwrap();
+    assert!(first.contains("Export as CSV with semicolons."));
+    fixture.close("provider-back").await;
+}
+
 /// After a change whose new session didn't start, a move to Codex (#2857) is
 /// refused while the conversation can't be read, and goes on once it can.
 #[tokio::test]

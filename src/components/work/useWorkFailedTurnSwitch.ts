@@ -113,7 +113,7 @@ export function useWorkFailedTurnSwitch(
 	// Dure moves it by itself once its terminal holds no unsent text (#2857):
 	// a press would be refused for the same text.
 	const heldForText = useAgentAttention((state) => state.movesHeldForText[agent.id] === true);
-	const takesOver = heldForText ? providerMoveTarget(agent.provider, permissionMode ?? "default") : undefined;
+	const takesOver = heldForText ? providerMoveTarget(agent.provider, permissionMode ?? "default", true) : undefined;
 	const goOnWith =
 		takesOver ? undefined : press.moving ??
 		(locked || (answer && answer.kind !== "failed") || recoveryAnswers(observed) ? undefined : press.offer);

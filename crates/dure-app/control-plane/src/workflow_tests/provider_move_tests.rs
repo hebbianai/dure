@@ -1420,6 +1420,25 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
     assert!(!takes(&selection));
 }
 
+/// A person may move a terminal back to Claude Code. Recovery doesn't, so that no
+/// agent goes to and fro between two providers at their limits.
+#[tokio::test]
+async fn recovery_moves_no_agent_back_to_claude() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let selection = fixture.state.store.agent_runtime_selection(&agent()).await;
+    let mut selection = selection.unwrap().unwrap();
+    selection.interaction_profile = AgentInteractionProfileV1::NativeCli;
+    let claude_login = selection.execution_profile.clone();
+    let takes = |selection: &AgentRuntimeSelectionV1, provider: &str, login| {
+        let provider = ProviderIdV1::new(provider).unwrap();
+        agent_runtime_transition_apply::takes_agent(&fixture.state, selection, &provider, login)
+    };
+    assert!(takes(&selection, "codex", &fixture.codex_login));
+    selection.provider_id = ProviderIdV1::new("codex").unwrap();
+    selection.execution_profile = fixture.codex_login.clone();
+    assert!(!takes(&selection, "claude", &claude_login));
+}
+
 pub(super) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
     let all = json!({ "schemaVersion": 1 });
     let listed = crate::folder_questions::list(state, &all).await;
