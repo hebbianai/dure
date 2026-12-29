@@ -7,8 +7,12 @@ import { WindowMotion } from "./components/workspace/WindowMotion";
 import "dockview-react/dist/styles/dockview.css";
 import "./index.css";
 import { startCliServer } from "@/lib/cli/cliServer";
+import { t } from "@/lib/i18n";
+import { consumeClientStorageDamageRecovery } from "@/lib/persistence/clientStorage";
+import { reportPersistenceStatus } from "@/lib/persistence/persistenceStatus";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
+import { showErrorToast } from "@/lib/toast";
 import { installWebViewMenuRule } from "@/lib/ui/webViewMenu";
 import { installWindowPerformanceReporter } from "@/lib/workspace/performance/windowPerformanceReporter";
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
@@ -26,7 +30,23 @@ const quickMessageBox = windowRole.kind === "quickMessage";
 const inFullWindows = <T,>(start: () => Promise<T>): Promise<T | undefined> =>
 	quickMessageBox ? Promise.resolve(undefined) : start();
 
-if (!quickMessageBox) removeRetiredInteractionInboxProjection();
+if (!quickMessageBox) {
+	removeRetiredInteractionInboxProjection();
+	const damageRecovery = consumeClientStorageDamageRecovery();
+	if (damageRecovery) {
+		const message =
+			damageRecovery.backupRestored && damageRecovery.snapshotFileName
+				? t("persistence.recovery.databaseRestoredFromBackup", {
+						quarantine: damageRecovery.quarantineFileName,
+						snapshot: damageRecovery.snapshotFileName,
+					})
+				: t("persistence.recovery.databaseResetNoBackup", {
+						quarantine: damageRecovery.quarantineFileName,
+					});
+		reportPersistenceStatus("error", message);
+		showErrorToast(message);
+	}
+}
 // A development build keeps the web view's menu, for Inspect Element.
 if (!import.meta.env.DEV) installWebViewMenuRule();
 if (!quickMessageBox) installQa();

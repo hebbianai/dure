@@ -5,9 +5,9 @@
 // Pre-boot (`bootstrapClientStorage` in `src/main.tsx` / `worktreeReleaseBootstrap.ts`)
 // loads all rows into a synchronous in-memory mirror before Zustand stores
 // hydrate, performs a one-time atomic migration from legacy WebKit `localStorage`,
-// clears WebKit `localStorage` via `.clear()` (never `removeItem`, which triggers
-// macOS WebKit's `SQLiteStorageArea` WAL checkpoint lock), and retains only the
-// 6-byte `dure-boot-theme` hint for `bootSplash.ts`.
+// leaves the old WebKit `localStorage` copy intact so rollback to an older
+// version remains safe, and writes only the 6-byte `dure-boot-theme` hint to
+// WebKit `localStorage` for `bootSplash.ts`.
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	commitNativeClientStorage,
@@ -15,6 +15,7 @@ import {
 	loadAllNativeClientStorage,
 	migrateNativeClientStorageFromWebview,
 	type NativeClientStorageChangedEvent,
+	type NativeClientStorageDamageRecovery,
 	type NativeClientStorageEntry,
 	syncNativeClientStorageSince,
 } from "@/lib/ipc/clientStorage";
@@ -25,19 +26,16 @@ import {
 	isGranularAppStateKey,
 	reassembleAppStateJson,
 } from "@/lib/persistence/appStateGranularCodec";
-import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
-	BOOT_THEME_STORAGE_KEY,
-	writeBootThemeHint,
-} from "@/lib/workspace/boot/bootThemeHint";
+	collectLegacyWebviewEntries,
+	extractThemeFromDoc,
+	extractThemeFromRows,
+	readWebviewStorageStrict,
+} from "@/lib/persistence/clientStorageMigration";
+import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
+import { writeBootThemeHint } from "@/lib/workspace/boot/bootThemeHint";
 
 const QUICK_MESSAGE_WINDOW_LABEL = "quick-message";
-const MAX_KEY_UTF8_BYTES = 1024;
-const MAX_MIGRATE_VALUE_UTF8_BYTES = 32 * 1024 * 1024;
-const MAX_MIGRATE_TOTAL_UTF8_BYTES = 128 * 1024 * 1024;
-const MAX_MIGRATE_ENTRIES = 50_000;
-
-const utf8Encoder = new TextEncoder();
 
 let nativeActive = false;
 let nativeRevision = 0;
@@ -53,6 +51,7 @@ let needsFullResync = false;
 let fullResyncEpoch = 0;
 let syncGeneration = 0;
 let latestSyncPromise: Promise<void> = Promise.resolve();
+let pendingDamageRecovery: NativeClientStorageDamageRecovery | undefined;
 
 /** Keys written locally while one or more `syncClientStorageFromNative()` IPCs
  * are in flight, so resolving an older sync IPC never overwrites newer local
@@ -99,175 +98,6 @@ function browserLocalStorage(): Storage | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-function isRetiredMigrationKey(key: string): boolean {
-	return (
-		key === BOOT_THEME_STORAGE_KEY ||
-		key === "agent-ide-focus-ctx" ||
-		key.startsWith("agent-ide:desktop-visibility-lease:") ||
-		key.startsWith(`${DURABLE_APP_STORE_NAME}:rejected-empty`) ||
-		key.endsWith(":write-number")
-	);
-}
-
-function utf8ByteLength(value: string): number {
-	return utf8Encoder.encode(value).length;
-}
-
-function extractThemeFromDoc(doc: unknown): unknown {
-	if (doc === null || typeof doc !== "object") return undefined;
-	const state = (doc as { state?: unknown }).state;
-	if (state === null || typeof state !== "object") return undefined;
-	const uiPrefs = (state as { uiPrefs?: unknown }).uiPrefs;
-	if (uiPrefs === null || typeof uiPrefs !== "object") return undefined;
-	return (uiPrefs as { theme?: unknown }).theme;
-}
-
-function extractThemeFromRows(rows: ReadonlyMap<string, string>): unknown {
-	const metaRaw = rows.get(APP_STATE_META_KEY);
-	if (metaRaw) {
-		try {
-			return extractThemeFromDoc(JSON.parse(metaRaw));
-		} catch {
-			return undefined;
-		}
-	}
-	const appRaw = rows.get(DURABLE_APP_STORE_NAME);
-	if (appRaw) {
-		try {
-			return extractThemeFromDoc(JSON.parse(appRaw));
-		} catch {
-			return undefined;
-		}
-	}
-	return undefined;
-}
-
-/** Clears WebKit `localStorage` via `.clear()` (never `removeItem`, which
- * triggers macOS WebKit's `SQLiteStorageArea::getItemFromDatabase` WAL lock)
- * and keeps only the <= 6-byte `dure-boot-theme` hint for `bootSplash.ts`. */
-function clearWebviewStorageKeepingBootTheme(
-	webStorage: Storage | undefined,
-	theme: unknown,
-): void {
-	if (!webStorage) return;
-	try {
-		webStorage.clear();
-		writeBootThemeHint(theme, webStorage);
-	} catch {
-		// Best effort: native SQLite already holds the durable data.
-	}
-}
-
-function webviewHasNonHintKeys(webStorage: Storage | undefined): boolean {
-	if (!webStorage) return false;
-	try {
-		for (let i = 0; i < webStorage.length; i += 1) {
-			const k = webStorage.key(i);
-			if (k !== null && k !== BOOT_THEME_STORAGE_KEY) return true;
-		}
-	} catch {
-		return false;
-	}
-	return false;
-}
-
-/** Reads legacy WebKit `localStorage` for one-time migration. Errors while
- * iterating WebKit storage intentionally propagate so a partial read never
- * marks migration complete or clears legacy data. Oversized or invalid legacy
- * keys are skipped with a warning so they cannot permanently brick upgrade. */
-function collectLegacyWebviewEntries(webStorage: Storage | undefined): {
-	entries: NativeClientStorageEntry[];
-	theme: unknown;
-} {
-	const entryMap = new Map<string, string>();
-	let theme: unknown;
-	if (!webStorage) return { entries: [], theme };
-
-	const hint = webStorage.getItem(BOOT_THEME_STORAGE_KEY);
-	if (hint === "light" || hint === "dark" || hint === "system") {
-		theme = hint;
-	}
-	const hasLegacyAppState = webStorage.getItem(DURABLE_APP_STORE_NAME) !== null;
-	let totalBytes = 0;
-
-	const tryAdd = (key: string, value: string): boolean => {
-		const keyBytes = utf8ByteLength(key);
-		if (keyBytes === 0 || keyBytes > MAX_KEY_UTF8_BYTES) {
-			console.warn("[clientStorage] skipping legacy key with invalid length");
-			return false;
-		}
-		const valueBytes = utf8ByteLength(value);
-		if (valueBytes > MAX_MIGRATE_VALUE_UTF8_BYTES) {
-			console.warn(
-				`[clientStorage] skipping oversized legacy key "${key}" (${valueBytes} B)`,
-			);
-			return false;
-		}
-		const existing = entryMap.get(key);
-		const deltaBytes =
-			existing !== undefined
-				? valueBytes - utf8ByteLength(existing)
-				: keyBytes + valueBytes;
-		if (
-			(existing === undefined && entryMap.size >= MAX_MIGRATE_ENTRIES) ||
-			totalBytes + deltaBytes > MAX_MIGRATE_TOTAL_UTF8_BYTES
-		) {
-			console.warn(
-				`[clientStorage] migration budget exceeded; skipping legacy key "${key}"`,
-			);
-			return false;
-		}
-		entryMap.set(key, value);
-		totalBytes += deltaBytes;
-		return true;
-	};
-
-	// Migrate primary `agent-ide` first so its rows always fit within budget.
-	const legacyAppRaw = webStorage.getItem(DURABLE_APP_STORE_NAME);
-	if (legacyAppRaw !== null) {
-		let decomposed = false;
-		try {
-			const parsed = JSON.parse(legacyAppRaw);
-			const parsedTheme = extractThemeFromDoc(parsed);
-			if (parsedTheme !== undefined) theme = parsedTheme;
-			const granular = decomposeAppStateObject(parsed);
-			if (granular) {
-				for (const [gKey, gValue] of granular) {
-					tryAdd(gKey, gValue);
-				}
-				decomposed = true;
-			}
-		} catch {
-			// Keep unparseable legacy agent-ide raw so corrupt recovery runs.
-		}
-		if (!decomposed) {
-			tryAdd(DURABLE_APP_STORE_NAME, legacyAppRaw);
-		}
-	}
-
-	for (let i = 0; i < webStorage.length; i += 1) {
-		const key = webStorage.key(i);
-		if (
-			key === null ||
-			key === DURABLE_APP_STORE_NAME ||
-			isRetiredMigrationKey(key)
-		) {
-			continue;
-		}
-		if (hasLegacyAppState && isGranularAppStateKey(key)) {
-			// Ignore stray `agent-ide:v2:*` keys when canonical `agent-ide` exists.
-			continue;
-		}
-		const value = webStorage.getItem(key);
-		if (value === null) continue;
-		tryAdd(key, value);
-	}
-
-	const entries: NativeClientStorageEntry[] = [];
-	for (const [key, value] of entryMap) entries.push({ key, value });
-	return { entries, theme };
 }
 
 function currentGranularRows(): Map<string, string> {
@@ -605,10 +435,23 @@ export function syncClientStorageFromNative(): Promise<void> {
 	return run;
 }
 
+/** Returns and clears any database-damage recovery notice produced when the
+ * native SQLite file was quarantined and rebuilt during bootstrap. */
+export function consumeClientStorageDamageRecovery():
+	| NativeClientStorageDamageRecovery
+	| undefined {
+	const notice = pendingDamageRecovery;
+	pendingDamageRecovery = undefined;
+	return notice;
+}
+
 /** Hydrates the synchronous in-memory mirror from native SQLite before the app
  * bundle imports `store.ts`. Runs one-time atomic migration from legacy WebKit
- * `localStorage` on upgrade, then clears WebKit `localStorage` via `.clear()`
- * keeping only the 6-byte `dure-boot-theme` hint. */
+ * `localStorage` on upgrade while leaving WebKit's old entries intact (no
+ * `clear()` / `removeItem()`), writing only the 6-byte `dure-boot-theme` hint.
+ * If the database was just recovered from damage using `backups/app-state`,
+ * keeps the restored `agent-ide` backup ahead of any older WebKit copy while
+ * still importing non-`agent-ide` legacy keys. */
 export function bootstrapClientStorage(): Promise<boolean> {
 	if (bootstrapPromise) return bootstrapPromise;
 	bootstrapPromise = (async () => {
@@ -617,16 +460,47 @@ export function bootstrapClientStorage(): Promise<boolean> {
 		// Mocked harness (e.g. `tauri-mock.js`) returns `null`: fall back to localStorage.
 		if (!snapshot || typeof snapshot !== "object") return false;
 
-		const webStorage = browserLocalStorage();
 		const readOnly = isReadOnlyWindow();
 
 		rawRows.clear();
 		assembledAppStateCache = undefined;
+		pendingDamageRecovery = snapshot.recoveredFromDamage;
 
 		if (!snapshot.migrated) {
-			const legacy = collectLegacyWebviewEntries(webStorage);
-			if (readOnly) {
+			const hasBackupAppState = snapshot.entries.some(
+				(entry) =>
+					entry.key === DURABLE_APP_STORE_NAME ||
+					isGranularAppStateKey(entry.key),
+			);
+			// Never swallow WebKit storage access errors on normal upgrade: an
+			// unreadable or missing store must never be counted as empty and marked
+			// migrated. After a damaged-DB backup restore, tolerate an unreadable
+			// WebKit store without setting `migrated = 1` so startup is never locked out.
+			let webStorage: Storage | undefined;
+			let legacy: ReturnType<typeof collectLegacyWebviewEntries> | undefined;
+			try {
+				const storage = readWebviewStorageStrict();
+				if (!storage) {
+					throw new Error("WebKit localStorage unavailable during migration");
+				}
+				webStorage = storage;
+				legacy = collectLegacyWebviewEntries(storage, {
+					skipAppState: hasBackupAppState,
+				});
+			} catch (error) {
+				if (!hasBackupAppState) throw error;
+				console.warn(
+					"[clientStorage] WebKit localStorage unreadable after backup restore; keeping migrated unset",
+					error,
+				);
+			}
+			if (!webStorage || !legacy) {
+				for (const entry of snapshot.entries) rawRows.set(entry.key, entry.value);
+				nativeRevision = snapshot.revision;
+				nativeActive = true;
+			} else if (readOnly) {
 				for (const entry of legacy.entries) rawRows.set(entry.key, entry.value);
+				for (const entry of snapshot.entries) rawRows.set(entry.key, entry.value);
 				nativeRevision = snapshot.revision;
 				nativeActive = true;
 			} else {
@@ -638,7 +512,9 @@ export function bootstrapClientStorage(): Promise<boolean> {
 				nativeRevision = receipt.revision;
 				nativeActive = true;
 				const finalTheme = extractThemeFromRows(rawRows) ?? legacy.theme;
-				clearWebviewStorageKeepingBootTheme(webStorage, finalTheme);
+				if (finalTheme !== undefined) {
+					writeBootThemeHint(finalTheme, webStorage);
+				}
 			}
 		} else {
 			for (const entry of snapshot.entries) rawRows.set(entry.key, entry.value);
@@ -646,10 +522,8 @@ export function bootstrapClientStorage(): Promise<boolean> {
 			nativeActive = true;
 			if (!readOnly) {
 				const theme = extractThemeFromRows(rawRows);
-				if (webviewHasNonHintKeys(webStorage)) {
-					clearWebviewStorageKeepingBootTheme(webStorage, theme);
-				} else if (theme !== undefined) {
-					writeBootThemeHint(theme, webStorage);
+				if (theme !== undefined) {
+					writeBootThemeHint(theme, browserLocalStorage());
 				}
 			}
 		}
@@ -725,6 +599,7 @@ export function resetClientStorageForTest(): void {
 	fullResyncEpoch = 0;
 	syncGeneration = 0;
 	latestSyncPromise = Promise.resolve();
+	pendingDamageRecovery = undefined;
 	activeSyncDirtyKeys.clear();
 	lastCommitByKey.clear();
 }

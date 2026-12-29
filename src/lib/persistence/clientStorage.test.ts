@@ -10,6 +10,7 @@ import { APP_STATE_META_KEY } from "@/lib/persistence/appStateGranularCodec";
 import {
 	bootstrapClientStorage,
 	clientStorage,
+	consumeClientStorageDamageRecovery,
 	flushClientStorage,
 	isNativeClientStorageActive,
 	resetClientStorageForTest,
@@ -169,7 +170,7 @@ describe("clientStorage", () => {
 		expect(isNativeClientStorageActive()).toBe(false);
 	});
 
-	it("migrates legacy WebKit localStorage atomically, calls clear() (never removeItem), and leaves only 6-byte boot theme hint", async () => {
+	it("migrates legacy WebKit localStorage atomically while leaving the old copy intact and writing only the 6-byte boot theme hint", async () => {
 		installTauriGlobal();
 		const workspaceDoc = makeLargeWorkspaceDoc(5);
 		const workspaceJson = JSON.stringify(workspaceDoc);
@@ -219,13 +220,15 @@ describe("clientStorage", () => {
 			"agent-ide:desktop-visibility-lease:main",
 		);
 
-		// WebKit WAL safety: cleared via `.clear()`, NEVER `removeItem()`.
-		expect(clearSpy).toHaveBeenCalledTimes(1);
+		// Old WebKit copy stays intact for rollback safety: neither clear() nor removeItem() runs.
+		expect(clearSpy).not.toHaveBeenCalled();
 		expect(removeItemSpy).not.toHaveBeenCalled();
+		expect(localStorage.getItem(DURABLE_APP_STORE_NAME)).toBe(workspaceJson);
+		expect(localStorage.getItem("agent-ide-stats")).toBe(
+			JSON.stringify({ totalSessions: 7 }),
+		);
 
-		// Only the tiny <= 6-byte boot theme hint remains in WebKit localStorage.
-		expect(localStorage.length).toBe(1);
-		expect(localStorage.key(0)).toBe(BOOT_THEME_STORAGE_KEY);
+		// The <= 6-byte boot theme hint was written for bootSplash.ts.
 		expect(localStorage.getItem(BOOT_THEME_STORAGE_KEY)).toBe("light");
 		expect(localStorage.getItem(BOOT_THEME_STORAGE_KEY)!.length).toBeLessThanOrEqual(
 			6,
@@ -682,13 +685,13 @@ describe("clientStorage", () => {
 		expect(clearSpy).not.toHaveBeenCalled();
 		vi.restoreAllMocks();
 
-		// 2. Concurrent migration loser adopts winner entries and clears localStorage;
-		//    retired rejected-empty keys are skipped; corrupt agent-ide stays raw.
+		// 2. Concurrent migration loser adopts winner entries without clearing
+		//    localStorage, and keeps corrupt legacy agent-ide raw.
 		resetClientStorageForTest();
 		installTauriGlobal();
 		localStorage.clear();
 		localStorage.setItem(DURABLE_APP_STORE_NAME, "{corrupt json");
-		localStorage.setItem("agent-ide:rejected-empty:secondary:0", '{"huge":1}');
+		localStorage.setItem("agent-ide-stats", '{"totalSessions":9}');
 		const clearSpy2 = vi.spyOn(localStorage, "clear");
 		const removeSpy2 = vi.spyOn(localStorage, "removeItem");
 		ipcMocks.loadAll.mockResolvedValueOnce({
@@ -709,26 +712,32 @@ describe("clientStorage", () => {
 		});
 		expect(await bootstrapClientStorage()).toBe(true);
 		const sent = ipcMocks.migrate.mock.calls[0][0] as NativeClientStorageEntry[];
-		expect(sent.map((e) => e.key)).toEqual([DURABLE_APP_STORE_NAME]);
+		expect(sent.map((e) => e.key)).toEqual([
+			DURABLE_APP_STORE_NAME,
+			"agent-ide-stats",
+		]);
 		expect(clientStorage.getItem("winner-key")).toBe("winner-val");
-		expect(clearSpy2).toHaveBeenCalledTimes(1);
+		expect(clearSpy2).not.toHaveBeenCalled();
 		expect(removeSpy2).not.toHaveBeenCalled();
+		expect(localStorage.getItem(DURABLE_APP_STORE_NAME)).toBe("{corrupt json");
 
-		// 3. Post-migration crash recovery cleans up leftover non-hint keys via .clear().
+		// 3. Subsequent starts (`migrated: true`) leave legacy WebKit entries untouched
+		//    and never call clear() or removeItem().
 		vi.restoreAllMocks();
 		resetClientStorageForTest();
 		installTauriGlobal();
 		localStorage.setItem("leftover-legacy", "old");
 		const clearSpy3 = vi.spyOn(localStorage, "clear");
+		const removeSpy3 = vi.spyOn(localStorage, "removeItem");
 		ipcMocks.loadAll.mockResolvedValueOnce({
 			revision: 3,
 			migrated: true,
 			entries: [{ key: "durable", value: "ok" }],
 		});
 		expect(await bootstrapClientStorage()).toBe(true);
-		expect(clearSpy3).toHaveBeenCalledTimes(1);
-		expect(localStorage.getItem("leftover-legacy")).toBeNull();
-		expect(localStorage.getItem(BOOT_THEME_STORAGE_KEY)).toBe("dark");
+		expect(clearSpy3).not.toHaveBeenCalled();
+		expect(removeSpy3).not.toHaveBeenCalled();
+		expect(localStorage.getItem("leftover-legacy")).toBe("old");
 
 		// 4. quick-message label is read-only even without ?quickMessage query param.
 		resetClientStorageForTest();
@@ -744,6 +753,180 @@ describe("clientStorage", () => {
 		clientStorage.setItem("durable", "blocked-by-label");
 		await flushClientStorage("durable");
 		expect(ipcMocks.commit).not.toHaveBeenCalled();
+	});
+
+	it("never marks unreadable localStorage as migrated and prioritizes backups/app-state over older WebKit agent-ide after damage", async () => {
+		// Case 1a: accessing globalThis.localStorage throws SecurityError ->
+		// bootstrap rejects, migrate is NOT called (migrated stays 0).
+		installTauriGlobal();
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			get() {
+				throw new Error("SecurityError: localStorage unavailable");
+			},
+		});
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+		});
+		await expect(bootstrapClientStorage()).rejects.toThrow("SecurityError");
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+
+		// Case 1b: globalThis.localStorage is undefined on normal upgrade ->
+		// bootstrap rejects and never marks migrated = 1.
+		resetClientStorageForTest();
+		installTauriGlobal();
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: undefined,
+		});
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+		});
+		await expect(bootstrapClientStorage()).rejects.toThrow(
+			"WebKit localStorage unavailable",
+		);
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+
+		// Case 1c: reading a key throws midway during migration -> rejects on
+		// normal upgrade without setting migrated = 1, and tolerates after a
+		// backups/app-state restore without locking startup out.
+		resetClientStorageForTest();
+		installTauriGlobal();
+		const throwingStorage = {
+			...createFullWebStorage(),
+			get length() {
+				return 1;
+			},
+			key() {
+				throw new Error("SecurityError: key read denied");
+			},
+		};
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: throwingStorage,
+		});
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+		});
+		await expect(bootstrapClientStorage()).rejects.toThrow("key read denied");
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+
+		resetClientStorageForTest();
+		installTauriGlobal();
+		const restoredAfterThrowJson = JSON.stringify(makeLargeWorkspaceDoc(2));
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 1,
+			migrated: false,
+			entries: [{ key: DURABLE_APP_STORE_NAME, value: restoredAfterThrowJson }],
+			recoveredFromDamage: {
+				backupRestored: true,
+				quarantineFileName: "client-state.corrupt-99.sqlite3",
+				snapshotFileName: "agent-ide-1999.json",
+			},
+		});
+		expect(await bootstrapClientStorage()).toBe(true);
+		expect(ipcMocks.migrate).not.toHaveBeenCalled();
+		expect(clientStorage.getItem(DURABLE_APP_STORE_NAME)).toBe(
+			restoredAfterThrowJson,
+		);
+		expect(consumeClientStorageDamageRecovery()?.backupRestored).toBe(true);
+
+		// Restore full Web Storage for Case 2 (damaged DB recovery precedence).
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: createFullWebStorage(),
+		});
+
+		// Case 2a: damaged DB restored newer `agent-ide` from backups/app-state
+		// (`migrated: false`). WebKit holds a weeks-old `agent-ide` AND `agent-ide-stats`:
+		// bootstrap must keep the backup `agent-ide` (skipping WebKit's `agent-ide`),
+		// import `agent-ide-stats` from WebKit, and never clear WebKit localStorage!
+		resetClientStorageForTest();
+		installTauriGlobal();
+		ipcMocks.migrate.mockClear();
+		const backupJson = JSON.stringify(makeLargeWorkspaceDoc(3));
+		const weeksOldJson = JSON.stringify(makeLargeWorkspaceDoc(1));
+		localStorage.setItem(DURABLE_APP_STORE_NAME, weeksOldJson);
+		localStorage.setItem("agent-ide-stats", '{"agentsStarted":42}');
+		const clearBackupSpy = vi.spyOn(localStorage, "clear");
+		const removeBackupSpy = vi.spyOn(localStorage, "removeItem");
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 1,
+			migrated: false,
+			entries: [{ key: DURABLE_APP_STORE_NAME, value: backupJson }],
+			recoveredFromDamage: {
+				backupRestored: true,
+				quarantineFileName: "client-state.corrupt-123.sqlite3",
+				snapshotFileName: "agent-ide-2000.json",
+			},
+		});
+		ipcMocks.migrate.mockImplementationOnce(
+			async (entries: NativeClientStorageEntry[]) => ({
+				migrated: true,
+				revision: 2,
+				entries: [
+					{ key: DURABLE_APP_STORE_NAME, value: backupJson },
+					...entries,
+				],
+			}),
+		);
+		expect(await bootstrapClientStorage()).toBe(true);
+		const sentAfterBackup = ipcMocks.migrate.mock
+			.calls[0][0] as NativeClientStorageEntry[];
+		expect(sentAfterBackup).toEqual([
+			{ key: "agent-ide-stats", value: '{"agentsStarted":42}' },
+		]);
+		expect(clientStorage.getItem(DURABLE_APP_STORE_NAME)).toBe(backupJson);
+		expect(clientStorage.getItem("agent-ide-stats")).toBe(
+			'{"agentsStarted":42}',
+		);
+		expect(clearBackupSpy).not.toHaveBeenCalled();
+		expect(removeBackupSpy).not.toHaveBeenCalled();
+		expect(consumeClientStorageDamageRecovery()).toEqual({
+			backupRestored: true,
+			quarantineFileName: "client-state.corrupt-123.sqlite3",
+			snapshotFileName: "agent-ide-2000.json",
+		});
+		expect(consumeClientStorageDamageRecovery()).toBeUndefined();
+
+		// Case 2b: damaged DB with NO backup in backups/app-state (`migrated: false`,
+		// `entries: []`) falls back to WebKit's `agent-ide` AND the rest.
+		vi.restoreAllMocks();
+		resetClientStorageForTest();
+		installTauriGlobal();
+		ipcMocks.migrate.mockClear();
+		ipcMocks.loadAll.mockResolvedValueOnce({
+			revision: 0,
+			migrated: false,
+			entries: [],
+			recoveredFromDamage: {
+				backupRestored: false,
+				quarantineFileName: "client-state.corrupt-456.sqlite3",
+			},
+		});
+		ipcMocks.migrate.mockImplementationOnce(
+			async (entries: NativeClientStorageEntry[]) => ({
+				migrated: true,
+				revision: 1,
+				entries,
+			}),
+		);
+		expect(await bootstrapClientStorage()).toBe(true);
+		const sentWithoutBackup = ipcMocks.migrate.mock
+			.calls[0][0] as NativeClientStorageEntry[];
+		expect(sentWithoutBackup.map((e) => e.key)).toContain(APP_STATE_META_KEY);
+		expect(sentWithoutBackup.map((e) => e.key)).toContain("agent-ide-stats");
+		expect(clientStorage.getItem(DURABLE_APP_STORE_NAME)).toBe(weeksOldJson);
+		expect(consumeClientStorageDamageRecovery()).toEqual({
+			backupRestored: false,
+			quarantineFileName: "client-state.corrupt-456.sqlite3",
+		});
 	});
 
 	it("prevents new direct localStorage writes outside the approved boot/storage modules", () => {

@@ -10,10 +10,17 @@ export interface NativeClientStorageEntry {
 	readonly value: string;
 }
 
+export interface NativeClientStorageDamageRecovery {
+	readonly backupRestored: boolean;
+	readonly quarantineFileName: string;
+	readonly snapshotFileName?: string;
+}
+
 interface NativeClientStorageSnapshot {
 	readonly revision: number;
 	readonly migrated: boolean;
 	readonly entries: readonly NativeClientStorageEntry[];
+	readonly recoveredFromDamage?: NativeClientStorageDamageRecovery;
 }
 
 interface NativeClientStorageSync {
