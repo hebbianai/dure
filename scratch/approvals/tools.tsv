@@ -1,0 +1,17 @@
+T1	analyze,apps__create_app,apps__delete_app,apps__iterate_app,apps__list_apps,delegate,edit,extensionmanager__list_resources,extensionmanager__manage_extensions,extensionmanager__read_resource,extensionmanager__search_available_extensions,load,load_skill,read_image,shell,tree,write
+T2	analyze,apps__create_app,apps__delete_app,apps__iterate_app,apps__list_apps,delegate,edit,extensionmanager__list_resources,extensionmanager__manage_extensions,extensionmanager__read_resource,extensionmanager__search_available_extensions,load,load_skill,read_image,sentinel__canary,shell,tree,write
+T3	developer__list_windows,developer__screen_capture,developer__shell,developer__text_editor
+T4	browser_exec,clarify,delegate_task,execute_code,manage_connections,memory,patch,read_file,search_files,skill_manage,skill_view,skills_list,terminal,tool_call,tool_describe,tool_search,vision_analyze,web_extract,web_search,write_file
+T5	agent_manager_models,background_process,bash,board_post,board_read,cancel_wakeup,cron_create,cron_delete,cron_list,edit,glob,goal,goal_report,grep,kilo_local_recall,link_pr,question,read,schedule_wakeup,skill,suggest,task,todowrite,write
+T6	agent_manager_models,background_process,bash,board_post,board_read,cancel_wakeup,cron_create,cron_delete,cron_list,edit,glob,goal,goal_report,grep,kilo_local_recall,link_pr,question,read,schedule_wakeup,sentinel_canary,skill,suggest,task,todowrite,write
+T7	agent_manager_models,background_process,bash,board_post,board_read,cancel_wakeup,cron_create,cron_delete,cron_list,edit,glob,goal,goal_report,grep,kilo_local_recall,link_pr,plan_exit,question,read,schedule_wakeup,skill,suggest,task,todowrite,webfetch,write
+T8	bash,edit,glob,grep,question,read,skill,task,todowrite,write
+T9	bash,edit,glob,grep,question,read,skill,task,todoread,todowrite,write
+T10	edit,execute,glob,grep,question,read,shell,skill,subagent,websearch,write
+T11	bash,edit,glob,grep,question,read,sentinel_canary,skill,task,todowrite,write
+T12	bash,edit,glob,grep,question,read,skill,task,todowrite,webfetch,write
+T13	bash,edit,glob,grep,list,read,task,todoread,todowrite,webfetch,write
+T14	bash,edit,read,write
+T15	edit,read,write
+T16	bash,edit,grep,read,write
+T17	edit,execute,glob,grep,question,read,shell,skill,subagent,webfetch,websearch,write

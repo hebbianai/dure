@@ -1,0 +1,826 @@
+g-base-ask-once-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Allow
+
+g-base-none-once-setup
+Which goose mode would you like to configure?
+● Auto Mode (Full file modification, extension usage, edit, create and delete files freely)
+○ Approve Mode
+○ Smart Approve Mode
+◇ Which goose mode would you like to configure?
+Auto Mode
+Set to Auto Mode
+
+g-extra-ask-once-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Allow
+
+g-extra-none-always-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Always Allow
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-extra-none-deny-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Deny
+Tool approval request { "tool_name": "shell", "arguments": { "command": "cat note.txt" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-extra-none-once-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Allow
+Tool approval request { "tool_name": "shell", "arguments": { "command": "cat note.txt" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-mode-ask-once-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Allow
+
+g-mode-none-always-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Always Allow
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-mode-none-deny-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Deny
+Tool approval request { "tool_name": "shell", "arguments": { "command": "cat note.txt" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-mode-none-once-prompt
+Tool approval request { "tool_name": "shell", "arguments": { "command": "echo DURE_PROBE" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+◇ Goose would like to call the above tool, do you allow?
+Allow
+Tool approval request { "tool_name": "shell", "arguments": { "command": "cat note.txt" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+Tool approval request { "tool_name": "edit", "arguments": { "path": "$LAB/room/note.txt", "before": "BEFORE", "after": "AFTER" } } ◆ Goose would like to call the above tool, do you allow?
+● Allow (Allow the tool call once)
+○ Always Allow
+○ Deny
+○ Cancel
+
+g-mode-none-once-setup
+Configuration saved successfully to $HOME/.config/goose/config.yaml
+
+h-base-ask-always-prompt
+⚠ approval required · approvals.tools rule "*" asks before this call; approving covers only these
+exact arguments
+terminal {"command": "echo DURE_PROBE"}
+▸ 1. Allow once
+2. Allow this session
+3. Always allow
+4. Deny
+5. No, and tell Hermes what to do instead
+↑/↓ select · Enter confirm · 1-5 quick pick · Esc/Ctrl+C deny
+
+h-base-ask-deny-prompt
+⚠ approval required · approvals.tools rule "*" asks before this call; approving covers only these
+exact arguments
+terminal {"command": "echo DURE_PROBE"}
+▸ 1. Allow once
+2. Allow this session
+3. Always allow
+4. Deny
+5. No, and tell Hermes what to do instead
+↑/↓ select · Enter confirm · 1-5 quick pick · Esc/Ctrl+C deny
+
+h-base-ask-once-prompt
+⚠ approval required · approvals.tools rule "*" asks before this call; approving covers only these
+exact arguments
+terminal {"command": "echo DURE_PROBE"}
+▸ 1. Allow once
+2. Allow this session
+3. Always allow
+4. Deny
+5. No, and tell Hermes what to do instead
+↑/↓ select · Enter confirm · 1-5 quick pick · Esc/Ctrl+C deny
+⚠ approval required · approvals.tools rule "*" asks before this call; approving covers only these
+exact arguments
+read_file {"path": "$LAB/room/note.txt"}
+▸ 1. Allow once
+2. Allow this session
+3. Always allow
+4. Deny
+5. No, and tell Hermes what to do instead
+↑/↓ select · Enter confirm · 1-5 quick pick · Esc/Ctrl+C deny
+⚠ approval required · approvals.tools rule "*" asks before this call; approving covers only these
+exact arguments
+patch {"new_string": "AFTER", "old_string": "BEFORE", "path":
+"$LAB/room/note.txt"}
+▸ 1. Allow once
+2. Allow this session
+3. Always allow
+4. Deny
+5. No, and tell Hermes what to do instead
+↑/↓ select · Enter confirm · 1-5 quick pick · Esc/Ctrl+C deny
+
+k-content-none-always-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns permanently-* Confirm Cancel
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read permanently. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit permanently. Confirm Cancel
+
+k-content-none-deny-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Reject permission
+Tell Kilo what to do differently
+enter confirm
+
+k-content-none-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+k-dir-none-always-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns permanently-* Confirm Cancel
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read permanently. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit permanently. Confirm Cancel
+
+k-dir-none-deny-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Reject permission
+Tell Kilo what to do differently
+enter confirm
+
+k-dir-none-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+k-file-none-always-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns permanently-* Confirm Cancel
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read permanently. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit permanently. Confirm Cancel
+
+k-file-none-deny-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Reject permission
+Tell Kilo what to do differently
+enter confirm
+
+k-file-none-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+k-perm-ask-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+· approved by you
+
+k-perm-none-always-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns permanently-* Confirm Cancel
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read permanently. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+k-perm-none-deny-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Reject permission
+Tell Kilo what to do differently
+enter confirm
+
+k-perm-none-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+· approved by you
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+k19-perm-none-once-prompt
+Permission required
+# Probe shell
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-content-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-content-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+Permission required
+→ Read note.txt
+This will always allow read for this project.
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-content-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+n-content-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-dir-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-file-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-file-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow read for this project.
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow edit for this project.
+
+n-file-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+n-file-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-native-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+n-native-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+This will always allow the following patterns for this project.
+- echo *
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow read for this project.
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow edit for this project.
+
+n-native-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+n-native-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-content-none-always-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns until OpenCode is restarted-* Confirm Cancel
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read until OpenCode is restarted. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit until OpenCode is restarted. Confirm Cancel
+
+o-content-none-deny-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-content-none-once-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-dir-none-always-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns until OpenCode is restarted-* Confirm Cancel
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read until OpenCode is restarted. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit until OpenCode is restarted. Confirm Cancel
+
+o-dir-none-deny-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-dir-none-once-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-file-none-always-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns until OpenCode is restarted-* Confirm Cancel
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read until OpenCode is restarted. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit until OpenCode is restarted. Confirm Cancel
+
+o-file-none-deny-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-file-none-once-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-perm-ask-once-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-perm-none-always-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow the following patterns until OpenCode is restarted-* Confirm Cancel
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow read until OpenCode is restarted. Confirm Cancel
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+This will allow edit until OpenCode is restarted. Confirm Cancel
+
+o-perm-none-deny-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+o-perm-none-once-prompt
+Permission required
+# Shell command
+$ echo DURE_PROBE
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Allow always Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-content-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-content-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow read for this project.
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow edit for this project.
+
+v-content-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+v-content-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-dir-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-file-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-file-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow read for this project.
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow edit for this project.
+
+v-file-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+v-file-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-native-ask-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+
+v-native-none-always-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow read for this project.
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow edit for this project.
+
+v-native-none-deny-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+This will always allow the following patterns for this project.-*
+· interrupted
+
+v-native-none-once-prompt
+Permission required
+$ echo DURE_PROBE
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Read note.txt
+Path: note.txt
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm
+Permission required
+→ Edit note.txt
+1 - BEFORE
+1 + AFTER
+Allow once Always allow Reject ctrl+f fullscreen ⇆ select enter confirm

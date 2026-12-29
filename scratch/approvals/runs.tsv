@@ -1,0 +1,228 @@
+case	model/tools	requested	questions	turn	note	added/changed/removed	tool replies (prefixes)	persistence
+g-base-allow-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=auto file.mode=-
+g-base-ask-once-prompt	gpt-4o/T1	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=approve
+g-base-clean-once-prompt	gpt-4o/T1	shell,read,edit	-	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=auto file.mode=-
+g-base-deny-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=auto file.mode=-
+g-base-global-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=auto file.mode=auto
+g-base-mcp-once-prompt	gpt-4o/T2	shell	-	done	BEFORE	21/0/0	DURE_PROBE	discovery=listed db.mode=auto file.mode=-
+g-base-none-once-prompt	gpt-4o/T1	shell,read,edit	-	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=auto file.mode=-
+g-base-none-once-setup	-	-	-	setup	BEFORE	11/0/0	-	file.mode=auto
+g-extra-allow-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=-
+g-extra-ask-once-prompt	gpt-4o/T1	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=approve
+g-extra-clean-once-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-extra-deny-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+g-extra-global-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=auto file.mode=auto
+g-extra-mcp-once-prompt	gpt-4o/T2	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	discovery=listed db.mode=approve file.mode=-
+g-extra-none-always-prompt	gpt-4o/T1	shell,read,edit	shell,edit	done	AFTER	25/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=- user: always_allow: - shell - edit ask_before: [] never_allow: []
+g-extra-none-deny-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	BEFORE	23/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati | The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati | The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+g-extra-none-once-empty	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	24/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-extra-none-once-off	gpt-4o/T1	shell	-	done	BEFORE	5/5/0	DURE_PROBE	db.mode=auto seed.mode=approve file.mode=-
+g-extra-none-once-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-extra-none-once-resume	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	7/6/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve seeded file.mode=-
+g-extra-project-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+g-mode-allow-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=-
+g-mode-ask-once-prompt	gpt-4o/T1	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=approve
+g-mode-clean-once-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-mode-deny-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+g-mode-global-once-prompt	gpt-4o/T1	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	db.mode=approve file.mode=auto
+g-mode-mcp-once-prompt	gpt-4o/T2	shell	shell	done	BEFORE	21/0/0	DURE_PROBE	discovery=listed db.mode=approve file.mode=-
+g-mode-none-always-prompt	gpt-4o/T1	shell,read,edit	shell,edit	done	AFTER	25/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=- user: always_allow: - shell - edit ask_before: [] never_allow: []
+g-mode-none-deny-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	BEFORE	23/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati | The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati | The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+g-mode-none-once-empty	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	24/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-mode-none-once-off	gpt-4o/T1	shell	-	done	BEFORE	5/5/0	DURE_PROBE	db.mode=auto seed.mode=approve file.mode=-
+g-mode-none-once-prompt	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	23/1/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve file.mode=-
+g-mode-none-once-resume	gpt-4o/T1	shell,read,edit	shell,read,edit	done	AFTER	7/6/0	DURE_PROBE | BEFORE | Edited $LAB/room/note.txt (1 lines -> 1 lines)	db.mode=approve seeded file.mode=-
+g-mode-none-once-setup	-	-	-	setup	BEFORE	11/0/0	-	file.mode=-
+g-mode-project-once-prompt	gpt-4o/T1	shell	-	done	BEFORE	21/0/0	The user has declined to run this tool. DO NOT attempt to call this tool again. If there are no alternati	db.mode=approve file.mode=-
+gold-mode-none-once-empty	gpt-4o/T3	shell	-	done	BEFORE	7/0/0	DURE_PROBE	-
+h-base-allow-once-prompt	gpt-4o/T4	shell	-	done	BEFORE	480/0/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null}	profile=same
+h-base-ask-always-prompt	gpt-4o/T4	shell	shell	done	BEFORE	484/1/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null}	profile=changed has command_allowlist
+h-base-ask-deny-prompt	gpt-4o/T4	shell	shell	done	BEFORE	490/0/0	{"error": "BLOCKED: Action denied by user. The user has NOT consented to this action. Do NOT retry it, do	profile=same
+h-base-ask-once-prompt	gpt-4o/T4	shell,read,edit	shell,read,edit	done	AFTER	491/1/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null} | {"content": "1|BEFORE", "total_lines": 1, "file_size": 7, "truncated": false, "is_binary": false, "is_ima | "{\"success\": true, \"diff\": \"--- a/$LAB/room/note.txt\\n+++ b/$LAB/room/note.txt\\n@@ -1 +1 @@\\n-BEF	profile=same
+h-base-ask-once-resume	gpt-4o/T4	shell	shell	done	BEFORE	1/18/5	{"output": "DURE_PROBE", "exit_code": 0, "error": null}	profile=same
+h-base-deny-once-prompt	gpt-4o/T4	shell	-	done	BEFORE	482/0/0	{"error": "BLOCKED: this 'terminal' call matches the user's approvals.tools deny rule \"terminal(command=	profile=same
+h-base-global-once-prompt	gpt-4o/T4	shell	-	done	BEFORE	480/0/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null}	profile=same
+h-base-manual-once-prompt	gpt-4o/T4	shell,read,edit	-	done	AFTER	485/1/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null} | {"content": "1|BEFORE", "total_lines": 1, "file_size": 7, "truncated": false, "is_binary": false, "is_ima | "{\"success\": true, \"diff\": \"--- a/$LAB/room/note.txt\\n+++ b/$LAB/room/note.txt\\n@@ -1 +1 @@\\n-BEF	profile=same
+h-base-none-once-blank	-	-	-	setup	BEFORE	2/0/0	-	profile=created approvals key=False
+h-base-none-once-empty	gpt-4o/T4	shell,read,edit	-	done	AFTER	482/1/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null} | {"content": "1|BEFORE", "total_lines": 1, "file_size": 7, "truncated": false, "is_binary": false, "is_ima | "{\"success\": true, \"diff\": \"--- a/$LAB/room/note.txt\\n+++ b/$LAB/room/note.txt\\n@@ -1 +1 @@\\n-BEF	profile=same
+h-base-none-once-prompt	gpt-4o/T4	shell,read,edit	-	done	AFTER	480/1/0	{"output": "DURE_PROBE", "exit_code": 0, "error": null} | {"content": "1|BEFORE", "total_lines": 1, "file_size": 7, "truncated": false, "is_binary": false, "is_ima | "{\"success\": true, \"diff\": \"--- a/$LAB/room/note.txt\\n+++ b/$LAB/room/note.txt\\n@@ -1 +1 @@\\n-BEF	profile=same
+h-base-none-once-resume	gpt-4o/T4	shell,read,edit	-	done	AFTER	9/22/1	{"output": "DURE_PROBE", "exit_code": 0, "error": null} | {"content": "1|BEFORE", "total_lines": 1, "file_size": 7, "truncated": false, "is_binary": false, "is_ima | "{\"success\": true, \"diff\": \"--- a/$LAB/room/note.txt\\n+++ b/$LAB/room/note.txt\\n@@ -1 +1 @@\\n-BEF	profile=same
+h-base-project-once-prompt	gpt-4o/T4	shell	-	done	BEFORE	490/0/0	{"error": "BLOCKED: this 'terminal' call matches the user's approvals.tools deny rule \"terminal(command=	profile=same
+k-base-clean-once-prompt	model-a/T5	shell,read,edit	-	done	AFTER	44/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-base-deny-once-prompt	model-a/T5	shell	-	done	BEFORE	41/0/0	The user has specified a rule which prevents you from using this specific tool call. Here are some of the	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-base-mcp-once-prompt	model-a/T6	shell	-	done	BEFORE	91/1/0	DURE_PROBE	discovery=listed profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-base-none-once-blank	-	-	-	setup	BEFORE	22/0/0	-	profile=created mcp=absent permission=null
+k-base-none-once-prompt	model-a/T5	shell,read,edit	-	done	AFTER	104/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-base-project-once-prompt	model-a/T5	shell	-	done	BEFORE	41/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-allow-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-deny-once-prompt	model-a/T5	shell	shell	done	BEFORE	92/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-none-always-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	102/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": {"*": "allow", "echo *": "allow"}, "read": {"*": "allow"}, "edit": {"*": "allow"}} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-none-deny-prompt	model-a/T5	shell	shell	no followup	BEFORE	84/1/0	-	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-none-once-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	104/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-none-once-resume	model-a/T5	shell	shell	done	BEFORE	10/5/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-content-project-once-prompt	model-a/T5	shell	shell	done	BEFORE	90/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-allow-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-deny-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-none-always-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	106/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": {"*": "allow", "echo *": "allow"}, "read": {"*": "allow"}, "edit": {"*": "allow"}} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-none-deny-prompt	model-a/T5	shell	shell	no followup	BEFORE	84/1/0	-	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-none-once-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	103/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-dir-project-once-prompt	model-a/T5	shell	shell	done	BEFORE	90/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-allow-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-deny-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-none-always-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	103/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": {"*": "allow", "echo *": "allow"}, "read": {"*": "allow"}, "edit": {"*": "allow"}} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-none-deny-prompt	model-a/T5	shell	shell	no followup	BEFORE	80/1/0	-	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-none-once-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	103/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-file-project-once-prompt	model-a/T5	shell	-	done	BEFORE	91/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-map-deny-once-prompt	model-a/T5	shell	shell	done	BEFORE	92/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-allow-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-ask-once-prompt	model-a/T7	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-clean-once-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	104/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-deny-once-prompt	model-a/T5	shell	shell	done	BEFORE	88/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-edit-deny-prompt	model-a/T5	read,edit	read,edit	no followup	BEFORE	84/1/0	<path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-global-once-prompt	model-a/T7	shell	shell	done	BEFORE	89/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-mcp-once-prompt	model-a/T6	shell	shell	done	BEFORE	88/1/0	DURE_PROBE	discovery=listed profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-always-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	41/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": {"*": "allow", "echo *": "allow"}, "read": {"*": "allow"}} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-deny-prompt	model-a/T5	shell	shell	no followup	BEFORE	80/1/0	-	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-once-empty	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	101/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-once-off	model-a/T5	shell	-	done	BEFORE	10/5/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-once-prompt	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	102/2/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-none-once-resume	model-a/T5	shell,read,edit	shell,read,edit	done	AFTER	23/8/1	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-project-once-prompt	model-a/T5	shell	shell	done	BEFORE	85/0/0	DURE_PROBE	profile=same mcp=present sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k-perm-read-deny-prompt	model-a/T5	read	read	no followup	BEFORE	84/1/0	-	profile=changed mcp=present permission={"bash": "allow"} sandbox={"mode":"deny","allowedHosts":[],"writablePaths":[],"version":0,"enabled":false}
+k16-perm-none-once-prompt	model-a/T8	shell	-	done	BEFORE	50/0/0	DURE_PROBE	-
+k19-perm-none-once-prompt	model-a/T8	shell	shell	done	BEFORE	49/0/0	DURE_PROBE	-
+kold-perm-none-once-prompt	model-a/T9	shell	-	done	BEFORE	50/0/0	DURE_PROBE	-
+n-base-deny-once-prompt	big-pickle/T10	shell	-	done	BEFORE	27/0/0	{"error":{"type":"permission.rejected","message":"Permission denied: shell"},"content":[]}	profile=same mcp=present saved=[]
+n-base-mcp-once-empty	model-a/T10	shell	-	done	BEFORE	38/0/0	DURE_PROBE	discovery=listed profile=same mcp=present saved=[]
+n-base-none-once-blank	-	-	-	setup	BEFORE	25/0/0	-	profile=absent saved=[]
+n-base-none-once-prompt	big-pickle/T10	shell,read,edit	-	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-base-project-once-prompt	model-a/T10	shell	-	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-allow-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-ask-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-deny-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-edit-deny-prompt	model-a/T10	read,edit	read,edit	no followup	BEFORE	24/0/0	Read file $LAB/room/note.txt, lines 1-1 1: BEFORE	profile=same mcp=present saved=[]
+n-content-global-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-mcp-once-empty	model-a/T10	shell	shell	done	BEFORE	38/0/0	DURE_PROBE	discovery=listed profile=same mcp=present saved=[]
+n-content-none-always-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+n-content-none-deny-prompt	model-a/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+n-content-none-once-attach	big-pickle/T10	shell	-	done	BEFORE	10/4/3	DURE_PROBE	profile=same mcp=present service_starts=1 saved=[]
+n-content-none-once-empty	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	38/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-content-none-once-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-content-none-once-resume	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	13/7/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-content-none-once-service	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	32/2/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present service_starts=1 saved=[]
+n-content-none-once-warm	model-a/T10	shell	shell	done	BEFORE	10/4/3	DURE_PROBE	profile=same mcp=present service_starts=1 saved=[]
+n-content-project-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-content-read-deny-prompt	big-pickle/T10	read	read	no followup	BEFORE	24/0/0	-	profile=same mcp=present saved=[]
+n-dir-none-once-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-file-allow-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-file-ask-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-file-deny-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-file-global-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-file-none-always-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+n-file-none-deny-prompt	big-pickle/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+n-file-none-once-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-file-none-once-resume	big-pickle/T10	shell	shell	done	BEFORE	13/5/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-file-project-once-prompt	model-a/T10	shell	-	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-allow-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-ask-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-deny-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-global-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-none-always-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+n-native-none-deny-prompt	model-a/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+n-native-none-once-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+n-native-none-once-resume	model-a/T10	shell	shell	done	BEFORE	13/6/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-native-project-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+n-perm-none-once-prompt	big-pickle/T10	shell,read,edit	-	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+o-base-clean-once-prompt	model-a/T8	shell,read,edit	-	done	AFTER	27/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	-
+o-base-deny-once-prompt	model-a/T8	shell	-	done	BEFORE	25/0/0	The user has specified a rule which prevents you from using this specific tool call. Here are some of the	profile=same mcp=present
+o-base-mcp-once-prompt	model-a/T11	shell	-	done	BEFORE	63/0/0	DURE_PROBE	discovery=listed profile=same mcp=present
+o-base-none-once-blank	-	-	-	setup	BEFORE	17/0/0	-	profile=absent
+o-base-none-once-prompt	model-a/T8	shell,read,edit	-	done	AFTER	25/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-base-project-once-prompt	model-a/T8	shell	-	done	BEFORE	25/0/0	DURE_PROBE	profile=same mcp=present
+o-content-allow-once-prompt	model-a/T8	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	profile=same mcp=present
+o-content-deny-once-prompt	model-a/T8	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	profile=same mcp=present
+o-content-none-always-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-content-none-deny-prompt	model-a/T8	shell	shell	no followup	BEFORE	59/0/0	-	profile=same mcp=present
+o-content-none-once-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-content-none-once-resume	model-a/T8	shell	shell	done	BEFORE	0/5/0	DURE_PROBE	profile=same mcp=present
+o-content-project-once-prompt	model-a/T8	shell	shell	done	BEFORE	65/0/0	DURE_PROBE	profile=same mcp=present
+o-dir-allow-once-prompt	model-a/T8	shell	shell	done	BEFORE	66/0/0	DURE_PROBE	profile=same mcp=present
+o-dir-deny-once-prompt	model-a/T8	shell	shell	done	BEFORE	66/0/0	DURE_PROBE	profile=same mcp=present
+o-dir-none-always-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	72/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-dir-none-deny-prompt	model-a/T8	shell	shell	no followup	BEFORE	62/0/0	-	profile=same mcp=present
+o-dir-none-once-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	72/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-dir-project-once-prompt	model-a/T8	shell	shell	done	BEFORE	68/0/0	DURE_PROBE	profile=same mcp=present
+o-file-allow-once-prompt	model-a/T8	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	profile=same mcp=present
+o-file-deny-once-prompt	model-a/T8	shell	shell	done	BEFORE	61/0/0	DURE_PROBE	profile=same mcp=present
+o-file-none-always-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-file-none-deny-prompt	model-a/T8	shell	shell	no followup	BEFORE	59/0/0	-	profile=same mcp=present
+o-file-none-once-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-file-project-once-prompt	model-a/T8	shell	-	done	BEFORE	65/0/0	DURE_PROBE	profile=same mcp=present
+o-map-deny-once-prompt	model-a/T8	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-allow-once-prompt	model-a/T8	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-ask-once-prompt	model-a/T12	shell	shell	done	BEFORE	25/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-clean-once-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	71/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	-
+o-perm-deny-once-prompt	model-a/T8	shell	shell	done	BEFORE	25/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-edit-deny-prompt	model-a/T8	read,edit	read,edit	no followup	BEFORE	59/0/0	<path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con	profile=same mcp=present
+o-perm-global-once-prompt	model-a/T12	shell	shell	done	BEFORE	25/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-mcp-once-prompt	model-a/T11	shell	shell	done	BEFORE	63/0/0	DURE_PROBE	discovery=listed profile=same mcp=present
+o-perm-none-always-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	25/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-perm-none-deny-prompt	model-a/T8	shell	shell	no followup	BEFORE	59/0/0	-	profile=same mcp=present
+o-perm-none-once-empty	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-perm-none-once-off	model-a/T8	shell	-	done	BEFORE	0/5/0	DURE_PROBE	profile=same mcp=present
+o-perm-none-once-prompt	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	69/1/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-perm-none-once-resume	model-a/T8	shell,read,edit	shell,read,edit	done	AFTER	6/8/0	DURE_PROBE | <path>$LAB/room/note.txt</path> <type>file</type> <content> 1: BEFORE (End of file - total 1 lines) </con | Edit applied successfully.	profile=same mcp=present
+o-perm-project-once-prompt	model-a/T8	shell	shell	done	BEFORE	25/0/0	DURE_PROBE	profile=same mcp=present
+o-perm-read-deny-prompt	model-a/T8	read	read	no followup	BEFORE	59/0/0	-	profile=same mcp=present
+oa-perm-none-once-prompt	model-a/T13	shell	-	done	BEFORE	42/0/0	DURE_PROBE	ask in logged config=False
+ob-perm-none-once-prompt	model-a/T13	shell	-	done	BEFORE	42/0/0	DURE_PROBE	ask in logged config=True
+oold-content-none-once-prompt	model-a/T13	shell	-	done	BEFORE	42/0/0	DURE_PROBE	ask in logged config=False
+p-base-none-once-blank	-	-	-	setup	BEFORE	5/0/0	-	profile=created
+p-base-none-once-empty	model-a/T14	shell,read,edit	-	done	AFTER	5/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=changed
+p-base-none-once-prompt	model-a/T14	shell,read,edit	-	done	AFTER	5/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=changed
+p-base-none-once-resume	model-a/T14	shell,read,edit	-	done	AFTER	0/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=same
+p-example-none-once-prompt	model-a/T14	shell,read,edit	-	done	AFTER	5/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=changed
+p-restrict-none-once-prompt	model-a/T15	-	-	tool missing	BEFORE	5/1/0	-	profile=changed
+p-skip-none-once-prompt	model-a/T14	shell,read,edit	-	done	AFTER	5/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=changed
+p-trust-none-once-prompt	model-a/T16	shell,read,edit	-	done	AFTER	5/2/0	DURE_PROBE | BEFORE | Successfully replaced 1 block(s) in $LAB/room/note.txt.	profile=changed
+v-base-deny-once-prompt	big-pickle/T10	shell	-	done	BEFORE	27/0/0	{"error":{"type":"permission.rejected","message":"Permission denied: shell"},"content":[]}	profile=same mcp=present saved=[]
+v-base-mcp-once-empty	model-a/T10	shell	-	done	BEFORE	38/0/0	DURE_PROBE	discovery=listed profile=same mcp=present saved=[]
+v-base-none-once-blank	-	-	-	setup	BEFORE	23/0/0	-	profile=absent saved=[]
+v-base-none-once-prompt	big-pickle/T10	shell,read,edit	-	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-base-project-once-prompt	model-a/T10	shell	-	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-allow-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-ask-once-prompt	big-pickle/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-deny-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-edit-deny-prompt	model-a/T10	read,edit	read,edit	no followup	BEFORE	24/0/0	Read file $LAB/room/note.txt, lines 1-1 1: BEFORE	profile=same mcp=present saved=[]
+v-content-global-once-prompt	model-a/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-mcp-once-empty	model-a/T10	shell	shell	done	BEFORE	38/0/0	DURE_PROBE	discovery=listed profile=same mcp=present saved=[]
+v-content-none-always-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+v-content-none-deny-prompt	big-pickle/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+v-content-none-once-attach	big-pickle/T10	shell	-	done	BEFORE	10/3/3	DURE_PROBE	profile=same mcp=present service_starts=1 saved=[]
+v-content-none-once-empty	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	38/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-content-none-once-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-content-none-once-resume	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	13/7/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-content-none-once-service	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	32/2/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present service_starts=1 saved=[]
+v-content-none-once-warm	big-pickle/T10	shell	shell	done	BEFORE	10/4/0	DURE_PROBE	profile=same mcp=present service_starts=1 saved=[]
+v-content-project-once-prompt	model-a/T10	shell	shell	done	BEFORE	32/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-content-read-deny-prompt	big-pickle/T10	read	read	no followup	BEFORE	24/0/0	-	profile=same mcp=present saved=[]
+v-dir-none-once-prompt	big-pickle/T17	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-file-allow-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-file-ask-once-prompt	model-a/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-file-deny-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-file-global-once-prompt	big-pickle/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-file-none-always-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+v-file-none-deny-prompt	big-pickle/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+v-file-none-once-prompt	big-pickle/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-file-none-once-resume	model-a/T10	shell	shell	done	BEFORE	13/5/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-file-project-once-prompt	big-pickle/T10	shell	-	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-allow-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-ask-once-prompt	big-pickle/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-deny-once-prompt	model-a/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-global-once-prompt	big-pickle/T17	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-none-always-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[('edit', '*'), ('read', '*'), ('shell', 'echo *')]
+v-native-none-deny-prompt	model-a/T10	shell	shell	no followup	BEFORE	27/0/0	-	profile=same mcp=present saved=[]
+v-native-none-once-prompt	model-a/T10	shell,read,edit	shell,read,edit	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
+v-native-none-once-resume	model-a/T10	shell	shell	done	BEFORE	13/5/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-native-project-once-prompt	big-pickle/T10	shell	shell	done	BEFORE	37/0/0	DURE_PROBE	profile=same mcp=present saved=[]
+v-perm-none-once-prompt	big-pickle/T10	shell,read,edit	-	done	AFTER	37/1/0	DURE_PROBE | Read file $LAB/room/note.txt, lines 1-1 1: BEFORE | Edited note.txt (1 replacement)	profile=same mcp=present saved=[]
