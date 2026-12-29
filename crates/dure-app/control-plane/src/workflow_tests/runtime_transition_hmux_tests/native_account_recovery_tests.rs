@@ -3500,25 +3500,28 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
     }
     assert_eq!(fs::read(&first).unwrap(), first_was);
 
-    // "Tell the agent again" goes by the conversation Claude was started with,
-    // which was never told anything: its Host takes the handover, once.
+    // Claude names its conversation once it runs, and its binding learns it.
+    // "Tell the agent again" then goes to that conversation, which was never
+    // told anything: its Host takes the handover, once.
     let target = latest_session(&fixture.hmux);
     let selection = store.agent_runtime_selection(agent_id).await.unwrap();
     let selection = selection.unwrap();
     let authority = store.agent_checkpoint_binding_authority(agent_id).await;
     let authority = authority.unwrap().unwrap();
-    let new = authority.binding.provider_conversation_id.clone();
+    let new = "019f0000-0000-7000-8000-0000000000c1";
     state_reporter::report_conversation(
         &fixture.hmux,
         &target,
         AgentRuntimeActivity::Waiting,
         AgentRuntimeAttention::None,
         false,
-        Some(
-            new.as_deref()
-                .expect("Claude's launch names its conversation"),
-        ),
+        Some(new),
     );
+    let authority = agent_runtime_transition_apply::record_native_provider_conversation_id(
+        state, authority, new,
+    )
+    .await
+    .unwrap();
     let notice = async |state: &ServiceState| {
         inspect(state, agent_id).await["receipt"]["scheduleNotice"].clone()
     };
