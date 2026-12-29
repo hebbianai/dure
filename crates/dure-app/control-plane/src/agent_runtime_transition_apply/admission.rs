@@ -1001,6 +1001,14 @@ async fn load_or_admit(
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
+        // Hibernation stops the source and records its conversation. A
+        // closed provider has no launch plan to check until a wake is asked for.
+        if activation == TargetActivation::Deferred
+            && dure_provider_adapter::provider_shutdown_message(target_provider_id.as_str())
+                .is_some()
+        {
+            return Ok(None);
+        }
         if cloud {
             crate::managed_structured_runtime::cloud::preflight_resume(
                 state,
@@ -1561,7 +1569,7 @@ pub(super) async fn preflight_transition_target(
             }
             native::preflight_target(
                 state,
-                source,
+                target_provider,
                 effective_launch,
                 effective_permission,
                 provider_conversation_ref.as_option(),

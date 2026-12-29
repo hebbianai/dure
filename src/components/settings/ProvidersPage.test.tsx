@@ -40,6 +40,7 @@ import { projectProviderCliUpdateNotice } from "@/lib/updates/providerCliUpdateS
 import { resetUpdateNotices } from "@/lib/updates/updateNotice";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { providerPreflight, providerWiringStatus } from "@/lib/ipc";
@@ -61,12 +62,16 @@ afterEach(() => {
 	useStore.setState({ installedAgents: [] });
 });
 
+const singleLoginProviders = ["goose", "droid"] as const;
+
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
-		setInstalled(["goose", "amp"]);
+		setInstalled([...singleLoginProviders, "amp"]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
-		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
+		await waitFor(() => expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy());
+		for (const id of singleLoginProviders) {
+			expect(!!screen.queryByText(PROVIDERS[id].label)).toBe(isActiveProvider(id));
+		}
 		// core 셋은 감지와 무관하게 항상 실린다.
 		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
@@ -78,11 +83,14 @@ describe("ProvidersPage 열거", () => {
 	// 계정 분리를 못 하는 provider에 "시스템 기본값" 행을 그리면 계정 기능이
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
-		setInstalled(["goose"]);
+		const active = singleLoginProviders.filter(isActiveProvider);
+		expect(active.length).toBeGreaterThan(0);
+		setInstalled(active);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
-		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
-		expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		for (const id of active) {
+			const section = (await screen.findByText(PROVIDERS[id].label)).closest("section") as HTMLElement;
+			expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
+		}
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
 		expect(within(claude).getByText(t("settings.agents.next"))).toBeTruthy();
 	});

@@ -59,7 +59,9 @@ mod agent_turn_model;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
-use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+#[cfg(test)]
+use agent_spawn_preview::preview_agent_spawn;
+use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
 use start_attendance::Attendance;
 mod agent_goal;
@@ -2417,10 +2419,7 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    if error.code == "agent_spawn_provider_unavailable"
-        && let Some(details) = &error.details
-        && details["reasonCode"] == "provider_service_ended"
-    {
+    if agent_spawn_preview::service_ended(&error) {
         return error;
     }
     let code = error.message;

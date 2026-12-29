@@ -101,7 +101,12 @@ mod tests {
                 MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
             ),
         ] {
-            let input = ManagedInput::for_provider(id).unwrap();
+            let input = ManagedInput::for_provider(id);
+            if crate::provider_shutdown_message(id).is_some() {
+                assert_eq!(input, None);
+                continue;
+            }
+            let input = input.unwrap();
             assert!(input.negotiate(|name| name == own).is_err());
             assert_eq!(
                 input.negotiate(|name| name == MANAGED_CREATE_CAPABILITY || name == other),
@@ -119,6 +124,10 @@ mod tests {
         use crate::{NativeProviderConversationReference, native_provider_launch_plan};
         use dure_app::ProviderPermissionModeV1;
         let provider = ProviderIdV1::new("goose").unwrap();
+        if crate::provider_shutdown_message(provider.as_str()).is_some() {
+            assert_eq!(ManagedInput::for_provider(provider.as_str()), None);
+            return;
+        }
         let input = ManagedInput::for_provider(provider.as_str()).unwrap();
         let mut args = native_provider_launch_plan(
             &provider,

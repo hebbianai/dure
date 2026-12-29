@@ -1,7 +1,7 @@
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1, ProviderPermissionModeV1};
 use dure_provider_adapter::{
     NativeProviderConversationReference, NativeProviderLaunch,
-    native_provider_launch_plan_with_initial_prompt,
+    native_provider_launch_plan_with_initial_prompt, provider_shutdown_message,
 };
 
 #[test]
@@ -28,6 +28,10 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
         "oh-my-pi",
         "command-code",
     ] {
+        if provider_shutdown_message(id).is_some() {
+            assert_shutdown(id);
+            continue;
+        }
         let provider = ProviderIdV1::new(id).unwrap();
         let plan = native_provider_launch_plan_with_initial_prompt(
             &provider,
@@ -229,6 +233,10 @@ fn installed_clis_accept_interactive_first_turn_arguments() {
         "oh-my-pi",
         "command-code",
     ] {
+        if provider_shutdown_message(id).is_some() {
+            assert_shutdown(id);
+            continue;
+        }
         let provider = ProviderIdV1::new(id).unwrap();
         let plan = native_provider_launch_plan_with_initial_prompt(
             &provider,
@@ -333,6 +341,9 @@ fn amp_initial_input_uses_finite_stdin_without_interpreting_text_or_arguments() 
 
 #[test]
 fn goose_replaces_required_empty_input_without_a_duplicate_flag() {
+    if provider_shutdown_message("goose").is_some() {
+        return assert_shutdown("goose");
+    }
     let provider = ProviderIdV1::new("goose").unwrap();
     for prompt in [None, Some("inspect this image")] {
         let plan = native_provider_launch_plan_with_initial_prompt(
@@ -485,6 +496,10 @@ p.parse(['node','fixture',...process.argv.slice(2)]); process.stdout.write(JSON.
 fn named_initial_input_cannot_be_interpreted_as_a_help_flag() {
     let script = "import argparse,json; p=argparse.ArgumentParser(); p.add_argument('--text', '-q', dest='prompt'); print(json.dumps(p.parse_args().prompt))";
     for id in ["goose", "hermes"] {
+        if provider_shutdown_message(id).is_some() {
+            assert_shutdown(id);
+            continue;
+        }
         let plan = native_provider_launch_plan_with_initial_prompt(
             &ProviderIdV1::new(id).unwrap(),
             &ProviderPermissionModeV1::Default,
@@ -512,6 +527,9 @@ fn named_initial_input_cannot_be_interpreted_as_a_help_flag() {
 
 #[test]
 fn goose_empty_launch_and_resume_are_valid_managed_command_arguments() {
+    if provider_shutdown_message("goose").is_some() {
+        return assert_shutdown("goose");
+    }
     let plan = dure_provider_adapter::native_provider_session_launch_plan(
         &ProviderIdV1::new("goose").unwrap(),
         &ProviderPermissionModeV1::Default,
@@ -584,8 +602,12 @@ fn claude_initial_prompt_never_rides_the_command_line() {
 
 #[test]
 fn shutdown_removes_native_offers_and_refuses_fresh_and_exact_plans() {
-    let provider = ProviderIdV1::new("codebuff").unwrap();
-    assert!(!dure_provider_adapter::reviewed_native_provider_ids().any(|id| id == "codebuff"));
+    assert_shutdown("codebuff");
+}
+
+fn assert_shutdown(id: &str) {
+    let provider = ProviderIdV1::new(id).unwrap();
+    assert!(!dure_provider_adapter::reviewed_native_provider_ids().any(|offered| offered == id));
     assert!(dure_provider_adapter::native_provider_preflight_plan(&provider).is_none());
     for conversation in [
         NativeProviderConversationReference::Fresh,
@@ -602,4 +624,21 @@ fn shutdown_removes_native_offers_and_refuses_fresh_and_exact_plans() {
         .unwrap_err();
         assert_eq!(failure.as_str(), "provider_service_ended");
     }
+}
+
+#[test]
+fn shutdown_projection_covers_providers_without_native_adapters() {
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../src/contracts/generated/providerShutdowns.json"
+    ))
+    .unwrap();
+    for (id, entry) in data.as_object().unwrap() {
+        let message = dure_provider_adapter::provider_shutdown_message(id).unwrap();
+        assert!(message.starts_with(entry["label"].as_str().unwrap()));
+        assert_shutdown(id);
+    }
+    assert_eq!(
+        dure_provider_adapter::provider_shutdown_message("codebuff"),
+        Some("Codebuff shut down on December 1, 2026. Choose another agent.")
+    );
 }

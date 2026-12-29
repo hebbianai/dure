@@ -926,8 +926,8 @@ async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
     );
 }
 
-/// Between terminals an agent goes from Claude Code to Codex alone, and any
-/// other move is refused before its terminal is looked at.
+/// Among active providers only Claude Code to Codex is supported. Other
+/// destinations are refused before looking at the terminal.
 #[tokio::test]
 async fn a_terminal_goes_on_with_no_other_provider() {
     let terminal = AgentInteractionProfileV1::NativeCli;
@@ -947,7 +947,10 @@ async fn a_terminal_goes_on_with_no_other_provider() {
         .await
         .unwrap_err();
         assert_eq!(refused.code, "agent_runtime_native_profile_unavailable");
-        assert!(refused.message.contains("only from Claude Code to Codex"));
+        assert_eq!(
+            refused.message,
+            "A terminal agent can move to Codex from Claude Code or a provider that has shut down. Nothing was stopped or changed."
+        );
         assert_eq!(selected_provider(&state).await, source);
         assert!(launcher.requests().is_empty());
         assert!(

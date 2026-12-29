@@ -1,5 +1,5 @@
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, isShutdownProvider, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
@@ -14,7 +14,7 @@ export function providerMoveTarget(
 	provider: Provider,
 	permissionMode: DureProviderPermissionModeV1,
 ): Provider | undefined {
-	if (!PROVIDERS[provider].structuredChat || permissionMode === "plan")
+	if (permissionMode === "plan" || (!PROVIDERS[provider].structuredChat && !isShutdownProvider(provider)))
 		return undefined;
 	return ACTIVE_PROVIDER_IDS.find(
 		(id) => id !== provider && PROVIDERS[id].takesMovedChat === true,

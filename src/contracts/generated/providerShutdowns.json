@@ -1,6 +1,6 @@
 {
   "codebuff": {
-    "date": "2026-12-01",
-    "message": "Codebuff shut down on December 1, 2026. Choose another agent."
+    "label": "Codebuff",
+    "date": "2026-12-01"
   }
 }

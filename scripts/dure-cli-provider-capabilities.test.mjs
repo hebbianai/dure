@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 import { PROVIDERS } from "../src/lib/agents/providerCatalog.ts";
-import { PROVIDERS as SHARED_PROVIDERS, shutdownRefusal } from "../cli/lib/contracts/provider-catalog.mjs";
+import { PROVIDERS as SHARED_PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
 import { projectProviderCapabilities } from "../cli/lib/provider-capabilities.mjs";
 import { formatScheduleCommand, occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { hostSignInCommand } from "../cli/lib/accounts-by-hand.mjs";
@@ -133,12 +133,12 @@ describe("read-only provider capability CLI", () => {
     expect(PROVIDERS).not.toHaveProperty("fixture-provider");
   });
 
-  it("matches every shutdown date and refusal in the Rust adapter", () => {
+  it("rejects a stale shutdown projection for the Rust adapter", () => {
     const projection = new URL("../src/contracts/generated/providerShutdowns.json", import.meta.url);
     const shutdowns = Object.entries(SHARED_PROVIDERS)
       .filter(([, provider]) => provider.shutdownDate)
-      .map(([id, provider]) => [id, { date: provider.shutdownDate, message: shutdownRefusal(id).message }]);
-    expect(JSON.parse(fs.readFileSync(projection, "utf8"))).toEqual(Object.fromEntries(shutdowns));
+      .map(([id, provider]) => [id, { label: provider.label, date: provider.shutdownDate }]);
+    expect(JSON.parse(fs.readFileSync(projection, "utf8")), "run pnpm contracts:providers").toEqual(Object.fromEntries(shutdowns));
   });
 
   it("checks the shared JavaScript catalog against its provider type declarations", () => {
@@ -175,7 +175,7 @@ it("refuses a named run after shutdown without runtime calls", () => {
 
 it.each([
   { args: ["run", "--provider", "codebuff", "--json", "review"] },
-  { args: ["spawn", "--reuse", "--project", "dure", "--name", "old", "--provider", "codebuff", "--json", "review"] },
+  { args: ["spawn", "--project", "dure", "--name", "old", "--provider", "codebuff", "--json", "review"] },
 ])("returns a coded shutdown refusal before $args can reach a runtime", ({ args }) => {
   const { run, runtimeCalls } = fixture(false);
   const result = run(args);
@@ -206,4 +206,19 @@ it("applies shutdown metadata to any provider and keeps other adapters", () => {
 
 it("does not suggest signing in to a shutdown service by hand on SSH", () => {
   expect(hostSignInCommand("codebuff")).toBeUndefined();
+});
+
+it("rejects a new schedule for an ended provider before contacting a backend", () => {
+  const { run, runtimeCalls } = fixture(false);
+  const args = ["schedule", "create", "--provider", "codebuff", "--cron", "0 9 * * *"];
+  const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+  const result = run([...args, "Review"]);
+  expect(result.status).toBe(2);
+  expect((result.stderr + result.stdout).trim()).toBe(message);
+  const json = run([...args, "--json", "Review"]);
+  expect(json.status).toBe(2);
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    kind: "dure.schedules.error", error: { code: "provider_service_ended", message },
+  });
+  expect(fs.existsSync(runtimeCalls)).toBe(false);
 });

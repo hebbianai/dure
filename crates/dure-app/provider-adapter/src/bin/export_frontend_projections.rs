@@ -8,7 +8,7 @@ use dure_app::{ProviderIdV1, ProviderPermissionModeV1, shell_words};
 use dure_provider_adapter::{
     NativeProviderConversationReference, native_provider_accepts_input_while_working,
     native_provider_launch_features, native_provider_launch_plan,
-    native_provider_permission_arguments, provider_shutdowns, reviewed_native_provider_ids,
+    native_provider_permission_arguments, reviewed_native_provider_ids,
 };
 
 /// One generated file under `src/contracts/generated` and its content.
@@ -18,10 +18,6 @@ struct Projection {
 }
 
 const PROJECTIONS: &[Projection] = &[
-    Projection {
-        file: "providerShutdowns.json",
-        value: shutdowns,
-    },
     Projection {
         file: "providerPermissionModes.json",
         value: permission_modes,
@@ -52,22 +48,6 @@ impl Projection {
             serde_json::to_string_pretty(&(self.value)()).expect("serialize projection")
         )
     }
-}
-
-fn shutdowns() -> Value {
-    Value::Object(
-        provider_shutdowns()
-            .map(|(id, shutdown)| {
-                (
-                    id.to_owned(),
-                    serde_json::json!({
-                        "date": shutdown.date,
-                        "message": shutdown.message,
-                    }),
-                )
-            })
-            .collect(),
-    )
 }
 
 /// The launch permission modes each provider's accepted plans support.
@@ -171,7 +151,7 @@ fn main() {
             let stale = stale().collect::<Vec<_>>();
             assert!(
                 stale.is_empty(),
-                "Stale frontend projections {stale:?}; run cargo run --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --bin export_frontend_projections -- --write"
+                "Stale frontend projections {stale:?}; run pnpm contracts:providers"
             );
         }
         _ => panic!("usage: export_frontend_projections [--check|--write]"),
@@ -180,5 +160,9 @@ fn main() {
 
 #[test]
 fn frontend_projections_match_the_reviewed_adapter_table() {
-    assert_eq!(stale().collect::<Vec<_>>(), Vec::<&str>::new());
+    assert_eq!(
+        stale().collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "run pnpm contracts:providers"
+    );
 }

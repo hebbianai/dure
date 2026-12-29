@@ -549,7 +549,7 @@ export function scheduleCommandExitCode(report) {
 export function formatScheduleCommand(report) {
   if (report.kind === "dure.schedules.error") {
     // What is wrong with the command's own words is said as that, not as an outage.
-    if (report.error.code === "backend_schedule_request_invalid" && report.error.message) return report.error.message;
+    if (["backend_schedule_request_invalid", "provider_service_ended"].includes(report.error.code) && report.error.message) return report.error.message;
     return `Dure schedules unavailable: ${report.error.remoteCode ?? report.error.code}`;
   }
   if (["dure.schedules.run_once", "dure.schedules.inspect"].includes(report.kind)) {
