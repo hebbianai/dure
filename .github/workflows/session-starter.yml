@@ -1,0 +1,85 @@
+name: Sign the session starter
+
+# Signs and notarizes the program that launchd runs sessions through on macOS
+# (#4060): once for all releases, since macOS asks the person again for each new
+# build of it. A maintainer runs this after reading its code, and names the
+# commit they read; it refuses when main has another version of that code. The
+# signed file is this run's artifact, and a pull request then puts it in the
+# repository. Nothing is published.
+on:
+  workflow_dispatch:
+    inputs:
+      read:
+        description: The commit whose starter code was read
+        required: true
+        type: string
+
+concurrency:
+  group: session-starter
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  macos-turn:
+    name: Hosted macOS turn
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read # the switch label
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  sign:
+    name: Sign
+    needs: macos-turn
+    # Only main's own workflow, which is also all the environment allows.
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    environment: macos-release
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the code that was read
+        env:
+          READ: ${{ inputs.read }}
+        run: |
+          case "$READ" in *[!0-9a-f]* | '') echo '::error::Name the full commit.'; exit 1 ;; esac
+          git fetch --quiet --depth 1 origin "$READ"
+          git diff --exit-code "$READ" HEAD -- hmux/crates/hmux-session-starter crates/dure-app/code-signature scripts/sign-session-starter.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Import the signing certificate into a job keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: sh scripts/manage-hosted-signing-keychain.sh prepare
+      - name: Build, sign and notarize
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: node scripts/sign-session-starter.mjs "$RUNNER_TEMP/session-starter"
+      - name: Remove the job keychain
+        if: always()
+        continue-on-error: true
+        run: sh scripts/manage-hosted-signing-keychain.sh remove
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: session-starter
+          path: |
+            ${{ runner.temp }}/session-starter/session-starter.tar
+            ${{ runner.temp }}/session-starter/session-starter.json
+          if-no-files-found: error
+          retention-days: 30
