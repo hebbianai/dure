@@ -17,7 +17,7 @@
 
 use super::roundtrip::{Deliver, deliver_or};
 use crate::permission::PhonePermission;
-use dure_hub_protocol::session_account::HubSessionAccountResult;
+use dure_hub_protocol::session_account::{HubSessionAccountResult, OutsideProjectConfirm};
 use serde::Serialize;
 
 /// What the screen is asked. A read when `switch` is absent.
@@ -36,6 +36,10 @@ pub struct SessionAccountSwitch {
     pub action_id: String,
     /// `None` is the provider's default account.
     pub account_id: Option<String>,
+    /// Present when the person confirmed switching to an account outside the
+    /// session's project's allowed accounts (#4643 Step B).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_outside_project: Option<OutsideProjectConfirm>,
 }
 
 /// The side that can read and switch accounts — the desktop screen.
@@ -97,6 +101,7 @@ pub fn answer_switch(
     action_id: String,
     account_id: Option<String>,
     confirm_restart: bool,
+    confirm_outside_project: Option<OutsideProjectConfirm>,
     permission: &PhonePermission,
 ) -> HubSessionAccountResult {
     if !confirm_restart {
@@ -108,14 +113,36 @@ pub fn answer_switch(
     if action_id.trim().is_empty() {
         return HubSessionAccountResult::refused("The switch has no name", "invalid_request");
     }
+    if let Some(ref confirm) = confirm_outside_project
+        && !confirm.is_complete()
+    {
+        return HubSessionAccountResult::refused(
+            "The confirmation does not name the agent, project, and account set",
+            "invalid_request",
+        );
+    }
+    let has_outside_confirm = confirm_outside_project.is_some();
     let request = SessionAccountRequest {
         session_id,
         switch: Some(SessionAccountSwitch {
             action_id,
             account_id,
+            confirm_outside_project,
         }),
     };
-    deliver_or(sink, request, permission, |_| unavailable())
+    deliver_or(sink, request, permission, |_| {
+        if has_outside_confirm {
+            // Where no main window runs (for example, a server's own hub),
+            // an outside-project switch stays refused with Step A's code and
+            // words (#4643 Step B).
+            HubSessionAccountResult::refused(
+                "Not one of the project's accounts. Switch in Dure on the computer.",
+                "project_accounts_not_allowed",
+            )
+        } else {
+            unavailable()
+        }
+    })
 }
 
 fn unavailable() -> HubSessionAccountResult {
@@ -158,6 +185,7 @@ mod tests {
             "press-1".into(),
             Some("account-spare".into()),
             false,
+            None,
             &crate::permission::PhonePermission::always(),
         );
         assert_eq!(result.outcome, SessionAccountOutcome::Refused);
@@ -174,6 +202,7 @@ mod tests {
             "press-1".into(),
             None,
             true,
+            None,
             &crate::permission::PhonePermission::always(),
         );
         assert_eq!(result.outcome, SessionAccountOutcome::Switched);
@@ -182,6 +211,76 @@ mod tests {
             [serde_json::json!({
                 "session_id": "session-1",
                 "switch": { "action_id": "press-1", "account_id": null },
+            })]
+        );
+    }
+
+    #[test]
+    fn outside_project_confirmation_is_validated_forwarded_and_refused_without_main_window() {
+        let screen = Recorder::default();
+        let incomplete = OutsideProjectConfirm {
+            agent_id: "agent-1".into(),
+            project_id: " ".into(),
+            project_name: "Client Portal".into(),
+            set_tag: "v1:abc".into(),
+        };
+        let invalid = answer_switch(
+            Some(&screen),
+            "session-1".into(),
+            "press-bad".into(),
+            Some("acct-spare".into()),
+            true,
+            Some(incomplete),
+            &crate::permission::PhonePermission::always(),
+        );
+        assert_eq!(invalid.code.as_deref(), Some("invalid_request"));
+        assert!(screen.0.lock().unwrap().is_empty());
+
+        let complete = OutsideProjectConfirm {
+            agent_id: "agent-1".into(),
+            project_id: "project-1".into(),
+            project_name: "Client Portal".into(),
+            set_tag: "v1:abc".into(),
+        };
+        // A hub with no main window refuses an outside-project switch with Step A's code.
+        let headless = answer_switch(
+            None,
+            "session-1".into(),
+            "press-headless".into(),
+            Some("acct-spare".into()),
+            true,
+            Some(complete.clone()),
+            &crate::permission::PhonePermission::always(),
+        );
+        assert_eq!(
+            headless.code.as_deref(),
+            Some("project_accounts_not_allowed")
+        );
+
+        let forwarded = answer_switch(
+            Some(&screen),
+            "session-1".into(),
+            "press-ok".into(),
+            Some("acct-spare".into()),
+            true,
+            Some(complete),
+            &crate::permission::PhonePermission::always(),
+        );
+        assert_eq!(forwarded.outcome, SessionAccountOutcome::Switched);
+        assert_eq!(
+            screen.0.lock().unwrap().as_slice(),
+            [serde_json::json!({
+                "session_id": "session-1",
+                "switch": {
+                    "action_id": "press-ok",
+                    "account_id": "acct-spare",
+                    "confirm_outside_project": {
+                        "agent_id": "agent-1",
+                        "project_id": "project-1",
+                        "project_name": "Client Portal",
+                        "set_tag": "v1:abc",
+                    },
+                },
             })]
         );
     }

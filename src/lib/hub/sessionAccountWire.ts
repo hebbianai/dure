@@ -8,6 +8,16 @@
 import type { HubRoundTripDispatch } from "@/lib/hub/roundTripDispatch";
 import type { SignedOutObservation } from "@/lib/usage/signedOutDetail";
 
+/** What the person read before confirming an account switch outside a
+ * project's allowed accounts (#4643 Step B). Matches `OutsideProjectConfirm`
+ * in `dure_hub_protocol::session_account`. */
+interface OutsideProjectConfirmWire {
+	agent_id: string;
+	project_id: string;
+	project_name: string;
+	set_tag: string;
+}
+
 /** What the hub emits. Matches `SessionAccountRequest` in `hub/session_account.rs`. */
 export interface HubSessionAccountDispatch extends HubRoundTripDispatch {
 	session_id: string;
@@ -16,6 +26,9 @@ export interface HubSessionAccountDispatch extends HubRoundTripDispatch {
 		action_id: string;
 		/** Null is the provider's default account. */
 		account_id: string | null;
+		/** Present when the person confirmed switching outside the project's
+		 * allowed accounts (#4643 Step B). */
+		confirm_outside_project?: OutsideProjectConfirmWire;
 	};
 }
 
@@ -38,6 +51,16 @@ export interface SessionAccountSeparateLimitReply {
 export interface SessionAccountSignedOutReply {
 	readonly sinceMs?: number;
 	readonly lastSeen?: SignedOutObservation;
+}
+
+/** Confirmation context sent to the phone so a confirmed outside-project
+ * switch names the exact agent, project, and account set the person read.
+ * Matches `HubOutsideProjectConfirmReply` in `hub/commands.rs`. */
+interface OutsideProjectConfirmReply {
+	readonly agentId: string;
+	readonly projectId: string;
+	readonly projectName: string;
+	readonly setTag: string;
 }
 
 /** One account the phone may pick. Matches `HubSessionAccountChoiceReply` in `hub/commands.rs`. */
@@ -69,6 +92,9 @@ export interface SessionAccountChoiceReply {
 	/** Present when the session's project restricts its allowed accounts and
 	 * this account is not in that set; carries the project's display name. */
 	readonly outsideProject?: string;
+	/** Present when this main window can carry out a confirmed switch to this
+	 * outside-project account from an allowed phone (#4643 Step B). */
+	readonly outsideProjectConfirm?: OutsideProjectConfirmReply;
 }
 
 type HubSessionAccountOutcome =

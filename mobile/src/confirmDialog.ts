@@ -22,6 +22,8 @@ import { t } from "./i18n";
 
 export interface ConfirmDialogModel {
   readonly title: string;
+  /** Optional leading paragraph in the normal text colour above `description`. */
+  readonly lead?: string;
   /** One line: what happens if they go ahead. */
   readonly description: string;
   /** The verb on the confirming button — 초기화, 재설정. */
@@ -36,6 +38,7 @@ export interface ConfirmDialogActions {
 }
 
 const TITLE_ID = "confirm-dialog-title";
+const LEAD_ID = "confirm-dialog-lead";
 const DESCRIPTION_ID = "confirm-dialog-description";
 
 export function renderConfirmDialog(
@@ -47,12 +50,19 @@ export function renderConfirmDialog(
   overlay.setAttribute("role", "alertdialog");
   overlay.setAttribute("aria-modal", "true");
   overlay.setAttribute("aria-labelledby", TITLE_ID);
-  overlay.setAttribute("aria-describedby", DESCRIPTION_ID);
+  overlay.setAttribute(
+    "aria-describedby",
+    model.lead ? `${LEAD_ID} ${DESCRIPTION_ID}` : DESCRIPTION_ID,
+  );
   overlay.setAttribute("aria-busy", String(busy));
 
   const panel = element("div", "confirm-dialog__panel");
   const title = element("h2", "confirm-dialog__title", model.title);
   title.id = TITLE_ID;
+  const lead = model.lead
+    ? element("p", "confirm-dialog__lead", model.lead)
+    : undefined;
+  if (lead) lead.id = LEAD_ID;
   const description = element("p", "confirm-dialog__description", model.description);
   description.id = DESCRIPTION_ID;
 
@@ -89,7 +99,8 @@ export function renderConfirmDialog(
   });
 
   actionsRow.append(cancel, confirm);
-  panel.append(title, description, actionsRow);
+  if (lead) panel.append(title, lead, description, actionsRow);
+  else panel.append(title, description, actionsRow);
   overlay.append(panel);
   // Cancel takes the focus, never the destructive button: a stray Return must
   // not be the thing that resets somebody's strip.
