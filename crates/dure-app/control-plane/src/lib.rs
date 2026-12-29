@@ -5490,13 +5490,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // only to its own session (#2843), and conversation removal only to the
         // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
+        let opened = dure_backend_client::peer::program(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer))
+        io::Result::Ok((stream, peer, opened))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer) = request?;
+    let (stream, peer, opened) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5536,7 +5537,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == dure_app::app_sign_in::relay::REGISTER {
             if alone && validate_request(&request, &state).is_ok() {
-                let _ = apps::register(&state, reader, request).await;
+                let _ = apps::register(&state, reader, opened.as_ref(), request).await;
             }
             return Ok(());
         }
@@ -5635,6 +5636,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 agent_process::check_local_desktop_peer(
                                     &dispatch_state,
                                     reader.get_ref(),
+                                    opened.as_ref(),
                                     peer.as_ref(),
                                 ),
                             )

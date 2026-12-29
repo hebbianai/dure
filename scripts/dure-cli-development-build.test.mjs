@@ -56,6 +56,23 @@ it.each([[["--development"]], [[]]])("builds the same optimized backend for inst
   ]);
 });
 
+it("includes dure-session-runtime in the single bundle build on Apple silicon macOS", () => {
+  const bundle = join(tmpdir(), `dure-cli-bundle-args-${process.pid}-${Date.now()}`);
+  const { result, cargo } = invoke(["--bundle", bundle], {
+    DURE_APP_CHANNEL: "stable",
+    DURE_CLI_SOURCE_REVISION: "a".repeat(40),
+  });
+  expect(result.status).not.toBe(0);
+  const expected = [
+    "build", "--release", "--locked", "--manifest-path", expect.any(String),
+    "--package", "dure-control-plane",
+    ...(process.platform === "darwin" && process.arch === "arm64"
+      ? ["--package", "dure-session-runtime"]
+      : []),
+  ];
+  expect(cargo).toEqual(expected);
+});
+
 it("prepares development agent tools through the development installation", () => {
   const home = mkdtempSync(join(tmpdir(), "dure-cli-development-prepare-"));
   roots.push(home);

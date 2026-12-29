@@ -5,8 +5,9 @@ export function resolveBuiltDureControlPlane({
   command,
   repositoryRoot,
 }) {
-  const targetRoot = cargoTargetDirectory
-    ? resolve(repositoryRoot, cargoTargetDirectory)
+  const trimmed = cargoTargetDirectory?.trim();
+  const targetRoot = trimmed
+    ? resolve(repositoryRoot, trimmed)
     : join(repositoryRoot, "crates", "dure-app", "target");
   return join(targetRoot, "release", command);
 }
