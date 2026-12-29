@@ -1,11 +1,17 @@
 #[path = "../src/backend_endpoint.rs"]
 mod backend_runtime_root;
-#[path = "../src/codex_app_server_protocol/thread_history.rs"]
-mod codex_app_server_protocol;
+#[path = "../src/codex_app_server_protocol"]
+mod codex_app_server_protocol {
+    mod developer_instructions;
+    mod thread_history;
+
+    pub(crate) use developer_instructions::{
+        config_read_params, configured_developer_instructions, join_developer_instructions,
+    };
+    pub(crate) use thread_history::{thread_turns_paged, whole_thread_params};
+}
 #[path = "../src/codex_timeline_bridge/turn_failure.rs"]
 mod codex_timeline_bridge;
-// Other tests use the connected pair fixture.
-#[allow(dead_code)]
 #[path = "../src/fixture_stream.rs"]
 mod fixture_stream;
 // The driver uses only part of the client API.

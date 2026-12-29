@@ -787,7 +787,7 @@ fn a_move_to_another_provider_names_the_destination_and_keeps_the_summary() {
             Some("authentication_failed"),
             ordinary,
         ),
-        (None, None, ordinary),
+        (None, None, "Moved to Codex."),
     ] {
         let moved = dure_app::AgentNoticeV1::provider_move(
             dure_app::ProviderIdV1::new("claude").unwrap(),

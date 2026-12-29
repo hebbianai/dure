@@ -13,7 +13,10 @@ mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
 pub(super) mod personal_replies;
 
-struct StartedLauncher(FakeLauncher, workflow_launch::LaunchPromptObservation);
+pub(crate) struct StartedLauncher(
+    pub(crate) FakeLauncher,
+    pub(crate) workflow_launch::LaunchPromptObservation,
+);
 
 impl StartedLauncher {
     fn ready(launcher: FakeLauncher) -> Self {

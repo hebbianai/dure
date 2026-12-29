@@ -32,6 +32,7 @@ fn put_request() -> SchedulePutRequestV1 {
         idempotency_key: "schedule-put-1".into(),
         name: "Morning triage".into(),
         enabled: true,
+        paused_by_removal: false,
         expression: "0 9 * * 1-5".into(),
         timezone: "Asia/Seoul".into(),
         target: ScheduleTargetV1::RunTemplate(template()),
@@ -1033,4 +1034,55 @@ async fn schema_twenty_backfills_admission_before_compacting_terminal_rows() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn only_a_removal_pause_marks_the_schedule_until_enabled_again() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let mut request = serde_json::to_value(put_request()).unwrap();
+    for (revision, enabled, removal) in [
+        (0, true, false),
+        (1, false, false),
+        (2, true, false),
+        (3, false, true),
+        (4, true, false),
+        (5, false, false),
+        (6, true, false),
+        (7, false, true),
+    ] {
+        request["expectedRevision"] = revision.into();
+        request["idempotencyKey"] = format!("change-{revision}").into();
+        request["enabled"] = enabled.into();
+        if removal {
+            request["pausedByRemoval"] = true.into();
+        } else {
+            request.as_object_mut().unwrap().remove("pausedByRemoval");
+        }
+        let change = serde_json::from_value(request.clone()).unwrap();
+        let saved = store.put_schedule(&change, revision).await.unwrap();
+        assert_eq!(store.put_schedule(&change, revision).await.unwrap(), saved);
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        let (list, complete) = reopened.schedules(1).await.unwrap();
+        assert!(complete);
+        assert_eq!(list, [saved]);
+        let listed = serde_json::to_value(&list[0]).unwrap();
+        assert_eq!(
+            listed.get("pausedByRemoval"),
+            removal.then_some(&serde_json::Value::Bool(true))
+        );
+        assert!(listed.get("autoPause").is_none());
+    }
+    // An older writer doesn't know to clear the marker, but every put advances the revision.
+    for enabled in [true, false] {
+        sqlx::query("UPDATE schedules SET revision = revision + 1, enabled = ?")
+            .bind(enabled)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let (list, _) = store.schedules(1).await.unwrap();
+        let listed = serde_json::to_value(&list[0]).unwrap();
+        assert!(listed.get("pausedByRemoval").is_none());
+    }
 }

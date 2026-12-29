@@ -6332,6 +6332,87 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".session__title")?.textContent).toBe("질문");
   });
 
+  it("shows a new Work approval over a terminal, skips the open agent's other session and opens the waiting row on tap", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => { vi.useRealTimers(); });
+    hubRows = [hubRow()];
+    const agent = (session_id: string, agentId: string, displayState: "working" | "blocked"): HubProbeSession => ({
+      ...remoteSession(), session_id, session_name: agentId, provider_id: "claude", box_id: "this-laptop", box_label: "Laptop",
+      presentation: { kind: "agent", agentId, displayState, activityAt: Date.now() },
+    });
+    hubCatalogSessions = [agent("reading", "atlas", "working"), agent("waiting", "birch", "working")];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="reading"]').click();
+    await settle();
+    expect(root.querySelector(".session__title")?.textContent).toBe("atlas");
+    const stage = pick(root, ".session__stage");
+    hubCatalogSessions = [agent("waiting", "birch", "blocked"), agent("replacement", "atlas", "blocked")];
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(root.querySelector(".incoming__name")?.textContent).toBe("birch"), { timeout: 4_000 });
+    expect(root.querySelector(".session__stage")).toBe(stage);
+    expect(root.querySelector(".list-back__count")?.textContent).toBe("2");
+    pick(root, ".incoming__open").click();
+    await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("birch"));
+    expect(root.querySelector(".incoming")).toBeNull();
+  });
+
+  it.each(["Chat", "Work conversation", "terminal chat"])("keeps composition in a %s across two changed catalogs and an incoming request", async (kind) => {
+    const [{ ipc }, { personalCommands }, { watchCommands }, { QUEUE_CAPABILITY }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./workQueue"),
+    ]);
+    hubRows = [hubRow()];
+    const talk = kind === "Work conversation";
+    const terminal = kind === "terminal chat";
+    const reading = { ...remoteSession(), session_id: "atlas", session_name: "Atlas", box_id: "this-laptop", box_label: "Laptop",
+      provider_id: "claude", ...(terminal ? { conversation: true } : { session_class: "chat_owned", agent_chat: true }) };
+    const other = (displayState: "working" | "blocked"): HubProbeSession => ({
+      ...remoteSession(), session_id: "birch", session_name: "Birch", box_id: "this-laptop", box_label: "Laptop", provider_id: "claude",
+      presentation: { kind: "agent", agentId: "birch", displayState, activityAt: Date.now() },
+    });
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async () => ({
+      ...hubProbe(), personal: talk, boxes: [], agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1", QUEUE_CAPABILITY] },
+    }) as never);
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org", items: [{ conversation: "cnv-atlas", kind: "dm",
+        with: [{ principal: "prn-atlas", kind: "agent", agentId: "atlas", name: "Atlas" }],
+        newest: { seq: 1, atMs: Date.now(), author: "prn-atlas", text: "Done.", files: 0 }, unread: 0, lastReadSeq: 1 }] } }
+      : { answer: "messages", with: { messages: [], more: false } } } }));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => { onNotice("changed"); return () => {}; });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      for (const mock of [probe, query, watch]) mock.mockRestore();
+    });
+    const opened = talk ? [] : [reading];
+    hubCatalogSessions = [...opened, other("working")];
+    const root = await launch();
+    const atlas = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("Atlas"));
+    atlas!.click();
+    await settle();
+    const field = pick<HTMLTextAreaElement>(root, talk ? ".talk .chat__input" : terminal ? ".chat__input" : ".agent-chat .chat__input");
+    field.focus();
+    field.value = "작성 중인 메모";
+    field.dispatchEvent(new Event("input"));
+    field.setSelectionRange(3, 5);
+    field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const queueReads = () => invocations.filter(({ command }) => command === "hub_agent_spawn_queue_list").length;
+    const before = queueReads();
+    expect(before).toBeGreaterThan(0);
+    probe.mockClear();
+    for (const display of ["working", "blocked"] as const) {
+      hubCatalogSessions = [...opened, other(display)];
+      await vi.advanceTimersByTimeAsync(terminal ? 10_000 : 2_000);
+      expect(root.querySelector(".chat__input")).toBe(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("작성 중인 메모");
+      expect([field.selectionStart, field.selectionEnd]).toEqual([3, 5]);
+    }
+    expect(root.querySelector(".incoming__name")?.textContent).toBe("Birch");
+    expect(root.querySelector(".list-back__count")?.textContent).toBe("1");
+    if (terminal) expect(queueReads()).toBe(before);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
     // Earlier app cases reload modules; spy on the instances this app will use.
     const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);

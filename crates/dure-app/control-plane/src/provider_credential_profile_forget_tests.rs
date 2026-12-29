@@ -290,7 +290,7 @@ async fn a_forgotten_account_cannot_start_a_new_agent() {
             "{refusal:?}"
         );
         assert_eq!(
-            crate::agent_spawn_apply::spawn_preparation_error(&refusal),
+            refusal.spawn_preparation_error(),
             "provider_credential_profile_unavailable"
         );
     }

@@ -115,7 +115,11 @@ const HISTORY_PAGE_TURNS: u64 = 8;
 /// Items of one turn that one `thread/items/list` reply holds.
 const HISTORY_PAGE_ITEMS: u64 = 64;
 
+mod developer_instructions;
 mod thread_history;
+pub(crate) use developer_instructions::{
+    config_read_params, configured_developer_instructions, join_developer_instructions,
+};
 pub(crate) use thread_history::{thread_turns_paged, whole_thread_params};
 
 /// Whether an app-server refused a `thread/resume` for leaving its turns to
@@ -309,6 +313,57 @@ impl crate::json_rpc_socket_client::JsonRpcSocketClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_read_requests_only_the_effective_config_for_the_given_cwd() {
+        assert_eq!(
+            config_read_params(Some("/work")),
+            json!({"cwd": "/work", "includeLayers": false})
+        );
+        assert_eq!(config_read_params(None), json!({"includeLayers": false}));
+    }
+
+    #[test]
+    fn configured_instructions_distinguish_unset_from_unreadable() {
+        for config in [
+            json!({}),
+            json!({"developer_instructions": null}),
+            json!({"developer_instructions": ""}),
+        ] {
+            assert_eq!(
+                configured_developer_instructions(&json!({"config": config})),
+                Some(None)
+            );
+        }
+        let result = json!({"config": {"developer_instructions": "  personal rules\n"}});
+        assert_eq!(
+            configured_developer_instructions(&result),
+            Some(Some("  personal rules\n"))
+        );
+        for result in [
+            json!({}),
+            json!({"config": null}),
+            json!({"config": []}),
+            json!({"config": {"developer_instructions": false}}),
+        ] {
+            assert_eq!(configured_developer_instructions(&result), None);
+        }
+    }
+
+    #[test]
+    fn guidance_composes_in_order_with_separators_only_between_nonempty_parts() {
+        let goals = "Use the goal tools.\nKeep the original objective.";
+        assert_eq!(join_developer_instructions(None, goals), goals);
+        assert_eq!(join_developer_instructions(Some(""), goals), goals);
+        assert_eq!(join_developer_instructions(Some(goals), ""), goals);
+        assert_eq!(join_developer_instructions(None, ""), "");
+        let checkout = join_developer_instructions(Some("personal rules"), "keep main");
+        let combined = join_developer_instructions(Some(&checkout), goals);
+        assert_eq!(
+            join_developer_instructions(Some(&combined), "Use PowerShell."),
+            format!("personal rules\n\nkeep main\n\n{goals}\n\nUse PowerShell.")
+        );
+    }
 
     #[test]
     fn only_a_list_that_knows_approvals_says_which_hooks_codex_skips() {

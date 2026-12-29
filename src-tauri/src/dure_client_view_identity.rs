@@ -205,14 +205,7 @@ fn create_identity(
     path: &Path,
     identity: &StoredIdentity,
 ) -> Result<bool, DureClientViewIdentityError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_CLOEXEC);
-    }
-    let mut file = match options.open(path) {
+    let mut file = match dure_private_files::create_private_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(error) => return Err(io_error(error)),
@@ -278,6 +271,17 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn the_identity_is_closed_where_others_may_read_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        dure_backend_client::test_support::grant_everyone(root.path(), "(OI)(CI)RX");
+        let path = root.path().join(IDENTITY_FILE);
+        load_or_create_identity(&path).unwrap();
+        let entry = dure_private_files::Entry::at(&path).unwrap();
+        assert!(entry.owner_only());
     }
 
     #[test]
