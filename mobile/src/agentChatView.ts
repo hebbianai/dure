@@ -753,6 +753,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     key: options.replyKey, input, send, canSend, paintComposer, actionId,
     available: () => visible && !disposed && !options.closed && sending === undefined,
     explain: (key) => { notice = { key, giveBack: true }; },
+    clearReplyNote: () => { if (notice?.giveBack) notice = undefined; },
     submit: async (text, retry) => {
       const result = await sendMessage(text, retry?.clientId, undefined, retry?.interactionSessionId);
       return disposed ? undefined : { result, giveBack: notice?.giveBack === true };

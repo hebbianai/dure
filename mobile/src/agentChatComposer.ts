@@ -12,6 +12,7 @@ interface Composer {
   paintComposer(): void;
   actionId(): string;
   explain(key: "agentChat.uncertain" | "chat.returned.identityChanged" | "chat.returned.notSent"): void;
+  clearReplyNote(): void;
   submit(text: string, retry?: Unsent): Promise<{ result?: AgentChatActionAnswer; giveBack: boolean } | undefined>;
   settled(): void;
 }
@@ -21,7 +22,7 @@ export function bindAgentComposer(view: Composer) {
   const box = view.key && agentDraft(view.key);
   let returned: Unsent | undefined;
 
-  function restoreReply() {
+  function restoreReply(keepRefusal = false) {
     if (!view.available() || returned) return;
     const draft = box?.read();
     if (!draft) return;
@@ -31,19 +32,19 @@ export function bindAgentComposer(view: Composer) {
       input.value = returned.edited ?? returned.text;
       if (returned.conversationChanged) view.explain("chat.returned.identityChanged");
       else if (returned.uncertain) view.explain("agentChat.uncertain");
-      else view.explain("chat.returned.notSent");
+      else if (!keepRefusal) view.explain("chat.returned.notSent");
     } else if (!input.value) input.value = draft.text;
     view.paintComposer();
   }
 
-  function settleReply(next?: Unsent) {
+  function settleReply(next?: Unsent, keepRefusal = false) {
     const draft = box?.read();
     if (!draft?.replies?.length) return;
     const rest = draft.replies.slice(1);
     box?.write({ text: before(draft.text, input.value), replies: next ? [next, ...rest] : rest });
     input.value = "";
     returned = undefined;
-    restoreReply();
+    restoreReply(keepRefusal);
   }
 
   /** A recovery action has its own words and cannot settle the box's reply. */
@@ -52,14 +53,17 @@ export function bindAgentComposer(view: Composer) {
     if (!outcome) return;
     const { result, giveBack } = outcome;
     if (reply) {
-      // A provider rejection settles the press but not the conversation.
-      if (result?.state === "refused" && result.code === "conversation_changed") {
-        settleReply({ text, conversationChanged: true });
-      } else if (result?.state === "refused" && result.code === "rejected") {
-        settleReply({ text, interactionSessionId: reply.interactionSessionId });
-      } else if (!result || result.state === "unknown") {
-        settleReply({ ...reply, uncertain: true });
-      } else settleReply(giveBack ? reply : undefined);
+      if (result?.state === "done") settleReply();
+      else if (result?.state !== "refused") settleReply({ ...reply, uncertain: true });
+      else if (result.code === "conversation_changed") settleReply({ text, conversationChanged: true });
+      else {
+        // Only a provider rejection here follows a lookup of the press.
+        // Other refusals cannot settle an earlier attempt whose receipt was lost.
+        const rejected = result.code === "rejected";
+        const next = rejected ? { text, interactionSessionId: reply.interactionSessionId } : reply;
+        const hasReason = !!(result.reason || (rejected ? result.detail?.trim() : result.code));
+        settleReply(next, hasReason);
+      }
     } else {
       if (giveBack) input.value = before(text, input.value);
       const draft = box?.read();
@@ -78,7 +82,12 @@ export function bindAgentComposer(view: Composer) {
       // Only the original words reuse the press and its conversation. An
       // earlier edit must not replace the words actually sent after undo.
       const original = returned?.text === text ? returned : undefined;
-      reply = { text, clientId: original?.clientId || view.actionId(), interactionSessionId: original?.interactionSessionId };
+      reply = {
+        text,
+        clientId: original?.clientId || view.actionId(),
+        interactionSessionId: original?.interactionSessionId,
+        uncertain: original?.clientId ? original.uncertain : undefined,
+      };
       if (draft) {
         // Closing Chat can lose the receipt. Mark the stored copy until
         // the outcome replaces it, even when retrying the same press.
@@ -90,6 +99,7 @@ export function bindAgentComposer(view: Composer) {
     void sendWords(text, reply);
   });
   input.addEventListener("input", () => {
+    if (input.value === "") view.clearReplyNote();
     const draft = box?.read();
     if (draft && view.available()) {
       if (returned) {

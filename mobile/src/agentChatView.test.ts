@@ -1275,7 +1275,7 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   it.each(["restored draft", "edited reply", "unedited retry"])(
-    "reopens a pending %s as uncertain until a refusal or success settles it", async (kind) => {
+    "keeps a reopened %s uncertain when a retry is refused before lookup", async (kind) => {
       localStorage.clear();
       const replyKey = { hubId: "computer", agentId: "agent" };
       const box = agentBox("agent");
@@ -1308,8 +1308,10 @@ describe("the chat of a chat-owned agent", () => {
       await flush();
       expect(input.value).toBe(text);
       expect(note.hidden).toBe(false);
-      expect(note.textContent).toBe(t("chat.returned.notSent"));
-      expect(keptDraft(localStorage, "computer", box)?.replies?.[0]?.uncertain).toBeFalsy();
+      expect(note.textContent).toBe(t("agentChat.uncertain"));
+      expect(keptDraft(localStorage, "computer", box)?.replies?.[0]).toMatchObject({
+        text, clientId: press.actionId, uncertain: true,
+      });
 
       button.click();
       await flush();
@@ -1319,6 +1321,85 @@ describe("the chat of a chat-owned agent", () => {
       expect(keptDraft(localStorage, "computer", box)).toBeUndefined();
     },
   );
+
+  it("keeps a send with an unrecognized receipt uncertain across reopening", async () => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", clientId: "saved", interactionSessionId: "first" });
+    const act = vi.fn<AgentChatViewOptions["act"]>()
+      .mockResolvedValueOnce({ state: "unrecognized" })
+      .mockResolvedValueOnce({ state: "refused", code: "conversation_changed" });
+    const first = open({ replyKey, act });
+    first.container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    await flush();
+    expect(first.container.querySelector(".chat__note")?.textContent).toBe(t("agentChat.uncertain"));
+    controller?.dispose();
+    const { container } = open({ replyKey, act });
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Next");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("agentChat.uncertain"));
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    await flush();
+    const press = { kind: "send", text: "Next", actionId: "saved", expectedInteractionSessionId: "first" };
+    expect(act.mock.calls).toEqual([[press], [press]]);
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
+    expect(keptDraft(localStorage, "computer", agentBox("agent"))?.replies).toEqual([{ text: "Next", conversationChanged: true }]);
+  });
+
+  it.each([
+    [{ code: "agent_not_found" }, t("agentChat.refused.agentNotFound")],
+    [{ code: "rejected", reason: "phone_not_allowed" }, t("answer.phoneNotAllowed")],
+    [{ code: "rejected", detail: "Busy" }, t("agentChat.refused.rejected", { detail: "Busy" })],
+    [{ code: "runtime_unavailable" }, t("agentChat.refused.runtimeUnavailable")],
+  ] as const)("keeps the specific refusal for a returned reply (%j)", async (refusal, expected) => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", clientId: "saved" });
+    const act = vi.fn<AgentChatViewOptions["act"]>().mockResolvedValue({ state: "refused", ...refusal });
+    const { container } = open({ replyKey, act });
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    await flush();
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Next");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(expected);
+    expect(keptDraft(localStorage, "computer", agentBox("agent"))?.replies?.[0]?.uncertain).toBeFalsy();
+  });
+
+  it("gives a new press after editing an uncertain reply its own refusal", async () => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    putBack(localStorage, "computer", agentBox("agent"), { text: "Next", clientId: "saved", uncertain: true });
+    const act = vi.fn<AgentChatViewOptions["act"]>().mockResolvedValue({ state: "refused", code: "agent_not_found" });
+    const { container } = open({ replyKey, act });
+    send(container, "Edited");
+    await flush();
+    expect(act).toHaveBeenCalledWith({ kind: "send", text: "Edited", actionId: "press-1" });
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("agentChat.refused.agentNotFound"));
+    expect(keptDraft(localStorage, "computer", agentBox("agent"))?.replies).toEqual([{ text: "Edited", clientId: "press-1" }]);
+  });
+
+  it.each(["", "Earlier draft"])("clears each returned note before restoring the next reply or draft %s", async (draft) => {
+    localStorage.clear();
+    const replyKey = { hubId: "computer", agentId: "agent" };
+    const box = agentBox("agent");
+    if (draft) keepDraft(localStorage, "computer", box, { text: draft }, () => true);
+    putBack(localStorage, "computer", box, { text: "First", clientId: "one", uncertain: true });
+    putBack(localStorage, "computer", box, { text: "Second", clientId: "two" });
+    const { container } = open({ replyKey });
+    const input = container.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    const note = container.querySelector<HTMLElement>(".chat__note")!;
+    const clear = () => {
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+    };
+    expect(input.value).toBe("First");
+    expect(note.textContent).toBe(t("agentChat.uncertain"));
+    clear();
+    expect(input.value).toBe("Second");
+    expect(note.textContent).toBe(t("chat.returned.notSent"));
+    clear();
+    expect(input.value).toBe(draft);
+    expect(note.hidden).toBe(true);
+    expect(note.textContent).toBe("");
+  });
 
   it("keeps the original words after undoing a saved edit and retrying without a receipt", async () => {
     localStorage.clear();

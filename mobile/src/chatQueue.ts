@@ -222,6 +222,10 @@ export type ReturnReason =
   /** Both: the app closed while it was being sent, so it may have been written, without its pictures. */
   | "uncertain_pictures_lost";
 
+function unconfirmed(reason: ReturnReason | undefined) {
+  return reason === "uncertain" || reason === "uncertain_pictures_lost";
+}
+
 export type Delivery =
   | { readonly kind: "sent"; readonly text: string; readonly waiting?: true }
   | { readonly kind: "kept"; readonly prompt: QueuedPrompt }
@@ -440,8 +444,8 @@ export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStora
       if (!fresh.length) return retire();
       for (const reply of fresh) if (reply.clientId) presses.add(reply.clientId);
       const text = fresh.map((reply) => reply.edited ?? reply.text).filter(Boolean).join(QUEUE_JOINER);
-      const uncertain = reason === "uncertain" || fresh.some((reply) => reply.uncertain);
-      giveBack(text, { reason: uncertain ? "uncertain" : "unknown" });
+      const incoming = fresh.some((reply) => reply.uncertain) ? "uncertain" : "unknown";
+      giveBack(text, { reason: unconfirmed(reason) ? reason : incoming });
     },
     save(text: string, why: Returned, pictures: readonly PromptPicture[], queued: boolean) {
       if (!text.trim()) presses.clear();
@@ -450,7 +454,7 @@ export function terminalReplies(owner: ReplyKey | undefined, storage: QueueStora
         if (!text.trim()) return retire();
         // Keep every press for putBack, with one edit for the combined text.
         const replies = box?.read()?.replies?.map((reply, i) =>
-          i < shown ? { ...reply, edited: i === 0 ? text : "", uncertain: why.reason === "uncertain" } : reply);
+          i < shown ? { ...reply, edited: i === 0 ? text : "", uncertain: unconfirmed(why.reason) } : reply);
         box?.write({ text: "", replies });
         return;
       }
@@ -665,8 +669,7 @@ export function loadChatEntry(storage: QueueStorage | undefined, key: string): C
   if (!storage) return undefined;
   const entry = storedEntry(readStored(storage).prompts[key], heldIn(storage).get(key));
   if (entry?.kind !== "returned" || !entry.picturesLost) return entry;
-  const uncertain = entry.reason === "uncertain" || entry.reason === "uncertain_pictures_lost";
-  const reason: ReturnReason = uncertain ? "uncertain_pictures_lost" : "pictures_lost";
+  const reason: ReturnReason = unconfirmed(entry.reason) ? "uncertain_pictures_lost" : "pictures_lost";
   saveReturnedDraft(storage, key, entry.text, reason);
   return { kind: "returned", text: entry.text, reason, picturesLost: true };
 }

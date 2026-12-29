@@ -531,6 +531,18 @@ describe("the chat view", () => {
     expect(composer(open().container).value).toBe("Next");
   });
 
+  it("keeps the unconfirmed pictures-lost warning when an alert reply joins the prompt", async () => {
+    saveReturnedDraft(localStorage, key, "Earlier", "uncertain_pictures_lost");
+    const view = open({ replyKey: { hubId: "computer", agentId: "one" } });
+    view.controller.setVisible(true);
+    await flush();
+    putBack(localStorage, "computer", agentBox("one"), { text: "Next", clientId: "press" });
+    view.controller.restoreReply();
+    expect(composer(view.container).value).toBe("Next\n\nEarlier");
+    expect(view.container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "returned", reason: "uncertain_pictures_lost" });
+  });
+
   it.each([false, true])("keeps one copy of a terminal press across edits and reopening (queued: %s)", async (queued) => {
     const replyKey = { hubId: "computer", agentId: "one" };
     const deliver = () => putBack(localStorage, "computer", agentBox("one"), { text: "Next", clientId: "press", uncertain: true });
