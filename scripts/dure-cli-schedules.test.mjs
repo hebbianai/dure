@@ -1293,9 +1293,9 @@ describe("schedule argv prompt option placement", () => {
   });
 });
 
-it("explains why Continue refuses a model on save and on a stored run", () => {
-  const code = "continue_model_unsupported";
-  const sentence = "Continue takes its model from its own configuration.";
+it("explains an unsupported model on save and on a stored run", () => {
+  const code = "model_selection_unsupported";
+  const sentence = "The selected provider does not accept a model selection for this launch.";
   expect(formatScheduleCommand({ kind: "dure.schedules.error", error: { remoteCode: code } })).toContain(sentence);
   expect(formatScheduleCommand({
     kind: "dure.schedules.inspect",

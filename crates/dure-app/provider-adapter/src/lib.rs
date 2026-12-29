@@ -701,6 +701,13 @@ pub fn native_provider_preflight_plan(
     })
 }
 
+pub const MODEL_SELECTION_UNSUPPORTED: &str = "model_selection_unsupported";
+
+/// Whether a fresh launch can select a model. Resume may keep a stored model instead.
+pub fn native_provider_accepts_model(provider_id: &ProviderIdV1) -> bool {
+    adapter(provider_id).is_some_and(|adapter| adapter.model_argument.is_some())
+}
+
 /// Whether the provider's own prompt takes typed input while a turn runs,
 /// queueing it or steering the turn with it, so the Host may admit a prompt
 /// to its conversation during a turn. Unknown providers wait for a ready
@@ -970,9 +977,6 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     Ok(Some(plan))
 }
 
-/// Continue chooses the model from its configuration, including on restart.
-pub const CONTINUE_MODEL_UNSUPPORTED: &str = "continue_model_unsupported";
-
 /// The options that launch `adapter`'s provider on a model and effort.
 fn selection_options(
     provider_id: &ProviderIdV1,
@@ -986,13 +990,7 @@ fn selection_options(
         let flag = adapter
             .model_argument
             .and_then(|flag| flag.resolve(conversation))
-            .ok_or_else(|| {
-                failure(if adapter.provider_id == "continue" {
-                    CONTINUE_MODEL_UNSUPPORTED
-                } else {
-                    "model_selection_unsupported"
-                })
-            })?;
+            .ok_or_else(|| failure(MODEL_SELECTION_UNSUPPORTED))?;
         options.push([flag.to_string(), model.as_str().to_string()]);
         if adapter.provider_id == "codex"
             && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())

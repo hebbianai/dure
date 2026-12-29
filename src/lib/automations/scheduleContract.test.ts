@@ -623,13 +623,13 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
 });
 
-it("explains a Continue model override at save time and on an old schedule", () => {
-	const code = "continue_model_unsupported";
+it("explains an unsupported model at save time and on an old schedule", () => {
+	const code = "model_selection_unsupported";
 	const refused = new DureBackendRequestError(code, code, { kind: "contract" });
 	const failed = parseOccurrence({
 		...occurrence, launchState: "failed", operationId: undefined, errorCode: code,
 	});
-	const sentence = t("agents.startFailure.continueModel");
+	const sentence = t("agents.startFailure.modelUnsupported");
 	expect(scheduleErrorMessage(refused)).toBe(sentence);
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain(sentence);

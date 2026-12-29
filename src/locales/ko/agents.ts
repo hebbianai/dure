@@ -948,7 +948,6 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.startTimedOut": "{minutes}분이 지나도 에이전트가 시작되지 않았습니다.",
 	"agents.quickDispatch.startTimedOutOn": "{minutes}분이 지나도 {host}에서 에이전트가 시작되지 않았습니다.",
 	"agents.startFailure.notOnWindows": "Windows에서는 아직 {label} 에이전트를 실행할 수 없습니다. 서버에서는 실행할 수 있습니다.",
-	"agents.startFailure.continueModel": "Continue는 자체 설정에서 모델을 선택합니다. 모델 선택을 해제하세요.",
 	"agents.startFailure.general": "에이전트를 시작하지 못했습니다.",
 	"agents.startFailure.worktree": "워크트리를 만들지 못했습니다.",
 	"agents.startFailure.branchOpen": "워크트리를 만들지 못했습니다. {branch} 브랜치가 이미 다른 워크트리에 열려 있습니다.",
