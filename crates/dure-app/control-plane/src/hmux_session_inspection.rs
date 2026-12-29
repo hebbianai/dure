@@ -922,11 +922,6 @@ impl AgentRuntimeState {
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
     }
 
-    /// See [`HmuxSessionInspection::attention_since_unix_ms`].
-    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
-        self.attention_since_unix_ms
-    }
-
     /// Why the provider's turn cannot go on without someone, from the
     /// Host's typed facts alone, with the capability under which a Host
     /// reports that fact: a turn that settled on a typed failure, or a

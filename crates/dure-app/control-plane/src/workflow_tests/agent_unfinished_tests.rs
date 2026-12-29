@@ -12,14 +12,13 @@ use crate::agent_unfinished::{self, REST_AFTER_MS};
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 use crate::hmux_session_inspection::AgentRuntimeState;
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentInteractionProfileV1,
-    AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionAdvanceRequestV1,
-    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1, AgentSpawnReceiptV1,
-    AgentTimelineMessageRoleV1 as Role, AgentUnfinishedCauseV1 as Cause,
-    AgentUnfinishedTriggerV1 as Trigger, AgentUnfinishedV1, ChildResultNotifyV1,
-    ChildResultPolicyV1, PullRequestEventKindV1, PullRequestEventSubjectV1, PullRequestEventV1,
-    PullRequestRefV1, agent_runtime_native_launch_identity_v1,
+    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentProviderConversationPlanV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSourceStopPolicyV1,
+    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
+    AgentRuntimeTransitionIntentV1, AgentSpawnJournalReceiptV1, AgentTimelineMessageRoleV1 as Role,
+    AgentUnfinishedCauseV1 as Cause, AgentUnfinishedTriggerV1 as Trigger, AgentUnfinishedV1,
+    ChildResultNotifyV1, ChildResultPolicyV1, PullRequestEventKindV1, PullRequestEventSubjectV1,
+    PullRequestEventV1, PullRequestRefV1, agent_runtime_native_launch_identity_v1,
 };
 
 async fn dismiss(state: &ServiceState, agent_id: &AgentIdV1, episode: &str) {
@@ -126,7 +125,7 @@ async fn spawn_worktree_child(
     base_sha: &str,
     dirty: Option<&str>,
 ) -> (
-    AgentSpawnReceiptV1,
+    AgentSpawnJournalReceiptV1,
     AgentIdV1,
     AgentCheckpointBindingAuthorityV1,
     PathBuf,
