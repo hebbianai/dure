@@ -8565,7 +8565,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
   });
 
   /** A paired computer's agent row that offers the mute, opened on the phone. */
-  async function mutableAgentHome() {
+  async function mutableAgentHome(presentation?: HubProbeSession["presentation"]) {
     pairedLaptop();
     hubCatalogSessions = [{
       ...remoteSession(),
@@ -8576,7 +8576,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       launch_program: null,
       box_id: "this-laptop",
       box_label: "맥북",
-      presentation: { kind: "agent", agentId: "agent-7", agentSettings: ["notifications_muted"] },
+      presentation: { kind: "agent", agentId: "agent-7", agentSettings: ["notifications_muted"], ...presentation },
     }];
     const root = await openAllSessions();
     const liveRow = () =>
@@ -8653,6 +8653,24 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(catalogReads()).toBe(before + 2);
     expect(root.querySelector(".session-row__muted")).not.toBeNull();
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
+  });
+
+  it("opens the pull request from the menu without changing a setting or refreshing", async () => {
+    invocations.length = 0;
+    const url = "https://example.org/pull/42";
+    const { root, menuLabels, pressInMenu, catalogReads, settings } = await mutableAgentHome({
+      agentSettings: ["follow_pull_request"],
+      pullRequest: { number: 42, url, state: "open", checksFailed: true },
+    });
+    const before = catalogReads();
+    expect(root.textContent).not.toContain("PR #42");
+    const label = t("agentSetting.pr.failed", { number: 42 });
+    expect(await menuLabels()).toEqual([t("세션 열기"), label, t("agentSetting.followPr.label"), t("sessionInfo.action")]);
+    await pressInMenu(label);
+    expect(openedUrls).toEqual([url]);
+    expect(root.querySelector(".row-menu")).toBeNull();
+    expect(settings()).toEqual([]);
+    expect(catalogReads()).toBe(before);
   });
 
   it("switches pull request following from the row menu and shows no_branch refusals (#3272)", async () => {

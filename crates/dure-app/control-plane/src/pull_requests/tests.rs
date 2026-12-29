@@ -24,6 +24,50 @@ use super::*;
 pub(crate) const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
 pub(crate) const MINUTE: i64 = 60_000;
 
+#[test]
+fn phone_pull_request_prefers_failed_open_then_open_then_newest() {
+    use dure_app::{
+        PullRequestCheckFactV1, PullRequestCheckStateV1, PullRequestFactV1, PullRequestStateV1::*,
+    };
+    let fact = |number, state, opened, failed: bool| PullRequestFactV1 {
+        source: PullRequestSourceV1::Run,
+        number,
+        url: format!("https://example.org/pull/{number}"),
+        state,
+        opened_at_ms: Some(opened),
+        closed_at_ms: None,
+        reopened_at_ms: None,
+        merged_at_ms: None,
+        checks: failed.then(|| PullRequestCheckFactV1 {
+            state: PullRequestCheckStateV1::Failed,
+            head_commit: "b".repeat(40),
+            at_ms: 100,
+        }),
+    };
+    let mut facts = Vec::new();
+    assert_eq!(follow::menu_pull_request(&facts), None);
+    for (candidate, expected, state, failed) in [
+        (fact(9, Closed, 60, true), 9, "closed", false),
+        (fact(8, Merged, 70, true), 8, "merged", false),
+        (fact(7, Opened, 30, false), 7, "open", false),
+        (fact(6, Reopened, 40, false), 6, "open", false),
+        (fact(5, Opened, 10, true), 5, "open", true),
+        (fact(4, Reopened, 20, true), 4, "open", true),
+        (fact(3, Opened, 20, true), 4, "open", true),
+        (fact(2, Closed, 90, true), 4, "open", true),
+    ] {
+        facts.push(candidate);
+        let pr = follow::menu_pull_request(&facts).unwrap();
+        assert_eq!(
+            (pr.number, pr.state.as_str(), pr.checks_failed),
+            (expected, state, failed)
+        );
+        assert_eq!(pr.url, format!("https://example.org/pull/{expected}"));
+        facts.reverse();
+        assert_eq!(follow::menu_pull_request(&facts), Some(pr));
+    }
+}
+
 /// A host that answers from a script and remembers every request.
 #[derive(Default)]
 pub(crate) struct ScriptedForge {

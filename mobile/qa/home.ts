@@ -17,7 +17,7 @@ import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
 import { routesForRow } from "../src/allSessions";
-import { agentSettingActions, agentSettingMenuItem } from "../src/agentSettings";
+import { agentSettingMenuItems } from "../src/agentSettings";
 import iconArrowUpRight from "../src/assets/icon-arrow-up-right.svg";
 import iconInfo from "../src/assets/icon-info.svg";
 import iconKey from "../src/assets/icon-key.svg";
@@ -78,7 +78,12 @@ const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 await applyQaStore(query);
-watchTextSize();
+if (query.get("text") === "largest") {
+	document.documentElement.style.fontSize = "53px";
+	document.documentElement.dataset.textSize = "accessibility";
+} else {
+	watchTextSize();
+}
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const served = asServed(
@@ -283,6 +288,9 @@ if (menu && (follow === "on" || follow === "off")) {
 							"follow_pull_request",
 						],
 						...(follow === "on" ? { followPullRequest: true as const } : {}),
+						...(query.get("pr") === "failed" ? {
+							pullRequest: { number: 42, url: "https://github.com/example/dure/pull/42", state: "open", checksFailed: true },
+						} : {}),
 					},
 				};
 			}),
@@ -368,7 +376,7 @@ if (menu && held) {
 	const rect = held.getBoundingClientRect();
 	const item = (id: string, label: string, icon: string): RowMenuItem => ({ id, label, icon, run: () => {} });
 	const row = homeRows(model).rows.find(({ row }) => row.sessionId === menu)?.row;
-	const settings = agentSettingActions(row ? routesForRow(model, row.key) : []).map((action) => agentSettingMenuItem(action, () => {}));
+	const settings = agentSettingMenuItems(row ? routesForRow(model, row.key) : [], { close() {}, change() {}, open() {} });
 	document.body.append(
 		renderSessionRowMenu(
 			{

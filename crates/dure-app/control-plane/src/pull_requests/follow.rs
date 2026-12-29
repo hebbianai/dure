@@ -10,8 +10,10 @@ use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
 use dure_app::{
     AgentIdV1, AgentSpawnWorktreePolicyV1, DomainStore, PullRequestCheckStateV1,
-    PullRequestEventSubjectV1, PullRequestRefV1,
+    PullRequestEventSubjectV1, PullRequestFactV1, PullRequestRefV1,
 };
+use dure_hub_protocol::catalog::SessionPullRequest;
+use dure_phone_hub::agent_follow_pr::PullRequestStatus;
 use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
@@ -128,26 +130,61 @@ pub(crate) async fn set_follow(
     write_follow(state, agent, on).await
 }
 
-/// For each present Agent in `agents` that either follows its pull request or
-/// has a non-default branch (or active claimed branch) it can follow: whether
-/// following is currently on.
+/// Prefer an open failure, then any open pull request. Compare opening
+/// times across repositories, using the number and URL to break ties.
+pub(super) fn menu_pull_request(facts: &[PullRequestFactV1]) -> Option<SessionPullRequest> {
+    let (pr, state, checks_failed) = facts
+        .iter()
+        .map(|pr| {
+            let state = match pr.state {
+                PullRequestStateV1::Opened | PullRequestStateV1::Reopened => "open",
+                PullRequestStateV1::Merged => "merged",
+                PullRequestStateV1::Closed => "closed",
+            };
+            let failed = state == "open"
+                && pr
+                    .checks
+                    .as_ref()
+                    .is_some_and(|c| c.state == PullRequestCheckStateV1::Failed);
+            (pr, state, failed)
+        })
+        .max_by_key(|(pr, state, failed)| {
+            (
+                *failed,
+                *state == "open",
+                pr.opened_at_ms.or(pr.merged_at_ms),
+                pr.number,
+                &pr.url,
+            )
+        })?;
+    Some(SessionPullRequest {
+        number: pr.number,
+        url: pr.url.clone(),
+        state: state.into(),
+        checks_failed,
+    })
+}
+
+/// The phone asks once for both the switch and the observed pull request.
+/// A branch may cease to be followable while its pull request is still known.
 pub(crate) async fn statuses(
     state: &ServiceState,
     agents: &[&str],
-) -> Result<std::collections::HashMap<String, bool>, DomainStoreErrorV1> {
+) -> Result<std::collections::HashMap<String, PullRequestStatus>, DomainStoreErrorV1> {
     let (following, branches) = state.store.follow_check_branches(agents).await?;
     let observations = state.pull_requests.observations();
-    let mut out = std::collections::HashMap::with_capacity(following.len() + branches.len());
+    let mut out =
+        std::collections::HashMap::<String, PullRequestStatus>::with_capacity(agents.len());
     {
         let learned = observations.learned();
         for (agent_id, (dir, branch)) in branches {
             if learned.default_branches.get(&dir) != Some(&branch) {
-                out.insert(agent_id, false);
+                out.entry(agent_id).or_default().following = Some(false);
             }
         }
     }
     for agent_id in following {
-        out.insert(agent_id, true);
+        out.entry(agent_id).or_default().following = Some(true);
     }
     if out.len() < agents.len()
         && let Ok(now) = crate::now_ms()
@@ -170,8 +207,31 @@ pub(crate) async fn statuses(
             for (claim, _) in claims {
                 let id = claim.agent_id.as_str();
                 if wanted.contains(id) {
-                    out.insert(id.to_owned(), false);
+                    out.entry(id.to_owned()).or_default().following = Some(false);
                 }
+            }
+        }
+    }
+    // A failed history read must not take the switches away.
+    if let Ok(events) = state.store.pull_request_events_of_agents(agents).await {
+        for &id in agents {
+            let mut facts =
+                listed_pull_request_facts(&events, |subject| subject.agent_id.as_str() == id);
+            for pr in &mut facts {
+                // A push without checks writes no event. The observer can
+                // still rule out the last stored failure for the old head.
+                if let Some(checks) = &pr.checks
+                    && checks.state == PullRequestCheckStateV1::Failed
+                    && observations
+                        .failures
+                        .matches(&pr.url, &checks.head_commit.to_ascii_lowercase())
+                        == Some(false)
+                {
+                    pr.checks = None;
+                }
+            }
+            if let Some(pr) = menu_pull_request(&facts) {
+                out.entry(id.to_owned()).or_default().pull_request = Some(pr);
             }
         }
     }

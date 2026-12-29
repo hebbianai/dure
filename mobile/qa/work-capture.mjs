@@ -49,6 +49,8 @@ const WORK = [
 	["open", "work.html?scene=open"],
 	["incoming", "work.html?scene=incoming"],
 	["incoming-plain", "work.html?scene=incoming-plain"],
+	["pr-menu", "home.html?menu=qa-1&at=qa-1&follow=off&pr=failed"],
+	["pr-menu-largest", "home.html?menu=qa-1&at=qa-1&follow=off&pr=failed&text=largest"],
 ];
 // `name=page` names a scene; a bare name picks the Work list's by name.
 const named = args.filter((arg) => arg.includes("=")).map((arg) => [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]);
@@ -115,7 +117,7 @@ const server = await createServer({
 			enforce: "pre",
 			transform(code, id) {
 				if (!/\.css(\?|$)/.test(id)) return undefined;
-				return code.replace(/env\(safe-area-inset-(top|right|bottom|left)\)/g, "var(--qa-safe-$1, 0px)");
+				return code.replace(/env\(safe-area-inset-(top|right|bottom|left)(?:, 0px)?\)/g, "var(--qa-safe-$1, 0px)");
 			},
 		},
 	],
@@ -138,6 +140,13 @@ try {
 				const file = join(out, `${prefix}${name}-${size}-${lang}.png`);
 				const page = await context.newPage();
 				page.on("pageerror", (error) => errors.push(`${file}: ${error.message}`));
+				// A menu measures the safe area when it opens, before page.goto resolves.
+				await page.addInitScript(({ top, bottom }) => {
+					document.addEventListener("readystatechange", () => {
+						document.documentElement.style.setProperty("--qa-safe-top", `${top}px`);
+						document.documentElement.style.setProperty("--qa-safe-bottom", `${bottom}px`);
+					}, { once: true });
+				}, device);
 				const url = `${base}/${path}${path.includes("?") ? "&" : "?"}lang=${lang}`;
 				for (let attempt = 0; ; attempt++) {
 					await page.goto(url);
@@ -150,9 +159,6 @@ try {
 				}
 				// The phone around the page: its status bar and home indicator.
 				await page.evaluate(({ top, bottom }) => {
-					const style = document.documentElement.style;
-					style.setProperty("--qa-safe-top", `${top}px`);
-					style.setProperty("--qa-safe-bottom", `${bottom}px`);
 					const bar = document.createElement("div");
 					bar.className = top > 24 ? "qa-status" : "qa-status qa-status--small";
 					bar.innerHTML =
@@ -169,6 +175,16 @@ try {
 					if (open && await page.locator('[data-list="finished"] .work-row').count() !== 3)
 						throw new Error("Expected three confirmed agents");
 					await page.locator(".home__body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
+				}
+				if (path.includes("pr=failed")) {
+					const link = page.getByRole("menuitem", { name: lang === "ko" ? "PR #42 검사 실패" : "PR #42 checks failed" });
+					await link.evaluate((item) => {
+						const follow = item.nextElementSibling;
+						if (follow?.getAttribute("role") !== "menuitemcheckbox")
+							throw new Error("Expected the follow switch below the pull request");
+						const card = item.parentElement;
+						card.scrollTop = item.offsetTop - (card.clientHeight - item.offsetHeight - follow.offsetHeight) / 2;
+					}, undefined, { timeout: 3000 });
 				}
 				await page.waitForTimeout(1200);
 				await page.screenshot({ path: file });
