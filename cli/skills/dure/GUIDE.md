@@ -91,7 +91,7 @@ from its own handover, and `dure runs compact NAME` compacts it. → handover
 
 | You have | Use |
 |---|---|
-| a choice for them | `dure notify --option A --option B -- "question"`, not a numbered list |
+| a choice for them | `dure notify --option A --option B -- "question"` (`--many` for more than one), not a numbered list |
 | a value you need | `dure notify --field NAME -- "question"` |
 | leave to spend money, delete, publish, give access or sign in | add `--permission` to that question |
 | a picture, page or document | `dure notify --file PATH -- "what it shows"` |
@@ -103,7 +103,7 @@ What `dure notify` keeps is in your conversation with the person in Work, on
 the computer and the phone, and their answer comes to you as a message. When a
 message of theirs says that your final response returns by itself, the response
 can carry files and a question instead: end it with one block, and nothing
-after it.
+after it (`many: yes` for more than one choice).
 
 ````text
 ```dure

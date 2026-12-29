@@ -16,7 +16,7 @@ import { shortForm } from "./short-id.mjs";
 const STOP_KEEPS_AGENT_FROM = "2027-01";
 const FROM_MONTH = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" })
   .format(new Date(`${STOP_KEEPS_AGENT_FROM}-01T00:00:00Z`));
-const STOP_OPERATION = "agent_runtime.stop";
+export const STOP_OPERATION = "agent_runtime.stop";
 /** The backend of an Agent that the app's list places nowhere. */
 const LOCAL_BACKEND = "local";
 /** How the profile catalog says that an ID names no backend. */
@@ -235,6 +235,27 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
     ...(stake === null ? { stakeUnknown: backend ? "backend_too_old" : "no_backend" } : {}) };
 }
 
+/** End exactly the Agent already checked by the caller. Only a complete
+ * receipt confirms the stop, even if the connection failed after delivery. */
+export async function stopAndKeepAgent({ backend, requestBackend, environment, identify }, id) {
+  try {
+    const stopCaller = await stopCallerFields(backend, { environment, identify });
+    const { result } = await requestBackend(backend.profile, {
+      requestId: `stop-keep-${randomUUID()}`,
+      operation: STOP_OPERATION,
+      requiredCapabilities: [STOP_OPERATION, ...stopCaller.capabilities],
+      body: { schemaVersion: 1, agentId: id, ...stopCaller.body },
+    }, backend.transportOptions);
+    if (!exactKeys(result, ["schemaVersion", "stopped"]) || result.schemaVersion !== 1 || result.stopped !== true) {
+      return { code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
+        "Agent before retrying." };
+    }
+    return null;
+  } catch (failure) {
+    return failureOf(failure, backend);
+  }
+}
+
 /** Ends the session of an Agent that still exists. The backend answers a stop
  * of a removed Agent with the removal it recorded, which keeps nothing. */
 async function keepAgent({ backend, requestBackend, base, refuse, named, on, agent, environment, identify }) {
@@ -251,17 +272,8 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on, age
       return refuse({ code: "agent_already_ended", message: `${name}'s session had already ended, and this backend is too old ` +
         "to say whether the Agent was kept or removed." }, named);
     }
-    const stopCaller = await stopCallerFields(backend, { environment, identify });
-    const { result } = await requestBackend(backend.profile, {
-      requestId: `stop-keep-${randomUUID()}`,
-      operation: STOP_OPERATION,
-      requiredCapabilities: [STOP_OPERATION, ...stopCaller.capabilities],
-      body: { schemaVersion: 1, agentId: id, ...stopCaller.body },
-    }, backend.transportOptions);
-    if (!exactKeys(result, ["schemaVersion", "stopped"]) || result.schemaVersion !== 1 || result.stopped !== true) {
-      return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
-        "Agent before retrying." }, named);
-    }
+    const errorOnStop = await stopAndKeepAgent({ backend, requestBackend, environment, identify }, id);
+    if (errorOnStop) return refuse(errorOnStop, named);
     const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation, { stopping: true });
     return { ...base, ok: true, kept: true, ...named, next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
       remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
