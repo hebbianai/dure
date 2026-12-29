@@ -1282,4 +1282,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "在识别英语、韩语和英韩混合语音时兼顾速度与准确率。",
 	"settings.general.dictation.model.large.tradeoff": "比 Turbo 慢约 10–15%。韩语识别准确率最高，英语和英韩混合语音的识别效果与 Turbo 相近。",
 	"settings.general.dictation.model.unknown.tradeoff": "本地语音转文字模型。",
+	"settings.agents.workingLimit.title": "同时运行的代理数",
+	"settings.agents.workingLimit.desc": "超过此数量的启动请求会排队等待，直到有代理完成工作。",
+	"settings.agents.workingLimit.autoCount": "自动 ({count})",
+	"settings.agents.workingLimit.limit": "限制",
+	"settings.agents.workingLimit.failed": "无法保存同时运行的代理上限，请重试。",
 };

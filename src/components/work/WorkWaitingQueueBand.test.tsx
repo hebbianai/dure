@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLang, t } from "@/lib/i18n";
+import { queueItemKey, type QueuedWorkEntry } from "@/lib/work/workStartQueue";
+import { WorkWaitingQueueBand } from "./WorkWaitingQueueBand";
+
+const nowMs = new Date(2026, 6, 15, 14, 0).getTime();
+
+function makeEntry(
+	queueId: string,
+	position: number,
+	waitReason: QueuedWorkEntry["item"]["waitReason"],
+	canStartNow: boolean,
+): QueuedWorkEntry {
+	return {
+		key: queueItemKey("local", queueId),
+		profileId: "local",
+		item: {
+			queueId,
+			idempotencyKey: `key-${queueId}`,
+			position,
+			title: `Task ${position}`,
+			projectName: "dure",
+			providerId: "claude",
+			accountName: "Work",
+			model: null,
+			effort: null,
+			permissionMode: null,
+			notePreview: "Run checks",
+			createdAtMs: nowMs - 60_000,
+			updatedAtMs: nowMs - 60_000,
+			waitReason,
+			canStartNow,
+			unreadable: false,
+		},
+	};
+}
+
+beforeEach(() => {
+	setLang("en");
+});
+
+afterEach(() => {
+	cleanup();
+});
+
+describe("WorkWaitingQueueBand", () => {
+	it("renders collapsible header, untruncated reason lines, hover/selection-only actions, and disables Start now at usage limit", async () => {
+		const entries = [
+			makeEntry(
+				"q-1",
+				1,
+				{
+					kind: "computer_busy",
+					workingAgents: 4,
+					maxWorking: 4,
+					loadCritical: false,
+					memoryCritical: false,
+				},
+				true,
+			),
+			makeEntry(
+				"q-2",
+				2,
+				{
+					kind: "usage_limit",
+					providerId: "claude",
+					accountName: "Work",
+					resetsAtMs: new Date(2026, 6, 15, 16, 30).getTime(),
+					fromLaunch: false,
+				},
+				false,
+			),
+		];
+		const onToggleCollapsed = vi.fn();
+		const onSelect = vi.fn();
+		const onStartNow = vi.fn().mockResolvedValue(true);
+		const onMoveUp = vi.fn().mockResolvedValue(true);
+		const onRemove = vi.fn().mockResolvedValue(true);
+
+		const { container } = render(
+			<WorkWaitingQueueBand
+				entries={entries}
+				selectedKey={entries[0].key}
+				collapsed={false}
+				nowMs={nowMs}
+				lang="en"
+				onToggleCollapsed={onToggleCollapsed}
+				onSelect={onSelect}
+				onStartNow={onStartNow}
+				onMoveUp={onMoveUp}
+				onRemove={onRemove}
+			/>,
+		);
+
+		// Header displays label and count and toggles collapse.
+		const toggle = container.querySelector(
+			'[data-slot="work-waiting-queue-band"] button[aria-expanded]',
+		) as HTMLButtonElement;
+		expect(toggle).toBeTruthy();
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		expect(toggle.textContent).toContain(t("work.queue.bandTitle"));
+		expect(toggle.textContent).toContain("2");
+		fireEvent.click(toggle);
+		expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+
+		// Reason lines never truncate or line-clamp.
+		const reasons = container.querySelectorAll('[data-slot="work-queue-row-reason"]');
+		expect(reasons).toHaveLength(2);
+		for (const reason of reasons) {
+			expect(reason.className).not.toContain("truncate");
+			expect(reason.className).not.toContain("line-clamp");
+		}
+
+		// Selected row shows actions; unselected row hides actions until hover/focus.
+		const actionBars = container.querySelectorAll(
+			'[data-slot="work-queue-row-actions"]',
+		);
+		expect(actionBars[0].className).toContain("opacity-100");
+		expect(actionBars[1].className).toContain("opacity-0");
+		expect(actionBars[1].className).toContain("group-hover/queue-row:opacity-100");
+		expect(actionBars[1].className).toContain(
+			"group-focus-within/queue-row:opacity-100",
+		);
+
+		// Start now enabled for computer_busy (#1) and disabled for usage_limit (#2).
+		const startButtons = screen.getAllByRole("button", {
+			name: t("work.queue.action.startNow"),
+		});
+		expect(
+			(startButtons[0] as HTMLButtonElement).disabled ||
+				startButtons[0].getAttribute("aria-disabled") === "true",
+		).toBe(false);
+		expect(
+			(startButtons[1] as HTMLButtonElement).disabled ||
+				startButtons[1].getAttribute("aria-disabled") === "true",
+		).toBe(true);
+
+		// Move up appears only for #2, not #1.
+		const moveUpButtons = screen.getAllByRole("button", {
+			name: t("work.queue.action.moveUp"),
+		});
+		expect(moveUpButtons).toHaveLength(1);
+
+		fireEvent.click(startButtons[0]);
+		await waitFor(() => expect(onStartNow).toHaveBeenCalledWith(entries[0]));
+
+		fireEvent.click(moveUpButtons[0]);
+		await waitFor(() => expect(onMoveUp).toHaveBeenCalledWith(entries[1]));
+
+		const takeOutButtons = screen.getAllByRole("button", {
+			name: t("work.queue.action.takeOut"),
+		});
+		await waitFor(() => {
+			expect(
+				(takeOutButtons[1] as HTMLButtonElement).disabled ||
+					takeOutButtons[1].getAttribute("aria-disabled") === "true",
+			).toBe(false);
+		});
+		fireEvent.click(takeOutButtons[1]);
+		await waitFor(() => expect(onRemove).toHaveBeenCalledWith(entries[1]));
+	});
+
+	it("hides rows when collapsed", () => {
+		const entry = makeEntry("q-1", 1, null, true);
+		render(
+			<WorkWaitingQueueBand
+				entries={[entry]}
+				selectedKey={null}
+				collapsed={true}
+				nowMs={nowMs}
+				lang="en"
+				onToggleCollapsed={vi.fn()}
+			/>,
+		);
+		expect(screen.queryByText("Task 1")).toBeNull();
+	});
+});

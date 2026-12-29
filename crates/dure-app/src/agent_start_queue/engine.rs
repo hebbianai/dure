@@ -26,9 +26,9 @@ use crate::{
     QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
     WorkflowSessionPrelaunchCommandV1, agent_preview_title, classify_queued_start_error,
     combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
-    project_queued_start_summary, project_unreadable_queued_start_detail,
-    project_unreadable_queued_start_summary, provider_account_label, queue_id_for_key,
-    unreadable_wait_reason, valid_agent_name,
+    project_queued_start_restore, project_queued_start_summary,
+    project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
+    provider_account_label, queue_id_for_key, unreadable_wait_reason, valid_agent_name,
 };
 
 /// Shared minimum gap for event-driven queue ticks, with a single coalesced
@@ -1599,21 +1599,27 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
     else {
         return Err(host.map_error(QueueError::NotFound));
     };
-    let (queue_id, projected) = match &removed {
+    let (queue_id, projected, restore) = match &removed {
         QueuedStartEntryV1::Ready(item) => (
             item.queue_id.clone(),
             project_queued_start_summary(item, 0, item.wait_reason.as_ref()),
+            Some(project_queued_start_restore(item)),
         ),
         QueuedStartEntryV1::Unreadable(unreadable) => (
             unreadable.queue_id.clone(),
             project_unreadable_queued_start_summary(unreadable, 0),
+            None,
         ),
     };
-    Ok(json!({
+    let mut payload = json!({
         "schemaVersion": 1,
         "queueId": queue_id,
         "removed": projected,
-    }))
+    });
+    if let (Some(obj), Some(restore)) = (payload.as_object_mut(), restore) {
+        obj.insert("restore".into(), restore);
+    }
+    Ok(payload)
 }
 
 async fn limit_get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Error> {

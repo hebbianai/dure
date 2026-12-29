@@ -49,8 +49,6 @@ import {
 	offeredProviderInstallCommand,
 	providerInstallGuidanceForRun,
 } from "@/lib/agents/providerInstallCommand";
-import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
-import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
 import {
 	draftAt,
@@ -67,8 +65,9 @@ import {
 	type StartNewAgent,
 	type StartedNewAgent,
 } from "@/lib/work/startNewAgent";
-import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { startFailureDetails } from "@/lib/agents/startStepFailure";
+import { useWorkNewQueueAction, type WorkNewQueueProps } from "./WorkNewQueueAction";
+import { workNewLaunchErrorText } from "./workNewLaunchError";
 import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
@@ -94,22 +93,15 @@ import { pickProjectFolder } from "@/lib/spaces/pickProjectFolder";
 import { useRowName } from "./useWorkConversations";
 import { PROVIDERS } from "@/types";
 
-/** `hostName` is the server the start was for, null for this computer. */
-function launchErrorText(cause: unknown, hostName: string | null): string {
-	if (cause instanceof ProviderPreflightError) {
-		return preflightDisplay(cause.preflight).detail ?? cause.message;
-	}
-	if (startFailureDetails(cause)) return quickDispatchFailureMessage(cause, hostName);
-	return cause instanceof Error ? cause.message : String(cause);
-}
-
-export function WorkNewComposer(props: {
+type WorkNewComposerProps = WorkNewQueueProps & {
 	launch?: StartNewAgent;
 	onSent?(result: StartedNewAgent): void;
 	onCancel?(): void;
 	autoFocus?: boolean;
 	to?: ReactNode;
-}) {
+};
+
+export function WorkNewComposer(props: WorkNewComposerProps) {
 	return (
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col justify-end">
 			<NewComposer {...props} />
@@ -117,19 +109,7 @@ export function WorkNewComposer(props: {
 	);
 }
 
-function NewComposer({
-	launch = startNewAgent,
-	onSent,
-	onCancel,
-	autoFocus = true,
-	to,
-}: {
-	launch?: StartNewAgent;
-	onSent?(result: StartedNewAgent): void;
-	onCancel?(): void;
-	autoFocus?: boolean;
-	to?: ReactNode;
-}) {
+function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, onQueued, onCancel, autoFocus = true, to }: WorkNewComposerProps) {
 	const state = useWorkNew();
 	useLayoutEffect(() => {
 		if (!state.choices || !state.open) state.show();
@@ -348,6 +328,14 @@ function NewComposer({
 		? terminal.disabled
 		: Boolean(state.backendSetup) ||
 			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
+	const queueAction = useWorkNewQueueAction(state, {
+		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
+		hide: Boolean(cloud || terminal.waiting),
+		disabled: Boolean(problem || attachments.pending || folderOpen || pickingFolder),
+		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
+		sending: draft.sending,
+		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor); setError(message); if (cause === undefined) setInstalled(undefined); },
+	});
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
@@ -409,7 +397,7 @@ function NewComposer({
 				cause instanceof NewAgentNotStarted ? cause.cause : cause;
 			setCause(unwrapped);
 			setFailedFor(attempt);
-			setError(launchErrorText(unwrapped, hostName));
+			setError(workNewLaunchErrorText(unwrapped, hostName));
 			changeDraft({ sending: false });
 		} finally {
 			setChecking(false);
@@ -848,6 +836,7 @@ function NewComposer({
 						)
 					)
 				}
+				besideAction={queueAction.button}
 				action={
 					<ChatComposerSendButton
 						busy={draft.sending}
@@ -860,7 +849,7 @@ function NewComposer({
 										? t("common.retry")
 										: undefined
 						}
-						disabled={cannotStart || draft.sending}
+						disabled={cannotStart || draft.sending || queueAction.queueing}
 						empty={!shown.body.trim() && !shown.files.length}
 					/>
 				}

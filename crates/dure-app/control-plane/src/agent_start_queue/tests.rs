@@ -1329,3 +1329,84 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
         .unwrap();
     assert_eq!(after["items"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn get_and_remove_return_restore_payload_for_undo_and_single_field_recovery() {
+    let (root, state, _, _) = queue_backend(vec![]).await;
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(
+        &state,
+        [AgentIdV1::new("agent-busy-restore").unwrap()].into(),
+    );
+
+    let attachment = root.path().join("a.txt");
+    std::fs::write(&attachment, "trace").unwrap();
+    let mut start = start_body("q-restore-1", "codex", "Keep every field on undo");
+    start["name"] = json!("steady-owl");
+    start["attachments"] = json!([attachment.to_string_lossy()]);
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-restore-1",
+            "start": start,
+            "notify": "attention",
+            "noRecovery": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    let detail = call(
+        &state,
+        GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    let restore = &detail["item"]["restore"];
+    assert_eq!(restore["permissionInherited"], true);
+    assert!(restore["start"].get("permissionOverride").is_none());
+    assert_eq!(restore["start"]["note"], "Keep every field on undo");
+    assert_eq!(restore["start"]["name"], "steady-owl");
+    assert_eq!(restore["notify"], "attention");
+    assert_eq!(restore["noRecovery"], true);
+
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["restore"], *restore);
+
+    // Undo re-enqueues using the returned restore payload with a fresh idempotency key.
+    let mut restored_start = removed["restore"]["start"].clone();
+    restored_start["idempotencyKey"] = json!("q-restore-1-undo");
+    let re_enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-restore-1-undo",
+            "start": restored_start,
+            "source": removed["restore"]["source"],
+            "notify": removed["restore"]["notify"],
+            "noRecovery": removed["restore"]["noRecovery"],
+            "ephemeral": removed["restore"]["ephemeral"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(re_enqueued["item"]["title"], "steady-owl");
+    assert_eq!(re_enqueued["item"]["position"], 1);
+}

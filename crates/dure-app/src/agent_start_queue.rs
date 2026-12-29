@@ -558,6 +558,28 @@ pub fn project_queued_start_summary(
     })
 }
 
+/// Projects the re-enqueue payload for Undo (after removal) and single-field
+/// recovery in the desktop detail pane. Strips snapshotted inherited
+/// `permissionOverride` so re-enqueueing re-inherits current defaults unless
+/// the person picks an explicit mode.
+#[must_use]
+pub fn project_queued_start_restore(record: &QueuedStartRecordV1) -> Value {
+    let mut start = record.request.start_body.clone();
+    if record.request.permission_inherited
+        && let Some(obj) = start.as_object_mut()
+    {
+        obj.remove("permissionOverride");
+    }
+    json!({
+        "start": start,
+        "permissionInherited": record.request.permission_inherited,
+        "source": record.request.source,
+        "notify": record.request.notify,
+        "noRecovery": record.request.no_recovery,
+        "ephemeral": record.request.ephemeral,
+    })
+}
+
 #[must_use]
 pub fn project_queued_start_detail(
     record: &QueuedStartRecordV1,
@@ -567,6 +589,7 @@ pub fn project_queued_start_detail(
     let mut value = project_queued_start_summary(record, ordinal, wait_reason);
     if let Some(obj) = value.as_object_mut() {
         obj.insert("note".into(), record.request.start_body["note"].clone());
+        obj.insert("restore".into(), project_queued_start_restore(record));
     }
     value
 }
@@ -727,5 +750,54 @@ mod tests {
         let mut changed_note = base.clone();
         changed_note.start_body["note"] = json!("Different task");
         assert!(!base.same_caller_intent(&changed_note));
+    }
+
+    #[test]
+    fn restore_projection_strips_inherited_permission_and_keeps_explicit() {
+        let mut request = QueuedStartRequestV1 {
+            schema_version: 1,
+            start_body: json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "k-restore",
+                "note": "Review PR",
+                "place": { "kind": "no_project" },
+                "providerId": "claude",
+                "permissionOverride": "require_approvals",
+                "model": "sonnet"
+            }),
+            permission_inherited: true,
+            source: QueuedStartSourceV1::DesktopOrCli,
+            title: "Review PR".into(),
+            project_name: Some("Dure".into()),
+            account_name: Some("Work".into()),
+            notify: Some("attention".into()),
+            no_recovery: true,
+            ephemeral: false,
+        };
+        let record = QueuedStartRecordV1 {
+            queue_id: QueueItemIdV1::new("queue-restore1").unwrap(),
+            idempotency_key: "k-restore".into(),
+            position: 1000,
+            created_at_ms: 10,
+            updated_at_ms: 20,
+            request: request.clone(),
+            wait_reason: None,
+        };
+        let inherited = project_queued_start_restore(&record);
+        assert_eq!(inherited["permissionInherited"], true);
+        assert_eq!(inherited["notify"], "attention");
+        assert_eq!(inherited["noRecovery"], true);
+        assert_eq!(inherited["ephemeral"], false);
+        assert_eq!(inherited["start"]["model"], "sonnet");
+        assert!(inherited["start"].get("permissionOverride").is_none());
+
+        request.permission_inherited = false;
+        let explicit_record = QueuedStartRecordV1 { request, ..record };
+        let detail = project_queued_start_detail(&explicit_record, 1, None);
+        assert_eq!(detail["restore"]["permissionInherited"], false);
+        assert_eq!(
+            detail["restore"]["start"]["permissionOverride"],
+            "require_approvals"
+        );
     }
 }

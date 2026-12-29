@@ -38,6 +38,9 @@ const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 /// Heavy command turn queue (#4860). A backend that predates it simply reports
 /// no waiting heavy commands.
 const HEAVY_TURN: &str = "heavy_turn.v1";
+/// New-agent start queue and working-agent limit (#4858). A backend that
+/// predates it stays on the immediate launch path and hides the queue UI.
+const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -468,6 +471,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
                     | HEAVY_TURN
+                    | AGENT_START_QUEUE
             ) && enabled_in_build(capability)
         })
 }
@@ -1719,5 +1723,34 @@ mod tests {
             assert_eq!(operation_capability(operation), Some(operation));
         }
         assert_eq!(operation_capability("schedule.force"), None);
+    }
+
+    #[test]
+    fn agent_start_queue_operations_negotiate_queue_capability_without_gating_older_hosts() {
+        for operation in [
+            "agent_spawn.queue.enqueue",
+            "agent_spawn.queue.list",
+            "agent_spawn.queue.get",
+            "agent_spawn.queue.start_now",
+            "agent_spawn.queue.reorder",
+            "agent_spawn.queue.remove",
+            "agent_spawn.queue.limit.get",
+            "agent_spawn.queue.limit.set",
+        ] {
+            assert_eq!(
+                operation_capability(operation),
+                Some("agent_spawn.queue.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::window_may_send(operation, Some("server"), true, false),
+                Ok(()),
+                "{operation}"
+            );
+        }
+        assert!(
+            !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
+            "older SSH backends remain usable without agent_spawn.queue.v1"
+        );
     }
 }

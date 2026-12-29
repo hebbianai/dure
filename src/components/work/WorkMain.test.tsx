@@ -50,6 +50,8 @@ import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { queueItemKey } from "@/lib/work/workStartQueue";
+import { useWorkStartQueueStore } from "@/lib/work/workStartQueueStore";
 
 const row = (key: string): WorkRow => ({ key, waits: true });
 /** The list with `rows`, none left out, and the row it shows. */
@@ -69,6 +71,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	useWorkNewStore.setState({ open: false });
+	useWorkStartQueueStore.getState().reset();
 	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
 });
 
@@ -157,5 +160,51 @@ describe("the New view in the conversations' place (#3182, #2651)", () => {
 			screen.getByRole("button", { name: t("work.importSession.action") }),
 		);
 		expect(useWorkImportSessionStore.getState().open).toBe(true);
+	});
+
+	it("shows the waiting queue detail pane when a queued item is selected and clears it when opening a conversation", () => {
+		const first = row("local\nother");
+		listed.value = listOf([first], first);
+		const key = queueItemKey("local", "queue-1");
+		useWorkStartQueueStore.getState().setProfileSnapshot("local", {
+			supported: true,
+			items: [
+				{
+					queueId: "queue-1",
+					idempotencyKey: "k-1",
+					position: 1,
+					title: "Queued check",
+					projectName: "dure",
+					providerId: "claude",
+					accountName: "Work",
+					model: null,
+					effort: null,
+					permissionMode: null,
+					notePreview: "Run full checks",
+					createdAtMs: Date.now(),
+					updatedAtMs: Date.now(),
+					waitReason: {
+						kind: "computer_busy",
+						workingAgents: 4,
+						maxWorking: 4,
+						loadCritical: false,
+						memoryCritical: false,
+					},
+					canStartNow: true,
+					unreadable: false,
+				},
+			],
+			room: null,
+		});
+		useWorkStartQueueStore.getState().select(key);
+
+		const { container } = render(<WorkMain />);
+		expect(
+			container.querySelector('[data-slot="work-waiting-queue-detail"]'),
+		).toBeTruthy();
+		expect(screen.getByText("Queued check")).toBeTruthy();
+
+		act(() => openWorkRowBeside(first));
+		expect(useWorkStartQueueStore.getState().selectedKey).toBeNull();
 	});
 });

@@ -60,6 +60,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
       page("agents", Bot, t("common.agent"), {
         agents: [...titles("general", "defaultProvider"), t("settings.general.defaultProvider.auto"), t("settings.agents.new"),
           ...at("pane", t("settings.general.defaultAgentPane.title"), t("settings.general.defaultAgentPane.chat"), t("settings.nav.keyword.agentPane")),
+          ...at("workingAgents", t("settings.agents.workingLimit.title")),
           ...at("heavyTurns", t("settings.agents.heavyTurns.title"), "dure turn"),
           ...at("permissions", t("settings.agents.permissions"), t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
             ...providers.filter(p => PROVIDERS[p].skipPermFlag).map(p => t("settings.general.providerSkipPermissions",{ label: PROVIDERS[p].label }))),
