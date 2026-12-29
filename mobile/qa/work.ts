@@ -60,7 +60,7 @@ import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
-import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
+import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, PROJECT_ACCOUNTS_HELD, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -106,7 +106,7 @@ const fixture = workFixture(ko, now,
 		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
 			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
 	} :
-	scene === "working" ? WORKING : scene === "heavy-turn" ? HEAVY_TURN : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "recovery-group" ? RECOVERY_GROUP : scene === "cut-off" ? CUT_OFF
+	scene === "working" ? WORKING : scene === "heavy-turn" ? HEAVY_TURN : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "recovery-group" ? RECOVERY_GROUP : scene === "project-accounts" ? PROJECT_ACCOUNTS_HELD : scene === "cut-off" ? CUT_OFF
 	: scene === "unconfirmed" ? UNCONFIRMED : {});
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [

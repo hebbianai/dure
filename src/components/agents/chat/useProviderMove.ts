@@ -6,6 +6,7 @@ import {
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
 import {
 	isMoveAsking,
+	isMoveAtLimit,
 	isOccupiedFolderFailure,
 	isSwitchNotFailed,
 	isSwitchUnconfirmed,
@@ -140,6 +141,8 @@ interface ProviderMovePress {
 	/** Refused for that login's own folder: another login may take the
 	 * agent. */
 	readonly folderTaken?: boolean;
+	/** The login is still at its limit. */
+	readonly atLimit?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -150,7 +153,7 @@ interface ProviderMovePress {
 export function useProviderMovePress({
 	agentId,
 	failure,
-	move,
+	move: chosen,
 	moveTo,
 	locked,
 	handled,
@@ -180,6 +183,11 @@ export function useProviderMovePress({
 	moveToRef.current = moveTo;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
+	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
+	// A login that a press found still at its limit has no room to be chosen by
+	// any more, yet the next press reads it again.
+	const kept = pressed?.atLimit && pressed.offer.provider === moveTo?.provider ? pressed.offer : undefined;
+	const move = chosen ?? kept;
 	const request = useCallback(async () => {
 		const other = moveToRef.current;
 		const latest = failureRef.current;
@@ -202,18 +210,19 @@ export function useProviderMovePress({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
-				failed: !isSwitchNotFailed(error) && !isMoveAsking(error),
-				// A switch under way finishes by itself: nothing to press again.
+				failed: !isSwitchNotFailed(error) && !isMoveAsking(error) && !isMoveAtLimit(error),
+				// A login still at its limit may have room at the next press. A
+				// switch under way finishes by itself: nothing to press again.
 				// One Dure couldn't learn of in time is offered again, since a
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
-				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error) || isMoveAtLimit(error)),
 				folderTaken: isOccupiedFolderFailure(error),
+				atLimit: isMoveAtLimit(error),
 			});
 			throw error;
 		}
 	}, [agentId, clear, locked, move]);
-	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
 	return {
 		// The pressed offer stays on screen while it moves, under its own words.
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,

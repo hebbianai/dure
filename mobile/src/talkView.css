@@ -22,6 +22,20 @@
   margin-block: 6px;
 }
 
+.talk__suggestions {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.talk__suggestions .talk-question__option {
+  justify-content: center;
+  white-space: pre-wrap;
+}
+
+.talk__suggestions .talk-question__options + .talk-question__note:not(:empty) {
+  margin-top: 8px;
+}
+
 /* Said together with the one above. */
 .talk__row--grouped {
   margin-top: -6px;

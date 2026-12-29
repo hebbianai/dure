@@ -233,7 +233,7 @@ describe("Windows local gateway", () => {
     expect(gateway.spawnProcess).toHaveBeenCalledOnce();
   });
 
-  it("says at once that only one side runs as administrator", async () => {
+  it("says at once that only one side runs as administrator or in a sandbox", async () => {
     const otherRights = JSON.parse(readFileSync(new URL("../cli/lib/backend-gateway-other-rights-status.json", import.meta.url)));
     const gateway = fakeGateway(`process.exit(${otherRights})`);
     await expect(perform(gateway)).rejects.toMatchObject({

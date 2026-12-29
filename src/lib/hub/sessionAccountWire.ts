@@ -66,6 +66,9 @@ export interface SessionAccountChoiceReply {
 	/** Epoch milliseconds when the provider says this sign-in ends, when known
 	 * and still signed in. */
 	readonly loginExpiresAtMs?: number;
+	/** Present when the session's project restricts its allowed accounts and
+	 * this account is not in that set; carries the project's display name. */
+	readonly outsideProject?: string;
 }
 
 type HubSessionAccountOutcome =

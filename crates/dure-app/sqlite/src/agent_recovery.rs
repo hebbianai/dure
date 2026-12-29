@@ -252,6 +252,17 @@ fn resume_after(reset_ms: i64, failed_at_ms: i64, digest: &[u8]) -> Option<i64> 
     Some(reset_ms + RESET_JITTER_MIN_MS + jitter(digest, RESET_JITTER_SPAN_MS))
 }
 
+/// When an Agent whose attempt failed at `failed_at_ms` goes on after
+/// `reset_ms`, spread out as its wait for its own reset is.
+#[must_use]
+pub fn resume_after_reset(attempt_id: &str, reset_ms: i64, failed_at_ms: i64) -> Option<i64> {
+    resume_after(
+        reset_ms,
+        failed_at_ms,
+        &Sha256::digest(attempt_id.as_bytes()),
+    )
+}
+
 fn jitter(digest: &[u8], span_ms: i64) -> i64 {
     i64::from(u16::from_be_bytes([digest[0], digest[1]])) * span_ms / i64::from(u16::MAX)
 }
@@ -329,6 +340,7 @@ async fn native_waited_on(
         AND json_type(record_json, '$.resumeAtMs') = 'integer' \
         AND json_extract(record_json, '$.nativeFailure.reason') != 'provider_error' \
         AND json_extract(record_json, '$.continuation.state') != 'not_started' \
+        AND json_type(record_json, '$.target') IS NOT 'object' \
         AND (?3 IS NULL OR json_type(record_json, '$.nativeFailure.turnCompletedCount') IS NOT 'integer' \
         OR json_extract(record_json, '$.nativeFailure.turnCompletedCount') = ?3) \
         AND (?4 IS NULL OR json_extract(record_json, '$.resumeAtMs') >= ?4))",
@@ -375,6 +387,7 @@ async fn chain_waited_on(
             return Ok(false);
         };
         if parent.resume_at_ms.is_some()
+            && parent.target.is_none()
             && parent.failure.reason != AgentTurnFailureReasonV1::ProviderError
         {
             return Ok(true);
@@ -695,7 +708,10 @@ async fn go_on_target_on(
     policy: &ProviderRecoveryPolicyV1,
     attempt: &AgentRecoveryAttemptV1,
     source: &RegisteredLogin,
-    rooms: &[ProviderAccountRoomV1],
+    (used_up, rooms): (
+        &[dure_app::ProviderCredentialProfileV1],
+        &[ProviderAccountRoomV1],
+    ),
     observed_at_ms: i64,
     project_restricted: bool,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
@@ -703,6 +719,7 @@ async fn go_on_target_on(
         return Ok(None);
     }
     let view = attempt.source_interaction_profile();
+    let skipped = [attempt.unusable_targets(), used_up].concat();
     let groups: Vec<Vec<ProviderRecoveryAccountV1>> = if project_restricted {
         let mut by_provider: Vec<(ProviderIdV1, Vec<ProviderRecoveryAccountV1>)> = Vec::new();
         for account in policy.goes_on_with(view) {
@@ -723,7 +740,7 @@ async fn go_on_target_on(
         let target =
             crate::provider_recovery_usage::open_accounts_on(connection, &accounts, observed_at_ms)
                 .await?
-                .usable_from(source, attempt.unusable_targets())
+                .usable_from(source, &skipped)
                 .with_rooms(rooms)
                 .best_on(
                     connection,
@@ -966,7 +983,7 @@ async fn prepare_native_on(
             effective_policy,
             &record,
             &login,
-            &[],
+            (&[], &[]),
             observed_at_ms,
             policy_override.is_some(),
         )
@@ -1277,7 +1294,7 @@ async fn prepare_conversation_on(
             &policy,
             &record,
             &login,
-            &[],
+            (&[], &[]),
             observed_at_ms,
             policy_override.is_some(),
         )
@@ -1537,6 +1554,8 @@ async fn reselect_on(
     let provider_id = attempt.provider_id().clone();
     let agent_id = attempt.agent_id().clone();
     let view = attempt.source_interaction_profile();
+    // An attempt that waits for its reset looks at other providers alone.
+    let waits = attempt.recorded_resume_at_ms().is_some();
     let login =
         RegisteredLogin::read_on(connection, &provider_id, attempt.source_execution_profile())
             .await?;
@@ -1609,7 +1628,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !stays && policy.enabled && pools_accounts(&provider_id) => {
+        Some(policy) if !waits && !stays && policy.enabled && pools_accounts(&provider_id) => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),
@@ -1649,7 +1668,7 @@ async fn reselect_on(
             policy,
             &attempt,
             &login,
-            rooms,
+            (&set_aside.used_up, rooms),
             observed_at_ms,
             policy_override.is_some(),
         )
@@ -1743,8 +1762,8 @@ pub(crate) async fn latest_on(
     Ok(Some(dure_app::AgentRecoveryObservationV1 {
         attempt_id: record.attempt_id,
         failure_item_id: record.failure.item_id,
-        target: record.target,
-        resume_at_ms: record.resume_at_ms,
+        target: record.target.clone(),
+        resume_at_ms: record.resume_at_ms.filter(|_| record.target.is_none()),
         stopped: record.stopped,
         turn_state,
         created_at_ms: record.created_at_ms,

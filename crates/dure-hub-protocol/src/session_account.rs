@@ -154,6 +154,19 @@ fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
         .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms)))
 }
 
+/// Reads an optional non-empty string leniently so an unfamiliar or malformed
+/// value on one account counts as absent instead of failing the list.
+fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned))
+}
+
 /// Present when the paired computer observed this account signed out.
 /// Absent when signed in or unknown, and from an older desktop.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,6 +235,15 @@ pub struct SessionAccountChoice {
         deserialize_with = "lenient_unix_ms"
     )]
     pub login_expires_at_ms: Option<i64>,
+    /// Present when the session's project restricts its allowed accounts and
+    /// this account is not in that set; carries the project's display name.
+    /// Absent when allowed, unrestricted, or from an older desktop.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_non_empty_string"
+    )]
+    pub outside_project: Option<String>,
 }
 
 /// What the desktop did with the question.
@@ -320,6 +342,7 @@ mod tests {
                 unnamed: false,
                 signed_out: None,
                 login_expires_at_ms: None,
+                outside_project: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -349,6 +372,7 @@ mod tests {
                 unnamed: false,
                 signed_out: None,
                 login_expires_at_ms: Some(1_800_000_000_000),
+                outside_project: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -368,6 +392,7 @@ mod tests {
                     last_seen: Some(AccountSignedOutObservation::LoginRefused),
                 }),
                 login_expires_at_ms: None,
+                outside_project: Some("Client Project".to_string()),
             },
         ]
     }
@@ -393,6 +418,7 @@ mod tests {
         assert!(value.get("unnamed").is_none());
         assert!(value.get("signed_out").is_none());
         assert!(value.get("login_expires_at_ms").is_none());
+        assert!(value.get("outside_project").is_none());
     }
 
     /// An unnamed login says so; a named one leaves the field out, which an
@@ -583,6 +609,47 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_outside_project_value_is_ignored_without_failing_the_list() {
+        let answer = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "account_id": "account-obj",
+                    "label": "Obj",
+                    "outside_project": { "name": "Future shape" }
+                },
+                {
+                    "account_id": "account-blank",
+                    "label": "Blank",
+                    "outside_project": "   "
+                },
+                {
+                    "account_id": "account-num",
+                    "label": "Num",
+                    "outside_project": 42
+                },
+                {
+                    "account_id": "account-good",
+                    "label": "Good",
+                    "outside_project": "  Client App  "
+                }
+            ],
+        });
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back =
+            read(&mut framed.as_slice()).expect("odd outside_project values never fail the list");
+        assert_eq!(read_back.accounts.len(), 4);
+        assert_eq!(read_back.accounts[0].outside_project, None);
+        assert_eq!(read_back.accounts[1].outside_project, None);
+        assert_eq!(read_back.accounts[2].outside_project, None);
+        assert_eq!(
+            read_back.accounts[3].outside_project.as_deref(),
+            Some("Client App")
+        );
+    }
+
+    #[test]
     fn a_refusal_carries_a_code_the_screen_can_branch_on() {
         let framed = encode(&HubSessionAccountResult::refused(
             "Confirm the restart",
@@ -678,6 +745,7 @@ mod tests {
                     last_seen: Some(AccountSignedOutObservation::LoginRefused),
                 }),
                 login_expires_at_ms: (index % 4 != 0).then_some(1_800_000_000_000),
+                outside_project: (index % 5 == 0).then(|| "Client Project".to_string()),
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(

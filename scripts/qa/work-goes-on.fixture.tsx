@@ -15,8 +15,9 @@
 // on Codex with the line of its move and its offer, `allowed` once that was
 // pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
 // the kinds it is on for. `back-` before `limit`, `moving`, `unsent`, `folder`,
-// `untold` and `arrived` is the same from Codex to Claude Code, `moving` while a
-// press is on its way and `arrived` once it was.
+// `untold`, `arrived` and `both` is the same from Codex to Claude Code, `moving` while a
+// press is on its way and `arrived` once it was. `both` with both at their limits
+// and the other's reset first, `both-own` with its own first.
 //
 // And a Chat at rest that Codex can go on with, from Work's menus: `menu-title`
 // and `menu-row` with the logins open, `menu-plan` where Plan keeps it from going, `menu-stop` with the question before
@@ -126,7 +127,8 @@ const refusal = REFUSALS[shown];
 const held = shown === "held";
 const moving = shown === "moving";
 const corner = shown === "limit-corner";
-const limited = shown === "limit" || corner || moving || held || refusal !== undefined;
+const both = shown === "both" || shown === "both-own";
+const limited = shown === "limit" || both || corner || moving || held || refusal !== undefined;
 const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
 const onTarget = shown === "untold" || shown === "arrived" || moved;
@@ -171,8 +173,9 @@ useAgentAttention.setState({
 	}),
 });
 const resetsAtMs = NOW + 3 * 3_600_000;
+const otherResetsAtMs = resetsAtMs + (shown === "both" ? -2 : 2) * 3_600_000;
 const read = (credentialId: string, usedPercent: number) => {
-	const window = { usedPercent, resetsAtMs, capturedAtMs: NOW };
+	const window = { usedPercent, resetsAtMs: both && credentialId.startsWith(target) ? otherResetsAtMs : resetsAtMs, capturedAtMs: NOW };
 	return { credentialId, usage: { capturedAtMs: NOW, source: "check", fiveHour: window, weekly: window } };
 };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
@@ -186,9 +189,9 @@ let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
 if (limited || onTarget || rule || menu) bridge.invoke = async (command, args) => {
 	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
 	if (command === "usage_recent_snapshot") {
-		const claudeLogins = [read("claude-work", back ? 12 : 100)];
+		const claudeLogins = [read("claude-work", back && !both ? 12 : 100)];
 		if (corner) claudeLogins.push(read("claude-spare", 12));
-		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", back ? 100 : 12), ...(menu ? [read("codex-spare", 64)] : [])], antigravityLogins: [], codexAccounts: [] };
+		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", back || both ? 100 : 12), ...(menu ? [read("codex-spare", 64)] : [])], antigravityLogins: [], codexAccounts: [] };
 		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 	}
 	if (command === "dure_backend_profiles")
@@ -286,7 +289,8 @@ if (limited) {
 		},
 	}));
 	useAgentAttention.setState(corner ? { displayStates: { [id]: "error" } } : held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
-		recoveryWaits: { [id]: resetsAtMs },
+		recoveryWaits: { [id]: shown === "both" ? otherResetsAtMs : resetsAtMs },
+		...(shown === "both" && { recoveryResumesOn: { [id]: target } }),
 		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
 	});
 	if (refusal || moving) press(t("agents.chat.recovery.goOnWith", { provider: PROVIDERS[target].label }));

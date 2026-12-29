@@ -23,6 +23,7 @@ export function useWorkTurnRecovery(agent: Agent, failedAtMs: number | undefined
 	const openAccount = useContext(OpenWorkAccount);
 	const signIn = useWorkAgentSignIn(agent);
 	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agent.id]);
+	const resumesOn = useAgentAttention((state) => state.recoveryResumesOn[agent.id]);
 	const switching = useAgentAttention((state) => state.switchingAccount[agent.id]);
 	const answer = useUsageLimitEpisode(agent.id, failedAtMs)?.result;
 	const chooseAccount = supportsAccounts(agent.provider) ? openAccount : undefined;
@@ -30,6 +31,7 @@ export function useWorkTurnRecovery(agent: Agent, failedAtMs: number | undefined
 		...(signIn && { signIn: { label: signIn.label, run: () => void signIn.open() } }),
 		...(chooseAccount && { chooseAccount }),
 		...(continuesAtMs !== undefined && { continuesAtMs }),
+		...(continuesAtMs !== undefined && resumesOn && { continuesOn: { from: agent.provider, to: resumesOn } }),
 		// It already moves to another account: by its backend, or by a press here
 		// or in its pane.
 		...((switching ||

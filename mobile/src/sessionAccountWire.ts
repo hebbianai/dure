@@ -62,6 +62,10 @@ export interface SessionAccountChoice {
   /** Epoch milliseconds when the provider says this sign-in ends, when known
    * and still signed in. */
   login_expires_at_ms?: number | null;
+  /** Present when the session's project restricts its allowed accounts and
+   * this account is not in that set; carries the project's display name.
+   * Absent when allowed, unrestricted, or from an older computer. */
+  outside_project?: string | null;
 }
 
 type SessionAccountOutcomeKind =

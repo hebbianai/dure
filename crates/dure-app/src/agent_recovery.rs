@@ -531,9 +531,18 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
-    /// With no target, when the same account continues after its reset.
+    /// When its own account goes on, while the attempt waits for that. One that
+    /// found another provider with room meanwhile waits no more, and keeps the
+    /// time in its record for when that move fails.
     #[must_use]
     pub fn resume_at_ms(&self) -> Option<i64> {
+        self.recorded_resume_at_ms()
+            .filter(|_| self.target().is_none())
+    }
+
+    /// The same, also while a target is chosen.
+    #[must_use]
+    pub fn recorded_resume_at_ms(&self) -> Option<i64> {
         match self {
             Self::Conversation(record) => record.resume_at_ms,
             Self::Native(record) => record.resume_at_ms,
@@ -772,6 +781,10 @@ pub struct AgentSignedOutSwitchV1 {
 pub struct AgentRecoverySetAsideV1 {
     pub unusable: Vec<ProviderCredentialProfileV1>,
     pub other_organization: Vec<ProviderCredentialProfileV1>,
+    /// Logins of other providers that were last read used up, or that a setting
+    /// or their sign-in keeps the Agent from. They are left out of this
+    /// selection alone: a later look may find them open.
+    pub used_up: Vec<ProviderCredentialProfileV1>,
     /// The move kept the source for text typed just before the stop: no login
     /// is at fault, and the next try needs a runtime transition of its own.
     pub kept_for_text: bool,

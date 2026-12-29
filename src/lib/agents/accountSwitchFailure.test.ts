@@ -3,6 +3,7 @@ import {
 	AccountSwitchFailure,
 	accountSwitchFailure,
 	accountSwitchFailureSentence,
+	isMoveAtLimit,
 	isParkedSwitch,
 	isSharingNotAgreed,
 	isSwitchReplaceable,
@@ -521,6 +522,14 @@ describe("why a terminal agent didn't go on with Codex (#2857)", () => {
 			expect(credentialSwitchFailureDescription(providerMoveFailure(agent, "codex", waiting)?.message)).toBe(
 				t("agents.move.asksFolder", words),
 			);
+	});
+
+	it("says that the other provider's login is still at its limit, which is no failure, in either view", () => {
+		for (const agent of [claude, { ...claude, runtimeBinding: undefined }]) {
+			const kept = providerMoveFailure(agent, "codex", refused("agent_runtime_wake_at_limit"));
+			expect(credentialSwitchFailureDescription(kept?.message)).toBe(t("agents.move.atLimit", { to: "Codex" }));
+			expect(isMoveAtLimit(kept)).toBe(true);
+		}
 	});
 
 	it("leaves any other failure, and a Chat's, to the switch", () => {

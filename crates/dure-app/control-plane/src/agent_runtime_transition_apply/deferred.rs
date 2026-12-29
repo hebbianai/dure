@@ -756,8 +756,9 @@ async fn start_for_message_locked(
     Ok(())
 }
 
-/// The Agent's account is at its usage limit, so a Message leaves it asleep.
-const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
+/// The account is at its usage limit, so a Message leaves its Agent asleep, and
+/// no Agent of another provider moves there.
+pub(super) const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
 /// A followed Message has no inbox to be opened in.
 const WITHOUT_INBOX: &str = "agent_runtime_wake_without_inbox";
 /// The Message was given, but the answer that says so could not be read.

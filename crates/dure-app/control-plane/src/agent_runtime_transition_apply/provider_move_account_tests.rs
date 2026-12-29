@@ -490,6 +490,7 @@ impl AgentProviderCommands for Given {
 /// the new provider is given the handover once, ahead of the next message it
 /// takes. The record keeps that message as it was sent.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -567,6 +568,7 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
 /// handover is in: it isn't opened as a terminal. A command of Claude Code's
 /// own goes as it was written, and the handover with the message after it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_resting_handover_waits_for_a_message_claude_reads() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;

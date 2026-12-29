@@ -112,6 +112,13 @@ describe("talkQuestion", () => {
 		host.remove();
 	});
 
+	it("sizes both kinds of choices above the base agent chat rule regardless of stylesheet order", () => {
+		const styles = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "talkQuestion.css"), "utf8");
+		const rule = /\.agent-chat__option\.talk-question__option \{([^}]*)\}/.exec(styles)?.[1];
+		expect(rule).toContain("min-height: 44px");
+		expect(rule).toContain("border-radius: 22px");
+	});
+
 	it("answers a single choice with one tap, then shows it chosen once the computer settled it", async () => {
 		await open();
 		expect(options().map((each) => each.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON"]);
@@ -141,6 +148,18 @@ describe("talkQuestion", () => {
 		// The others step back.
 		expect(card().querySelector(".talk-question__options--settled")).not.toBeNull();
 		expect(options().filter((each) => each.querySelector(".glyph"))).toEqual(chosen);
+	});
+
+	it("keeps the structured answer when a question also carries suggested replies", async () => {
+		query.mockResolvedValue(page({ ...asking(choice()), choices: ["A", "B"] }));
+		await open();
+		expect(host.querySelector(".talk__suggestions")).toBeNull();
+		expect(chips()).toBe(3);
+		await pick("Keep the old login");
+		expect(posts()).toEqual([{
+			do: "post", conversation: "cnv-1", clientId: "answer-1", body: "",
+			answers: { seq: 2, value: { kind: "select", optionIds: ["o1"] } },
+		}]);
 	});
 
 	it("sends several choices together, in the question's order, once enough are chosen", async () => {

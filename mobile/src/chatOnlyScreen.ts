@@ -41,6 +41,7 @@ import { type TalkAskApp, talkAgentRow, talkAskCard } from "./talkAsk";
 import { createTalkCloud } from "./talkCloud";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
+import type { SuggestionDraft } from "./talkSuggestions";
 import { secretPort } from "./secretCards";
 import { createTalkView } from "./talkView";
 import type { TalkController } from "./talkViewOptions";
@@ -78,8 +79,8 @@ interface ChatOnlyController {
   dispose(): void;
 }
 
-/** What the person did on questions' cards, by conversation, while the app runs. */
-const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
+/** What the person did on questions and suggestions while the app runs. */
+const talkDrafts = new Map<string, { questionDrafts: Map<number, QuestionDraft>; suggestions: SuggestionDraft }>();
 
 function pageInFront(deps: ChatOnlyDeps): boolean {
   return deps.inFront ? deps.inFront() : typeof document === "undefined" || document.visibilityState === "visible";
@@ -91,8 +92,8 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
   const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
-  const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
-  questionDrafts.set(talk.key, drafts);
+  const drafts = talkDrafts.get(talk.key) ?? { questionDrafts: new Map<number, QuestionDraft>(), suggestions: {} };
+  talkDrafts.set(talk.key, drafts);
   let shown = false;
   const cloud = asks && createTalkCloud({
     agent: () => talkAgentRow(asks.listing(), talk.key),
@@ -120,7 +121,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       if (!hub) return {};
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
-    questionDrafts: drafts,
+    ...drafts,
     reads: () => messageFeatures(listed()?.messagesReplaceV1 ? [MESSAGES_REPLACE] : []).reads,
     launch: launchOf(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),

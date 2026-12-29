@@ -145,7 +145,8 @@ pub enum PeerIdentityError {
         actual: u32,
     },
     /// The SID matched, but crossing this pipe would let a lower-integrity or
-    /// differently elevated process drive a peer with another token posture.
+    /// differently elevated process drive a peer with another token posture, or
+    /// only one side has a restricted token, as a program in a sandbox can.
     SecurityPostureMismatch,
     InvalidKernelResponse {
         operation: &'static str,
@@ -177,7 +178,7 @@ impl fmt::Display for PeerIdentityError {
             ),
             Self::SecurityPostureMismatch => write!(
                 formatter,
-                "one side runs as administrator and the other does not; start both the same way"
+                "only one side runs as administrator or in a sandbox; start both the same way"
             ),
             Self::InvalidKernelResponse { operation } => {
                 write!(
