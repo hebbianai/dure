@@ -25,7 +25,9 @@ fn starter() {
         return;
     };
     let dure: u32 = std::env::var(DURE).unwrap().parse().unwrap();
-    let _ = hmux_session_starter::serve(&service, |token| token[5] == dure);
+    // A plain child here, not a launchd job, so the self-check is left to the
+    // unit tests and the hosted-Mac run; this serves the order itself.
+    let _ = hmux_session_starter::serve(&service, |token| token[5] == dure, || true);
 }
 
 fn started_starter(desk: &Desk, dure: u32) -> Child {

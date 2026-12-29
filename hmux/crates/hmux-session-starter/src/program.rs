@@ -11,16 +11,38 @@ use dure_code_signature::AuditToken;
 use crate::desk::{self, Report};
 use crate::order::Order;
 
-/// Dure waits at the service when launchd starts this program.
-const ORDER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Dure waits at the service when launchd starts this program. Dure gives up
+/// after about two seconds today; slice 2 sets this from a start under load.
+const ORDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asks the Mach service `service` for an order, and starts it when `trusts`
-/// accepts who gave it. Returns when there was nothing to start. Otherwise it
-/// waits for what it started, and then takes its own job out of launchd.
-pub fn serve(service: &str, trusts: impl Fn(&AuditToken) -> bool) -> io::Result<()> {
+/// accepts who gave it. Starts nothing unless `begins_clean` holds both when it
+/// starts and when it takes the order: a starter begins with no other process
+/// counted to it. Returns when there was nothing to start. Otherwise it waits
+/// for what it started, and then takes its own job out of launchd.
+pub fn serve(
+    service: &str,
+    trusts: impl Fn(&AuditToken) -> bool,
+    begins_clean: impl Fn() -> bool,
+) -> io::Result<()> {
+    if !begins_clean() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another process is counted to this starter",
+        ));
+    }
     let Some(given) = desk::ask(service, trusts, Instant::now() + ORDER_TIMEOUT)? else {
         return Ok(());
     };
+    // A process counted to the starter stays counted to the session, so the
+    // starter checks again before it takes the order.
+    if !begins_clean() {
+        let _ = given.desk.tell(Report::NotStarted(libc::EPERM));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another process is counted to this starter",
+        ));
+    }
     let order = match Order::decode(&given.order) {
         Ok(order) => order,
         Err(error) => {
@@ -106,10 +128,41 @@ mod tests {
     use crate::desk::tests::{order, soon, this_process};
 
     #[test]
+    fn a_starter_with_another_process_counted_to_it_starts_nothing() {
+        // The service is never looked up: the starter stops before it.
+        let refused = serve("io.hebbian.ade.session-starter.never", |_| true, || false);
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn an_order_is_not_taken_when_a_process_appears_before_it() {
+        use std::cell::Cell;
+        let desk = Desk::open().unwrap();
+        let name = desk.name().to_string();
+        let answering = std::thread::spawn(move || {
+            let null = std::fs::File::open("/dev/null").unwrap();
+            let starter = desk
+                .give(&order(), [null.as_fd(); 3], this_process, soon())
+                .unwrap();
+            desk.hear(&starter, soon()).unwrap()
+        });
+        // Clean at the start, but another process is counted by the time the
+        // order arrives.
+        let calls = Cell::new(0u32);
+        let refused = serve(&name, this_process, || {
+            let n = calls.get();
+            calls.set(n + 1);
+            n == 0
+        });
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(answering.join().unwrap(), Report::NotStarted(libc::EPERM));
+    }
+
+    #[test]
     fn an_order_of_another_version_is_refused_at_once() {
         let desk = Desk::open().unwrap();
         let name = desk.name().to_string();
-        let serving = std::thread::spawn(move || serve(&name, this_process));
+        let serving = std::thread::spawn(move || serve(&name, this_process, || true));
         let null = std::fs::File::open("/dev/null").unwrap();
         let mut later = order().encode().unwrap();
         later[0] = b'2';

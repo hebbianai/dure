@@ -7,12 +7,39 @@
 use std::ffi::c_void;
 
 use dure_code_signature::{AuditToken, hardened, meets, released};
+use mach2::kern_return::KERN_SUCCESS;
+use mach2::task::task_info;
+use mach2::task_info::{TASK_AUDIT_TOKEN, TASK_AUDIT_TOKEN_COUNT};
+use mach2::traps::mach_task_self;
 
 const DURE: &str = released!("io.hebbian.ade");
 const DURES_TEAM: &str = released!();
 
 pub fn may_ask(asker: &AuditToken) -> bool {
     is(asker, DURES_TEAM) && responsible_for(asker).is_some_and(|program| is(&program, DURE))
+}
+
+/// Whether macOS counts no other process to this one. launchd makes a session's
+/// starter responsible for itself; a starter that another process started, or
+/// one macOS cannot judge, has another process counted to it and starts nothing.
+pub fn no_other_process_counted() -> bool {
+    own_token().is_some_and(|own| responsible_for(&own) == Some(own))
+}
+
+/// This process's audit token.
+fn own_token() -> Option<AuditToken> {
+    let mut token = AuditToken::default();
+    let mut count = TASK_AUDIT_TOKEN_COUNT;
+    // SAFETY: the buffer holds the eight words the flavor writes, as count says.
+    let code = unsafe {
+        task_info(
+            mach_task_self(),
+            TASK_AUDIT_TOKEN,
+            token.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    (code == KERN_SUCCESS).then_some(token)
 }
 
 fn is(program: &AuditToken, requirement: &str) -> bool {
@@ -87,6 +114,18 @@ mod tests {
         assert_eq!(
             responsible_for(&token).map(|found| found[5] as i32),
             Some(expected)
+        );
+    }
+
+    #[test]
+    fn this_starter_has_no_other_process_counted_to_it_only_when_it_is_its_own() {
+        // A cargo test process is a child of the test runner, which macOS counts
+        // to it, so the real answer here is false. The hosted-Mac run checks a
+        // process that launchd started, which is its own.
+        let own = own_token().unwrap();
+        assert_eq!(
+            no_other_process_counted(),
+            responsible_for(&own) == Some(own)
         );
     }
 

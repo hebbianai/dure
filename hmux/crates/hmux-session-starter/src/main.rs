@@ -7,7 +7,11 @@ fn main() -> std::process::ExitCode {
     let Some(Ok(service)) = std::env::args_os().nth(1).map(|name| name.into_string()) else {
         return ExitCode::from(2);
     };
-    match hmux_session_starter::serve(&service, hmux_session_starter::caller::may_ask) {
+    match hmux_session_starter::serve(
+        &service,
+        hmux_session_starter::caller::may_ask,
+        hmux_session_starter::caller::no_other_process_counted,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
