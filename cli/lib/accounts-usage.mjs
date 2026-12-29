@@ -40,20 +40,26 @@ function usageRow(row, provider, account) {
 }
 
 function table(pairs, index, complete) {
-  const cells = [["AGENT", "CALLS", "INPUT", "CACHED", "OUTPUT"]];
-  const add = (label, row) => cells.push([label, ...["calls", "input", "cached", "output"].map((key) =>
-    row ? short.format(row[key]) : complete ? "0" : "—")]);
+  const cells = [{ label: "AGENT", mark: "", figures: ["CALLS", "INPUT", "CACHED", "OUTPUT"] }];
+  const add = (label, row) => cells.push({
+    label, mark: row?.uncertain ? " ?" : "",
+    figures: ["calls", "input", "cached", "output"].map((key) => row ? short.format(row[key]) : complete ? "0" : "—"),
+  });
   for (const pair of pairs) {
     const row = pair[index];
     const name = (row ?? pair[1 - index]).agentName ?? "Unknown agent";
-    add(name + (row?.uncertain ? " ?" : ""), row);
+    add(name, row);
     if (row?.breakdown?.forks.calls || row?.breakdown?.unknown.calls) {
       for (const [key, label] of Object.entries(sources)) add("  " + label, row.breakdown[key]);
     }
   }
-  const widths = cells[0].map((_, i) => Math.max(...cells.map((line) => cellWidth(line[i]))));
-  widths[0] = Math.min(widths[0], 80 - 8 - widths.slice(1).reduce((a, b) => a + b));
-  return cells.map((line) => line.map((cell, i) => i ? cell.padStart(widths[i]) : fitCells(cell, widths[i])).join("  "));
+  const widths = cells[0].figures.map((_, i) => Math.max(...cells.map(({ figures }) => cellWidth(figures[i]))));
+  const nameWidth = Math.min(80 - 8 - widths.reduce((a, b) => a + b),
+    Math.max(...cells.map(({ label, mark }) => cellWidth(label) + mark.length)));
+  return cells.map(({ label, mark, figures }) => {
+    const name = mark ? fitCells(label, nameWidth - mark.length).trimEnd() + mark : label;
+    return [fitCells(name, nameWidth), ...figures.map((cell, i) => cell.padStart(widths[i]))].join("  ");
+  });
 }
 
 function formatUsage(rows, hours, backend, providerId, { complete, resumable, unknownAccountCalls, previous }, legacy) {
@@ -124,6 +130,14 @@ function snapshot(result, providerId, accountId, compare) {
   return { ...current, previous };
 }
 
+function hasRows(result) {
+  return result.rows.length || result.previous?.rows.length;
+}
+
+function omittedCalls(result) {
+  return (result.unknownAccountCalls ?? 0) + (result.previous?.unknownAccountCalls ?? 0);
+}
+
 export async function showUsage({ providerId, accountId, hours, compare, json }, { backend, requestBackend, output, refuse, now, sleep }) {
   const unsupported = backendCapabilityUnsupported(backend, CAPABILITY, "show usage by agent");
   if (unsupported) return refuse(unsupported);
@@ -156,7 +170,7 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
     // Each response covers the whole window so far. A busy cache can
     // return no rows while an earlier request already found calls.
     const resume = next.resumable || next.previous?.resumable;
-    if (!best || next.rows.length || next.previous?.rows.length || !resume) best = next;
+    if (!best || !resume || hasRows(next) || (!hasRows(best) && omittedCalls(next) > omittedCalls(best))) best = next;
     if (!resume || now() + 4_000 >= deadline) break;
     await sleep(100);
   }

@@ -1162,3 +1162,32 @@ test("usage matches rows across windows without treating a missing partial row a
   assert.match(f.output[0], /Worker\s+4[\s\S]*Other\s+0[\s\S]*previous 24h[\s\S]*Worker\s+—[\s\S]*Other\s+3/u);
   assert.ok(f.output[0].split("\n").every((line) => line.length <= 80));
 });
+
+test("usage keeps the uncertainty mark after clipping a wide name", async () => {
+  const f = usageFixture([{ ...sample, agentName: "검토".repeat(30), uncertain: true }]);
+  assert.equal(await runAccountsCommand(["usage"], f.options), true);
+  const line = f.output[0].split("\n").find((line) => line.startsWith("검토"));
+  const { cellWidth } = await import("../cli/lib/session-tui-model.mjs");
+  assert.match(line, /… +\?\s+2\s+12\.3K/u);
+  assert.ok(cellWidth(line) <= 80);
+});
+
+for (const older of [false, true]) {
+  test("usage retains omitted calls through a busy reply in the " + (older ? "previous" : "current") + " window", async () => {
+    let clock = NOW;
+    const counts = [1, 5, 2, 0];
+    const f = fixture(() => {
+      clock += 7000;
+      const omitted = counts.shift();
+      const partial = { complete: false, resumable: true, rows: [] };
+      return { result: { ...span, ...partial, unknownAccountCalls: older ? 0 : omitted,
+        previous: { ...prior, ...partial, unknownAccountCalls: older ? omitted : 0 } } };
+    }, "vm", [usageCapability, compareCapability]);
+    f.options.now = () => clock;
+    f.options.sleep = async (ms) => { clock += ms; };
+    assert.equal(await runAccountsCommand(["usage", "--account", "work", "--compare", "--json"], f.options), true);
+    assert.equal(f.requests.length, 4);
+    const result = JSON.parse(f.output[0]);
+    assert.equal((older ? result.previous : result).unknownAccountCalls, 5);
+  });
+}

@@ -8,6 +8,7 @@ use super::{
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
+    ops::ControlFlow::{self, Break, Continue},
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -146,7 +147,15 @@ impl Log {
         }
     }
 
-    fn codex_owner<'a>(&'a self, registered: &dyn Fn(&str) -> bool) -> (&'a str, Origin) {
+    fn codex_parent(&self) -> Option<&str> {
+        self.spawn_parent.as_deref().or(self.parent.as_deref())
+    }
+
+    fn codex_owner<'a>(
+        &'a self,
+        registered: &dyn Fn(&str) -> bool,
+        ancestry: &mut Ancestry<'a>,
+    ) -> (&'a str, Origin) {
         if self.origin == Origin::Fork {
             // A Dure worker can have a different thread ID but share its
             // starter's session. Its own binding takes priority.
@@ -155,16 +164,34 @@ impl Log {
             {
                 return (id, Origin::Itself);
             }
-            if let Some(parent) = self
-                .spawn_parent
-                .as_deref()
-                .or(self.parent.as_deref())
-                .filter(|id| registered(id))
-            {
-                return (parent, Origin::Fork);
+            if let Some(parent) = self.codex_parent() {
+                let owner = follow(parent, &mut ancestry.owners, None, |id| {
+                    if registered(id) {
+                        return Break(Some(id));
+                    }
+                    match ancestry.writers.get(id).and_then(|log| log.codex_parent()) {
+                        Some(next) => Continue(next),
+                        None => Break(None),
+                    }
+                });
+                if let Some(owner) = owner {
+                    return (owner, Origin::Fork);
+                }
+                // Keep the session total even if the missing link could
+                // hide a registered worker between the writer and the root.
+                if parent != self.conversation {
+                    return (&self.conversation, Origin::Unknown);
+                }
             }
         }
         (&self.conversation, self.origin)
+    }
+
+    fn incomplete(&self, size: u64) -> bool {
+        self.broken
+            || self.before > 0
+            || self.oversized.is_some()
+            || (self.discarded != Some(i64::MAX) && self.resume.parsed_bytes < size)
     }
 
     // A wider window invalidates a projection only if it needs an event
@@ -635,7 +662,7 @@ impl CallCache {
                     budget.resumable = true;
                 }
             }
-            if log.broken || log.resume.parsed_bytes < stamp.size || log.oversized.is_some() {
+            if log.incomplete(stamp.size) {
                 budget.complete = false;
             }
             retained += log.retained;
@@ -667,10 +694,7 @@ impl CallCache {
             budget.resumable = false;
         }
         let start = Instant::now();
-        let mut scan = self.count(&inputs, budget, from, to, first_binding);
-        if !scan.complete {
-            scan.complete_after_ms = watermark;
-        }
+        let scan = self.count(&inputs, budget, from, to, first_binding, watermark);
         self.count_time = start.elapsed();
         scan
     }
@@ -682,11 +706,12 @@ impl CallCache {
         from: i64,
         to: i64,
         first_binding: &dyn Fn(&str, &str) -> Option<i64>,
+        watermark: Option<i64>,
     ) -> Scan {
         let mut scan = Scan {
             calls: vec![],
             bytes: budget.bytes,
-            complete_after_ms: None,
+            complete_after_ms: watermark.filter(|_| !budget.complete),
             complete: budget.complete,
             resumable: budget.resumable,
         };
@@ -704,6 +729,7 @@ impl CallCache {
         let mut anonymous = HashSet::new();
         let mut baselines: HashMap<&str, (i64, Counts)> = HashMap::new();
         let mut threads: HashMap<&str, Vec<Candidate<'_>>> = HashMap::new();
+        let mut ancestry = Ancestry::default();
         for (provider, path, stamp, _) in inputs {
             let Some(log) = self.files.get(path) else {
                 continue;
@@ -730,6 +756,16 @@ impl CallCache {
                     }
                 }
             } else {
+                // Index headers even when a thread has no calls in this span.
+                // Only explicit writer IDs can establish ancestry.
+                if log.has_writer
+                    && let Some(id) = log.thread.as_deref()
+                {
+                    ancestry.writers.entry(id).or_insert(log);
+                    if log.incomplete(stamp.size) {
+                        ancestry.partial.insert(id);
+                    }
+                }
                 let thread = log.thread.as_deref().unwrap_or_else(|| {
                     if log.conversation.is_empty() {
                         path.to_str().unwrap_or_default()
@@ -770,6 +806,18 @@ impl CallCache {
             let Some((head, _)) = events.first() else {
                 continue;
             };
+            // A copied prefix can extend beyond a partial parent. Move
+            // the cutoff through the last affected event, even if its
+            // ancestors were all last modified in the earlier window.
+            if let Some(cutoff) = scan.complete_after_ms
+                && !head.referenced
+                && let Some(parent) = head.parent.as_deref()
+                && let Some((_, last)) = events.iter().rev().find(|(_, e)| e.at <= to)
+                && last.at > cutoff
+                && !ancestry.whole_history(parent)
+            {
+                scan.complete_after_ms = Some(last.at);
+            }
             let parent = head.parent.as_deref().and_then(|id| threads.get(id));
             let mut previous = baselines.get(thread).map(|(_, counts)| *counts);
             let parent_total = head
@@ -815,7 +863,7 @@ impl CallCache {
                     scan.add(
                         "codex",
                         (log, e),
-                        log.codex_owner(&|id| first_binding("codex", id).is_some()),
+                        log.codex_owner(&|id| first_binding("codex", id).is_some(), &mut ancestry),
                         counts,
                         from..=to,
                         uncertain || log.conversation.is_empty(),
@@ -825,6 +873,62 @@ impl CallCache {
         }
         scan
     }
+}
+
+// These lookups belong to one snapshot. Bindings and partial logs can
+// change between requests even when the cached records do not.
+#[derive(Default)]
+struct Ancestry<'a> {
+    writers: HashMap<&'a str, &'a Log>,
+    partial: HashSet<&'a str>,
+    owners: HashMap<&'a str, Option<&'a str>>,
+    whole: HashMap<&'a str, bool>,
+}
+
+impl<'a> Ancestry<'a> {
+    fn whole_history(&mut self, parent: &'a str) -> bool {
+        follow(parent, &mut self.whole, false, |id| {
+            let Some(log) = self.writers.get(id) else {
+                return Break(false);
+            };
+            if self.partial.contains(id) {
+                return Break(false);
+            }
+            // Referenced forks and pre-window baselines never replay history.
+            match log.parent.as_deref() {
+                Some(next) if !log.referenced && log.discarded != Some(i64::MAX) => Continue(next),
+                _ => Break(true),
+            }
+        })
+    }
+}
+
+// Resolve shared chains once, without recursion. A second visit to an
+// unfinished link is a cycle and returns the conservative answer.
+fn follow<'a, T: Copy>(
+    mut id: &'a str,
+    known: &mut HashMap<&'a str, T>,
+    cycle: T,
+    step: impl Fn(&'a str) -> ControlFlow<T, &'a str>,
+) -> T {
+    let mut path = Vec::new();
+    let result = loop {
+        if let Some(value) = known.get(id) {
+            break *value;
+        }
+        match step(id) {
+            Break(value) => break value,
+            Continue(parent) => {
+                known.insert(id, cycle);
+                path.push(id);
+                id = parent;
+            }
+        }
+    };
+    for id in path {
+        known.insert(id, result);
+    }
+    result
 }
 
 type Candidate<'a> = (&'a Log, &'a Event);
@@ -947,11 +1051,175 @@ mod tests {
         )
     }
 
+    fn rollout(home: &Path, meta: Value, second: u64, totals: &[u64]) -> PathBuf {
+        use serde_json::json;
+        let dir = home.join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}.jsonl", meta["id"].as_str().unwrap()));
+        let header = json!({"type":"session_meta","payload":meta});
+        let mut lines = format!("{header}\n");
+        for total in totals {
+            let record = json!({"timestamp":format!("2026-01-01T00:00:{second:02}Z"),
+                "payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":total}}}});
+            lines.push_str(&format!("{record}\n"));
+        }
+        fs::write(&path, lines).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(FROM as u64 + second * 1000))
+            .unwrap();
+        path
+    }
+
+    const CURRENT: i64 = FROM + 5000;
+    fn current_complete(scan: &Scan) -> bool {
+        scan.complete || scan.complete_after_ms.is_some_and(|t| t < CURRENT)
+    }
+
+    #[test]
+    fn a_recent_copy_needs_the_whole_parent_even_when_it_was_last_written_earlier() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        rollout(
+            home,
+            json!({"id":"fork","forked_from_id":"parent"}),
+            8,
+            &[10, 20, 30],
+        );
+        let parent = rollout(home, json!({"id":"parent"}), 2, &[10, 20]);
+        for (files, records, bytes) in [
+            (1, usize::MAX, usize::MAX),
+            (2, 4, usize::MAX),
+            (2, usize::MAX, 4 * size_of::<Event>()),
+        ] {
+            let mut cache = CallCache::default();
+            cache.limits.files = files;
+            cache.limits.records = records;
+            cache.limits.retained_bytes = bytes;
+            let partial = cache.scan(home, None, FROM, TO);
+            assert!(!partial.complete);
+            assert_eq!(partial.resumable, bytes == usize::MAX);
+            assert!(
+                !current_complete(&partial),
+                "files={files}, records={records}, bytes={bytes}"
+            );
+            cache.limits = Limits::default();
+            let done = cache.scan(home, None, FROM, TO);
+            assert!(done.complete);
+            assert_eq!(
+                done.calls
+                    .iter()
+                    .filter(|c| c.at >= CURRENT)
+                    .map(|c| c.input)
+                    .collect::<Vec<_>>(),
+                [10]
+            );
+        }
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().append(true).open(&parent).unwrap();
+        writeln!(file, "{{\"token_count\":broken}}").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(parent)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(FROM as u64 + 2000))
+            .unwrap();
+        assert!(!current_complete(
+            &CallCache::default().scan(home, None, FROM, TO)
+        ));
+    }
+
+    #[test]
+    fn only_an_unread_ancestor_invalidates_a_recent_copy() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        rollout(
+            home,
+            json!({"id":"recent","forked_from_id":"middle"}),
+            8,
+            &[10, 20, 30],
+        );
+        rollout(
+            home,
+            json!({"id":"middle","forked_from_id":"first"}),
+            4,
+            &[10, 20],
+        );
+        rollout(home, json!({"id":"first"}), 2, &[10]);
+        rollout(home, json!({"id":"other"}), 1, &[5]);
+        for files in [2, 3] {
+            let mut cache = CallCache::default();
+            cache.limits.files = files;
+            let scan = cache.scan(home, None, FROM, TO);
+            assert!(!scan.complete);
+            assert_eq!(current_complete(&scan), files == 3);
+        }
+    }
+
+    #[test]
+    fn nested_subagents_use_the_nearest_registered_writer_even_through_a_quiet_thread() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        for (id, parent, n) in [
+            ("lead", None, 1),
+            ("worker", Some("lead"), 2),
+            ("child", Some("worker"), 3),
+            ("nested", Some("child"), 4),
+            ("quiet", Some("worker"), 0),
+            ("leaf", Some("quiet"), 5),
+            ("lost", Some("missing"), 6),
+            ("cycle", Some("loop"), 7),
+            ("loop", Some("cycle"), 8),
+        ] {
+            rollout(
+                home,
+                json!({"id":id,"session_id":"lead","parent_thread_id":parent}),
+                2,
+                if n == 0 {
+                    &[]
+                } else {
+                    std::slice::from_ref(&n)
+                },
+            );
+        }
+        let scan = CallCache::default().scan_bound(
+            home,
+            None,
+            FROM..=TO,
+            &[],
+            Instant::now() + MAX_TIME,
+            &|_, id| matches!(id, "lead" | "worker").then_some(0),
+        );
+        assert_eq!(scan.calls.len(), 8);
+        for call in scan.calls {
+            let expected = match call.input {
+                1 => ("lead", Origin::Itself),
+                2 => ("worker", Origin::Itself),
+                3..=5 => ("worker", Origin::Fork),
+                _ => ("lead", Origin::Unknown),
+            };
+            assert_eq!(
+                (call.conversation.as_str(), call.origin),
+                expected,
+                "input={}",
+                call.input
+            );
+        }
+    }
+
     #[test]
     fn a_shared_session_id_is_not_a_registered_writer() {
         let mut log = Log::default();
         log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new());
-        assert_eq!(log.codex_owner(&|id| id == "root"), ("root", Origin::Fork));
+        assert_eq!(
+            log.codex_owner(&|id| id == "root", &mut Ancestry::default()),
+            ("root", Origin::Fork)
+        );
     }
 
     #[test]
