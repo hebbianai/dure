@@ -13,6 +13,7 @@ import type { ModelWaitAfter } from "@/lib/agents/chat/modelChangeWait";
  * lists those it offers for its agent. */
 export const HUB_AGENT_SETTING_KINDS = [
 	"recovery_pinned",
+	"follow_pull_request",
 	"notifications_muted",
 ] as const;
 
@@ -20,6 +21,7 @@ export const HUB_AGENT_SETTING_KINDS = [
 export type HubAgentSetting =
 	| { readonly kind: "notifications_muted"; readonly muted: boolean }
 	| { readonly kind: "recovery_pinned"; readonly pinned: boolean }
+	| { readonly kind: "follow_pull_request"; readonly following: boolean }
 	/** Pressed on the card of a stopped agent, never in the menu: the row's
 	 * `goOnWithModel` offers it. */
 	| { readonly kind: "go_on_with_model"; readonly stop: string; readonly model: string };
@@ -74,6 +76,7 @@ export type HubAgentSettingRefusal =
 	| "screen_unreachable"
 	| "screen_silent"
 	| "apply_failed"
+	| "no_branch"
 	| "unknown";
 
 /** What this computer sends back. Matches `HubAgentSettingReply` in `hub/commands.rs`. */

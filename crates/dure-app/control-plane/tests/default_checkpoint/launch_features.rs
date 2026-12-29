@@ -9,11 +9,8 @@ const FEATURES: &str = "provider_launch_defaults.features.v1";
 #[test]
 fn launch_features_ride_version_2_and_survive_a_version_1_writer() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-launch-features-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-launch-features-");
+
     let root = temporary.path();
     write_provider_runtime_integration_fixture(root);
     let hmux = write_session_query_fixture(root);

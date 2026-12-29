@@ -12,12 +12,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dure_provider_profile::shared_project::{self, SharedProject, SHARED_ROOT};
 use dure_provider_profile::{AnsweredPhone, FolderTrustGrant, TrustAnsweredOn};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::Manager as _;
 
-use crate::dure_backend_transport::DureBackendTransportState;
+use crate::dure_backend_transport::{DureBackendRouteV1, DureBackendTransportState};
 
 pub(crate) mod phone;
 pub(crate) mod server;
@@ -138,6 +139,101 @@ pub(crate) async fn folder_trust_give<R: tauri::Runtime>(
         .await
         .map_err(|error| refused("folder_trust_give", &error))?;
     in_homes(move |dure_home, home| give(&dure_home, &home, &held, question, None, || Ok(()))).await
+}
+
+/// Held only on the app side, for a local registration refused in main.
+/// A later registration can supersede it, never redirect a displayed answer.
+pub(crate) struct SharedRefusal {
+    identity: String,
+    project: SharedProject,
+    route: DureBackendRouteV1,
+    body: Value,
+}
+
+pub(crate) fn hold_shared_refusal(
+    backend: &DureBackendTransportState,
+    home: &Path,
+    route: DureBackendRouteV1,
+    body: Value,
+    error: &mut dure_backend_client::DureBackendTransportError,
+) {
+    if error.code() != SHARED_ROOT {
+        return;
+    }
+    let Some(folder) = body.get("root").and_then(Value::as_str) else {
+        return;
+    };
+    let Ok(project) = SharedProject::observe(home, Path::new(folder)) else {
+        return;
+    };
+    let Ok(mut pending) = backend.shared_project.lock() else {
+        return;
+    };
+    let Some(details) = error
+        .details
+        .get_or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        return;
+    };
+    // Keep filesystem identities out of errors sent back to the page.
+    let mut random = [0; 16];
+    if getrandom::fill(&mut random).is_err() {
+        return;
+    }
+    let identity = format!("{:032x}", u128::from_le_bytes(random));
+    details.insert("sharedProjectId".into(), identity.clone().into());
+    *pending = Some(SharedRefusal {
+        identity,
+        project,
+        route,
+        body,
+    });
+}
+
+#[tauri::command]
+pub(crate) async fn shared_project_answer<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    folder: String,
+    identity: String,
+    allow: bool,
+) -> Result<(), String> {
+    let command = "shared_project_answer";
+    main_window_only(&window, command)?;
+    let stale = || refused(command, "no matching project refusal");
+    let backend = window
+        .try_state::<DureBackendTransportState>()
+        .ok_or_else(stale)?;
+    let held = backend
+        .shared_project
+        .lock()
+        .map_err(|_| stale())?
+        .take_if(|held| held.project.folder() == Path::new(&folder) && held.identity == identity)
+        .ok_or_else(stale)?;
+    if !allow {
+        return Ok(());
+    }
+    let (home, _) = crate::app_home::app_root_resolution()?;
+    // Repeat the same registration on the same backend. The page cannot
+    // substitute another folder, operation or reason for the refusal.
+    let result = backend
+        .request(&home, &held.route, "projects.register", held.body, None)
+        .await;
+    if !result.is_err_and(|error| error.code() == SHARED_ROOT) {
+        return Err(stale());
+    }
+    tauri::async_runtime::spawn_blocking(move || held.project.allow(&home))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(async)]
+pub(crate) fn shared_project_forget(folder: String) -> Result<(), String> {
+    if cfg!(windows) {
+        let (home, _) = crate::app_home::app_root_resolution()?;
+        shared_project::forget(&home, Path::new(&folder))?;
+    }
+    Ok(())
 }
 
 /// The answers whose trust still stands, oldest first.

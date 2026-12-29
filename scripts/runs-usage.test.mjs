@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { RUNS_HELP, collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
-import { runsUsage } from "../cli/lib/runs-usage.mjs";
+import { RUNS_HELP, RUNS_OPTIONS, collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
+import { RUNS_COMMANDS } from "../cli/lib/runs-commands-help.mjs";
+import { commandGroupHelp, formatCommandRows, rowsNamed } from "../cli/lib/command-help.mjs";
+import { RUNS_ACTIONS, runsUsage } from "../cli/lib/runs-usage.mjs";
 
 /** What `dure runs ARGS` says when it can't be read; null when it is read. */
 async function said(args) {
@@ -118,12 +120,12 @@ describe("a dure runs command that can't be read", () => {
 
   it("reads the options as the command keeps them too", () => {
     const words = ["resume", "worker"];
-    expect(runsUsage({ rest: words, confirmRestart: true, whenIdle: true }, words, RUNS_HELP).split("\n")[0])
+    expect(runsUsage({ rest: words, confirmRestart: true, whenIdle: true }, words).split("\n")[0])
       .toBe("--when-idle goes with dure runs switch-account AGENT --account ACCOUNT --confirm-restart.");
-    expect(runsUsage({ rest: ["parent", "worker"] }, ["parent", "worker"], RUNS_HELP).split("\n")[0])
+    expect(runsUsage({ rest: ["parent", "worker"] }, ["parent", "worker"]).split("\n")[0])
       .toBe("dure runs parent needs one of --parent AGENT, --no-parent or --run-parent.");
     // A mistake the table doesn't know gets the forms and no false reason.
-    expect(runsUsage({ rest: ["show", "worker"] }, ["show", "worker"], RUNS_HELP).split("\n")[0])
+    expect(runsUsage({ rest: ["show", "worker"] }, ["show", "worker"]).split("\n")[0])
       .toBe("This dure runs show can't be read.");
   });
 
@@ -134,5 +136,67 @@ describe("a dure runs command that can't be read", () => {
     [["resume", "--conversation", "conversation-1", "--provider", "claude"]],
   ])("reads dure runs %j", async (args) => {
     expect(await said(args)).toBeNull();
+  });
+});
+
+describe("the help of one runs action", () => {
+  const options = {
+    list: ["cursor"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"],
+    resume: ["permission-override", "confirm-restart", "conversation", "provider", "agent", "account", "share-conversations",
+      "new-agent", "project", "path", "worktree", "name", "idempotency-key"],
+    move: ["project", "move-plan", "confirm-restart"],
+    "switch-account": ["account", "anyway", "confirm-restart", "share-conversations", "when-idle", "timeout",
+      "without-background-work", "stop-processes", "expected-operation-id", "expected-revision"],
+  };
+  const actions = [...RUNS_ACTIONS, "parent", "review", "answer"];
+  it("covers every spelling the parser reads", () => {
+    // --cwd is parsed only to reject changing the workspace during recovery.
+    expect(new Set(Object.keys(RUNS_OPTIONS))).toEqual(new Set(["backend", "json", "cwd", ...Object.values(options).flat()]));
+    expect(Object.values(RUNS_OPTIONS).flatMap(option => option.short ?? [])).toEqual(["p"]);
+  });
+
+  it.each(actions)("prints only the forms, options and notes of %s", (action) => {
+    const help = commandGroupHelp(RUNS_COMMANDS, [action, "--help"]);
+    const forms = rowsNamed(RUNS_COMMANDS, action);
+    expect(forms.length).toBe(({ resume: 3, move: 2, "switch-account": 2, answer: 2 })[action] ?? 1);
+    expect(help.startsWith("Usage:\n" + formatCommandRows(forms) + "\n\n")).toBe(true);
+    expect(help.split("\n\n")[0].match(/dure runs [a-z-]+/g)).toEqual(forms.map(() => "dure runs " + action));
+    expect(help.length + 1).toBeLessThan(6400);
+    expect(help.split("\n").at(-1)).toBe("dure runs --help has the rest.");
+    const allowed = ["backend", "json", ...(options[action] ?? [])];
+    const named = new Set(help.match(/--[a-z-]+/g));
+    for (const option of allowed) expect(named).toContain("--" + option);
+    for (const option of Object.values(options).flat()) {
+      if (!allowed.includes(option)) expect(named).not.toContain("--" + option);
+    }
+    expect(help.includes("-p ")).toBe(allowed.includes("project"));
+    for (const note of RUNS_COMMANDS.notes) {
+      expect(help.includes(note.text)).toBe(!note.about || note.about.includes(action));
+    }
+  });
+
+  it.each([
+    ["list", "pullRequests[].source", "one the agent claimed"],
+    ["show", "pullRequests[].source", "one the agent claimed"],
+    ["switch-account", "Settings → Agents. Busy work is retained",
+      "Claude's general limits alone never block a switch because extra usage may cover them.",
+      "A stopped agent switches immediately and is checked even with --when-idle."],
+    ["handover", "dure runs handover <agent> [--backend ID] [--json]"],
+    ["compact", "dure runs compact <agent> [--backend ID] [--json]"],
+    ["answer", "answer ID yes [--backend ID]", 'not-yet -- "-'],
+  ])("keeps the tested details of the whole help under %s", (action, ...details) => {
+    const help = commandGroupHelp(RUNS_COMMANDS, [action, "--help"]).replace(/\s+/g, " ");
+    for (const detail of details) expect(help).toContain(detail);
+  });
+
+  it("accounts for every form and paragraph of the whole help", () => {
+    expect(new Set(RUNS_COMMANDS.rows.map(row => row.name))).toEqual(new Set(actions));
+    for (const note of RUNS_COMMANDS.notes) {
+      if (!note.about) continue; // A general note appears for every action.
+      expect(note.about.length).toBeGreaterThan(0);
+      for (const name of note.about) expect(actions).toContain(name);
+    }
+    expect(RUNS_HELP).toBe(["Usage:\n" + formatCommandRows(RUNS_COMMANDS.rows),
+      ...RUNS_COMMANDS.notes.map(note => note.text)].join("\n\n"));
   });
 });

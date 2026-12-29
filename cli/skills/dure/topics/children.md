@@ -99,3 +99,14 @@ gave.
 Being a parent grants nothing more, and stopping a parent stops none of its
 children: after `dure stop PARENT --keep` they go on, and their results wait
 in its inbox.
+
+## Parent and lifetime
+
+A result wakes a terminal parent through its inbox. A Chat parent gets it
+as its next input. An explicit parent belongs to the same backend. Use the app's
+name or ID, or Session and workspace IDs from `dure ls` (6+ characters each).
+The backend records the parent agent with its current Session even after
+a rehost. Older backends record what you gave.
+
+`dure runs lifecycle CHILD ephemeral|persistent` changes cleanup. Even
+automatic removal keeps the workspace, worktree and conversation history.

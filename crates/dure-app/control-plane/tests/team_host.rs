@@ -6,6 +6,9 @@
 //! against a host written from the contract's text, with each rule broken once
 //! to show that the scenario sees it.
 
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
@@ -53,17 +56,29 @@ fn held(report: &Report) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 fn a_hostile_member_gets_nothing_it_may_not_have() {
     held(&hostile_member::run(&harbor(Clocks::CONTRACT)));
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 fn strangers_who_flood_the_team_id_keep_no_member_out() {
     let flood = flood::Flood::default();
     held(&flood::run(&harbor(Clocks::CONTRACT), flood));
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 fn an_app_newer_than_the_host_is_told_what_the_host_lacks() {
     held(&versions::run(&harbor(Clocks::CONTRACT)));
 }
@@ -72,6 +87,10 @@ fn an_app_newer_than_the_host_is_told_what_the_host_lacks() {
 /// The deployed relay cuts after 15 minutes; this one after 20 seconds, which is
 /// still longer than the host may be quiet.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 fn a_quiet_watch_outlives_a_relay_that_cuts_idle_connections() {
     let clocks = Clocks {
         ping: Duration::from_secs(5),

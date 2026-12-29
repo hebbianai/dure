@@ -114,7 +114,7 @@ async fn selected_target(root: &Path) -> Result<String, String> {
         return Err(format!("fixture worker sockets: {sockets:?}"));
     }
     timeout(Duration::from_secs(5), async {
-        let mut worker = UnixStream::connect(&sockets[0])
+        let mut worker = LocalStream::connect(&sockets[0])
             .await
             .map_err(|e| e.to_string())?;
         worker

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -205,8 +206,8 @@ export function parseRecoveryCommand(args) {
       index -= 1;
       continue;
     }
-    if (!allowed.includes(flag) || Object.hasOwn(options, flag) ||
-        rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
+    if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(RECOVERY_HELP);
+    if (rest[index + 1] === undefined) throw new Error(missingOptionValue(flag));
     const value = rest[index + 1];
     options[flag] = flag === "--idempotency-key" ? checkedIdempotencyKey(value.startsWith("--") ? "" : value) : value;
   }

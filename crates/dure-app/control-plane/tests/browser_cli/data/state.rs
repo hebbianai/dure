@@ -161,7 +161,7 @@ pub(super) async fn exercise(
         .ok_or_else(|| format!("state upload missing: {uploaded}"))?;
     let body = json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"state-load-lost-response","command_sequence":control["next_command_sequence"]},"action":{"kind":"state_load","file":id}});
     let request = envelope(endpoint, "browser.resource", body.clone());
-    let mut socket = UnixStream::connect(&endpoint.socket_path)
+    let mut socket = LocalStream::connect(&endpoint.socket_path)
         .await
         .map_err(|error| error.to_string())?;
     socket

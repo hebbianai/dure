@@ -6,8 +6,9 @@ use tempfile::tempdir;
 
 use crate::catalog::*;
 #[cfg(unix)]
-use crate::owner_write_access::tests::Accounts;
+use crate::owner_write_access::{SystemAccounts, tests::Accounts};
 use dure_private_files::Entry;
+use dure_provider_profile::shared_project::{SHARED_ROOT, SharedProject};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,128 @@ fn a_folder_others_may_change_is_trusted_only_where_nobody_else_can_sign_in() {
     assert!(granted.status.success());
     assert!(only_the_user_writes(&path, &Others(false)));
     assert!(!only_the_user_writes(&path, &Others(true)));
+}
+
+#[test]
+fn shared_project_answers_cover_only_a_real_project_and_its_linked_worktree() {
+    let fixture = tempdir().unwrap();
+    let parent = dunce::canonicalize(fixture.path()).unwrap();
+    let home = parent.join("dure");
+    dure_private_files::create_private_directory(&home).unwrap();
+    let root = repository(&parent, "project");
+    let child = repository(&root, "other");
+    let linked = |tree: &str, name: &str| {
+        let tree = root.join(tree);
+        let record = root.join(".git/worktrees").join(name);
+        fs::create_dir_all(&tree).unwrap();
+        fs::create_dir_all(&record).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
+        fs::write(record.join("commondir"), "../..\n").unwrap();
+        let pointer = format!("{}\n", tree.join(".git").display());
+        fs::write(record.join("gitdir"), pointer).unwrap();
+        (tree, record)
+    };
+    let (tree, record) = linked(".worktrees/topic", "topic");
+    let (claudes, _) = linked(".claude/worktrees/review", "review");
+    let check = |path: &Path, others: bool| project_snapshot_in(path, Some(&home), |_| !others);
+    assert!(check(&root, false).is_ok());
+    assert_eq!(check(&root, true).unwrap_err(), SHARED_ROOT);
+    let asked = SharedProject::observe(&home, &root).unwrap();
+    asked.allow(&home).unwrap();
+    assert!(check(&root, true).is_ok());
+    assert_eq!(
+        observed_repository_id(&root, Some(&home)),
+        observed_repository_id(&tree, Some(&home))
+    );
+    assert!(observed_repository_id(&tree, Some(&home)).is_some());
+    assert!(check(&tree, true).is_ok());
+    assert!(check(&claudes, true).is_ok());
+    assert!(check(&root.join(".claude"), true).is_err());
+    assert_eq!(check(&child, true).unwrap_err(), SHARED_ROOT);
+    assert_eq!(
+        project_snapshot_in(&root, None, |_| false).unwrap_err(),
+        SHARED_ROOT
+    );
+    fs::remove_file(record.join("gitdir")).unwrap();
+    assert_eq!(check(&tree, true).unwrap_err(), SHARED_ROOT);
+    dure_provider_profile::shared_project::forget(&home, &root).unwrap();
+    assert_eq!(check(&root, true).unwrap_err(), SHARED_ROOT);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_legacy_catalog_entry_never_invites_approval_of_another_project() {
+    let fixture = tempdir().unwrap();
+    let parent = dunce::canonicalize(fixture.path()).unwrap();
+    let home = parent.join("dure");
+    dure_private_files::create_private_directory(&home).unwrap();
+    let other = repository(&parent, "other");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o777)).unwrap();
+    let source = catalog(json!([{ "id": "other", "displayName": "Other", "root": other }]));
+    assert_eq!(
+        project_catalog(serde_json::from_slice(&source).unwrap(), Some(&home)).unwrap_err(),
+        "backend_projects_catalog_unsafe"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_project_is_rechecked_at_use_and_never_changes_provider_trust() {
+    let fixture = tempdir().unwrap();
+    let parent = dunce::canonicalize(fixture.path()).unwrap();
+    let home = parent.join("dure");
+    dure_private_files::create_private_directory(&home).unwrap();
+    let root = repository(&parent, "shared");
+    for folder in [&root, &root.join(".git")] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    let source = ProjectSource {
+        id: "shared".into(),
+        display_name: "Shared".into(),
+        root: root.to_str().unwrap().into(),
+        root_id: None,
+        repository_id: None,
+    };
+    assert_eq!(
+        project_entry(source.clone(), Some(&home)).unwrap_err(),
+        SHARED_ROOT
+    );
+    SharedProject::observe(&home, &root)
+        .unwrap()
+        .allow(&home)
+        .unwrap();
+    let entry = project_entry(source.clone(), Some(&home)).unwrap();
+    let project = ProjectAuthority::from(&entry);
+    assert_eq!(
+        observed_project_root_identity(&project).unwrap(),
+        entry.projection.root_id
+    );
+    assert_eq!(
+        observed_repository_id(&root, Some(&home)).unwrap(),
+        entry.projection.repository_id
+    );
+    assert!(observed_repository_id(&root, None).is_none());
+    assert!(!only_the_user_writes(&root, &SystemAccounts));
+    assert_eq!(
+        project_entry(source, windows_home(&home)).unwrap_err(),
+        SHARED_ROOT
+    );
+    dure_provider_profile::shared_project::forget(&home, &root).unwrap();
+    assert_eq!(validate_project_root(&project).unwrap_err(), SHARED_ROOT);
+}
+
+#[test]
+fn a_link_or_another_owner_is_never_an_answerable_refusal() {
+    for (directory, link, owned) in [
+        (true, true, true),
+        (true, false, false),
+        (false, false, true),
+    ] {
+        assert_eq!(
+            check_directory(directory, link, owned),
+            Err("backend_project_root_unsafe")
+        );
+    }
 }
 
 #[test]
@@ -251,7 +374,7 @@ fn detects_catalog_and_root_replacement_at_the_authority_boundary() {
         repository_id: None,
     };
     assert_eq!(
-        project_entry_with_hook(source, || {
+        project_entry_with_hook(source, None, || {
             fs::rename(&root, fixture.path().join("retired-root")).unwrap();
             fs::rename(&replacement_root, &root).unwrap();
         })
@@ -269,7 +392,7 @@ fn detects_catalog_and_root_replacement_at_the_authority_boundary() {
         repository_id: None,
     };
     assert_eq!(
-        project_entry_with_hook(source, || {
+        project_entry_with_hook(source, None, || {
             fs::rename(
                 repository_root.join(".git"),
                 repository_root.join(".git-retired"),

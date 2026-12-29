@@ -1791,7 +1791,7 @@ async fn steer(
 }
 
 /// Stops turn 1: the messages in it that the agent never read.
-async fn dropped_by_stop(
+async fn cut_off_by_stop(
     binding: &AgentInteractionBindingV1,
     attached: &AttachedProviderConnection,
 ) -> Value {
@@ -1808,11 +1808,12 @@ async fn dropped_by_stop(
     stopped.unwrap()["cancelledClientMessageIds"].clone()
 }
 
-/// A Stop names a message the agent hadn't read. Where agy kept it all the
-/// same, its replay adds no second turn for it, though what the agent said
-/// before it was finished only after it was sent.
+/// A Stop names a message the agent hadn't read. agy keeps it for the next
+/// turn, and its replay adds no second turn for it, though what the agent said
+/// before it was finished only after it was sent. A later turn in a terminal
+/// is added alone.
 #[tokio::test]
-async fn a_message_a_stop_dropped_is_named_and_shown_once() {
+async fn a_message_a_stop_cut_off_is_named_and_shown_once() {
     let (temporary, service, binding, acp, attached) =
         attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
     let attached = attached.unwrap();
@@ -1830,7 +1831,7 @@ async fn a_message_a_stop_dropped_is_named_and_shown_once() {
     })
     .await;
     assert_eq!(
-        dropped_by_stop(&binding, &attached).await,
+        cut_off_by_stop(&binding, &attached).await,
         json!(["client-2"])
     );
     acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
@@ -1850,6 +1851,8 @@ async fn a_message_a_stop_dropped_is_named_and_shown_once() {
             prompted("Prompt 1"),
             reply("m1", "Looking"),
             prompted("Prompt 2"),
+            prompted("Prompt 3"),
+            reply("m3", "Three"),
         ],
         ..Agent::in_mode("default")
     };
@@ -1864,8 +1867,9 @@ async fn a_message_a_stop_dropped_is_named_and_shown_once() {
     .await;
     let _attached = attached.unwrap();
     let page = newest_page(&service, &binding).await;
-    assert_eq!(turn_ends(&page), ["TurnCanceled"]);
-    assert_eq!(said(&page), before);
+    assert_eq!(turn_ends(&page), ["TurnCanceled", "TurnCompleted"]);
+    let after = ["User: Prompt 3".to_owned(), "Assistant: Three".to_owned()];
+    assert_eq!(said(&page), [before.as_slice(), &after].concat());
 }
 
 /// The agent has read a message once it writes the next one.
@@ -1882,7 +1886,7 @@ async fn a_stop_names_no_message_the_agent_read() {
         page.live_text.iter().any(|text| text.text == "Both")
     })
     .await;
-    assert_eq!(dropped_by_stop(&binding, &attached).await, json!([]));
+    assert_eq!(cut_off_by_stop(&binding, &attached).await, json!([]));
 }
 
 /// A message sent while the agent works joins the turn, which its prompt's
