@@ -208,6 +208,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
     about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
   },
+  "work-new-server-permissions": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
+    about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
+  },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },

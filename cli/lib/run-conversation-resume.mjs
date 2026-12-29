@@ -80,7 +80,7 @@ export async function collectRunConversationResume({
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
     idempotencyKey: requestId, includePresentationProject: appAdoptsBackgroundRuns(descriptor, backend.profile),
-    includeStartFolder: providerId === "claude",
+    includeStartFolder: providerId === "claude", resolvePermissionOrigin: false,
   });
   if (preview.kind === "dure.agent_spawn.error" || !preview.receipt) {
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });

@@ -2,7 +2,8 @@
 // option and what it takes.
 import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
-import { isPermissionOverride, PERMISSION_OVERRIDE_MODES, permissionRefusal } from "./permission-override.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
+import { permissionRefusal } from "./permission-override.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
 const RUNTIMES = ["chat", "terminal"];

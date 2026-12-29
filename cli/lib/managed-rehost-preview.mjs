@@ -7,7 +7,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listedNow } from "./listed-agent-names.mjs";
-import { PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
+import { PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
 import { supersededRefusal } from "./run-reference.mjs";
 import { withAgentId } from "./run-reference.mjs";
