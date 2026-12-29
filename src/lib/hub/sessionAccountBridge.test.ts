@@ -850,6 +850,7 @@ describe("createHubSessionAccountAnswerer", () => {
 					id: "project-1",
 					name: "Client Portal",
 					path: "/work/client",
+					kind: "local",
 				} as Project,
 			],
 			projectAccounts: async () => ({
@@ -893,6 +894,7 @@ describe("createHubSessionAccountAnswerer", () => {
 					id: "project-1",
 					name: "Client Portal",
 					path: "/work/client",
+					kind: "local",
 				} as Project,
 			],
 			projectAccounts: async () => {
