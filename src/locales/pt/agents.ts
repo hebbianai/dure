@@ -247,6 +247,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveRecoveryFailed": "Não foi possível confirmar a transferência. Mantenha as duas janelas abertas e tente novamente.",
 	"agents.permission.inheritHint": "Usa as permissões de inicialização salvas para este provedor.",
 	"agents.permission.withoutAsking": "{agent} executa comandos sem pedir permissão, a menos que você tenha alterado essa configuração em {agent}.",
+	"agents.permission.asks": "{agent} pede permissão antes de executar um comando.",
+	"agents.permission.terminalOnly": "{agent} pede permissão antes de executar um comando e só mostra as perguntas no próprio terminal. Versões anteriores à 15.5 executam comandos sem perguntar.",
 	"agents.permission.standardHint": "Usa o comportamento normal de permissões do provedor.",
 	"agents.permission.autoEditHint": "Aprova edições automaticamente; as demais ações seguem as regras do provedor.",
 	"agents.permission.bypassHint": "Os agentes poderão editar arquivos e executar comandos sem perguntar, até fora do sandbox.",

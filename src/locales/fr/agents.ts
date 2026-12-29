@@ -247,6 +247,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.draftMoveRecoveryFailed": "Impossible de confirmer le déplacement. Gardez les deux fenêtres ouvertes et réessayez.",
 	"agents.permission.inheritHint": "Utilise les permissions de lancement enregistrées pour ce fournisseur.",
 	"agents.permission.withoutAsking": "{agent} exécute les commandes sans demander votre autorisation, sauf si vous avez modifié ce réglage dans {agent}.",
+	"agents.permission.asks": "{agent} demande votre accord avant d’exécuter une commande.",
+	"agents.permission.terminalOnly": "{agent} demande votre accord avant d’exécuter une commande et affiche ses questions uniquement dans son terminal. Les versions antérieures à la 15.5 exécutent les commandes sans demander votre accord.",
 	"agents.permission.standardHint": "Utilise le comportement normal des permissions du fournisseur.",
 	"agents.permission.autoEditHint": "Approuve automatiquement les modifications ; les autres actions suivent les règles du fournisseur.",
 	"agents.permission.bypassHint": "Les agents pourront modifier des fichiers et exécuter des commandes sans demander, parfois hors du bac à sable.",

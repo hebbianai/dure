@@ -27,6 +27,8 @@ pub(crate) mod cleanup;
 pub(crate) mod conversation;
 mod expression;
 pub(crate) mod lifecycle;
+#[cfg(test)]
+mod model_tests;
 pub(crate) mod observation;
 mod progress;
 mod target;

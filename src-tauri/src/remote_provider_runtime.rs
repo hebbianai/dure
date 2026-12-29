@@ -407,7 +407,9 @@ pub(crate) fn launch_command(
     };
     arguments.append(&mut plan.arguments);
     let executable = crate::shell_words::quote(&plan.executable);
-    let command = crate::shell_words::join(std::iter::once(plan.executable).chain(arguments));
+    let prefix = dure_provider_adapter::managed_environment::unix_approval_prefix(provider_id);
+    let command =
+        crate::shell_words::join(prefix.into_iter().chain([plan.executable]).chain(arguments));
     let github_path = github_directory
         .map(|directory| {
             format!(

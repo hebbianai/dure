@@ -196,8 +196,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "permission-words": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1060, height: 680 },
-    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
-    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"],
+    about: "Settings with Hermes bypass off and on beside Cline and Oh My Pi, and the permissions in Work New for Goose, Claude Code and Oh My Pi",
   },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",

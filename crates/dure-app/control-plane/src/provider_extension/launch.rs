@@ -117,20 +117,31 @@ fn integrate_session_launch(
 // Routing belongs to the Dure launch command, not the ambient environment of
 // a reused Hmux broker. It is retained in the resume recipe as well.
 fn bind_launch_channel(
+    provider: &ProviderIdV1,
     source: &dyn ProviderRuntimeIntegrationSource,
     hook: Option<&str>,
     plan: &mut AgentProviderLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
-    let Some(channel) = source.app_channel() else {
-        return Ok(());
-    };
+    let channel = source.app_channel();
     // Resolve the actual provider before adding a shell wrapper; validating
     // only /bin/sh would defer missing-provider errors until after admission.
-    plan.executable = crate::resolve_provider_executable(&plan.executable)
-        .map_err(|_| ExtensionFailureCodeV1::new("provider_executable_unavailable").unwrap())?
-        .to_str()
-        .ok_or_else(missing_launch_plan)?
-        .to_owned();
+    if channel.is_some() {
+        plan.executable = crate::resolve_provider_executable(&plan.executable)
+            .map_err(|_| ExtensionFailureCodeV1::new("provider_executable_unavailable").unwrap())?
+            .to_str()
+            .ok_or_else(missing_launch_plan)?
+            .to_owned();
+    }
+    if cfg!(unix) {
+        let prefix =
+            dure_provider_adapter::managed_environment::unix_approval_prefix(provider.as_str());
+        if !prefix.is_empty() {
+            put_before(plan, prefix);
+        }
+    }
+    let Some(channel) = channel else {
+        return Ok(());
+    };
     let directory = std::env::current_exe()
         .ok()
         .and_then(|executable| agent_command_directory(&executable));
@@ -188,7 +199,6 @@ fn wrap_launch_channel(
     plan.arguments = command;
 }
 
-#[cfg(unix)]
 fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
     command.push(std::mem::take(&mut plan.executable));
     command.append(&mut plan.arguments);
@@ -197,6 +207,7 @@ fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
 }
 
 pub(crate) fn bind_session_channel(
+    provider: &ProviderIdV1,
     source: &dyn ProviderRuntimeIntegrationSource,
     hook: Option<&str>,
     plan: &mut AgentProviderSessionLaunchPlanV1,
@@ -207,10 +218,10 @@ pub(crate) fn bind_session_channel(
             executable,
             arguments: std::mem::take(arguments),
         };
-        bind_launch_channel(source, hook, &mut resume)?;
+        bind_launch_channel(provider, source, hook, &mut resume)?;
         *arguments = resume.arguments;
     }
-    bind_launch_channel(source, hook, &mut plan.launch)
+    bind_launch_channel(provider, source, hook, &mut plan.launch)
 }
 
 impl BundledAgentProvider {
@@ -259,7 +270,12 @@ impl BundledAgentProvider {
                 &mut plan,
             )?;
         }
-        bind_session_channel(self.integrations.as_ref(), hook, &mut plan)?;
+        bind_session_channel(
+            request.provider_id,
+            self.integrations.as_ref(),
+            hook,
+            &mut plan,
+        )?;
         Ok(plan)
     }
 }
@@ -307,7 +323,7 @@ impl AgentProviderImplementation for BundledAgentProvider {
                 &mut native,
             )?;
         }
-        bind_launch_channel(self.integrations.as_ref(), hook, &mut native)?;
+        bind_launch_channel(provider_id, self.integrations.as_ref(), hook, &mut native)?;
         Ok(native)
     }
 
@@ -441,7 +457,12 @@ impl NativeAgentProviders {
                 &mut plan,
             )?;
         }
-        bind_session_channel(self.integrations.as_ref(), hook, &mut plan)?;
+        bind_session_channel(
+            request.provider_id,
+            self.integrations.as_ref(),
+            hook,
+            &mut plan,
+        )?;
         Ok(plan)
     }
 }
@@ -483,7 +504,7 @@ impl AgentProviderImplementation for NativeAgentProviders {
                 &mut plan,
             )?;
         }
-        bind_launch_channel(self.integrations.as_ref(), hook, &mut plan)?;
+        bind_launch_channel(provider_id, self.integrations.as_ref(), hook, &mut plan)?;
         Ok(plan)
     }
 
@@ -552,6 +573,28 @@ fn structured_session_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn planning_both_approval_modes_never_runs_the_agent() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("omp");
+        crate::fixture_executable::write_fixture_executable(
+            &exe,
+            "#!/bin/sh\necho called >> \"$0.log\"\n",
+        );
+        let source = ChannelProviderRuntimeIntegrationSource::at("stable", root.path().into());
+        let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+        for choice in ["--approval-mode=always-ask", "--approval-mode=yolo"] {
+            let mut plan = AgentProviderLaunchPlanV1 {
+                executable: exe.to_str().unwrap().into(),
+                arguments: vec![choice.into()],
+            };
+            bind_launch_channel(&provider, &source, None, &mut plan).unwrap();
+            assert!(!exe.with_extension("log").exists());
+            assert_eq!(plan.arguments.last().unwrap(), choice);
+        }
+    }
 
     #[test]
     fn codex_starts_on_windows_only_with_the_step_this_version_knows() {

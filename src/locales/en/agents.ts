@@ -249,6 +249,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.draftMoveRecoveryFailed": "Could not confirm the move. Keep both windows open and try again.",
 	"agents.permission.inheritHint": "Use the saved launch permissions for this provider.",
 	"agents.permission.withoutAsking": "{agent} runs commands without asking, unless you changed that in {agent}.",
+	"agents.permission.asks": "{agent} asks before it runs a command.",
+	"agents.permission.terminalOnly": "{agent} asks before it runs a command and shows its questions only in its terminal. Versions before 15.5 run commands without asking.",
 	"agents.permission.standardHint": "Use the provider’s normal permission behavior.",
 	"agents.permission.autoEditHint": "Approve edits automatically; other actions follow the provider’s permission rules.",
 	"agents.permission.bypassHint": "Agents can edit files and run commands without asking and may run outside the sandbox.",
