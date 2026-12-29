@@ -577,6 +577,18 @@ impl LaunchSpecification {
 
     fn spawn(self) -> Result<Child, RelayError> {
         self.command_identity.validate(&self.command)?;
+        #[cfg(unix)]
+        let host_launch_socket =
+            std::env::var_os(hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV);
+        self.build_command(
+            #[cfg(unix)]
+            host_launch_socket.as_deref(),
+        )
+        .spawn()
+        .map_err(|_| RelayError::contract("child_spawn_failed"))
+    }
+
+    fn build_command(self, #[cfg(unix)] host_launch_socket: Option<&std::ffi::OsStr>) -> Command {
         let mut command = Command::new(self.command);
         command.args(self.args).current_dir(self.cwd).env_clear();
         // Windows' own libraries need these, and Node, which starts Claude
@@ -591,9 +603,25 @@ impl LaunchSpecification {
             .envs(self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| RelayError::contract("child_spawn_failed"))
+            .stderr(Stdio::piped());
+        // On Unix, a managed Host exposes its own normal-priority backend
+        // launcher socket to this relay; pass it through to Claude after
+        // `self.env` so `dure` commands run by the agent start the local
+        // backend at normal priority too (#4860), and `self.env` cannot supply
+        // a foreign socket.
+        #[cfg(unix)]
+        match host_launch_socket {
+            Some(socket) => {
+                command.env(
+                    hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV,
+                    socket,
+                );
+            }
+            None => {
+                command.env_remove(hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV);
+            }
+        }
+        command
     }
 }
 
@@ -1875,5 +1903,50 @@ mod tests {
             output.len()
         );
         session.completion();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relay_passes_its_own_host_service_launch_socket_to_claude_and_blocks_foreign_ones() {
+        let make_spec = |extra_env: Vec<(String, String)>| LaunchSpecification {
+            command: PathBuf::from("/usr/bin/true"),
+            command_identity: ExecutableIdentity {
+                changed_nanoseconds: "0".into(),
+                changed_seconds: "0".into(),
+                device: "0".into(),
+                inode: "0".into(),
+                modified_nanoseconds: "0".into(),
+                modified_seconds: "0".into(),
+                sha256: String::new(),
+                size: "0".into(),
+            },
+            args: Vec::new(),
+            cwd: PathBuf::from("/tmp"),
+            env: extra_env.into_iter().collect(),
+        };
+        let key = std::ffi::OsStr::new(hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV);
+
+        let forwarded = make_spec(vec![(
+            hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV.into(),
+            "/foreign/svc.sock".into(),
+        )])
+        .build_command(Some(std::ffi::OsStr::new("/own/host-svc.sock")));
+        assert_eq!(
+            forwarded.get_envs().find(|(k, _)| *k == key),
+            Some((key, Some(std::ffi::OsStr::new("/own/host-svc.sock"))))
+        );
+
+        let stripped = make_spec(vec![(
+            hmux_runtime_contract::HMUX_SERVICE_LAUNCH_SOCKET_ENV.into(),
+            "/foreign/svc.sock".into(),
+        )])
+        .build_command(None);
+        assert!(
+            matches!(
+                stripped.get_envs().find(|(k, _)| *k == key),
+                None | Some((_, None))
+            ),
+            "foreign HMUX_SERVICE_LAUNCH_SOCKET must never pass through when relay has none"
+        );
     }
 }

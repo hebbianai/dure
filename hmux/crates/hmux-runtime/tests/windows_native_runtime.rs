@@ -49,7 +49,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetExitCodeProcess, GetPriorityClass,
+    GetProcessTimes, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, TerminateProcess,
 };
 
@@ -61,6 +62,7 @@ const ATOMIC_JOB_EXIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_CONPTY_ATOMIC_JOB_EX
 const AGENT_PROMPT_CAPTURE_FILE: &str = "received-prompt.txt";
 const AGENT_PROMPT_POST_WAIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_MARKER";
 const AGENT_PROMPT_POST_WAIT_RELEASE_ENV: &str = "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_RELEASE";
+const WINDOWS_PRIORITY_CONFIG_FILE: &str = "priority-fixture-config.json";
 
 #[test]
 #[ignore = "launched as a direct Codex-shaped ConPTY provider fixture"]
@@ -2086,4 +2088,232 @@ fn process_creation_filetime(process_id: u32) -> Option<u64> {
         CloseHandle(process);
     }
     observed.then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+fn write_atomic_priority_file(path: &std::path::Path, contents: &str) {
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, contents).unwrap();
+    fs::rename(&temp, path).unwrap();
+}
+
+#[test]
+#[ignore = "launched as a managed provider fixture by backend_started_from_managed_session_and_its_standalone_terminal_run_at_normal_priority"]
+fn windows_managed_starts_backend_fixture() {
+    let Some(state) = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV) else {
+        return;
+    };
+    let state = std::path::PathBuf::from(state);
+    let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+    write_atomic_priority_file(&state.join("managed-class.txt"), &format!("{class}\n"));
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "windows_backend_rerun_fixture",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "backend rerun fixture failed: {status:?}");
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).unwrap() != 0 {}
+}
+
+#[test]
+#[ignore = "launched as a backend fixture by backend_started_from_managed_session_and_its_standalone_terminal_run_at_normal_priority"]
+fn windows_backend_rerun_fixture() {
+    let Some(state) = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV) else {
+        return;
+    };
+    let state = std::path::PathBuf::from(state);
+    let config: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(state.join(WINDOWS_PRIORITY_CONFIG_FILE)).unwrap(),
+    )
+    .unwrap();
+    let runtime = std::path::PathBuf::from(config["runtimeBin"].as_str().unwrap());
+    let discovery_root = std::path::PathBuf::from(config["discoveryRoot"].as_str().unwrap());
+
+    // Simulate `dure-control-plane serve` moving out of the managed agent's Job
+    // and restoring normal scheduling priority.
+    // SAFETY: invoked with `--test-threads=1` and one matched test.
+    unsafe { hmux_local_platform::user_scope::rerun_in_own_scope() }.unwrap();
+
+    let backend_class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+    write_atomic_priority_file(
+        &state.join("backend-class.txt"),
+        &format!("{backend_class}\n"),
+    );
+
+    let test_exe = std::env::current_exe().unwrap();
+    let created = StandaloneSessionCreator::new(&runtime)
+        .with_discovery_root(&discovery_root)
+        .create(
+            StandaloneCreateRequest::new(
+                state.clone(),
+                Some("windows-backend-started-standalone".into()),
+                vec![
+                    test_exe.to_string_lossy().into_owned(),
+                    "windows_standalone_priority_fixture".into(),
+                    "--exact".into(),
+                    "--ignored".into(),
+                    "--test-threads=1".into(),
+                    "--nocapture".into(),
+                ],
+                24,
+                80,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let standalone_report = state.join("standalone-class.txt");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !standalone_report.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for standalone terminal priority report"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _ = created.session().terminate_standalone(
+        &LocalSessionCatalog::new(&discovery_root),
+        Duration::from_secs(10),
+    );
+}
+
+#[test]
+#[ignore = "launched as a standalone terminal fixture by backend_started_from_managed_session_and_its_standalone_terminal_run_at_normal_priority"]
+fn windows_standalone_priority_fixture() {
+    let Some(state) = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV) else {
+        return;
+    };
+    let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+    write_atomic_priority_file(
+        &std::path::Path::new(&state).join("standalone-class.txt"),
+        &format!("{class}\n"),
+    );
+    // Keep alive until `terminate_standalone` stops this session so
+    // `StandaloneSessionCreator::create` reliably observes `Ready`.
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).unwrap() != 0 {}
+}
+
+#[test]
+fn backend_started_from_managed_session_and_its_standalone_terminal_run_at_normal_priority() {
+    let state = tempfile::tempdir().unwrap();
+    let cwd = state.path().canonicalize().unwrap();
+    let discovery_root = cwd.join("discovery");
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let test_exe = std::env::current_exe().unwrap();
+
+    fs::write(
+        cwd.join(WINDOWS_PRIORITY_CONFIG_FILE),
+        serde_json::json!({
+            "runtimeBin": runtime,
+            "discoveryRoot": discovery_root,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let request = ManagedCreateRequest::new(
+        "windows-priority-backend-create",
+        "windows-priority-backend-session",
+        "windows-priority-backend-workspace",
+        "local-shell",
+        PermissionMode::Default,
+        cwd.clone(),
+        vec![
+            test_exe.to_string_lossy().into_owned(),
+            "windows_managed_starts_backend_fixture".into(),
+            "--exact".into(),
+            "--ignored".into(),
+            "--test-threads=1".into(),
+            "--nocapture".into(),
+        ],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_provider_state_environment(
+        ProviderStateEnvironment::new(BTreeMap::from([(
+            WINDOWS_FIXTURE_STATE_DIR_ENV.into(),
+            cwd.to_string_lossy().into_owned(),
+        )]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&discovery_root)
+        .create(request)
+        .unwrap();
+    let descriptor = created.session().descriptor().clone();
+
+    struct ManagedStopGuard {
+        runtime: &'static str,
+        cwd: std::path::PathBuf,
+        discovery_root: std::path::PathBuf,
+        descriptor: hmux_client::SessionDescriptor,
+    }
+    impl Drop for ManagedStopGuard {
+        fn drop(&mut self) {
+            if let Ok(stop) = ManagedStopRequest::new(
+                "windows-priority-backend-stop",
+                &self.descriptor.session_id,
+                &self.descriptor.workspace_id,
+            )
+            .and_then(|request| {
+                request.with_expected_fence(
+                    &self.descriptor.runner_principal,
+                    &self.descriptor.runner_instance,
+                    self.descriptor.channel_epoch.parse().unwrap_or(1),
+                    &self.descriptor.host_instance_id,
+                    &self.descriptor.terminal_epoch,
+                )
+            }) {
+                let _ = ManagedSessionStopper::new(self.runtime, &self.cwd)
+                    .with_discovery_root(&self.discovery_root)
+                    .stop(stop);
+            }
+        }
+    }
+    let _stop_guard = ManagedStopGuard {
+        runtime,
+        cwd: cwd.clone(),
+        discovery_root: discovery_root.clone(),
+        descriptor,
+    };
+
+    let wait_class = |name: &str| -> u32 {
+        let path = cwd.join(name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for {name}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        fs::read_to_string(&path).unwrap().trim().parse().unwrap()
+    };
+
+    let managed_class = wait_class("managed-class.txt");
+    let backend_class = wait_class("backend-class.txt");
+    let standalone_class = wait_class("standalone-class.txt");
+
+    drop(_stop_guard);
+
+    assert_eq!(
+        managed_class, BELOW_NORMAL_PRIORITY_CLASS,
+        "managed session must run at BELOW_NORMAL_PRIORITY_CLASS"
+    );
+    assert_eq!(
+        backend_class, NORMAL_PRIORITY_CLASS,
+        "backend started from managed session must run at NORMAL_PRIORITY_CLASS"
+    );
+    assert_eq!(
+        standalone_class, NORMAL_PRIORITY_CLASS,
+        "standalone terminal started by that backend must run at NORMAL_PRIORITY_CLASS"
+    );
 }

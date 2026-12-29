@@ -6,6 +6,7 @@ mod broker;
 mod connection_accept;
 mod connection_end;
 mod connection_shutdown;
+mod detached_service_launcher;
 mod discovery_root_lifetime;
 mod host;
 mod host_resource_budget;
@@ -2372,6 +2373,12 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     let exit_diagnostic_file = (packet.session_class == SessionClass::Managed).then(|| {
         provider_exit_diagnostic::ProviderExitDiagnosticFile::prepare(&runtime_directory)
     });
+    // Managed sessions run at lowered priority; this normal-priority Host
+    // exposes a private launcher so `dure` inside the session starts the local
+    // backend at normal priority too (#4860).
+    let mut service_launcher = (packet.session_class == SessionClass::Managed)
+        .then(|| detached_service_launcher::DetachedServiceLauncher::start(&runtime_directory))
+        .transpose()?;
     let mut command = match provider_gate.as_ref() {
         Some(gate) => gate.command(
             &host_process_descriptor,
@@ -2421,6 +2428,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     command.env(HMUX_HOST_INSTANCE_ID_ENV, &host_instance_id);
     command.env(HMUX_TERMINAL_EPOCH_ENV, &terminal_epoch);
     provider_exit_diagnostic::offer(exit_diagnostic_file.as_ref(), &mut command);
+    detached_service_launcher::offer(service_launcher.as_ref(), &mut command);
     // Made before the provider, so failing to make it leaves no provider to
     // clean up. Its pipe is close-on-exec, so the provider does not keep it.
     let pty_input_serial = pty_io::InputSerial::new()?;
@@ -2931,6 +2939,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     exit.best_effort("viewport_worker", viewport_thread.join());
     exit.best_effort("identity_worker", identity_thread.join());
     exit.best_effort("discovery_worker", discovery_root_thread.join());
+    if let Some(launcher) = service_launcher.as_mut() {
+        launcher.shutdown();
+    }
     exit.best_effort(
         "connections",
         finish_host_connections(&state, accept_thread, &socket_path, completion.terminated),

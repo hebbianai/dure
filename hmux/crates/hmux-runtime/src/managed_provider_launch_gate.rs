@@ -32,11 +32,9 @@ unsafe extern "C" {
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(debug_assertions)]
-const RELEASE_OBSERVED_MARKER_ENV: &str =
-    "HMUX_RUNTIME_TEST_PROVIDER_GATE_RELEASE_OBSERVED_MARKER";
+const RELEASE_OBSERVED_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_PROVIDER_GATE_RELEASE_OBSERVED_MARKER";
 #[cfg(debug_assertions)]
-const RELEASE_CONTINUE_MARKER_ENV: &str =
-    "HMUX_RUNTIME_TEST_PROVIDER_GATE_RELEASE_CONTINUE_MARKER";
+const RELEASE_CONTINUE_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_PROVIDER_GATE_RELEASE_CONTINUE_MARKER";
 
 /// A one-shot effect barrier owned by one managed Host launch. The wrapper is
 /// already the provider's POSIX session leader, but it cannot exec the caller's
@@ -125,10 +123,7 @@ impl ManagedProviderLaunchGate {
         }
     }
 
-    pub(crate) fn release_after_checkpoint(
-        &mut self,
-        timeout: Duration,
-    ) -> io::Result<()> {
+    pub(crate) fn release_after_checkpoint(&mut self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
         if let Some(input) = self.input.take() {
             private_input::send(&self.status_path.with_extension("input"), &input, deadline)?;
@@ -241,7 +236,8 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
         "none" => None,
         size => Some(private_input::Receiver::open(
             &status_path.with_extension("input"),
-            size.parse().map_err(|_| io::Error::other("invalid managed provider input size"))?,
+            size.parse()
+                .map_err(|_| io::Error::other("invalid managed provider input size"))?,
         )?),
     };
     let mut status = OpenOptions::new()
@@ -496,7 +492,8 @@ mod tests {
     #[test]
     fn macos_launch_gate_wraps_itself_with_taskpolicy_utility() {
         let command = gate_command(Path::new("/fixture/hmux-runtime"));
-        let argv: Vec<&std::ffi::OsStr> = command.get_argv().iter().map(|s| s.as_os_str()).collect();
+        let argv: Vec<&std::ffi::OsStr> =
+            command.get_argv().iter().map(|s| s.as_os_str()).collect();
         if is_executable_regular_file(Path::new(MACOS_TASKPOLICY)) {
             assert_eq!(
                 argv,

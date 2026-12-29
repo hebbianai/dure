@@ -10,8 +10,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, unlinkSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { retryWhileHeld } from "./owner-file.mjs";
 import { spawn } from "./program-launch.mjs";
@@ -46,16 +47,24 @@ export const ALREADY_RUNNING = Object.freeze({
 
 const START_REPORT_BYTES = 4_096;
 const START_FAILURE = /^dure-control-plane: (.+)$/mu;
+const HOST_SERVICE_LAUNCH_SCHEMA_VERSION = 1;
+const HOST_SERVICE_LAUNCH_TIMEOUT_MS = 2_000;
+const MAX_HOST_REPLY_BYTES = 64 * 1024;
 
 /** A new service's stderr. Windows keeps its name until the open handles
- * are released. Close our handle on exit, successful handoff or timeout. */
-export function openStartReport(directory = tmpdir(), platform = process.platform) {
+ * are released; the Unix Host service launcher also opens it by path. Close
+ * our handle on exit, successful handoff or timeout. */
+export function openStartReport(
+  directory = tmpdir(),
+  platform = process.platform,
+  { keepPath = platform === "win32" } = {},
+) {
   const path = join(directory, `dure-backend-start-${randomUUID()}`);
   let fd;
   try {
     fd = openSync(path, "wx+", 0o600);
-    if (platform !== "win32") unlinkSync(path);
-    return { fd, path: platform === "win32" ? path : null };
+    if (!keepPath) unlinkSync(path);
+    return { fd, path: keepPath ? path : null };
   } catch {
     if (fd !== undefined) closeSync(fd);
     return null;
@@ -86,39 +95,168 @@ function takeStartFailure(report) {
   }
 }
 
+function createStartedHandle(processId, initialReport = null, onClose = null) {
+  let running = true;
+  let exitStatus = null;
+  let startFailure = null;
+  let report = initialReport;
+  const finish = (code = null) => {
+    running = false;
+    if (code !== null) exitStatus = code;
+    if (report !== null) startFailure = takeStartFailure(report);
+    report = null;
+  };
+  return {
+    finish,
+    handle: {
+      processId,
+      closeReport() {
+        closeReport(report);
+        report = null;
+        onClose?.();
+      },
+      exitStatus: () => exitStatus,
+      running: () => running,
+      startFailure: () => (exitStatus === GENERATION_RUNNING_STATUS ? null : startFailure),
+    },
+  };
+}
+
 /** `{ processId, running, exitStatus, startFailure }` for a spawned `child`:
  * its process, whether that still runs, the status it exited with (null while
  * it runs or if it never started), and why it says in its `report` (from
  * `openStartReport`) that it could not start. One whose generation another
  * process runs has no failure. */
 export function startedProcess(child, report = null) {
-  let running = true;
-  let exitStatus = null;
-  let startFailure = null;
-  const stopped = () => {
-    running = false;
-    if (report !== null) startFailure = takeStartFailure(report);
-    report = null;
-  };
-  child.on("error", stopped);
-  child.on("exit", (code) => {
-    stopped();
-    exitStatus = code;
-  });
-  return {
-    processId: child.pid,
-    closeReport() {
-      closeReport(report);
-      report = null;
-    },
-    exitStatus: () => exitStatus,
-    running: () => running,
-    startFailure: () => (exitStatus === GENERATION_RUNNING_STATUS ? null : startFailure),
-  };
+  const { finish, handle } = createStartedHandle(child.pid, report);
+  child.on("error", () => finish());
+  child.on("exit", (code) => finish(code));
+  return handle;
 }
 
-/** Starts a service that outlives this CLI; its `startedProcess`. */
-export function spawnService(executable, argv, options) {
+function currentWorkingDirectory() {
+  try {
+    return process.cwd();
+  } catch {
+    return undefined;
+  }
+}
+
+function spawnServiceViaHost(
+  socketPath,
+  executable,
+  argv,
+  options,
+  platform = process.platform,
+) {
+  if (platform === "win32" || typeof socketPath !== "string" || !isAbsolute(socketPath)) {
+    return Promise.resolve(null);
+  }
+  const report = openStartReport(resolve(tmpdir()), platform, { keepPath: true });
+  return new Promise((resolveLaunch) => {
+    let socket;
+    let settled = false;
+    let buffer = "";
+    let activeReport = report;
+    let finishStarted = null;
+
+    const finishFallback = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket?.destroy();
+      closeReport(activeReport);
+      activeReport = null;
+      resolveLaunch(null);
+    };
+
+    const timer = setTimeout(finishFallback, HOST_SERVICE_LAUNCH_TIMEOUT_MS);
+    timer.unref?.();
+
+    const handleLine = (line) => {
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        if (!settled) finishFallback();
+        return;
+      }
+      if (!settled) {
+        if (
+          message?.schemaVersion === HOST_SERVICE_LAUNCH_SCHEMA_VERSION &&
+          message?.ok === true &&
+          Number.isInteger(message.pid) &&
+          message.pid > 0
+        ) {
+          settled = true;
+          clearTimeout(timer);
+          socket.unref();
+          const created = createStartedHandle(message.pid, activeReport, () => socket.destroy());
+          activeReport = null;
+          finishStarted = created.finish;
+          resolveLaunch(created.handle);
+        } else {
+          finishFallback();
+        }
+        return;
+      }
+      if (
+        message?.schemaVersion === HOST_SERVICE_LAUNCH_SCHEMA_VERSION &&
+        Object.hasOwn(message, "exited")
+      ) {
+        finishStarted?.(typeof message.exited === "number" ? message.exited : null);
+        socket.destroy();
+      }
+    };
+
+    try {
+      socket = createConnection(socketPath);
+    } catch {
+      finishFallback();
+      return;
+    }
+    socket.setEncoding("utf8");
+    socket.on("error", () => {
+      if (!settled) finishFallback();
+    });
+    socket.on("close", () => {
+      if (!settled) finishFallback();
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      if (!settled && buffer.length > MAX_HOST_REPLY_BYTES) {
+        finishFallback();
+        return;
+      }
+      let newline;
+      while ((newline = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (line) handleLine(line);
+      }
+    });
+    socket.on("connect", () => {
+      socket.write(
+        `${JSON.stringify({
+          schemaVersion: HOST_SERVICE_LAUNCH_SCHEMA_VERSION,
+          executable,
+          argv,
+          cwd: options?.cwd ?? currentWorkingDirectory() ?? null,
+          env: options?.env ?? {},
+          stderrPath: activeReport?.path ?? null,
+        })}\n`,
+      );
+    });
+  });
+}
+
+/** Starts a service that outlives this CLI; its `startedProcess`.
+ * When `hostLaunchSocket` points to a Unix managed Host's normal-priority
+ * launcher, asks that Host to start the service so the backend (and standalone
+ * terminals it launches) do not inherit the managed session's lowered priority. */
+export async function spawnService(executable, argv, options, hostLaunchSocket = null) {
+  const viaHost = await spawnServiceViaHost(hostLaunchSocket, executable, argv, options);
+  if (viaHost) return viaHost;
   const report = openStartReport();
   try {
     const child = spawn(executable, argv, {

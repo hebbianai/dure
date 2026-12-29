@@ -12,6 +12,7 @@ fn launching_client_environment_removes_session_markers() {
         "CODEX_SESSION_ID",
         "CODEX_THREAD_ID",
         "QWEN_CODE",
+        "HMUX_SERVICE_LAUNCH_SOCKET",
     ];
     assert_eq!(launching_client_session_env_keys(markers), markers);
 }
